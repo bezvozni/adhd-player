@@ -414,6 +414,69 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.con.commit()
         self.assertEqual(self.con.execute("select priority from recommendation_audio where videoId='DeepAlbum01'").fetchone()[0], 1)
 
+    def test_ensure_backfills_active_spotify_and_soundcloud_pool_tracks_and_archives_them(self):
+        self.con.execute('create table pool(videoId text primary key,title text,artists text,added_at text,source text)')
+        self.con.execute("insert into tracks(videoId,title,artists) values('sp:abc123','Sp Track','Sp Artist')")
+        self.con.execute("insert into tracks(videoId,title,artists) values('sc:987654','Sc Track','Sc Artist')")
+        self.con.execute("insert into pool values('sp:abc123','Sp Track','Sp Artist','2026-12-08','spotify_saved: me')")
+        self.con.execute("insert into pool values('sc:987654','Sc Track','Sc Artist','2026-12-08','soundcloud_related: sc:1')")
+        self.con.commit()
+
+        archive.ensure(self.con)
+        queued = dict(self.con.execute("select videoId,priority from recommendation_audio where videoId in ('sp:abc123','sc:987654')").fetchall())
+        self.assertEqual(queued, {'sp:abc123': 1, 'sc:987654': 1})
+
+        seen_domains, seen_urls = [], []
+        @contextmanager
+        def session(**kwargs):
+            seen_domains.append(kwargs['allowed_domains'])
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'req-foreign', session=session)
+        data = b'foreign audio bytes'
+        facts = dict(duration=120, sha256=hashlib.sha256(data).hexdigest(), expected_duration=120, duration_verified=True)
+
+        def fake_sources(con, track):
+            if track['videoId'] == 'sp:abc123':
+                return ['https://music.youtube.com/watch?v=TwinVid0001']
+            return ['https://soundcloud.com/sc-artist/sc-track']
+
+        def fake_download(url, **kwargs):
+            seen_urls.append(url)
+            return data, '.m4a', dict(facts)
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent / 'cache') as directory:
+            Path(directory, 'cache/audio').mkdir(parents=True)
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'audio_sources', side_effect=fake_sources), \
+                 patch.object(archive.local_audio, 'download_bytes', side_effect=fake_download), \
+                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], 120.0)), \
+                 patch.object(archive.intro, 'cache'), \
+                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
+                r1 = archive.archive_one(self.con)
+                r2 = archive.archive_one(self.con)
+
+        self.assertEqual({r1['videoId'], r2['videoId']}, {'sp:abc123', 'sc:987654'})
+        self.assertIn('https://music.youtube.com/watch?v=TwinVid0001', seen_urls)
+        self.assertIn('https://soundcloud.com/sc-artist/sc-track', seen_urls)
+        self.assertIn(archive.DOMAINS, seen_domains)
+        self.assertIn(archive.SOUNDCLOUD_DOMAINS, seen_domains)
+        # Pool source provenance is preserved and local_audio marks both ready for Drive playback.
+        self.assertEqual(dict(self.con.execute("select videoId,source from pool").fetchall()),
+                         {'sp:abc123': 'spotify_saved: me', 'sc:987654': 'soundcloud_related: sc:1'})
+        self.assertEqual(dict(self.con.execute("select videoId,state from local_audio").fetchall()),
+                         {'sp:abc123': 'ready', 'sc:987654': 'ready'})
+
+    def test_archive_one_skips_shelved_platform_candidates(self):
+        self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('sc:999',0,1)")
+        self.con.commit()
+        hub = Mock(new_request_id=lambda: 'req-skip')
+        with patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube'}), \
+             patch.object(archive, 'client', return_value=hub), \
+             patch.object(archive.local_audio, 'download_bytes') as download:
+            self.assertIsNone(archive.archive_one(self.con))
+            download.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
