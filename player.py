@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Queue side of the own player (2026-10-24: "сделать свой интерфейс, уйти от плейлиста вообще"). The page
+"""Queue side of the own player (2026-10-24: an interface of its own instead of a playlist). The page
 plays complete local audio files from a committed SQLite FIFO and reports what really happens (start / progress /
 end / skip / unplayable), so listening data is exact.
 

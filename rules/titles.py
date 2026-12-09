@@ -20,7 +20,7 @@ FEAT = re.compile(r"\b(feat\.?|ft\.|featuring|vocal)", re.I)   # a featured sing
 VARIANT = re.compile(r"\s*[\(\[][^)\]]*(remaster|version|edit|mix|live|mono|stereo|deluxe|anniversary|reissue|official|video|audio|visuali[sz]er|lyric)[^)\]]*[\)\]]", re.I)
 NO_VOCALS_TITLE = re.compile(r"instrumental|no vocals?|without vocals|without words|без слов|без слів|без вокала", re.I)
 
-# 2026-10-24 ("треки гавно"): content farms that mass-produce background music under "for work / coding / study"
+# 2026-10-24 (the tracks were poor): content farms that mass-produce background music under "for work / coding / study"
 # names pass year/vocal/energy checks, so artists like these are out by name …
 FARM = re.compile(r"\b(coding|code|coder|programming|programmer|study|studying|lo-?fi|focus|ai|bootcamp|brain|"
                   r"frequenc\w*|background|music for|productivity|concentration|work music|relax\w*|sleep\w*|meditat\w*|"
@@ -29,7 +29,7 @@ FARM = re.compile(r"\b(coding|code|coder|programming|programmer|study|studying|l
 # … only official releases (label/distributor "songs" and official videos), never user-uploaded videos.
 OFFICIAL = ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV")
 
-# "кодить под лоу-фай — это для наёмных работников, мне такое не подходит": lulling words in a title or playlist name.
+# Lofi and chill are background music, not driving music: lulling words in a title or playlist name.
 CALM_TITLE = re.compile(r"\b(lo-?fi|chill\w*|relax\w*|sleep\w*|calm\w*|study|studying|piano|jazz\w*|coffee|cafe|café|"
                         r"ambient|meditat\w*|spa|peaceful|soft|cozy|rain|rainy|acoustic|bossa|lounge|healing|yoga)\b", re.I)
 

@@ -1,5 +1,5 @@
-// First start of a standalone exe on a PC that already runs the player from a checkout (The owner 2026-12-08: "сделай
-// автономный exe"). The exe takes the listener's data with it and from then on runs only its own embedded worker:
+// First start of a standalone exe on a PC that already runs the player from a checkout (2026-12-08:
+// a standalone exe). The exe takes the listener's data with it and from then on runs only its own embedded worker:
 //
 //   1. stop the checkout's worker and keys process (so the database is not being written while it is copied);
 //   2. copy the data folders next to the exe (player\cache, state, auth, library, browser). The checkout keeps its

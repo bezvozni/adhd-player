@@ -14,8 +14,8 @@
 // back to where it was. The first launch opens docked; after that the window reopens where it was left
 // (player\window.txt).
 //
-// Left of the buttons: the update pill (The owner 2026-12-08: "в шапке должны быть видны обновления и возможность
-// обновиться"). It reads the worker's /api/update every 10 s: "✓ <commit>" when the player is current, a red
+// Left of the buttons: the update pill (2026-12-08: the title bar shows that an update is
+// available and offers to install it). It reads the worker's /api/update every 10 s: "✓ <commit>" when the player is current, a red
 // "↑ Обновить · N" when main is ahead. A click opens the menu: what is new, update now, check now, and the auto-update
 // settings (web part; worker logic, restarted between tracks; the exe itself), and "Войти через GitHub" when the exe
 // has no token yet (GitHubLogin.cs).

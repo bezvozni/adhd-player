@@ -1,7 +1,7 @@
 """Private Drive connection for the player; credentials never enter stdout.
 
-Audio remains on Drive. Playback reads verified RAM buffers; since 2026-12-08 (The owner: "файлы в очереди пока не
-воспроизводятся должны потихоньку кешироваться на диск все, быстрее те что ближе") every queued recording is also
+Audio remains on Drive. Playback reads verified RAM buffers; since 2026-12-08 (queued files are cached to disk
+slowly while they wait, the nearest first) every queued recording is also
 copied, slowly and nearest first, into cache/drive-audio/ so the queue plays without waiting for Drive. That folder is
 the player's own bounded cache (DISK_BUDGET, oldest unqueued files go first), never an rclone VFS cache.
 """
@@ -515,7 +515,7 @@ def available(facts):
 # ---- the queue goes to disk while it waits (The owner 2026-12-08) ----
 FILL_EVERY_S = 15          # look at the queue again this often
 FILL_NEAR = 3              # the nearest tracks download back to back
-FILL_GAP_S = 4.0           # further ones wait this much more per place in the queue ("быстрее те что ближе")
+FILL_GAP_S = 4.0           # further ones wait this much more per place in the queue (the nearest first)
 FILL_GAP_MAX_S = 60.0
 
 

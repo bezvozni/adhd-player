@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Track sources, each kept separate (The owner 2026-10-24: "держи всё отдельно — рекомендации, пользовательские плейлисты
-и всё остальное; главное — использовать весь потенциал YouTube Music и Claude Code").
+"""Track sources, each kept separate (2026-10-24: recommendations, user playlists and the rest stay
+separate; the point is to use everything YouTube Music offers).
 
 Every source module has `NAME` and `step(con) -> dict`: one bounded portion of work. Candidates found by a source go
 through the same rules (music.verdict: Alt+X / year 2022+ / lyrics / singer / cover / official release / farm / listen)

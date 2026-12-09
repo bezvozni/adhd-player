@@ -14,7 +14,7 @@ import ytsearch
 # The owner 2026-10-23: tracks come from user (community) playlists found by YT Music search for work/coding/focus queries;
 # every track of each playlist (up to PER_PLAYLIST).
 QUERIES = [
-    # The owner: "кто что в машине слушает, кто ещё что" — listening situations (mostly energetic, often instrumental)
+    # What people play in the car, at the gym and so on: listening situations (mostly energetic, often instrumental)
     "car music", "driving music", "night drive", "music for the road", "car bass", "racing music", "gym music",
     "workout music", "running music", "cardio music", "gaming music", "music for gaming", "cyberpunk music",
     "hacking music", "midnight city drive", "highway music", "boxing training music",
@@ -24,11 +24,11 @@ QUERIES = [
     "techno 2025", "techno 2026", "drum and bass 2025", "drum and bass 2026", "synthwave 2025", "synthwave 2026",
     "darksynth", "cyberpunk 2025", "cyberpunk 2026", "dark techno 2026", "phonk instrumental", "midtempo bass",
     "melodic techno 2026", "progressive house 2026", "hard techno 2026", "electronic instrumental 2026",
-    "instrumental 2025", "instrumental 2026", "gaming music 2026", # The owner: "нужно такое, чтобы под это действительно хотелось работать" — drive, not background
+    "instrumental 2025", "instrumental 2026", "gaming music 2026", # music that makes you want to work: drive, not background
     "grind music", "hustle music", "adrenaline music", "motivation instrumental",
     "beast mode instrumental", "high energy instrumental",
     "энергичная музыка без слов", "музика для мотивації",
-    # restored 2026-10-24 ("по любым запросам"): work / coding / focus — track rules filter the result
+    # restored 2026-10-24 (any query is allowed): work / coding / focus — track rules filter the result
     "music for work", "work music", "music for coding", "coding music", "programming music", "deep work music",
     "focus music", "concentration music", "productivity music", "techno for work", "музыка для работы",
     "музыка для программирования", "музика для роботи", "музика для програмування",
@@ -68,7 +68,7 @@ def collect_search(y, skip_playlist):
 
 
 # ---------------- own search over user playlists ----------------
-# The owner 2026-10-23: "нужно разрабатывать свою систему поиска — по пользовательским плейлистам".
+# 2026-10-23: a search of our own, over user playlists.
 # Self-learning loop over community playlists:
 #   queries  (table q)  — seeds (QUERIES) + generated: words of titles of high-yield playlists, artists of passed tracks;
 #   playlists (table pl) — every playlist found; first a SAMPLE of SAMPLE_N tracks spread over it is checked
@@ -90,7 +90,7 @@ def disc_tables(con):
     create table if not exists pl(id text primary key, title text, author text, author_id text, query text,
         n integer, sampled integer, passed integer, yield real, harvested integer default 0,
         kept integer default 0, skipped integer default 0, liked integer default 0, seen_at text);
-    -- the owner: "запоминать запрос-плейлист-трек"; every search hit and every track of every opened playlist
+    -- remember query -> playlist -> track; every search hit and every track of every opened playlist
     create table if not exists q_pl(query text, playlist_id text, rank integer, title text, found_at text,
         primary key(query, playlist_id));
     create table if not exists pl_tr(playlist_id text, videoId text, pos integer, title text, artists text,
@@ -122,7 +122,7 @@ def feedback_to_playlists(con):
 
 
 def boost_from_likes(con):
-    """The owner: "если трек понравится — искать там же ещё". For every 👍 track: its playlists (pl_tr) get priority
+    """When a track is liked, look for more in the same place. For every 👍 track: its playlists (pl_tr) get priority
     (harvested fully, their authors expanded), the queries that found them run again first, and their titles
     become queries."""
     with _lock:
@@ -221,7 +221,7 @@ def sample_playlists(con, y, target_pid):
             con.commit()
         done += 1
         log(f"sample {ok}/{len(pick)}  {title}")
-        if ok / max(1, len(pick)) >= HARVEST_MIN_YIELD:  # The owner: "поймать волну" — follow a good playlist's neighbours
+        if ok / max(1, len(pick)) >= HARVEST_MIN_YIELD:  # catch the wave: follow a good playlist's neighbours
             try:
                 rel = retry(anon().get_playlist, pid, limit=1, related=True).get("related") or []
             except Exception:
@@ -285,7 +285,7 @@ def grow_queries(con):
     # how users name good playlists is itself the best query (The owner: queries must evolve)
     new += [re.sub(r"\s+", " ", re.sub(r"[^\w\s'&-]", " ", t)).strip()[:60] for t in titles[:20]]
     new += [a.split(",")[0].strip() for a, _ in collections.Counter(arts).most_common(15)]
-    new = [x for x in new if x]  # any query is allowed (The owner 2026-10-24: "ищи по любым запросам")
+    new = [x for x in new if x]  # any query is allowed (2026-10-24)
     with _lock:
         before = con.execute("select count(*) from q").fetchone()[0]
         con.executemany("insert or ignore into q(query, origin) values(?, 'generated')", [(x,) for x in new if x])

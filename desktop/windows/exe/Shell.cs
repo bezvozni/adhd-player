@@ -195,7 +195,7 @@ namespace AdhdPlayer
             return Path.Combine(Path.Combine(Runtime, "python"), windowless ? "pythonw.exe" : "python.exe");
         }
 
-        // The exe runs its own worker (The owner 2026-12-08: "сервер должен быть встроен", "сделай автономный exe"). If 8791
+        // The exe runs its own worker (2026-12-08: the server is built in; the exe is standalone). If 8791
         // already answers: our own worker (same folder) is simply used; a worker from another folder (an old checkout
         // started by Task Scheduler) is stopped, with its keys process, its data is copied next to the exe on the
         // first start, and ours starts in its place.
