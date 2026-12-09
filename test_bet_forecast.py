@@ -63,7 +63,8 @@ class BetForecastTests(unittest.TestCase):
         occurrence, = self.con.execute('select queue_id from bet_forecast').fetchone()
         player.on_event(dict(self.song, kind='early', manual_switch=True, queue_id=occurrence, dwell=0, dur=100))
         candidate = dict(self.song, videoId='newfixture1', bet_prior=0)
-        with patch.object(music, 'pool_ready', return_value=[candidate]), \
+        with patch.dict('os.environ', {'MUSIC_SELECTION_MODE': 'full'}), \
+             patch.object(music, 'pool_ready', return_value=[candidate]), \
              patch.object(player.local_audio, 'ready_tracks', side_effect=lambda con, tracks: tracks), \
              patch.object(player.local_audio, 'prepare'), \
              patch.object(player.retention.random, 'gauss', side_effect=lambda mean, deviation: mean):
