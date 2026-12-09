@@ -364,6 +364,119 @@ class RecommendationArchiveTests(unittest.TestCase):
                 archive.archive_one(self.con)
             download.assert_not_called()
 
+    def test_artist_and_album_crawl_does_not_fan_out_recursively_into_more_albums_or_artists(self):
+        self.con.execute('update recommendation_frontier set next_fetch=9999999999')
+        archive.frontier(self.con, 'artist', 'UCseed0001', dict(title='Seed Artist'))
+        self.con.commit()
+        api = Mock()
+        api.get_artist.return_value = dict(
+            title='Seed Artist',
+            songs=dict(results=[dict(videoId='SongTrack01', title='Song')]),
+            videos=dict(results=[dict(videoId='VideoTrk001', title='Video')]),
+            albums=dict(results=[dict(browseId='MPREchild01', title='Child Album')]),
+            singles=dict(results=[dict(browseId='MPREsingle1', title='Child Single')]),
+            related=dict(results=[dict(browseId='UCrelated01', title='Related Artist')]),
+        )
+        with patch.object(archive.music, 'api', return_value=api):
+            self.assertTrue(archive.collect(self.con))
+        keys = {row[0] for row in self.con.execute('select source_key from recommendation_frontier')}
+        self.assertIn('UCseed0001', keys)
+        self.assertNotIn('MPREchild01', keys)
+        self.assertNotIn('MPREsingle1', keys)
+        self.assertNotIn('UCrelated01', keys)
+        # Also verify direct ingest() from an album/playlist does not enqueue deep album/artist frontier nodes.
+        album_sid = archive.frontier(self.con, 'album', 'MPREdirect1', dict(title='Direct Album'))
+        archive.ingest(self.con, album_sid, 'album', 'MPREdirect1', 'Direct Album',
+                       [dict(browseId='MPREnested1', title='Nested'), dict(browseId='UCnested001', title='Nested Art')], {})
+        keys = {row[0] for row in self.con.execute('select source_key from recommendation_frontier')}
+        self.assertNotIn('MPREnested1', keys)
+        self.assertNotIn('UCnested001', keys)
+
+    def test_archive_one_skips_deep_album_and_artist_audio_unless_promoted_by_surface(self):
+        album_sid = archive.frontier(self.con, 'album', 'MPREdeep001', dict(title='Deep Album'))
+        archive.ingest(self.con, album_sid, 'album', 'MPREdeep001', 'Deep Album',
+                       [dict(videoId='DeepAlbum01', title='Deep Track')], {})
+        self.con.commit()
+        self.assertEqual(self.con.execute("select priority from recommendation_audio where videoId='DeepAlbum01'").fetchone()[0], 4)
+
+        hub = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'download_bytes') as download:
+                self.assertIsNone(archive.archive_one(self.con))
+                download.assert_not_called()
+
+        # Once the same track appears on a recommendation surface (mix), its priority promotes and archive_one picks it up.
+        mix_sid = archive.frontier(self.con, 'mix', 'RDgood00001', dict(title='Good Mix'))
+        archive.ingest(self.con, mix_sid, 'mix', 'RDgood00001', 'Good Mix',
+                       [dict(videoId='DeepAlbum01', title='Deep Track')], {})
+        self.con.commit()
+        self.assertEqual(self.con.execute("select priority from recommendation_audio where videoId='DeepAlbum01'").fetchone()[0], 1)
+
+    def test_ensure_backfills_active_spotify_and_soundcloud_pool_tracks_and_archives_them(self):
+        self.con.execute('create table pool(videoId text primary key,title text,artists text,added_at text,source text)')
+        self.con.execute("insert into tracks(videoId,title,artists) values('sp:abc123','Sp Track','Sp Artist')")
+        self.con.execute("insert into tracks(videoId,title,artists) values('sc:987654','Sc Track','Sc Artist')")
+        self.con.execute("insert into pool values('sp:abc123','Sp Track','Sp Artist','2026-12-08','spotify_saved: me')")
+        self.con.execute("insert into pool values('sc:987654','Sc Track','Sc Artist','2026-12-08','soundcloud_related: sc:1')")
+        self.con.commit()
+
+        archive.ensure(self.con)
+        queued = dict(self.con.execute("select videoId,priority from recommendation_audio where videoId in ('sp:abc123','sc:987654')").fetchall())
+        self.assertEqual(queued, {'sp:abc123': 1, 'sc:987654': 1})
+
+        seen_domains, seen_urls = [], []
+        @contextmanager
+        def session(**kwargs):
+            seen_domains.append(kwargs['allowed_domains'])
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'req-foreign', session=session)
+        data = b'foreign audio bytes'
+        facts = dict(duration=120, sha256=hashlib.sha256(data).hexdigest(), expected_duration=120, duration_verified=True)
+
+        def fake_sources(con, track):
+            if track['videoId'] == 'sp:abc123':
+                return ['https://music.youtube.com/watch?v=TwinVid0001']
+            return ['https://soundcloud.com/sc-artist/sc-track']
+
+        def fake_download(url, **kwargs):
+            seen_urls.append(url)
+            return data, '.m4a', dict(facts)
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent / 'cache') as directory:
+            Path(directory, 'cache/audio').mkdir(parents=True)
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'audio_sources', side_effect=fake_sources), \
+                 patch.object(archive.local_audio, 'download_bytes', side_effect=fake_download), \
+                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], 120.0)), \
+                 patch.object(archive.intro, 'cache'), \
+                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
+                r1 = archive.archive_one(self.con)
+                r2 = archive.archive_one(self.con)
+
+        self.assertEqual({r1['videoId'], r2['videoId']}, {'sp:abc123', 'sc:987654'})
+        self.assertIn('https://music.youtube.com/watch?v=TwinVid0001', seen_urls)
+        self.assertIn('https://soundcloud.com/sc-artist/sc-track', seen_urls)
+        self.assertIn(archive.DOMAINS, seen_domains)
+        self.assertIn(archive.SOUNDCLOUD_DOMAINS, seen_domains)
+        # Pool source provenance is preserved and local_audio marks both ready for Drive playback.
+        self.assertEqual(dict(self.con.execute("select videoId,source from pool").fetchall()),
+                         {'sp:abc123': 'spotify_saved: me', 'sc:987654': 'soundcloud_related: sc:1'})
+        self.assertEqual(dict(self.con.execute("select videoId,state from local_audio").fetchall()),
+                         {'sp:abc123': 'ready', 'sc:987654': 'ready'})
+
+    def test_archive_one_skips_shelved_platform_candidates(self):
+        self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('sc:999',0,1)")
+        self.con.commit()
+        hub = Mock(new_request_id=lambda: 'req-skip')
+        with patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube'}), \
+             patch.object(archive, 'client', return_value=hub), \
+             patch.object(archive.local_audio, 'download_bytes') as download:
+            self.assertIsNone(archive.archive_one(self.con))
+            download.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

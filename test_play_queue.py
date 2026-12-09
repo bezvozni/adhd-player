@@ -356,7 +356,8 @@ class CommittedQueueTests(unittest.TestCase):
         candidates = [dict(self.tracks[1], title='Techno', bet_prior=0),
                       dict(self.tracks[2], title='Synthwave', bet_prior=0)]
         plain_pick = retention.pick
-        with patch.object(music, 'pool_ready', return_value=candidates), \
+        with patch.dict('os.environ', {'MUSIC_SELECTION_MODE': 'full'}), \
+             patch.object(music, 'pool_ready', return_value=candidates), \
              patch.object(player.local_audio, 'prepare') as prepare, \
              patch.object(player.local_audio, 'ready_tracks', side_effect=lambda c, tracks: tracks), \
              patch.object(retention.random, 'gauss', side_effect=lambda mean, deviation: mean), \
