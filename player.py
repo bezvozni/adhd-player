@@ -12,7 +12,7 @@ The HTTP server is server.py, commands from the keys to the page go through page
 records live in volume_events.py.
 The server runs as a thread of the worker (music.py worker), so it is always up.
 """
-import json, mimetypes, queue, random, secrets, sqlite3, subprocess, threading, time
+import json, mimetypes, os, queue, random, secrets, sqlite3, subprocess, threading, time
 from collections import defaultdict
 from contextlib import closing, nullcontext
 from itertools import islice, zip_longest
@@ -94,6 +94,13 @@ def soundcloud_url(con, vid):
 
 
 _selection_lock = threading.Lock()
+_EXPLORATION_POOL = 96
+_GENERIC_SOURCES = {'', 'youtube_recommendations'}
+
+
+def selection_mode():
+    """Active live selection algorithm (M69: source_only by default; MUSIC_SELECTION_MODE=full restores all signals)."""
+    return (os.environ.get('MUSIC_SELECTION_MODE') or 'source_only').strip().lower()
 
 
 _EXPLORATION_POOL = 96
@@ -128,25 +135,86 @@ def _real_sources(con, video_ids):
     return dict(rows)
 
 
-def _diverse_pick(scored, limit, cluster_by_id):
+def _top_source_candidates(con, blocked, limit=48, per_source=4):
+    """Fetch unplayed ready tracks directly from proven positive-reward real sources (M69)."""
+    if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
+        return []
+    source_graph.ensure(con)
+    cols = {r[1] for r in con.execute('pragma table_info(plays)')}
+    outcome_ok = "and coalesce(p.outcome, '') != 'unheard'" if 'outcome' in cols else ''
+    top_sources = con.execute(f"""
+        select ts.source_id
+        from plays p
+        join track_sources ts on ts.videoId = p.videoId
+        join sources s on s.source_id = ts.source_id
+        where p.reward is not null {outcome_ok} and s.kind != 'historical'
+        group by ts.source_id
+        having count(*) >= 2 and avg(p.reward) > 0.1
+        order by (sum(p.reward) + 0.0) / (count(*) + 3.0) desc
+        limit 16
+    """).fetchall()
+    if not top_sources:
+        return []
+    out, seen = [], set()
+    for (sid,) in top_sources:
+        rows = con.execute("""
+            select a.videoId, a.title, a.artists
+            from track_sources ts
+            join local_audio a on a.videoId = ts.videoId
+            left join disliked d on d.videoId = a.videoId
+            where ts.source_id = ? and a.state = 'ready' and a.retained = 0 and d.videoId is null
+            order by a.updated desc
+            limit ?
+        """, (sid, per_source * 3)).fetchall()
+        taken = 0
+        for vid, title, artists in rows:
+            if vid in blocked or vid in seen:
+                continue
+            seen.add(vid)
+            out.append((vid, title, artists))
+            taken += 1
+            if taken >= per_source or len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
     """Keep scored order while avoiding duplicate real sources or primary artists in one batch."""
     picked, rest = [], []
     seen_sources, seen_artists = set(), set()
+    exploit_limit = limit - 1 if (reserve_explore and limit >= 4) else limit
     for track in scored:
         src = cluster_by_id.get(track['videoId']) or ''
         artist = diversity._a0(track)
         if (src and src in seen_sources) or (artist and artist in seen_artists):
             rest.append(track)
             continue
-        picked.append(track)
-        if src:
-            seen_sources.add(src)
-        if artist:
-            seen_artists.add(artist)
-        if len(picked) >= limit:
-            break
+        if len(picked) < exploit_limit:
+            picked.append(track)
+            if src:
+                seen_sources.add(src)
+            if artist:
+                seen_artists.add(artist)
+        else:
+            rest.append(track)
+    if reserve_explore and limit >= 4 and len(picked) < limit:
+        picked_ids = {t['videoId'] for t in picked}
+        untried = next((t for t in scored if t['videoId'] not in picked_ids
+                        and (t.get('bet_components') or {}).get('source_n', 0) == 0
+                        and not ((cluster_by_id.get(t['videoId']) or '') in seen_sources)
+                        and not (diversity._a0(t) in seen_artists)), None)
+        if untried is not None:
+            picked.append(untried)
     if len(picked) < limit:
-        picked.extend(rest[:limit - len(picked)])
+        picked_ids = {t['videoId'] for t in picked}
+        for track in rest:
+            if track['videoId'] not in picked_ids:
+                picked.append(track)
+                picked_ids.add(track['videoId'])
+                if len(picked) >= limit:
+                    break
     return picked
 
 
@@ -159,22 +227,26 @@ def _start_fraction(track, rapid):
 
 def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile):
     """Return playable options and their distances, without admitting a next track."""
+    mode = selection_mode()
     with music._lock:
+        top_rows = _top_source_candidates(con, blocked) if mode == 'source_only' else []
         rows = con.execute('''select a.videoId,a.title,a.artists from local_audio a
             left join disliked d on d.videoId=a.videoId where a.state='ready' and a.retained=0 and d.videoId is null
             order by a.updated desc''').fetchall()
         anchor = con.execute('select title,artists from tracks where videoId=? union all '
                              'select title,artists from local_audio where videoId=? limit 1', (current, current)).fetchone()
-    rows = [row for row in rows if row[0] not in blocked]
+    top_ids = {r[0] for r in top_rows}
+    rows = [row for row in rows if row[0] not in blocked and row[0] not in top_ids]
     reserve = plan['discovery_reserve']
     pool_target = max(reserve * 12, _EXPLORATION_POOL)
-    if plan['skip_burst'] or len(rows) > reserve:
+    if plan['skip_burst'] or len(rows) + len(top_rows) > reserve:
         random.Random(current).shuffle(rows)
+    combined_rows = top_rows + rows
     options = []
-    for start in range(0, len(rows), pool_target):
+    for start in range(0, len(combined_rows), pool_target):
         chunk = [dict(videoId=vid, title=title, artists=artists, source=source_by_id.get(vid) or '',
                       platform=catalog.player_identity(vid)[0])
-                 for vid, title, artists in rows[start:start + pool_target]
+                 for vid, title, artists in combined_rows[start:start + pool_target]
                  if not music.title_rules_fail(title, artists or '')]
         if chunk:
             options.extend(local_audio.ready_tracks(con, chunk))
@@ -191,8 +263,8 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
         options.extend(local_audio.library_tracks(con, n=reserve - len(options),
                                                   exclude=parked | {current} | {t['videoId'] for t in options}))
     bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
-                          trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'])
-    chosen = _diverse_pick(bets, reserve, cluster_by_id)
+                          trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'], mode=mode)
+    chosen = _diverse_pick(bets, reserve, cluster_by_id, reserve_explore=(mode == 'source_only'))
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=source_by_id.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
@@ -337,7 +409,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
             if not explore and committed and key != priced and (n != 0 or target > 1):
                 repriced = retention.pick(con, committed, len(committed), lock=music._lock,
                                           top=len(committed), extra=extra, sampling=False, trust=trust,
-                                          probe_moments=plan['rapid_skipping'])
+                                          probe_moments=plan['rapid_skipping'], mode=selection_mode())
                 with music._lock:
                     play_queue.reprice(con, repriced, key)
                     con.commit()
@@ -365,7 +437,8 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 candidates = candidates[:plan['candidate_budget']]
                 ranked = retention.pick(con, candidates, len(candidates), lock=music._lock,
                                         extra=extra, exploration=max(plan['exploration'], 1 - trust),
-                                        sampling=admit and target == 1, trust=trust, probe_moments=plan['rapid_skipping'])
+                                        sampling=admit and target == 1, trust=trust, probe_moments=plan['rapid_skipping'],
+                                        mode=selection_mode())
                 ordered = play_queue.alternating_stakes(ranked, low_first=plan['next_low'])
                 if prepare_primary:
                     ordered = [t for t in ordered if not t['videoId'].startswith('sc:')]

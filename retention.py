@@ -19,6 +19,7 @@ Its move (pick): for each ready candidate
     rank       the quality / taste order of the ready pool (a small tie-breaker).
 After fast skips in a row it gets bolder (more exploration); after a long hold it stays close.
 """
+import json
 import math
 import random
 import threading
@@ -159,10 +160,163 @@ def backfill(con, lock):
     return len(ups)
 
 
-def pick(con, cands, n, lock=None, top=400, extra=None, exploration=1.0, sampling=True, trust=1.0, probe_moments=False):
+_GENERIC_SOURCES = {"", "youtube_recommendations"}
+
+
+def _source_history(con):
+    """Aggregate play reward history by non-historical source_id, pool.source, and primary artist."""
+    source_graph.ensure(con)
+    if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
+        return 0.0, {}, {}, {}
+    cols = {r[1] for r in con.execute("pragma table_info(plays)")}
+    outcome_ok = "and coalesce(p.outcome, '') != 'unheard'" if "outcome" in cols else ""
+    row = con.execute(f"select count(*), coalesce(sum(p.reward), 0.0) from plays p "
+                      f"where p.reward is not null {outcome_ok}").fetchone()
+    global_n, global_sum = int(row[0] or 0), float(row[1] or 0.0)
+    prior = global_sum / global_n if global_n else 0.0
+
+    by_source = {}
+    for sid, kind, title, n, total in con.execute(f"""
+        select ts.source_id, s.kind, coalesce(s.title, s.key, ''), count(*), sum(p.reward)
+        from plays p
+        join track_sources ts on ts.videoId = p.videoId
+        join sources s on s.source_id = ts.source_id
+        where p.reward is not null {outcome_ok} and s.kind != 'historical'
+        group by ts.source_id
+    """):
+        by_source[sid] = (int(n), float(total), kind or "", title or sid[:12])
+
+    by_artist = {}
+    for artists, n, total in con.execute(f"""
+        select p.artists, count(*), sum(p.reward)
+        from plays p
+        where p.reward is not null {outcome_ok} and p.artists is not null and p.artists != ''
+        group by p.artists
+    """):
+        key = diversity._a0({"artists": artists})
+        if not key:
+            continue
+        prev = by_artist.get(key)
+        by_artist[key] = (prev[0] + int(n), prev[1] + float(total)) if prev else (int(n), float(total))
+
+    by_pool = {}
+    if con.execute("select 1 from sqlite_master where type='table' and name='pool'").fetchone():
+        for src, n, total in con.execute(f"""
+            select pl.source, count(*), sum(p.reward)
+            from plays p
+            join pool pl on pl.videoId = p.videoId
+            where p.reward is not null {outcome_ok}
+              and pl.source is not null and pl.source not in ('', 'youtube_recommendations')
+            group by pl.source
+        """):
+            by_pool[src] = (int(n), float(total))
+    return prior, by_source, by_artist, by_pool
+
+
+def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=False, **_):
+    """M69: rank candidates purely by track provenance (sources/track_sources + primary artist).
+
+    Other scoring signals (jev_mood, temb/embeddings, intro, session_mood, bet_forecast) are
+    deliberately disabled here so selection reflects where each platform guesses right vs wrong.
+    """
+    cands = [c for c in cands[:top]]
+    if not cands:
+        return []
+    prior_strength = 3.0
+    ids = [c["videoId"] for c in cands if c.get("videoId")]
+    with (lock or _lock):
+        prior, by_source, by_artist, by_pool = _source_history(con)
+        cand_sources = {}
+        if ids:
+            for vid, sid, kind, title in con.execute("""
+                select ts.videoId, s.source_id, s.kind, coalesce(s.title, s.key, '')
+                from track_sources ts
+                join sources s on s.source_id = ts.source_id
+                where ts.videoId in (select value from json_each(?))
+                  and s.kind != 'historical'
+            """, (json.dumps(ids),)):
+                cand_sources.setdefault(vid, []).append((sid, kind or "", title or sid[:12]))
+
+    scored = []
+    for rank, c in enumerate(cands):
+        vid = c["videoId"]
+        weighted, total_w, obs_n = 0.0, 0.0, 0
+        best_reason = None
+        any_label = None
+        for sid, kind, title in cand_sources.get(vid, ()):
+            any_label = any_label or title
+            w = 2.0 if kind in ("playlist", "mix", "radio", "search", "shelf", "home", "top") else 1.2
+            entry = by_source.get(sid)
+            if entry:
+                cnt, total, _, label = entry
+                obs_n += cnt
+                est = (total + prior_strength * prior) / (cnt + prior_strength)
+                conf = w * (cnt / (cnt + prior_strength))
+                weighted += conf * est
+                total_w += conf
+                if best_reason is None or conf > best_reason[0]:
+                    best_reason = (conf, label, total / cnt, cnt)
+        pool_src = (c.get("source") or "").strip()
+        if pool_src and pool_src not in _GENERIC_SOURCES:
+            any_label = any_label or pool_src
+            entry = by_pool.get(pool_src)
+            if entry:
+                cnt, total = entry
+                obs_n += cnt
+                est = (total + prior_strength * prior) / (cnt + prior_strength)
+                conf = 1.0 * (cnt / (cnt + prior_strength))
+                weighted += conf * est
+                total_w += conf
+                if best_reason is None or conf > best_reason[0]:
+                    best_reason = (conf, pool_src, total / cnt, cnt)
+        artist = diversity._a0(c)
+        if artist:
+            any_label = any_label or (c.get("artists") or "").split(",")[0].strip()
+            entry = by_artist.get(artist)
+            if entry:
+                cnt, total = entry
+                obs_n += cnt
+                est = (total + prior_strength * prior) / (cnt + prior_strength)
+                conf = 1.5 * (cnt / (cnt + prior_strength))
+                weighted += conf * est
+                total_w += conf
+                if best_reason is None or conf > best_reason[0]:
+                    best_reason = (conf, (c.get("artists") or artist).split(",")[0].strip(), total / cnt, cnt)
+
+        base = (weighted + 0.25 * prior) / (total_w + 0.25) if total_w > 0 else prior
+        bonus = 0.0
+        if sampling:
+            bonus = random.gauss(0.0, 0.25 * exploration / math.sqrt(obs_n + 1))
+        elif obs_n == 0:
+            bonus = 0.08 * exploration
+        score = base + bonus
+        scored.append((score, rank, c, base, obs_n, best_reason, any_label))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    out = []
+    for score, _, c, base, obs_n, best_reason, any_label in scored[:n]:
+        c["bet_score"] = round(score, 6)
+        c["bet_components"] = {"source": round(base, 6), "source_n": obs_n}
+        c["bet_contributions"] = {"source": round(score, 6)}
+        for disabled in ("session_mood", "bet_mood", "bet_intro", "start_moment"):
+            c.pop(disabled, None)
+        if best_reason:
+            _, label, mean, cnt = best_reason
+            c["why_pick"] = f"по источникам {score:+.2f}: {label} ({mean:+.2f}, n={cnt})"
+        elif any_label:
+            c["why_pick"] = f"по источникам {score:+.2f}: новый источник · {any_label}"
+        else:
+            c["why_pick"] = f"по источникам {score:+.2f}: новый источник"
+        out.append(c)
+    return out
+
+
+def pick(con, cands, n, lock=None, top=400, extra=None, exploration=1.0, sampling=True, trust=1.0, probe_moments=False, mode=None):
     """cands: ranked ready tracks (best first, with source). Returns the n moves most likely to hold him.
     extra = (track, reward): a move that has not happened yet — bets prepared in advance for "if he skips" /
     "if he stays", so Alt+X is answered at once from a ready bet (The owner 25.10: "не хотят ждать")."""
+    if mode == "source_only":
+        return pick_by_source(con, cands, n, lock=lock, top=top, exploration=exploration, sampling=sampling)
     cands = [c for c in cands[:top]]
     if not cands:
         return []
