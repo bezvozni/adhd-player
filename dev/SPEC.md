@@ -1,0 +1,697 @@
+# ADHD Player: functional specification (as of main `bd5bdfb`, 2026-12-08)
+
+This document lists what the player does today, module by module, so it can be rebuilt or refactored module by
+module without losing behaviour. Every rule names where it lives: the code (`file`), the test that fails when it
+breaks (`test_x.py::name` or `test_player.cjs`), and the doc that explains it. Where code, docs and the owner's
+rules disagree, the item is listed under **Gaps** in its section and again in [section 17](#17-open-gaps-and-contradictions).
+
+How to read it:
+
+- **Rule** is behaviour the owner asked for and that must survive any rewrite.
+- **Behaviour** is what the code does today. It may be incidental. A rewrite may change it only on purpose.
+- The recommendation logic is being changed in parallel (draft PRs #143, #146, #150, #152, #154, #179).
+  Section 6 describes it **as it is on main** and makes no proposals.
+- The tests are the executable form of this spec: 438 Python tests in `test_*.py` and about 117 browser
+  contracts in `test_player.cjs`. A rewrite keeps them green or replaces each one with an equivalent.
+
+Run the offline checks from the repository root:
+
+```
+python -X utf8 -B -c "from pathlib import Path; Path('cache').mkdir(exist_ok=True)"
+python -X utf8 -B -m unittest discover -s . -p 'test_*.py'
+node test_player.cjs
+```
+
+---
+
+## 0. Purpose and hard rules
+
+The player plays music that helps the listener work and stay focused. Selection, interface and technology all
+serve that goal (README "Принцип плеера"). The listener decides when the player is ready to share, based on how
+well the music suits everyday work (README "Условия будущего выпуска").
+
+These rules come from the owner and override convenience in any rewrite:
+
+| # | Rule | Where |
+|---|------|-------|
+| H1 | **A track shown in the queue will play.** A skip, a like, a refresh or new scores never remove a shown track. Only the tail grows. Changing already-queued tracks is a far-future feature (#157). | README "Постоянная очередь"; `play_queue.py`; `test_play_queue.py::append_and_smaller_target_preserve_every_existing_entry`, `priority_changes_order_without_losing_occurrences` |
+| H2 | **Only fully downloaded, verified local or RAM audio plays.** No live stream fallback, no other remix or version as a substitute. | README "Файлы и отсутствие сетевых обрывов"; `local_audio.py`; `test_local_audio.py::no_partial_download_in_play_queue`, `cloud_failure_is_unavailable_and_never_plays_local_substitute` |
+| H3 | **Every automatic volume change is inaudible, and nothing is ever louder than the listener wants.** | `dev/volume-flow.md`; `player.html` volume flow; `test_player.cjs` volume block |
+| H4 | **Listening data is exact.** Only audio that actually played counts. Seeks, buffering, pauses, mute and preview time are excluded. | README "Complete listening"; `player.html` `AudibleTime`; `test_intro.py`, `test_unheard.py` |
+| H5 | **The Windows volume bar mirrors the real volume at once.** | `player.html` `watchVolume`; `/api/volume-wait`; `test_volume.py` |
+| H6 | **No scrolling anywhere in the player window.** What does not fit is hidden. | PR #115; `player.html` timeline/list layout; `test_player.cjs` "The timeline never overflows the plot" |
+| H7 | **Personal accounts, listening history and media stay local.** Nothing personal goes to GitHub. | AGENTS.md; `data_scopes.py`; `dev/fork_check.py`; `test_fork_check.py`, `test_data_scopes.py` |
+| H8 | **Keys never swallow input.** Global keys only listen, so they still type in other apps. | `desktop/windows/hotkeys/keys.py`; `test_keys.py` |
+| H9 | **Updates never interrupt a track and never touch the listener's data folders.** | `updates.py`; `test_updates.py` |
+
+---
+
+## 1. Process architecture
+
+| Part | What it is | Code |
+|------|-----------|------|
+| Worker | One long-running Python process (`music.py worker` / `ensure-worker`). Holds a single-instance lock (`cache/worker.lock`). Runs the HTTP server as a thread, the background source collection, downloads, the recommendation archive, Drive caching and the key listener. | `music.py`, `player.py`, `recommendation_archive.py`, `drive_audio.py` |
+| HTTP server | `127.0.0.1:8791`, JSON API plus the page and `/api/audio` with byte Range. | `player.py` |
+| Page | `player.html`, one self-contained file with no framework. It owns playback, the volume flow and the layout, and reports every real event to the worker. | `player.html` |
+| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands to the page through `/api/cmd`. | `keys.py`, `desktop/windows/__init__.py` |
+| Window | Windows exe shell (C# WinForms + WebView2) with its own title bar and tray. Alternatives kept: Chrome `--app` PWA window and an Electron shell. | `desktop/windows/exe/*.cs`, `app/`, `desktop/main.js` |
+| Desktop adapter | The only code that knows the OS. Everything else calls `desktop.*`. | `desktop/__init__.py`, `desktop/windows/`, `desktop/portable.py` |
+
+Behaviour:
+
+- The local API starts before the style model warms up. The source thread starts before the model too
+  (`test_source_worker.py::canonical_worker_starts_source_thread_before_style_warmup`).
+- A failing source step closes its connection and waits instead of spinning
+  (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
+- **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound
+  indexing, taste embeddings, resource fetches) yields. Audio archiving keeps running
+  (`test_preparation.py`, `test_source_worker.py::open_page_blocks_bulk_source_until_it_closes`,
+  `test_recommendation_archive.py::open_player_keeps_audio_archiving_running_while_pausing_metadata`).
+- Only one page receives commands. A newer page takes over and the older one pauses itself with
+  "Playing in another window" (`player.html` `yieldToActivePage`; `test_recovery.py::page_commands_have_single_active_recipient`).
+
+### HTTP API (player.py)
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /` | the page (served uncached) |
+| `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
+| `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
+| `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); see 5.2 |
+| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
+| `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level |
+| `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
+| `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence |
+| `POST /api/startup` | time from page open to first sound, logged once per page |
+| `GET /api/ui-version` | the page file's version, for live UI swap |
+| `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
+| `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
+| `/api/stats`, `/api/resources`, `/api/downloads`, `/api/jev-usage` | diagnostics |
+| `/api/feedback` | tags and free-text notes about the current track |
+| `/api/guest`, `/api/guest-active` | guest catalogue and activation |
+| `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
+| `/api/track` | details of one track |
+| `/api/audio` | the audio bytes, with Range |
+
+`/api/stats` shares one pool scan between simultaneous cold requests and serves an expired snapshot while one
+request refreshes it (`test_stats_refresh.py`).
+
+---
+
+## 2. Playback page (player.html)
+
+### 2.1 Start
+
+- On open the page asks for the queue and plays the first prepared file at once. If the browser blocks
+  autoplay, a **Play music** button starts the same track by Enter or click, with no rating recorded
+  (README "Сохранённое поведение", "Browser startup checks"; `test_player.cjs`; `dev/check_player_startup.py`).
+- The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
+  (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
+- The time to first sound is logged once per page (`test_volume.py::first_sound_is_logged_once_per_page`).
+- When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
+  available: "Playing from your library · New tracks are downloading". The page never switches to an
+  unloaded stream (`test_player.cjs`).
+- A failed first queue request retries the already filled FIFO (`test_player.cjs`).
+
+### 2.2 Events the page reports
+
+- `start` when audio really begins (`begun()`), once per occurrence. Selecting a prepared file is not
+  evidence of playback.
+- `end` on a natural end, `early` / `alt_x` on a manual skip, `unplayable:<code>` on a real failure, which
+  shows "Could not play …" and moves on.
+- Each event carries `dwell` (seconds really listened), `played` (the actual heard ranges), `halfskip`,
+  `queue_id`, `queue_size` and `manual_switch`.
+- **Dwell** grows only while the position advances by less than 2.5 s per 1 s tick, so a seek is never
+  listening time (`player.html` `startClocks`; `test_recovery.py::dwell_reward_ignores_seek_position`).
+- **Heard ranges** (`AudibleTime`) count only while playback and the monotonic clock both advance, excluding
+  pause, mute, buffering and seeking. A reused audio element does not inherit its earlier `played` history.
+  Clock fragmentation does not shrink a long listen, and gaps are not padded (README "Complete listening";
+  `test_intro.py::clock_fragmentation_*`, `observed_native_clock_split_*`, `overlapping_or_invalid_later_ranges_*`;
+  `dev/check_played_ranges.py`).
+- On `pagehide` the page sends a pending skip by beacon only if something was actually heard, then `/api/bye`.
+  Closing a paused or blocked page is not a skip (`test_player.cjs`).
+
+### 2.3 Skip gesture (Alt+X rule, now the skip key)
+
+- First press: the next ready file plays at once. The old event is held for 200 ms.
+- Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
+  `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records
+  no skip, sends no preview start to platforms and adds nothing to the queue. The restored track is marked
+  `halfskip`, and the jump does not count as listening (README "Alt+X, источники"; `player.html` `altx`,
+  `restoreAltx`; `test_player.cjs` "Target uses first-press position…", "Canceled preview creates no learning
+  or platform event", "Double restores old audio even while queue is empty").
+- After 200 ms the skip commits: the old event is sent once and the preview start once.
+- Visual: the plot dims while the gesture is pending, then the next track slides in from the left (timeline)
+  or from below (list). Reduced motion turns this off. Audio never waits for animation (`test_player.cjs`).
+
+### 2.4 Like
+
+- `altc` / `like()`: if the track has not started or is paused, it resumes instead of liking. Otherwise it
+  records `like`, posts `/api/rate LIKE`, refills and shows "👍 title" (`player.html` `like`).
+- A volume raise also counts as a like (see 9).
+
+### 2.5 Emergency pause
+
+- `pause` stops at once on key-down, and stays paused across repeats, pending starts and queue replies.
+  `pausetoggle` (holding the skip key for 600 ms) toggles it. **Resume music** or the media Play button
+  continues the same track and position. It records no start, no like and no volume change
+  (README; `player.html` `emergencyPause`, `resumePlayback`; `test_player.cjs` "Pause does not create listening
+  feedback", "Resuming an existing occurrence is not another start or a like", "An outstanding queue request
+  cannot start audio after Emergency Pause").
+
+### 2.6 Live UI swap (M58)
+
+- When `player.html` changes on disk, the open page loads the new code in place without a reload and without
+  stopping the sound. The old generation hands over its full state (`LIVE.handover`: queue, current track,
+  audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture blocks the
+  handover until it finishes (`player.html` end; `test_live_ui.py`).
+- A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
+
+### 2.7 Preview and dev modes
+
+- `?preview` lays out without playing or taking commands. `?guest` is guest mode (14.3). `?dev` shows the
+  diagnostics panels: selection lab, resources, Codex/Jev usage, Drive tracks, recent events.
+- **Gap:** the tag buttons (`vocal`, `old`, `cover`, …) and the note box still have handlers but sit in a
+  hidden `div`. A tag of `vocal`, `old` or `cover` would also skip. Today they are unreachable.
+
+---
+
+## 3. Queue (play_queue.py, player.py `/api/next`)
+
+### 3.1 Commitment
+
+- The shown queue is the SQLite table `play_queue`. Every entry has a permanent `queue_id`.
+- **Only an actual start, an explicit playback failure, or a confirmed unheard skip consumes an entry**, and
+  only that exact occurrence. A repeated acknowledgement consumes nothing
+  (`play_queue.consume`; `test_play_queue.py::only_actual_start_or_explicit_failure_consumes_matching_occurrence`,
+  `duplicate_start_acknowledgement_does_not_report_premature_listening`; `test_unheard.py::concurrent_deliveries_*`).
+- Refresh, like, skip and new scores never remove entries (`append_and_smaller_target_preserve_every_existing_entry`,
+  `audio_metadata_refresh_preserves_persistent_fifo`).
+- The queue survives restarts (`fifo_survives_connection_restart`). The server queue has no client-side cap.
+- A late queue reply is compared with the current and already played tracks. Duplicates and skipped IDs are not
+  re-queued during fast switches (README).
+- The track is marked served before a refill can re-queue it (`start_marks_track_served_before_refill_can_requeue_it`).
+- A busy selector serves existing commitments without writing (`busy_selector_serves_existing_playable_commitments_without_writes`,
+  `startup_uses_committed_audio_while_a_writer_is_active`).
+
+### 3.2 Admission after each transition
+
+| Transition | Added to the tail | Net length change |
+|-----------|------------------:|------------------:|
+| Manual skip | 2 | +1 |
+| First natural end in a row | 0 | −1 |
+| Second and later natural ends in a row | 1 | 0 |
+
+A manual skip resets the streak. A cancelled double skip, a like or closing the page adds nothing. Receipts are
+stored, so a repeated delivery does not add twice. There is no upper cap and no shrink timer. An empty new
+database starts with two tracks (README "Постоянная очередь"; `play_queue.note_transition`;
+`test_play_queue.py::exact_manual_auto_auto_auto_manual_auto_admission_sequence`,
+`each_manual_switch_admits_two_after_consuming_one_without_cap`, `concurrent_refills_append_once_and_return_same_fifo`).
+
+### 3.3 Order: stakes
+
+- Waiting entries are ordered by their stake (bet), alternating high and low ends (`alternating_stakes`,
+  `next_low` flips on each start). Equal or unknown stakes keep their admission order
+  (`equal_and_unknown_stakes_keep_their_queue_order`, `one_slot_refills_alternate_extremes_of_ready_tracks`,
+  `stake_sequence_persists_across_starts_and_connections`).
+- Stakes are repriced after new plays or ratings. Repricing changes only metadata, never membership or the file
+  (`reprice`; `priority_changes_order_without_losing_occurrences`; `raw_stakes_are_stable_without_random_resampling`).
+- **Bounded wait (M33):** an entry passed over by 6 starts goes next, whatever its stake. Its displayed stake is
+  unchanged (`MAX_PASSED`; `test_queue_fairness.py`).
+- **SoundCloud spacing:** at most one SoundCloud track after every 3 primary tracks
+  (`PRIMARY_TRACKS_BETWEEN_SOUNDCLOUD`; `soundcloud_supplements_three_primary_tracks_at_a_time`).
+- **Gap (H1):** because waiting entries are re-sorted by stake after repricing, the *order* of already shown tracks
+  can change, though none is dropped. The owner's rule says only the tail grows. See 17.
+
+### 3.4 Trust ("Знакомство и доверие")
+
+- Trust grows with the listened share, the error of past stakes and the size of the catalogue, weighted towards
+  recent plays (`trust_profile`; `trust_scales_with_listening_and_ready_audio`,
+  `trust_uses_catalog_listened_fraction_and_forecast_accuracy`).
+- Trust ≤ 50: the page shows one planned next track. The next track is chosen from the ready reserve by being
+  most different from the current one, regardless of stake. No head is committed
+  (`exploration_offers_ready_files_without_committing_a_head`; `test_player.cjs` "Immediate choice maximizes
+  difference, independent of the higher bet", "Low contact has prepared options and no committed head").
+- Trust > 50: commitments as in 3.1 and retention scoring (`trust_offers_one_pinned_head_and_keeps_previous_commitments`).
+- Acquaintance gives unexplored styles a chance (`acquaintance_gives_unexplored_styles_a_chance`).
+- Exploration scores across the whole library instead of looping the newest playlist, and deduplicates the real
+  source under a generic pool source (`exploration_scores_across_library_instead_of_looping_newest_playlist`,
+  `exploration_deduplicates_real_source_under_generic_pool_source`; issue #140).
+
+### 3.5 Pace: cadence, rapid skipping, bursts
+
+- **Cadence** = weighted mean dwell of the last 8 moves in 30 min. Candidate depth is 400 if cadence ≥ 30 s,
+  240 if > 8 s, otherwise 80. Exploration is 0.1, 0.5 or 1.0 on the same thresholds (`play_queue.read_policy`;
+  `dwell_not_seek_cursor_sets_cadence`, `fast_changes_grow_buffer_and_long_hold_deepens_selection`).
+- **Rapid mode:** after 3 confirmed manual skips of ≤ 8 s within 45 s, the next tracks may start at a detected
+  strong moment (or a third of the track). A hold of 30 s or 45 s passing ends it
+  (`three_fast_manual_skips_allow_detected_start_until_long_hold`, `cancelled_or_duplicate_gestures_do_not_trigger_rapid_mode`).
+- **Burst:** 3 or more skips with ≤ 2 s dwell within 12 s widen the ready reserve from 4 to 8 (12 at 5 skips) and
+  vary the ready files without consuming commitments (`burst_expands_only_after_repeated_quick_skips_and_releases_on_hold`,
+  `burst_view_varies_ready_files_without_consuming_commitments`).
+- Manual skips increase background work (Jev batch 40 → 72, catalogue samples 6 → 14, text embeddings 32 → 96) and
+  this ages out (`manual_skips_increase_background_work_and_age_out`; README "Джеф").
+
+### 3.6 Unheard skips
+
+- A deliberate skip with explicitly empty measured coverage is `unheard`: no reward, no forecast correction, no
+  trust evidence, no platform listen. It still counts toward rapid-skip effort, consumes that occurrence once,
+  and defers the track for 30 minutes without a durable dislike. Any positive coverage counts as listening, even
+  if it rounds to 0 s (README; `test_unheard.py`).
+
+### 3.7 Ready reserve and preparation
+
+- The page preloads the current file and the next five. The whole remaining tail opens separately (README).
+- Idle preparation expands new audio without changing the committed queue. The library does not count toward the
+  new-audio target. A full idle reserve starts no more downloads (`test_play_queue.py::idle_*`, `library_does_not_satisfy_battle_new_audio_target`).
+- If no new files are ready, a previously saved, never-disliked library track plays (`retained_fallback_keeps_soundcloud_supplemental_and_excludes_playing_track`).
+- Full-queue requests do not call the recommender or the downloader (`full_queue_requests_do_not_invoke_recommender_or_downloader`).
+
+---
+
+## 4. Learning signals
+
+### 4.1 Reward (retention.py)
+
+- `reward = 2·min(1, ln(1 + dwell/10) / ln 13) − 1`: 0 s → −1, 5 s → −0.67, 30 s → +0.12, 60 s → +0.57,
+  ≥ 2 min or heard to the end → +1. A second skip press (thrown away) caps at −0.6. A first skip with a jump
+  costs 0.2 (`retention.py` docstring).
+- **M49 late penalty decay:** beyond 30 % heard, negative scores shrink by `((1 − heard)/0.7)³`
+  (50 % → ×0.36, 70 % → ×0.08) (`test_dislike_decay.py`).
+
+### 4.2 Dislikes (`/api/rate DISLIKE`)
+
+- An early dislike reaches YouTube Music. A dislike after 70 % heard stays local. A like is always sent
+  (`test_dislike_decay.py::early_dislike_reaches_youtube_music`, `near_end_dislike_is_kept_local_only`, `late_like_is_still_sent`).
+
+### 4.3 Suspected misskip (M54, misskip.py)
+
+- No audio range played → suspicion 1.0. Skipped while still silent at a known onset → 0.95. Less than 250 ms of
+  audible sound → 0.9, falling to 0 at 1000 ms. Without a measured onset, a short dwell is not a misskip.
+- At suspicion ≥ 0.5 the negative score is multiplied by (1 − suspicion), no dislike is sent and the track is
+  not remembered as disliked (`test_misskip.py`).
+
+### 4.4 Forecast correction (bet_forecast.py)
+
+- The stake at airing time is frozen. A confirmed terminal event teaches the signed error once. A missing start
+  bet cannot be supplied later. Exploratory replays have their own forecast. An interrupted result can retry
+  without double learning (`test_bet_forecast.py`; `play_history_keeps_forecast_at_airing_time`).
+
+### 4.5 Openings and strong moments (intro.py, highlights.py, section_audio.py)
+
+- Ready files get acoustic signatures (timbre, dynamics, pulse) over 0.12, 0.25, 0.5, 1, 2, 4 and 8 s prefixes and
+  up to three marked transitions. A similar heard prefix is rewarded without using unheard sound. A sub-second
+  exploration hold is a small positive signal. An ordinary exploratory skip does not reward its sound
+  (README "Звучание первых секунд"; `test_intro.py`).
+- Sections: periodic attacks mark an entry, a repeated phrase marks its return, silence or steady audio has none
+  (`test_section_audio.py`; `docs/strong-moments.md`). Scales to 40 k tracks (`test_many_ids.py`).
+
+### 4.6 Session mood (session_mood.py)
+
+- Recent audible choices in this profile set the current direction. Repeated quick skips give a baseline for a
+  real hesitation. Only the audible prefix votes. A skip keeps an explicit like and durable weights. A guest does
+  not inherit the owner's session (`test_session_mood.py`).
+
+### 4.7 Volume as feedback
+
+- Every hand raise of the Windows volume and every volume-key tap is recorded as a like-like event with the
+  second in the track and the queue occurrence (`test_volume.py::record_volume_change_*`,
+  `volume_key_records_up_without_a_windows_change`, `volume_change_keeps_the_second_in_the_track_and_the_occurrence`).
+
+### 4.8 Audio features (audio_features.py)
+
+- Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
+  its staging copy is removed. Submission never blocks and counts dropped work. Missing models disable the module
+  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive.
+
+### 4.9 Jev labelling (jev_mood.py, jev_tasks.py, codex_planner.py)
+
+- With `TYPESAFE_API_KEY` and the opt-in file `auth/jev.enabled`, a background job sends public track fields
+  (title, artists, genre, tags, measured opening numbers) for character and energy labels. "Unknown" is allowed.
+  An unknown outcome stays `pending` and is not repeated automatically. Usage is summed (README "Джеф";
+  `test_play_queue.py::jev_*`, `codex_*`).
+
+---
+
+## 5. Platform feedback (feedback.py, sc.py, spotify.py)
+
+- After a heard interval of at least 1 s, history goes to known exact copies on supported platforms. The page
+  shows confirmed, sent without confirmation, failed, or unsupported. A start or a sub-second play does not
+  report a listen (`test_feedback.py`).
+- Explicit likes reach only exact, verified same-version copies. Equal names with a duration mismatch do not
+  mirror feedback.
+- Provider failures record only type and code. A failed read-back does not claim that the write failed.
+- Spotify gets ratings through `me/library` but no history for local files (`test_recovery.py::spotify_rating_uses_uri_library_endpoint`).
+- **Scope today:** only YouTube Music receives feedback (`platform_scope.py`; `test_platform_scope.py::feedback_reaches_only_youtube_copies`).
+
+---
+
+## 6. Selection (as on main; being reworked in parallel)
+
+- `retention.pick()` scores each ready candidate from:
+  - Thompson-sampled "arms" (genre family, platform, origin, artist), prior 0, uncertainty 1/√(n+1);
+  - session pull and push: similarity to the last moves (text embedding plus families), the newest counting most;
+  - history kNN: look-alikes of tracks held long or dropped fast;
+  - opening/intro similarity, session mood, Jev mood, forecast calibration;
+  - a small tie-breaker from pool rank.
+  After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
+- After a skip, `diversity.away()` prefers tracks farthest from the skipped ones within the best-ranked part of the
+  pool (`diversity.py`).
+- Personal libraries (likes and saves weigh more than playlists and history) guide stakes without creating plays
+  (`personal_library_guides_bets_without_creating_plays`; README "Каталог метаданных").
+- Content filters (`music.py`): earliest known release 2022 or later (any earlier evidence excludes), no
+  distracting vocals, no covers or old reissues, no sleepy background, at most 3 per artist
+  (`test_recovery.py::modernity_*`, `vocal_facts_*`, `titles_reject_old_reworks_and_sleepy_background`).
+- **Gap:** owner's goal (2026-12-06) is music fitted to the current task and mood. The only signals are the current
+  track, the last skip and volume raises. Open PRs #154 (source-only selection), #146 (bench), #179 (source priors)
+  change this area.
+
+---
+
+## 7. Sources and catalogue
+
+### 7.1 Platform scope (M50)
+
+- Default is **YouTube Music only**. Spotify, SoundCloud and TikTok are shelved, not deleted: their history, likes,
+  metadata and code stay, but no background source, account sync, download or feedback contacts them.
+  `MUSIC_PLATFORMS=youtube,soundcloud` revives one (`platform_scope.py`; `test_platform_scope.py`).
+- **Gap:** README still describes Spotify, SoundCloud and TikTok as active sources. Issues #148, #151 plan to revive them.
+
+### 7.2 Feeds and channels
+
+- Channels: Spotify search, saved tracks, playlists, artist catalogue, recommendations; SoundCloud search, related,
+  playlists; YouTube Music home, radio, charts, moods, explore; TikTok library sounds (`test_feeds.py`,
+  `test_public_youtube.py`, `test_tiktok.py`).
+- Scheduler (`music.py` source choice): a cooled favourite cannot starve an available feed; an untried feed waits
+  for its cooldown; after recent skips it rotates to the oldest available channel; it never repeats the last job
+  when an alternative exists; frequent skips try TikTok early (`test_source_choose.py`).
+- 403 is an explicit persistent cooldown with no retry. A missing seed skips without a request.
+- Public YouTube Music charts, moods and releases work anonymously (`test_public_youtube.py`).
+
+### 7.3 Recommendation archive (recommendation_archive.py, route_gateway.py)
+
+- Metadata thread: YouTube Music Home every 15 min, mixes and explore every 6 h, charts 12 h, moods 24 h. Fresh
+  Home is archived before older album backfill. Parent links of playlists, albums and artists are kept
+  (`test_recommendation_archive.py`; `dev/recommendation-archive.md`).
+- Audio thread: downloads go through the local Request Gateway route API (default `127.0.0.1:18889`) with a pinned
+  lease and no account cookies. A missing route never falls back to direct traffic. An uncertain lease keeps its
+  request id across restarts (`test_route_gateway.py`).
+- 4–48 concurrent archive workers (default 24), scaled by free RAM and upload rate, with a 256 MB in-flight byte
+  budget (`adaptive_controller_scales_up_down_and_enforces_ram_byte_budget`).
+- An unavailable video does not starve other candidates and is retried after an hour.
+
+### 7.4 Catalogue (catalog.py, catalog_sync.py, source_graph.py, recording_identity.py)
+
+- `catalog_entity`, `catalog_observation`, `catalog_relation`, `catalog_latest`, `catalog_refresh`. Playlist
+  versions keep exact order and repeats. Tracks share ISRC but keep provider identities. An empty refresh updates
+  membership. Artwork uses the largest trusted image (`test_catalog.py`).
+- Source graph keeps every discovery edge, history labels and likes; skips demote repeated sources but keep
+  unexplored ones (`test_source_graph.py`).
+- Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails
+  even on equal names (`test_recording_identity.py`).
+
+---
+
+## 8. Audio acquisition and storage
+
+### 8.1 Exact copies (local_audio.py)
+
+- The audio platform is independent of the catalogue platform. An exact YouTube copy is preferred, then the
+  original SoundCloud. A Spotify track plays only through an exact verified twin. A different mix, a twin without
+  an artist, a remix, a wrong artist or an unofficial upload is rejected. The wrong YouTube recording id is rejected
+  even at the same duration (`test_local_audio.py`).
+- A primary failure lazily looks for an exact fallback in a separate file and keeps the catalogue id.
+- A download is complete or rejected: FFprobe checks duration, previews and truncated downloads are refused, the
+  byte budget applies before transfer (`truncated_download_is_not_accepted_as_a_complete_track`,
+  `archive_byte_budget_reaches_downloader_before_transfer`).
+- Shelved platforms never serve as download fallback (`test_platform_scope.py::downloads_never_fall_back_to_soundcloud_or_tiktok`).
+
+### 8.2 Drive archive and RAM (drive_audio.py, audio_staging.py)
+
+- Audio lives in a private Google Drive folder. Uploads are verified by server SHA-256, size and folder before
+  registration. Equal bytes are deduplicated (`test_drive_audio.py`).
+- Playback reads verified RAM buffers (128 MB budget, 32 MB per track). Old tracks are evicted. A slow prefetch
+  does not block buffered audio.
+- **Disk cache (2026-12-08):** every queued recording is copied slowly to `cache/drive-audio/`, nearest first
+  (3 back to back, then +4 s per place, up to 60 s), 4 downloads per round, 4 GB budget, unqueued files trimmed
+  first, damaged files dropped (`test_drive_disk_cache.py`).
+- Drive is primary once every ready recording is mapped. Then there is no disk fallback, and a cloud failure is
+  unavailable, never a local substitute (`test_local_audio.py::primary_cutover_*`, `cloud_*`).
+- Expired sign-in shows a red row until a request succeeds; `/api/drive-login` signs in again; rclone renews its own
+  token (`authorization_failure_shows_until_a_request_succeeds`, `rclone_expired_token_message_counts_as_login_expired`).
+- Staging folders are owned. A normal exit removes them, an abrupt exit releases ownership, foreign or unmarked
+  folders are preserved (`test_audio_staging.py`).
+
+### 8.3 Library (completed listens)
+
+- A track heard fully without skipping, by actual ranges (not an 80 % threshold), moves to
+  `library/<artist — title [id]>/audio.*` with `source.json` and SHA-256. A seek gap disqualifies it
+  (`test_local_audio.py::80_percent_or_seek_gap_does_not_count_as_whole_listen`).
+- The move is journaled and retried on start. Existing library files and metadata are never overwritten
+  (`retention_recovers_after_file_move_before_database_update`, `retention_never_overwrites_an_existing_library_file`).
+- Pruning never deletes the queue, the current file, the library, explicit files or pending full listens
+  (`prune_preserves_fifo_current_library_explicit_and_pending_files`).
+
+---
+
+## 9. Volume flow (player.html, desktop/windows/volume.py)
+
+Source of truth: `dev/volume-flow.md` and the code block "volume flow" in `player.html`. Tests: `test_player.cjs`
+volume block, `test_volume.py`, `test_windows_volume.py`.
+
+Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB.
+
+| Rule | Behaviour | Constants |
+|------|-----------|-----------|
+| V1 Drain | The gain falls by 0.04 dB (×0.995) per step. A step every 10 s, plus 10 s for each raise in the last 10 min, at most every 2 min. | `DRAIN_DB`, `DRAIN_MIN_MS`, `DRAIN_MAX_MS`, `RAISE_WINDOW_MS` |
+| V2 Listener's level | A hand change of Windows is settled after 4 s without change. Then the heard level becomes the listener's level (`ceilingDb`, "100% for us"). A raise of ≥ 0.5 dB counts as a like. | `SETTLE_MS`, `RAISE_DB` |
+| V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each exactly compensated by the gain. Going down: Windows first, then the gain up. Going up: the gain down first, then Windows, then the gain back by what Windows did not give. A step may dip for an instant, never get louder. If the gain is at 0 dB, Windows stays higher until the drain makes room. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `moveStuck` |
+| V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like but never sets a new level. At the level it does nothing. | `volumeKey()` |
+| V5 Hold to lower | Holding the volume key for 300 ms lowers Windows 2 points every 75 ms until release. Then V2/V3 apply. | `keys.py` `LOWER_*` |
+| V6 Persistence | Gain and level are kept in `localStorage`, so a new run never starts louder. The live UI swap hands them over. | `VOLUME_STORE` |
+| V7 Mirror | The page holds `/api/volume-wait`; the worker answers as soon as Windows' own volume-change event fires (30 ms check fallback), so the bar follows a hand change within tens of ms. Unknown volume returns at once; the wait gives up after a timeout. | `test_volume.py::returns_as_soon_as_windows_moves`, `windows_change_event_wakes_the_wait` |
+| V8 First look | On the first reading the level is at least what is heard now. | `pollVolume` |
+| V9 Guest | No volume flow in guest mode. | `if(!GUEST)` |
+
+The scale (bottom edge, 36 px, no labels): a ruler with a tick every 5 %, longer every 10 %, the 50 % tick in
+blue. Two rounded bars on one axis: lower blue bar = Windows 0–100 %; upper bar = the player's gain stretched over
+the Windows width (dim amber = room, bright amber = heard). A white pointer = the listener's level. Not draggable,
+no in-page slider. No CSS gradients (a test forbids them).
+
+`desktop/windows/volume.py`: master endpoint volume through pycaw, as 0–100 and dB, clamped to the device range,
+COM initialised once per thread (`test_windows_volume.py`).
+
+Open: **M60** boost beyond Windows 100 % (#132), **M64** scale design (#161).
+
+---
+
+## 10. Keys (desktop/windows/hotkeys/keys.py)
+
+- Raw Input listener; keys pass through to other apps. A key counts only when tapped alone, so Ctrl+C never
+  reaches the player. Auto-repeat is one press. Other keys do nothing (`test_keys.py`).
+- Defaults: **left Ctrl = volume**, **right Ctrl = skip** (sides are told apart).
+
+| Key | Tap | Hold |
+|-----|-----|------|
+| Volume | `volup` → V4 | 300 ms: lower Windows (V5). A held shortcut does not lower. |
+| Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 % | 600 ms: `pausetoggle` (2.5) |
+| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc or letting go early changes nothing. | |
+
+- Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
+  A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
+- The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
+  their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
+- **Gaps:** `keys.py` docstring says the volume tap adds "a third of what is left up to 100 %"; the page uses
+  the listener's level (V4). README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
+  Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind. `desktop/__init__.py` still names AutoHotkey.
+  A settings file with a third value (an older pause key) is read for two keys only.
+
+---
+
+## 11. Interface (player.html)
+
+### 11.1 Two layouts with hysteresis (PR #126)
+
+- **Playlist** when the window is as tall as the screen (within 48 px) but not as wide (docked at the edge).
+- **Timeline** when the window is wider than tall.
+- Any other size keeps the current mode (`listLayout`; `test_player.cjs` layout cases).
+
+### 11.2 Timeline
+
+- Fixed scale 1.5 px per second. The current track is on the right, upcoming tracks to the left. Each track starts
+  at full width and its column shrinks as it plays; the next takes the freed room. What does not fit is hidden,
+  never scrolled. Ctrl+wheel zooms (steps 1, 1.5, 2, 3, 4, 6, 8); a plain wheel does not change the zoom; zoom is
+  unavailable with one waiting track (`test_player.cjs`; `dev/check_timeline.py`).
+- Bar height = stake; the top of the axis is the highest visible stake, the bottom the lowest; one or equal stakes
+  reach the top.
+- Track colours from a fixed palette of 8 muted colours, unique among visible tracks.
+
+### 11.3 Playlist
+
+- Every card has a fixed height of 84 px (gap 6 px). A shorter window shows fewer cards. Only a lone card that does
+  not fit shrinks. The current card loses height in step with the time left, as if sliding up behind the top edge.
+
+### 11.4 Track card
+
+- Adapts with container queries. As it narrows: the artwork gallery goes first, then details; title and choice
+  factors move into one line; then only the stake number; then nothing. Short wide strips keep one line; thin tall
+  strips turn the text sideways; below 16 px nothing is shown (`test_player.cjs`; `dev/check_column_layout.py`).
+- Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
+  pixels at 1× and 2×. No automatic video.
+- Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
+  factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
+- Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
+  Untrusted URLs never become links (`platformLink`; `test_player.cjs` "Untrusted URL cannot become a clickable platform credit").
+- TikTok audio may be a fragment and is labelled as such.
+
+### 11.5 Look
+
+- Black and grey palette (`background:#090909`), own CSS and SVG. Reduced motion disables all motion.
+  No CSS gradients. Specific animations are agreed with the owner first.
+- Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
+
+### 11.6 Algorithm panel (M73, draft PR #176)
+
+- Not on main yet. Planned: a live panel under the timeline showing how the next track is chosen.
+
+---
+
+## 12. Windows exe and desktop adapter
+
+### 12.1 Desktop adapter (desktop/)
+
+- Interface: `NO_WINDOW`, `hide_child_consoles`, `single_instance`, `is_locked`, `lock_handle`/`unlock_handle`,
+  `spawn_detached`, `open_player`, `ensure_hotkeys`, `system_volume`, `set_system_volume`, `system_volume_db`,
+  `set_system_volume_db`, `chrome_path`, `firefox_path`, `open_signin`. Every backend offers all of them. OS-specific
+  code lives only in the adapter. The portable backend has no global keys or volume (`test_desktop.py`).
+- Autostart: `desktop/windows/install-startup.ps1` registers the Task Scheduler task "ADHD Player"
+  (`ensure-worker` at sign-in and every minute).
+- Chrome `--app` window with its own profile; falls back to the default browser without Chrome
+  (`test_app_window.py`). PWA manifest in `app/`, no service worker, files served uncached.
+
+### 12.2 Exe shell (desktop/windows/exe, M58)
+
+- One exe, C# 5 compiled by Windows' own `csc.exe`, WebView2 window. It unpacks once into `player\` beside itself
+  (embedded Python 3.11, ffmpeg, rclone). A newer exe unpacks code over `player\`; data folders are never in the
+  payload (`test_windows_exe.py`; `desktop/windows/exe/README.md`).
+- **Autonomous (PR #123):** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
+  `/api/ping` root and pid) is stopped, and its data is imported once if the exe has none (`Migrate.cs`).
+- Data folder = `<exe folder>\player`. Moving the exe alone separates it from its data.
+- Own title bar (`Frame.cs`): track on the left; dock-right, minimise, maximise, close on the right. Close hides, the
+  music keeps playing. Dock = 400 px full-height column at the right edge. The first launch opens docked; later
+  launches restore `player\window.txt`. The docked window has no taskbar button.
+- Tray menu (all non-web controls live here): show/hide, sign in to GitHub, YouTube Music (WebView2 window, cookies
+  to `state/accounts/cookies.json`, which win over Firefox) and Google Drive; updates and auto-update toggles; start
+  with Windows; open the player folder; quit. Hover shows the current track.
+- **Self-update (PR #121):** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; between
+  tracks; the new exe starts with `--replace` and waits for the old one.
+- Flags: `--background`, `--root <folder>`, `--extract-only`, `--no-window [--wait N]`, `--replace`.
+- **Gaps:** the exe README still says "If a worker already answers on 8791 … starts nothing" (replaced by #123) and
+  lists exe self-update under "Not yet" (done in #121). The style model (sentence-transformers, about 1 GB) is not
+  bundled, so style scoring does not run in the exe. The exe is unsigned.
+
+---
+
+## 13. Updates (updates.py)
+
+- Two kinds of folder: a git checkout (`git fetch` every 10 min, `merge --ff-only`) and an unpacked exe folder
+  (GitHub API with a read-only token from "Войти через GitHub", main as a zip written over the folder).
+- `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
+  written (`test_updates.py::data_folders_are_never_written`).
+- Settings in `state/update-settings.json`:
+  - `auto_web` (on by default): commits that change only the page, app files, docs or tests apply at once; the open
+    page swaps itself (2.6).
+  - `auto_core` (off by default): Python changes apply at the next track boundary (right after an end or a skip),
+    then the worker restarts.
+  - `auto_exe`: the exe updates itself from Releases between tracks.
+- A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
+
+---
+
+## 14. Data, privacy, guests
+
+### 14.1 Folders
+
+`cache/` (SQLite `music.sqlite`, temporary audio, Drive cache, models), `auth/` (tokens, opt-in files), `state/`
+(settings, keys, accounts, Drive config, update settings), `library/` (completed listens), `browser/` (Firefox
+sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is private feedback.
+
+### 14.2 Scopes (data_scopes.py, M37/M38)
+
+- Every table has a scope: catalogue, private (listener) or machine-local. `report`, `export-private OUT.json`,
+  `forget-private --yes` (writes a full backup first), and a depersonalised catalogue copy (`test_data_scopes.py`).
+- `dev/fork_check.py` recognises private files and blocks a fork that would track them (`test_fork_check.py`).
+
+### 14.3 Guest mode (`?guest`, guest_catalog.py)
+
+- A local audition catalogue of downloaded provider tracks without any listener profile, tables or source URLs.
+  Drive-archived recordings reach the guest without disk paths. Activation is memory-only and same-origin. No
+  history, likes, platform feedback or volume flow (`test_guest_catalog.py`; `test_player.cjs` guest cases).
+
+### 14.4 Resources (resource_usage.py)
+
+- CPU of the player's own process trees as a share of all logical cores, its one-minute peak, and the sum of working
+  sets. Reused pids do not inherit CPU; vanished processes do not stop sampling (`test_resource_usage.py`).
+
+---
+
+## 15. Development tooling (not player behaviour)
+
+- `project_board.py`: GitHub Projects board CLI (list, add, note, move, adopt, link-pr) with strict identity,
+  idempotency and read-only bindings (`test_project_board.py`). Cloud agents use `wip:` labels and draft PRs instead
+  (AGENTS.md).
+- `experiments/`: lab and variants archive; `dev/check_*.py`: optional Playwright acceptance checks with silent
+  synthetic audio; `dev/*_trial.py`: local model trials.
+- `recover_history.py`, `RECOVERY.json`, `provenance/`: how the source was recovered in November 2026
+  (`test_recovery.py::all_python_sources_parse`).
+- CI: `tests.yml` (unit tests and `node test_player.cjs`), `agent-rules.yml`, `windows-exe.yml` (build, smoke test,
+  release).
+
+---
+
+## 16. Test map
+
+| Area | Tests |
+|------|-------|
+| Page, gestures, layout, volume flow | `test_player.cjs`, `test_live_ui.py`, `test_app_window.py` |
+| Queue | `test_play_queue.py`, `test_queue_fairness.py`, `test_unheard.py`, `test_stats_refresh.py` |
+| Learning | `test_dislike_decay.py`, `test_misskip.py`, `test_bet_forecast.py`, `test_intro.py`, `test_session_mood.py`, `test_section_audio.py`, `test_many_ids.py`, `test_audio_features.py` |
+| Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
+| Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
+| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
+| Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_windows_exe.py`, `test_updates.py` |
+| Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
+| Recovery and filters | `test_recovery.py` |
+| Tooling | `test_project_board.py` |
+
+---
+
+## 17. Open gaps and contradictions
+
+Each needs a decision or a doc fix before or during a rewrite. None was changed in this PR.
+
+1. **Queue order vs H1.** Waiting entries are re-sorted by stake (alternating high/low, bounded wait). Nothing is
+   dropped, but shown tracks can change places. The owner's rule says only the tail changes. Decide: freeze the
+   shown order, or accept reordering of unchanged membership. (`play_queue.read_snapshot`, `reprice`)
+2. **Low-trust mode vs H1.** With trust ≤ 50 the next track is picked from the reserve at the moment of the switch;
+   the README says a shown ready track keeps its place "while it stays available". Decide whether the shown
+   up-next must always play.
+3. **Stale key docs.** README "Сохранённое поведение" and "Как сменить горячие клавиши" describe Alt+X / Alt+C /
+   Alt+V and AutoHotkey; the code uses left/right Ctrl, two keys and Raw Input. `desktop/__init__.py` still
+   mentions AutoHotkey.
+4. **Volume key wording.** `keys.py` says "up to 100 %"; the page uses the listener's level (V4).
+5. **Exe README is behind.** Still says the exe defers to a running worker, and that exe self-update is not done.
+6. **Platform scope.** README presents Spotify, SoundCloud and TikTok as active; code defaults to YouTube Music only.
+   Drafts #150, #152 revive them.
+7. **Hidden tags and notes.** Track tags and the note box have handlers but no visible controls.
+8. **Dead player-backend code.** The page still carries comments and leftovers of the Spotify SDK, SoundCloud
+   widget and YouTube IFrame backends (tests assert their scripts are not loaded); only local audio plays.
+9. **M60 volume boost** above Windows 100 % (#132) and **M64 scale design** (#161) are open.
+10. **Explicit task context.** The owner wants music fitted to the current task and mood, but declined explicit
+    task input; selection has only the current track, last skip and volume raises (#145, #153 plan the rework).
+11. **Style model not in the exe.** Text-embedding style scoring needs sentence-transformers, which the exe does not
+    bundle; behaviour silently differs between a checkout and the exe.
+12. **Key process stability.** A recurring report that the key process disappears several times a day has no known
+    cause; the worker restarts it.
+13. **README sections are a diary.** Several dated sections ("24.11.2026", "Компактное окно", "640×560 window") describe
+    superseded states. A rewrite should take this spec, not the dated README sections, as the reference.
