@@ -1,0 +1,683 @@
+# -*- coding: utf-8 -*-
+"""Queue side of the own player (2026-10-24: "сделать свой интерфейс, уйти от плейлиста вообще"). The page
+plays complete local audio files from a committed SQLite FIFO and reports what really happens (start / progress /
+end / skip / unplayable), so listening data is exact.
+
+  next_tracks()   what the page plays next: the committed queue plus the ready reserve (GET /api/next)
+  on_event()      a start, end, skip or failure the page reports (POST /api/event)
+  on_rate()       a like or dislike (POST /api/rate; a DISLIKE after 70% heard stays local, M49)
+  track_info(), stats(), on_feedback(), recent_feedback()   details and diagnostics for the page
+
+The HTTP server is server.py, commands from the keys to the page go through page_bus.py, and Windows volume
+records live in volume_events.py.
+The server runs as a thread of the worker (music.py worker), so it is always up.
+"""
+import json, mimetypes, queue, random, secrets, sqlite3, subprocess, threading, time
+from collections import defaultdict
+from contextlib import closing, nullcontext
+from itertools import islice, zip_longest
+from pathlib import Path
+from urllib.parse import quote
+
+import diversity
+import music
+import misskip
+import retention
+import updates
+import bet_forecast
+import local_audio
+import drive_audio
+import source_graph
+import play_queue
+import jev_mood
+import feedback
+import catalog
+import intro
+import volume_events
+
+
+def played_segments(played):
+    """The stretches of the track that really sounded ([[start, end], ...] in seconds, after seeks), kept as JSON
+    instead of being thrown away once dwell_s is summed (The owner 2026-12-08). None when the page sent none."""
+    if not isinstance(played, list):
+        return None
+    spans = []
+    for span in played[:200]:
+        if isinstance(span, (list, tuple)) and len(span) == 2:
+            a, b = volume_events.number(span[0]), volume_events.number(span[1])
+            if a is not None and b is not None and 0 <= a <= b:
+                spans.append([round(a, 3), round(b, 3)])
+    return json.dumps(spans)
+
+
+def _tables(con):
+    with music._lock:
+        con.execute("create table if not exists served(videoId text primary key, at text)")
+        con.execute("create table if not exists unplayable(videoId text primary key, at text)")
+        music.plays_table(con)
+        retention.table(con)
+        play_queue.ensure(con)
+        feedback.ensure(con)
+        source_graph.ensure(con)
+        volume_events.volume_table(con)
+        con.commit()
+
+
+def _blocked(con):
+    return {r[0] for r in con.execute("select videoId from served where at > datetime('now','-3 day') "
+                                    "union select videoId from unplayable union "
+                                    "select videoId from plays where outcome='done' union "
+                                    "select videoId from plays where outcome='unheard' "
+                                    "and at > datetime('now','-30 minutes')")}
+
+
+def _already_unheard(con, event):
+    return con.execute("select 1 from plays where queue_id=? and videoId=? and outcome='unheard' limit 1",
+                       (event.get('queue_id'), event.get('videoId'))).fetchone() is not None
+
+
+def soundcloud_url(con, vid):
+    with music._lock:
+        if "url" not in [r[1] for r in con.execute("pragma table_info(tracks)")]:
+            con.execute("alter table tracks add column url text")
+        r = con.execute("select url from tracks where videoId=?", (vid,)).fetchone()
+    if r and r[0]:
+        return r[0]
+    try:
+        import sc
+        url = sc.call(f"tracks/{vid[3:]}", auth=False).get("permalink_url") or ""
+    except Exception:
+        return ""
+    with music._lock:
+        con.execute("update tracks set url=? where videoId=?", (url, vid)); con.commit()
+    return url
+
+
+_selection_lock = threading.Lock()
+
+
+_EXPLORATION_POOL = 96
+_GENERIC_SOURCES = {'', 'youtube_recommendations'}
+
+
+def _interleave(groups):
+    return [item for row in zip_longest(*groups) for item in row if item is not None]
+
+
+def _discovery_order(candidates, source_key=None):
+    groups = defaultdict(lambda: defaultdict(list))
+    for track in candidates:
+        origin = source_key(track) if source_key else track['source']
+        groups[track['platform']][origin].append(track)
+    return _interleave(_interleave(sources.values()) for sources in groups.values())
+
+
+def _real_sources(con, video_ids):
+    """Map videoIds to a non-historical source_id from track_sources (one json_each query)."""
+    if not video_ids:
+        return {}
+    source_graph.ensure(con)
+    rows = con.execute("""
+        select ts.videoId, min(ts.source_id)
+        from track_sources ts
+        join sources s on s.source_id = ts.source_id
+        where ts.videoId in (select value from json_each(?))
+          and s.kind != 'historical'
+        group by ts.videoId
+    """, (json.dumps(list(video_ids)),)).fetchall()
+    return dict(rows)
+
+
+def _diverse_pick(scored, limit, cluster_by_id):
+    """Keep scored order while avoiding duplicate real sources or primary artists in one batch."""
+    picked, rest = [], []
+    seen_sources, seen_artists = set(), set()
+    for track in scored:
+        src = cluster_by_id.get(track['videoId']) or ''
+        artist = diversity._a0(track)
+        if (src and src in seen_sources) or (artist and artist in seen_artists):
+            rest.append(track)
+            continue
+        picked.append(track)
+        if src:
+            seen_sources.add(src)
+        if artist:
+            seen_artists.add(artist)
+        if len(picked) >= limit:
+            break
+    if len(picked) < limit:
+        picked.extend(rest[:limit - len(picked)])
+    return picked
+
+
+def _start_fraction(track, rapid):
+    moment, duration = track.get('start_moment'), track.get('duration_s')
+    if rapid and type(moment) in (int, float) and type(duration) in (int, float) and 8 <= moment < duration - 8:
+        return moment / duration
+    return 0
+
+
+def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile):
+    """Return playable options and their distances, without admitting a next track."""
+    with music._lock:
+        rows = con.execute('''select a.videoId,a.title,a.artists from local_audio a
+            left join disliked d on d.videoId=a.videoId where a.state='ready' and a.retained=0 and d.videoId is null
+            order by a.updated desc''').fetchall()
+        anchor = con.execute('select title,artists from tracks where videoId=? union all '
+                             'select title,artists from local_audio where videoId=? limit 1', (current, current)).fetchone()
+    rows = [row for row in rows if row[0] not in blocked]
+    reserve = plan['discovery_reserve']
+    pool_target = max(reserve * 12, _EXPLORATION_POOL)
+    if plan['skip_burst'] or len(rows) > reserve:
+        random.Random(current).shuffle(rows)
+    options = []
+    for start in range(0, len(rows), pool_target):
+        chunk = [dict(videoId=vid, title=title, artists=artists, source=source_by_id.get(vid) or '',
+                      platform=catalog.player_identity(vid)[0])
+                 for vid, title, artists in rows[start:start + pool_target]
+                 if not music.title_rules_fail(title, artists or '')]
+        if chunk:
+            options.extend(local_audio.ready_tracks(con, chunk))
+        if len(options) >= pool_target:
+            break
+    with music._lock:
+        real_src = _real_sources(con, [t['videoId'] for t in options])
+    cluster_by_id = {
+        t['videoId']: real_src.get(t['videoId']) or (t['source'] if t['source'] not in _GENERIC_SOURCES else '')
+        for t in options
+    }
+    options = _discovery_order(options, source_key=lambda t: cluster_by_id.get(t['videoId']) or t['source'])[:pool_target]
+    if len(options) < reserve:
+        options.extend(local_audio.library_tracks(con, n=reserve - len(options),
+                                                  exclude=parked | {current} | {t['videoId'] for t in options}))
+    bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
+                          trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'])
+    chosen = _diverse_pick(bets, reserve, cluster_by_id)
+    reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=source_by_id.get(current) or '')
+                 if anchor else None)
+    distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
+    by_id = {t['videoId']: t for t in chosen}
+    with music._lock:
+        artwork = catalog.artwork_urls(con, by_id)
+        return [dict(t, queue_id=-(secrets.randbits(52) or 1),
+                     exploratory=bool(plan['skip_burst']) or profile['selection_trust']<=50,
+                     distances=distances[t['videoId']], sources=source_graph.sources_for(con, t['videoId']),
+                     start_fraction=_start_fraction(t, plan['rapid_skipping']),
+                     excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], [])) for t in chosen]
+
+
+def _eligible_committed(con, committed, current, unavailable):
+    rejected = {r[0] for r in con.execute('select videoId from disliked union select videoId from unplayable')}
+    for track in committed:
+        vid = track['videoId']
+        if vid == current or vid in rejected or (vid in unavailable and not track.get('from_library')):
+            continue
+        if not music.disliked(con, track):
+            yield track
+
+
+def _ready_queue_view(current, settled):
+    """Serve verified commitments from one WAL snapshot while recommendation work runs."""
+    uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
+            con.execute('begin')
+            committed = play_queue.read_snapshot(con)
+            if not committed or not con.execute('select 1 from queue_policy where id=1').fetchone():
+                return None
+            now = time.time()
+            plan = play_queue.read_policy(con, now)
+            if settled and plan['skip_burst']:
+                plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
+            unavailable = _blocked(con) | {current}
+            files = {vid: (p, url) for vid, p, url in con.execute(
+                "select videoId,path,source_url from local_audio where state='ready'")}
+            cloud = drive_audio.recordings(con)
+            cloud_primary = drive_audio.primary(con)
+
+            def ready(vid):
+                if vid in cloud:
+                    return drive_audio.available(cloud[vid])
+                return not cloud_primary and local_audio.complete_path(files[vid][0]) is not None
+
+            tracks = []
+            for track in _eligible_committed(con, committed, current, unavailable):
+                vid = track['videoId']
+                if vid not in files or not ready(vid):
+                    continue
+                raw_path, url = files[vid]
+                if vid in cloud:
+                    audio = dict(track, audio_url='/api/audio?v=' + quote(vid, safe=''),
+                                 audio_storage='google_drive', duration_s=cloud[vid]['duration'])
+                else:
+                    path = local_audio.complete_path(raw_path)
+                    if not path:
+                        continue
+                    audio = local_audio.with_audio(track, path, url)
+                audio.update(start_fraction=_start_fraction(audio, plan['rapid_skipping']),
+                             sources=source_graph.sources_for(con, vid) or track.get('sources', []))
+                if vid.startswith('tt:'):
+                    audio['excerpt'] = True
+                tracks.append(audio)
+                if len(tracks) >= plan['discovery_reserve'] + 1:
+                    break
+            if not tracks:
+                return None
+            artwork = catalog.artwork_urls(con, (t['videoId'] for t in tracks))
+            for track in tracks:
+                if images := artwork.get(track['videoId']):
+                    track['artwork_urls'] = images
+            size = con.execute('select count(*) from pool').fetchone()[0]
+            # Trust coverage saturates at eight files. Avoid indexing the whole disk at startup.
+            playable = (vid for vid in files if vid not in unavailable and ready(vid))
+            prepared = sum(1 for _ in islice(playable, 8))
+            profile = play_queue.trust_profile(con, now, 1, prepared, size)
+            return {**profile, 'tracks': tracks[:1], 'exploration': tracks[1:], 'single_next': True,
+                    'skip_burst': plan['skip_burst'], 'discovery_reserve': plan['discovery_reserve']}
+    except sqlite3.OperationalError:
+        # A new/older database is initialized or migrated by the normal selection path.
+        return None
+
+
+def next_tracks(n=None, current='', view=False, explore=False, settled=False):
+    """Fill the queue to the current trust depth without discarding admitted tracks."""
+    if view and explore and n != 0 and (not current or _selection_lock.locked()):
+        ready = _ready_queue_view(current, settled)
+        if ready:
+            return ready
+    con = music.db()
+    try:
+        _tables(con)
+        with _selection_lock:
+            with music._lock:
+                unavailable = _blocked(con)
+            files = local_audio.status(con, unavailable | {current})
+            with music._lock:
+                now = time.time()
+                plan = play_queue.policy(con, now)
+                src = dict(con.execute('select videoId,source from pool'))
+                profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], len(src))
+                con.commit()
+                committed = play_queue.snapshot(con)
+                parked = {t['videoId'] for t in committed}
+                blocked = unavailable | {current} | parked
+                trust = profile['selection_trust'] / 100
+                target = 1 if explore else profile['selection_depth']
+                priced = con.execute('select pricing_key from queue_policy where id=1').fetchone()[0]
+                anchor = con.execute("""select title,artists from tracks where videoId=?
+                        union all select title,artists from local_audio where videoId=? limit 1""",
+                                     (current, current)).fetchone() if current and target == 1 else None
+            if view and explore:
+                if settled and plan['skip_burst']:
+                    plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
+                reserve = plan['discovery_reserve']
+                options = _exploration_options(con, current, src, blocked, parked, plan, profile)
+                planned = []
+                if trust > .5 or plan['skip_burst'] or not options:
+                    eligible = list(_eligible_committed(con, committed, current, unavailable))
+                    accepted = local_audio.ready_tracks(con, eligible)[:reserve]
+                    with music._lock:
+                        artwork = catalog.artwork_urls(con, (t['videoId'] for t in accepted))
+                        accepted = [dict(t, sources=source_graph.sources_for(con, t['videoId']),
+                                         artwork_urls=artwork.get(t['videoId'], []),
+                                         start_fraction=_start_fraction(t, plan['rapid_skipping'])) for t in accepted]
+                    if plan['skip_burst'] or trust <= .5:
+                        options = (options + accepted)[:reserve]
+                    else:
+                        planned = accepted[:1]
+                        options = (accepted[1:] + play_queue.alternating_stakes(options,
+                                   low_first=plan['next_low'], primary_since_soundcloud=plan['primary_since_soundcloud']))[:reserve]
+                return {**profile, 'tracks': planned, 'exploration': options, 'selection_depth': 1, 'single_next': True,
+                        'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
+            extra = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=src.get(current) or ''),
+                     retention.reward('early', 3, 0)) if anchor else None
+            with music._lock:
+                key = (f"{profile['selection_trust']}:{plan['rapid_skipping']}:{current if extra else ''}:"
+                       f"{play_queue.pricing_key(con)}:{jev_mood.revision(con)}")
+            if not explore and committed and key != priced and (n != 0 or target > 1):
+                repriced = retention.pick(con, committed, len(committed), lock=music._lock,
+                                          top=len(committed), extra=extra, sampling=False, trust=trust,
+                                          probe_moments=plan['rapid_skipping'])
+                with music._lock:
+                    play_queue.reprice(con, repriced, key)
+                    con.commit()
+                    committed = play_queue.snapshot(con)
+            reserve_target = max(target, play_queue.WARM_RESERVE, plan['discovery_reserve'],
+                                 local_audio.READY_RESERVE if music.preparation_allowed() else 0)
+            admit = (n != 0 or target > 1) and len(committed) < target
+            prepare_primary = (n == 0 and files['draft_available'] >= reserve_target
+                               and not (files['primary_draft_available'] or files['primary_pending']))
+            if admit or (n == 0 and files['draft_available'] < reserve_target) or prepare_primary:
+                candidates = []
+                pool = music.pool_ready(con)
+                if plan['rapid_skipping']:
+                    pool = sorted(pool, key=lambda t: not t['videoId'].startswith('tt:'))
+                for t in pool:
+                    v = t['videoId']
+                    if v in blocked or music.title_rules_fail(t.get('title'), t.get('artists') or ''):
+                        continue
+                    if ':' not in v and not music.re.fullmatch(r'[A-Za-z0-9_-]{11}', v):
+                        continue
+                    candidates.append(dict(t, source=(src.get(v) or '')[:120],
+                        platform='spotify' if v.startswith('sp:') else 'soundcloud' if v.startswith('sc:') else 'tiktok' if v.startswith('tt:') else 'youtube'))
+                if target == 1 and not plan['rapid_skipping']:
+                    candidates = _discovery_order(candidates)
+                candidates = candidates[:plan['candidate_budget']]
+                ranked = retention.pick(con, candidates, len(candidates), lock=music._lock,
+                                        extra=extra, exploration=max(plan['exploration'], 1 - trust),
+                                        sampling=admit and target == 1, trust=trust, probe_moments=plan['rapid_skipping'])
+                ordered = play_queue.alternating_stakes(ranked, low_first=plan['next_low'])
+                if prepare_primary:
+                    ordered = [t for t in ordered if not t['videoId'].startswith('sc:')]
+                ready = play_queue.alternating_stakes(local_audio.ready_tracks(con, ranked),
+                    low_first=plan['next_low'], primary_since_soundcloud=plan['primary_since_soundcloud']) if admit else []
+                local_audio.prepare(con, ordered, reserve_target=reserve_target + int(prepare_primary),
+                                    preserve_ids=parked, prune=not prepare_primary)
+                if admit and not ready and not committed:
+                    library = local_audio.library_tracks(con, n=None, exclude={current})
+                    ready = play_queue.alternating_stakes(library, primary_since_soundcloud=plan['primary_since_soundcloud'])
+                for t in ready[:target]:
+                    with music._lock:
+                        t['sources'] = source_graph.sources_for(con, t['videoId'])
+                        if t['videoId'].startswith('sc:'):
+                            r = con.execute('select source_url from local_audio where videoId=?', (t['videoId'],)).fetchone()
+                            if r and r[0]:
+                                t['url'] = r[0]
+                with music._lock:
+                    if play_queue.append(con, ready, target):
+                        play_queue.reprice(con, [], key)
+                    con.commit()
+            with music._lock:
+                result = play_queue.snapshot(con)
+            audio = {t['videoId']:t for t in local_audio.ready_tracks(con, result)}
+            result = [dict(t, **{k:audio[t['videoId']][k] for k in ('audio_platform','source_url','duration_s')
+                                 if k in audio.get(t['videoId'], {})}) for t in result]
+            # Metadata can be refreshed without changing committed sequence or file identity.
+            with music._lock:
+                result = [dict(t, start_fraction=_start_fraction(t, plan['rapid_skipping']),
+                               **({'excerpt': True} if t['videoId'].startswith('tt:') else {}),
+                               **({'sources': origins} if (origins := source_graph.sources_for(con, t['videoId'])) else {}))
+                          for t in result]
+                result = result if n is None else result[:max(0, n)]
+                if not view:
+                    return result
+                artwork = catalog.artwork_urls(con, (t['videoId'] for t in result))
+                for track in result:
+                    if images := artwork.get(track['videoId']):
+                        track['artwork_urls'] = images
+                return {'tracks': result, **profile}
+    finally:
+        con.close()
+
+
+
+def on_event(e):
+    con = music.db()
+    _tables(con)
+    music.plays_table(con)
+    kind, vid = e.get("kind"), e.get("videoId") or ""
+    with music._lock:
+        if _already_unheard(con, e):
+            con.close()
+            return  # A late acknowledgement or retry cannot turn navigation into listening.
+    if kind in ('early', 'alt_x', 'end'):
+        updates.track_boundary()   # a pending worker update restarts here, between tracks
+        with _selection_lock, music._lock:
+            additions = play_queue.note_transition(con, e)
+            con.commit()
+        if additions is not None:
+            music.log(f'player: requested {additions} queue additions ({kind})')
+            if kind in ('early', 'alt_x'):
+                jev_mood.WAKE.set()
+    if kind in ('early', 'alt_x'):
+        import sources
+        sources.WAKE.set()
+    if kind in ('early', 'alt_x') and e.get('manual_switch') and e.get('played') == [] and e.get('dwell') == 0:
+        with closing(con), _selection_lock, music._lock, con:
+            if _already_unheard(con, e):
+                return
+            placed = con.execute('select reward from bet_forecast where queue_id=? and videoId=?',
+                                 (e.get('queue_id'), vid)).fetchone()
+            consumed = play_queue.consume(con, dict(e, kind='unheard'))
+            if not consumed and (placed is None or placed[0] is not None):
+                return
+            # Keep navigation evidence and skip pressure, but no invented preference or forecast outcome.
+            con.execute("insert into plays(videoId,title,artists,length_s,heard_s,outcome,at,dwell_s,reward,queue_id,bet_score) "
+                        "values(?,?,?,?,0,'unheard',datetime('now'),0,null,?,?)",
+                        (vid, e.get('title'), e.get('artists'), float(e.get('dur') or 0),
+                         e.get('queue_id'), bet_forecast.placed(con, e)))
+        return
+    if kind == 'start' or kind.startswith('unplayable'):
+        # Queue consumption and exclusion from future selection are one transition.
+        with _selection_lock:
+            probe = type(e.get('queue_id')) is int and e['queue_id'] < 0
+            ready = bool(local_audio.ready_tracks(con, [{'videoId':vid}])) if probe and kind == 'start' else False
+            with music._lock:
+                consumed = play_queue.consume(con, e, probe_ready=ready)
+                if kind == 'start' and not consumed:
+                    con.close()
+                    return  # duplicate/stale acknowledgement cannot consume another occurrence
+                if kind == 'start':
+                    bet_forecast.start(con, e, retention.arms)
+                table = 'served' if kind == 'start' else 'unplayable'
+                con.execute(f"insert or replace into {table} values(?,datetime('now'))", (vid,))
+                con.commit()
+    local_audio.finish(con, e)
+    if kind.startswith("unplayable"):  # "unplayable:<YT error code>" (101/150 = embedding off, 100 = removed)
+        music.log(f"player: {kind}  {e.get('artists')} — {e.get('title')}")
+        con.close()
+        return
+    if kind == "start":
+        # Every platform should know genuine listening (The owner 25.10). Submit after
+        # a completed interval reports actual dwell, not a brief start/seek.
+        con.close()
+        return
+    pos, dur = float(e.get("pos") or 0), float(e.get("dur") or 0)
+    dwell = float(e["dwell"]) if e.get("dwell") is not None else pos  # seconds really listened (no seek jumps)
+    reaction = e.get('reaction_ms')
+    if not ((e.get('manual_switch') or kind == 'alt_x') and type(reaction) is int and reaction >= 0):
+        reaction = None
+    outcome = "done" if kind == "end" or (dur and dwell >= 0.8 * dur) else kind
+    retention_kind = 'end' if outcome == 'done' else outcome
+    halfskip = bool(e.get('halfskip'))
+    with closing(con), music._lock, con:
+        # A like is a preference. A page close or an undone preview is not a decided skip.
+        confirmed = kind == 'end' or (kind in ('early', 'alt_x') and e.get('manual_switch') and e.get('dwell') is not None)
+        # M54: a skip before the listener could hear anything is a suspected misskip, not a confident rejection.
+        suspect, why = misskip.for_event(con, e, intro.onset) if outcome != 'done' else (0.0, '')
+        if confirmed and not bet_forecast.settle(con, e, misskip.soften(retention.reward(retention_kind, dwell, dur, halfskip), suspect)):
+            return
+        src = (con.execute("select source from pool where videoId=?", (vid,)).fetchone() or [""])[0]
+        r = retention.record(con, nullcontext(), dict(e, source=src), retention_kind, dwell, dur, halfskip, commit=False)
+        r = misskip.soften(r, suspect)
+        intro.observe(con, e)
+        con.execute("insert into plays(videoId,title,artists,length_s,heard_s,outcome,at,dwell_s,reward,queue_id,bet_score,reaction_ms,misskip,played_json) "
+                    "values(?,?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?)",
+                    (vid, e.get("title"), e.get("artists"), dur, pos, outcome, dwell, r, e.get("queue_id"), bet_forecast.placed(con, e), reaction,
+                     suspect or None, played_segments(e.get("played"))))
+    if suspect >= misskip.SUSPECT:
+        music.log(f"player: suspected misskip {suspect:.2f} ({why})  {e.get('artists')} — {e.get('title')}")
+        if outcome == "done":  # a listened-through track grows the search like a reference does
+            con.execute("insert or ignore into seeds(videoId,title,artists,origin) values(?,?,?,'listened')",
+                        (vid, e.get("title"), e.get("artists")))
+    music.log(f"player: {outcome} heard {round(dwell)} of {round(dur)} s, reward {r:+.2f}  {e.get('artists')} — {e.get('title')}")
+    if kind in ('end', 'early', 'alt_x') and dwell >= 1:
+        feedback.submit(vid, e.get('queue_id'))
+
+
+def track_info(vid):
+    """Why this track: both rule modules with evidence, where it was found, listening history of its artist."""
+    con = music.db()
+    with music._lock:
+        r = con.execute("select modern_score, modern_evidence, vocal_score, vocal_evidence, verdict, reason, earliest, "
+                        "vtype, lyrics_chars, artists from tracks where videoId=?", (vid,)).fetchone()
+        p = con.execute("select source, src_pl, added_at from pool where videoId=?", (vid,)).fetchone()
+        pl = con.execute("select title, query, yield from pl where id=?", (p[1],)).fetchone() if p and p[1] else None
+    out = {}
+    with music._lock:
+        out['sources'] = source_graph.sources_for(con, vid)
+        out['platform_feedback'] = feedback.for_track(con, vid)
+    if r:
+        keys = ["modern_score", "modern_evidence", "vocal_score", "vocal_evidence", "verdict", "reason", "earliest",
+                "vtype", "lyrics_chars", "artists"]
+        out.update(dict(zip(keys, r)))
+    if p:
+        out.update(source=p[0], added_at=p[2])
+    if pl:
+        out.update(src_playlist=pl[0], query=pl[1], playlist_yield=pl[2])
+    try:
+        out["affinity"] = music.affinity(con).get(vid, 0)
+    except Exception:
+        pass
+    return out
+
+
+_stats_refresh = threading.Lock()
+_stats_snapshot = None
+_STATS_TTL = 5.0  # Diagnostics poll every five seconds.
+
+
+def stats():
+    """Share one diagnostic scan across clients, serving the last result during refresh."""
+    global _stats_snapshot
+    cached = _stats_snapshot
+    if cached and cached[0] == music.DB:
+        if time.monotonic() < cached[1] or not _stats_refresh.acquire(blocking=False):
+            return cached[2]
+    else:
+        _stats_refresh.acquire()
+    try:
+        cached = _stats_snapshot
+        if cached and cached[0] == music.DB and time.monotonic() < cached[1]:
+            return cached[2]
+        snapshot = _collect_stats()
+        _stats_snapshot = music.DB, time.monotonic() + _STATS_TTL, snapshot
+        return snapshot
+    finally:
+        _stats_refresh.release()
+
+
+def _collect_stats():
+    con = music.db()
+    try:
+        _tables(con)
+        with music._lock:
+            plays = dict(con.execute("select outcome, count(*) from plays where at > datetime('now','-1 day') "
+                                     "group by outcome").fetchall()) if con.execute(
+                "select 1 from sqlite_master where name='plays'").fetchone() else {}
+            counts = {"pool": con.execute("select count(*) from pool").fetchone()[0],
+                      "liked": con.execute("select count(*) from liked").fetchone()[0],
+                      "disliked": con.execute("select count(*) from disliked").fetchone()[0]}
+        try:
+            with open(music.os.path.join(music.HERE, "cache", "worker.log"), encoding="utf-8") as log_file:
+                tail = log_file.read().splitlines()[-25:]
+        except OSError:
+            tail = []
+        qualified = music.pool_ready(con)
+        with music._lock:
+            blocked = _blocked(con)
+        ready = local_audio.ready_tracks(con, [t for t in qualified if t['videoId'] not in blocked])
+        with music._lock:
+            source_rows = [r for r in source_graph.report(con, [t['videoId'] for t in ready]) if r['kind'] != 'historical']
+        files = local_audio.status(con, blocked)
+        with music._lock:
+            plan = play_queue.policy(con)
+            discovery = play_queue.discovery_workload(con)
+            jev = jev_mood.stats(con)
+            profile = play_queue.trust_profile(con, time.time(), plan['queue_target'], files['available'], counts['pool'])
+            con.commit()
+            queued = len(play_queue.snapshot(con))
+            history = [dict(zip(('queue_id','videoId','title','bet_score','reward'), row)) for row in
+                       con.execute('select queue_id,videoId,title,bet_score,reward from plays '
+                                   'where bet_score is not null and reward is not null order by id desc limit 15')]
+            history.reverse()
+        return {"bet_history": history, "queued": queued, **plan, **profile, "discovery_workload": discovery, "jev": jev,
+                "counts": counts, "candidates": len(qualified), "ready": len(ready), "plays_24h": plays,
+                "sources": source_rows, "worker_log": tail, **files,
+                "reserve_target": max(profile['selection_depth'], play_queue.WARM_RESERVE, plan['discovery_reserve']),
+                "health": retention.health(con, music._lock)}
+    finally:
+        con.close()
+
+INBOX = music.os.path.join(music.HERE, "dev", "INBOX.md")
+TAG_EFFECT = {"vocal": "vocal", "old": "old", "cover": "cover"}   # tags that are hard verdicts for the track
+
+
+def on_feedback(e):
+    """Dev-mode feedback: quick tags on the current track and free text for the developer (Claude). Kept in table
+    feedback and appended to dev/INBOX.md, which Claude reads at the start of the next session."""
+    con = music.db()
+    with music._lock:
+        con.execute("create table if not exists feedback(id integer primary key autoincrement, videoId text, title text, "
+                    "artists text, tags text, text text, at text)")
+        con.execute("insert into feedback(videoId,title,artists,tags,text,at) values(?,?,?,?,?,datetime('now'))",
+                    (e.get("videoId"), e.get("title"), e.get("artists"), ",".join(e.get("tags") or []), e.get("text") or ""))
+        for tag in e.get("tags") or []:
+            if tag in TAG_EFFECT and e.get("videoId"):
+                con.execute("update tracks set verdict=?, reason=? where videoId=?",
+                            (TAG_EFFECT[tag], f"Ars in dev mode: {tag}", e["videoId"]))
+        con.commit()
+    if "fire" in (e.get("tags") or []):
+        on_rate(dict(e, rating="LIKE"))
+    with open(INBOX, "a", encoding="utf-8") as f:
+        head = f"- {time.strftime('%Y-%m-%d %H:%M')} · {e.get('artists') or ''} — {e.get('title') or ''}"
+        tags = ", ".join(e.get("tags") or []) or "—"
+        f.write("\n" + head + " · tags: " + tags + "\n")
+        if e.get("text"):
+            f.write("  > " + (e["text"] or "").replace("\n", "\n  > ") + "\n")
+    music.log(f"player: feedback {e.get('tags')} {str(e.get('text'))[:80]}")
+
+
+def recent_feedback():
+    con = music.db()
+    with music._lock:
+        if not con.execute("select 1 from sqlite_master where name='feedback'").fetchone():
+            return []
+        return [dict(zip(["at", "title", "tags", "text"], r)) for r in con.execute(
+            "select at, title, tags, text from feedback order by id desc limit 15")]
+
+
+def on_rate(e):
+    con = music.db()
+    vid, rating = e.get("videoId"), e.get("rating")
+    table = "liked" if rating == "LIKE" else "disliked"
+    if rating == 'DISLIKE':
+        with music._lock:
+            suspect, why = misskip.for_event(con, dict(e, kind='alt_x'), intro.onset) if (
+                e.get('dwell') is not None or e.get('pos') is not None or e.get('played')) else (0.0, '')
+            con.commit()
+        if suspect >= misskip.SUSPECT:
+            # M54: neither a permanent local dislike nor a YouTube Music DISLIKE; the track may come back.
+            music.log(f"player: DISLIKE ignored as suspected misskip {suspect:.2f} ({why}) {e.get('artists')} — {e.get('title')}")
+            con.close()
+            return
+    with music._lock:
+        if table == "liked":
+            con.execute("create table if not exists liked(videoId text primary key, title text, artists text, at text)")
+        con.execute(f"insert or ignore into {table} values(?,?,?,datetime('now'))", (vid, e.get("title"), e.get("artists")))
+        con.commit()
+    with music._lock:
+        local_audio.table(con)
+        targets = feedback.targets(con, vid)
+    # Each exact known copy receives the explicit preference: YT rating,
+    # Spotify save/unsave, SoundCloud like/unlike. Listening alone is not a like.
+    if rating == 'DISLIKE' and 'youtube' in targets:
+        heard = e.get('dwell') if e.get('dwell') is not None else e.get('pos')
+        if retention.late_dislike(heard, e.get('dur')):
+            targets.pop('youtube')
+            music.log(f"player: late DISLIKE kept local, not sent to YouTube Music "
+                      f"({retention.heard_fraction(heard, e.get('dur')):.0%} heard) {e.get('artists')} — {e.get('title')}")
+    for platform, remote in targets.items():
+        try:
+            if platform == 'spotify':
+                import spotify
+                spotify.call('PUT' if rating == 'LIKE' else 'DELETE', 'me/library', params={'uris':'spotify:track:'+remote})
+            elif platform == 'soundcloud':
+                import sc
+                (sc.like if rating == 'LIKE' else sc.unlike)(remote)
+            elif platform == 'youtube':
+                music.retry(music.api().rate_song, remote, rating)
+        except Exception as ex:
+            music.log('player: rate failed', vid, platform, type(ex).__name__, getattr(ex, 'code', ''))
+    con.close()
+    music.log(f"player: {rating} {e.get('artists')} — {e.get('title')}")

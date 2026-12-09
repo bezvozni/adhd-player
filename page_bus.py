@@ -1,0 +1,77 @@
+# -*- coding: utf-8 -*-
+"""Commands from the keys to the player page.
+
+Each open page has an id and long-polls `/api/cmd`. The page that started the last track is the active one;
+commands go only to it, and every other page gets "yield" and pauses itself ("Playing in another window").
+The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
+metadata, so the keys thought nothing was playing).
+"""
+import queue
+import threading
+import time
+
+SEEN_FOR = 40   # a page that has not polled for this many seconds is closed
+
+_queues, _seen, _active = {}, {}, [None]
+_lock = threading.Lock()
+
+
+def commands_for(pid):
+    """The command queue of one page (created on first use)."""
+    with _lock:
+        return _queues.setdefault(pid, queue.Queue())
+
+
+def alive():
+    """{"pages": open pages, "active": the active page or None}."""
+    now = time.time()
+    with _lock:
+        pages = {p: round(now - t) for p, t in _seen.items() if now - t < SEEN_FOR}
+    return {"pages": len(pages), "active": _active[0] if _active[0] in pages else None}
+
+
+def set_active(pid):
+    """Make `pid` the page that receives commands; every other page is told to yield."""
+    with _lock:
+        if _active[0] == pid:
+            return
+        _active[0] = pid
+        for other, commands in _queues.items():
+            if other != pid:
+                commands.put("yield")
+
+
+def poll_command(pid, timeout=25):
+    """The next command for page `pid`, or None after `timeout` seconds. The first page to poll becomes active."""
+    with _lock:
+        _seen[pid] = time.time()
+        if _active[0] is None:
+            _active[0] = pid
+        commands = _queues.setdefault(pid, queue.Queue())
+    try:
+        command = commands.get(timeout=timeout)
+    except queue.Empty:
+        command = None
+    with _lock:
+        if _queues.get(pid) is not commands:
+            return None
+        _seen[pid] = time.time()
+        if command == "yield" and _active[0] == pid:
+            return None
+    return command
+
+
+def send(command):
+    """Queue a command for the active page. False when no page is open."""
+    active = alive()["active"]
+    if not active:
+        return False
+    commands_for(active).put(command)
+    return True
+
+
+def forget(pid):
+    """The page closed: drop it at once, so the next window opens without waiting for a timeout."""
+    with _lock:
+        _seen.pop(pid, None)
+        _queues.pop(pid, None)

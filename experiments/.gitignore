@@ -1,0 +1,11 @@
+# Ролики и сборки не коммитим: ролики лежат в файлах проекта.
+*.mp4
+*.webm
+*.mov
+*.mkv
+node_modules/
+build/
+.dart_tool/
+.godot/
+target/
+.venv/

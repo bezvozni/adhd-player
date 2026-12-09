@@ -1,0 +1,213 @@
+# -*- coding: utf-8 -*-
+"""The background worker: one long-running, hidden, single-instance process.
+
+It serves the player (server.py on 127.0.0.1:8791), keeps the keys running, and starts every background job as a
+thread: audio reserve, catalogue, Jev labels, source feeds, the recommendation archive, opening analysis. Then it
+loops forever over small upkeep steps (taste fingerprints, re-assessing older pool tracks with rules/, release types,
+style fingerprints), each pass yielding while a player page is open (music.preparation_allowed).
+
+Started as `music.py worker` (Task Scheduler, the exe, updates.py) or `music.py ensure-worker`; `music.py player`
+starts it in the background when it is not running.
+"""
+import os
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import desktop
+import music
+
+LOCK = os.path.join(music.HERE, "cache", "worker.lock")
+PASS_PAUSE_S = 10   # between two upkeep passes
+
+
+def _prepare_process():
+    """Folders, model caches inside the project, few CPU threads for numeric libraries, and somewhere for a hidden
+    (pythonw) process to print to, so libraries that print do not crash it and a crash leaves a trace."""
+    os.makedirs(os.path.join(music.HERE, "cache"), exist_ok=True)
+    os.makedirs(os.path.join(music.HERE, "dev"), exist_ok=True)
+    for key, folder in (("HF_HOME", "huggingface"), ("TORCH_HOME", "torch"), ("MPLCONFIGDIR", "matplotlib")):
+        os.environ[key] = os.path.join(music.HERE, "cache", folder)
+    for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(key, "2")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if sys.stdout is None or sys.stderr is None:
+        err = open(os.path.join(music.HERE, "cache", "worker.err"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or err
+        sys.stderr = sys.stderr or err
+        import faulthandler
+        faulthandler.enable(err)
+        err.write(time.strftime("\n%Y-%m-%d %H:%M:%S worker start\n"))
+
+
+def _prepare_database():
+    import intro
+    import jev_mood
+    import source_graph
+    import sources
+    con = music.db()
+    music.pool_table(con)
+    music.plays_table(con)
+    with music._lock:
+        source_graph.backfill(con)
+        sources.tiktok.release_visible_browser_hold(con)
+        jev_mood.ensure(con)
+        intro.ensure(con)
+        con.commit()
+    con.close()
+
+
+def _thread(target, name=None, args=()):
+    threading.Thread(target=target, args=args, name=name, daemon=True).start()
+
+
+def _start_background_jobs():
+    """The server first (24.11: serve cached files and commands before the model warms up), then the jobs."""
+    import catalog_sync
+    import codex_planner
+    import jev_mood
+    import local_audio
+    import recommendation_archive
+    import server
+    import sources
+    _thread(server.serve, args=(server.open_server(),))
+    _thread(codex_planner.monitor_quota, 'music-codex-quota')
+    _thread(local_audio.maintain, 'music-audio-reserve')
+    _thread(catalog_sync.maintain, 'music-catalog')
+    _thread(jev_mood.maintain, 'music-jev-mood')
+    _thread(sources.maintain, name='music-source-feeds')
+    _thread(recommendation_archive.maintain, 'music-recommendation-archive')
+
+
+def _warm_up_style_model():
+    """The style model (torch + sentence_transformers) loads in the main thread, before any other heavy work: loading
+    it in a side thread while the main one was busy crashed the whole process (access violation, 25.10)."""
+    import diversity
+    while not music.preparation_allowed():
+        time.sleep(1)
+    try:
+        music.log("worker: loading local style model")
+        diversity._encode(["warm up"])
+        music.log("worker: style model ready")
+    except Exception as e:
+        music.log(f"worker: style model failed to load: {str(e)[:150]}")
+
+
+def _upkeep_pass():
+    """One bounded pass of background upkeep; every step yields while a player page is open."""
+    import diversity
+    import play_queue
+    con = None
+    try:
+        con = music.db()
+        music.pool_table(con)
+        tr = music.taste_refresh(con, budget=20)
+        if tr.get("fingerprinted_now"):
+            music.log(f"worker: taste {tr}")
+        n_re = reassess_pool(con)
+        if n_re:
+            music.log(f"worker: re-assessed {n_re} pool tracks with rules/modernity + rules/vocal")
+        n_vt = fill_vtypes(con)
+        if n_vt:
+            music.log(f"worker: release type known for {n_vt} more pool tracks")
+        ready = music.pool_ready(con)
+        try:  # style fingerprints for "after a skip play something fundamentally different" (diversity.py)
+            src = dict(con.execute("select videoId, source from pool").fetchall())
+            workload = play_queue.discovery_workload(con)
+            candidates = [dict(t, source=(src.get(t["videoId"]) or "")[:120]) for t in ready]
+            count = diversity.prepare_missing(con, candidates, workload['local_fingerprints'], music._lock)
+            if count:
+                music.log(f"worker: prepared {count} new style fingerprints; "
+                          f"{workload['manual_switches_per_minute']} manual skips/min")
+        except Exception as e:
+            music.log(f"worker: diversity fingerprints failed {str(e)[:120]}")
+        music.log(f"worker: pass done; metadata candidates {len(ready)}")
+    except Exception as e:
+        music.log(f"worker error: {str(e)[:200]}")
+    finally:
+        if con is not None:
+            con.close()
+
+
+def run():
+    """Run the worker in this process, forever. Returns at once when another worker holds the lock."""
+    _prepare_process()
+    lockf = desktop.single_instance(LOCK)  # held for the life of the process
+    if lockf is None:
+        music.log("worker already running")
+        return
+    import updates
+    updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
+    _prepare_database()
+    _start_background_jobs()
+    desktop.ensure_hotkeys(music.log)
+    _warm_up_style_model()
+    import intro
+    _thread(intro.maintain, 'music-intro-upgrade')
+    while True:
+        desktop.ensure_hotkeys(music.log)
+        if not music.preparation_allowed():
+            time.sleep(1)
+            continue
+        _upkeep_pass()
+        time.sleep(PASS_PAUSE_S)
+
+
+def fill_vtypes(con, limit=150):
+    """Pool tracks taken before 2026-10-24 have no release type: ask YT (anonymous watch playlist) once."""
+    with music._lock:
+        todo = [r[0] for r in con.execute("select p.videoId from pool p left join tracks t on t.videoId=p.videoId "
+                                          "where t.vtype is null limit ?", (limit,))]
+
+    def one(vid):
+        if not music.preparation_allowed():
+            return vid, None
+        try:
+            tr = (music.retry(music.anon().get_watch_playlist, videoId=vid, limit=1).get("tracks") or [{}])[0]
+            return vid, tr.get("videoType") or "?"
+        except Exception:
+            return vid, None
+    with ThreadPoolExecutor(6) as ex:
+        res = [r for r in ex.map(one, todo) if r[1]]
+    with music._lock:
+        for vid, vt in res:
+            con.execute("insert or ignore into tracks(videoId) values(?)", (vid,))
+            con.execute("update tracks set vtype=? where videoId=?", (vt, vid))
+        con.commit()
+    return len(res)
+
+
+def reassess_pool(con, limit=60):
+    """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them."""
+    with music._lock:
+        rows = con.execute("select p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
+                           "on t.videoId=p.videoId where t.modern_score is null limit ?", (limit,)).fetchall()
+    count = 0
+    for vid, title, arts, vt, src in rows:
+        if not music.preparation_allowed():
+            break
+        t = {"videoId": vid, "title": title, "videoType": vt,
+             "artists": [{"name": a.strip()} for a in (arts or "").split(",") if a.strip()]}
+        music.verdict(con, t, src or "")
+        count += 1
+    return count
+
+
+def alive():
+    """Does a worker hold the lock right now?"""
+    return desktop.is_locked(LOCK)
+
+
+def start():
+    """Start the worker as a detached background process (`music.py worker`)."""
+    desktop.spawn_detached([sys.executable, "-X", "utf8", "-B", os.path.join(music.HERE, "music.py"), "worker"],
+                           cwd=music.HERE)
+
+
+def ensure(*, foreground=False):
+    """Start the worker only when no running worker owns its lock; True when one was started."""
+    if alive():
+        return False
+    (run if foreground else start)()
+    return True

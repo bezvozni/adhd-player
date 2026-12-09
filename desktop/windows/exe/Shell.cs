@@ -1,0 +1,614 @@
+// M58: the player as one Windows executable (ADHDPlayer.exe).
+//
+// The exe is the shell: window, tray, autostart and the bundled runtimes. The "brains" (player.html, the Python
+// worker, the player keys) are plain files that the exe unpacks once into a "player" folder beside
+// itself, so editing them needs no rebuild. A new exe version re-unpacks the code and runtimes over that folder;
+// the listener's data folders (cache, auth, state, library, browser) are never in the payload and are never touched.
+//
+//   ADHDPlayer.exe
+//   player\                 the player source (music.py, player.html, desktop\, sources\ ...)
+//   player\runtime\python   embedded Python 3.11 with the worker's packages
+//   player\runtime\tools    ffmpeg\bin\ffmpeg.exe + ffprobe.exe (MUSIC_TOOLS)
+//   player\runtime\webview2 WebView2Loader.dll
+//   player\webview          the window's own browser profile (autoplay allowed)
+//
+// Written for the C# 5 compiler that ships with Windows (.NET Framework 4.x csc.exe), so no SDK is needed to build.
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace AdhdPlayer
+{
+    static class Program
+    {
+        public const string PlayerUrl = "http://127.0.0.1:8791/";
+        public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        public const string RunName = "ADHD Player";
+        public static string Exe, Home, Root, Runtime, LogPath;
+        public static Process Worker;
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            Exe = Application.ExecutablePath;
+            Home = Path.GetDirectoryName(Exe);
+            Runtime = Path.Combine(Path.Combine(Home, "player"), "runtime");
+            // --root <folder>: run the player source from another folder (a git checkout) with this exe's runtimes,
+            // so edits in the checkout show up in the window at once. Default: the folder unpacked beside the exe.
+            Root = Arg(args, "--root") ?? Environment.GetEnvironmentVariable("ADHD_PLAYER_ROOT") ?? Path.Combine(Home, "player");
+            LogPath = Path.Combine(Path.Combine(Home, "player"), "shell.log");
+            AppDomain.CurrentDomain.AssemblyResolve += FromResources;
+
+            bool owner;
+            var single = new Mutex(true, @"Local\ADHDPlayerShell", out owner);
+            if (!owner && Has(args, "--replace"))   // started by a self-update: wait for the old exe to exit
+            {
+                try { owner = single.WaitOne(TimeSpan.FromSeconds(20)); }
+                catch (AbandonedMutexException) { owner = true; }
+            }
+            var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ADHDPlayerShow");
+            if (!owner && !Has(args, "--extract-only"))
+            {
+                showSignal.Set();   // a second launch only brings the running window forward
+                return 0;
+            }
+            try
+            {
+                Unpack.IfNeeded(Path.Combine(Home, "player"));
+                if (Has(args, "--extract-only")) return 0;
+                if (Has(args, "--no-window"))   // CI smoke test and headless use: start the worker, report, exit
+                    return EnsureWorker(TimeSpan.FromSeconds(ArgInt(args, "--wait", 90))) ? 0 : 3;
+                return RunWindow(args, showSignal);
+            }
+            catch (Exception ex)
+            {
+                Log("fatal " + ex);
+                MessageBox.Show("ADHD Player could not start:\n" + ex.Message + "\n\nDetails: " + LogPath, "ADHD Player");
+                return 4;
+            }
+            finally { GC.KeepAlive(single); }
+        }
+
+        // Kept out of Main so the WebView2 assemblies are resolved only after AssemblyResolve is in place.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int RunWindow(string[] args, EventWaitHandle showSignal)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            ThreadPool.QueueUserWorkItem(delegate { SelfUpdate.CleanUp(); });
+            var shell = new Shell(Has(args, "--background"));
+            ThreadPool.RegisterWaitForSingleObject(showSignal, delegate { shell.ShowFromOtherThread(); }, null, -1, false);
+            // The keys (keys.py): holding both player keys shows the window for a look; after reassigning (or letting go)
+            // it goes back to how it was.
+            var peek = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ADHDPlayerPeek");
+            var unpeek = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ADHDPlayerUnpeek");
+            ThreadPool.RegisterWaitForSingleObject(peek, delegate { shell.PeekFromOtherThread(true); }, null, -1, false);
+            ThreadPool.RegisterWaitForSingleObject(unpeek, delegate { shell.PeekFromOtherThread(false); }, null, -1, false);
+            Application.Run(shell.Context);
+            return 0;
+        }
+
+        // ---- worker -----------------------------------------------------------------------------------------
+
+        public static bool Ping()
+        {
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create(PlayerUrl + "api/ping");
+                request.Timeout = 1500;
+                request.Proxy = null;
+                using (var response = (HttpWebResponse)request.GetResponse())
+                    return (int)response.StatusCode == 200;
+            }
+            catch (WebException) { return false; }
+        }
+
+        static void PingInfo(out string root, out int pid)
+        {
+            root = null; pid = 0;
+            try
+            {
+                using (var web = new WebClient())
+                {
+                    web.Proxy = null;
+                    web.Encoding = System.Text.Encoding.UTF8;
+                    var data = new System.Web.Script.Serialization.JavaScriptSerializer()
+                        .Deserialize<System.Collections.Generic.Dictionary<string, object>>(web.DownloadString(PlayerUrl + "api/ping"));
+                    object r, p;
+                    if (data.TryGetValue("root", out r) && r != null) root = Convert.ToString(r);
+                    if (data.TryGetValue("pid", out p) && p != null) pid = Convert.ToInt32(p);
+                }
+            }
+            catch (Exception ex) { Log("ping info " + ex.Message); }
+        }
+
+        // The worker process from its command line: "...pythonw.exe -X utf8 -B "<root>\music.py" ensure-worker|worker".
+        static void FindWorkerProcess(out string root, out int pid)
+        {
+            root = null; pid = 0;
+            try
+            {
+                using (var search = new System.Management.ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='pythonw.exe' OR Name='python.exe'"))
+                    foreach (System.Management.ManagementObject process in search.Get())
+                    {
+                        string line = Convert.ToString(process["CommandLine"]) ?? "";
+                        var match = System.Text.RegularExpressions.Regex.Match(line, @"""([A-Za-z]:\\[^""]*?)\\music\.py""\s+(ensure-worker|worker)\b",
+                                                                              System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (!match.Success)
+                            match = System.Text.RegularExpressions.Regex.Match(line, @"(?:^|\s)([A-Za-z]:\\\S*?)\\music\.py\s+(ensure-worker|worker)\b",
+                                                                              System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (!match.Success) continue;
+                        root = match.Groups[1].Value.Trim();
+                        pid = Convert.ToInt32(process["ProcessId"]);
+                        Log("worker process " + pid + " runs from " + root);
+                        return;
+                    }
+            }
+            catch (Exception ex) { Log("find worker " + ex.Message); }
+        }
+
+        static bool SameFolder(string a, string b)
+        {
+            try
+            {
+                return string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception) { return false; }
+        }
+
+        // Stop the other folder's worker and its keys process (pythonw running <root>\desktop\windows\hotkeys\keys.py).
+        static void StopForeign(string root, int pid)
+        {
+            try { if (pid > 0) Process.GetProcessById(pid).Kill(); }
+            catch (Exception ex) { Log("stop worker " + pid + ": " + ex.Message); }
+            try
+            {
+                string keys = Path.Combine(root, @"desktop\windows\hotkeys\keys.py");
+                using (var search = new System.Management.ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='pythonw.exe' OR Name='python.exe'"))
+                    foreach (System.Management.ManagementObject process in search.Get())
+                    {
+                        string line = Convert.ToString(process["CommandLine"]) ?? "";
+                        if (line.IndexOf(keys, StringComparison.OrdinalIgnoreCase) >= 0)
+                            try { Process.GetProcessById(Convert.ToInt32(process["ProcessId"])).Kill(); } catch (Exception) { }
+                    }
+            }
+            catch (Exception ex) { Log("stop keys: " + ex.Message); }
+            for (int i = 0; i < 50 && Ping(); i++) Thread.Sleep(200);
+        }
+
+        public static string Python(bool windowless)
+        {
+            string chosen = Environment.GetEnvironmentVariable("MUSIC_PYTHON");
+            if (!string.IsNullOrEmpty(chosen) && File.Exists(chosen)) return chosen;
+            return Path.Combine(Path.Combine(Runtime, "python"), windowless ? "pythonw.exe" : "python.exe");
+        }
+
+        // The exe runs its own worker (The owner 2026-12-08: "сервер должен быть встроен", "сделай автономный exe"). If 8791
+        // already answers: our own worker (same folder) is simply used; a worker from another folder (an old checkout
+        // started by Task Scheduler) is stopped, with its keys process, its data is copied next to the exe on the
+        // first start, and ours starts in its place.
+        public static bool EnsureWorker(TimeSpan wait)
+        {
+            if (Ping())
+            {
+                string root; int pid;
+                PingInfo(out root, out pid);
+                if (root == null) FindWorkerProcess(out root, out pid);   // an older worker's ping has no folder
+                if (root == null || SameFolder(root, Root)) { Log("worker already answers on " + PlayerUrl); EnsureHotkeys(); return true; }
+                Log("a worker from " + root + " (pid " + pid + ") holds " + PlayerUrl + ": replacing it with this exe's own");
+                StopForeign(root, pid);
+                // First start next to no data of our own: take the listener's data from that folder (Migrate.cs).
+                if (!Migrate.HasData(Root) && Migrate.HasData(root)) Migrate.Import(root);
+            }
+            var start = new ProcessStartInfo(Python(true), "-X utf8 -B \"" + Path.Combine(Root, "music.py") + "\" ensure-worker");
+            start.WorkingDirectory = Root;
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            start.EnvironmentVariables["MUSIC_TOOLS"] = Path.Combine(Runtime, "tools");
+            start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            Log("starting worker: " + start.FileName + " " + start.Arguments);
+            Worker = Process.Start(start);
+            DateTime until = DateTime.UtcNow + wait;
+            while (DateTime.UtcNow < until)
+            {
+                if (Ping()) { Log("worker ready"); EnsureHotkeys(); return true; }
+                if (Worker.HasExited && !Ping()) { Log("worker exited with code " + Worker.ExitCode); return false; }
+                Thread.Sleep(300);
+            }
+            Log("worker did not answer within " + wait.TotalSeconds + " s");
+            return false;
+        }
+
+        // The player keys (desktop\windows\hotkeys\keys.py) run as their own pythonw process. The worker starts them too,
+        // but a worker that was already running may be older, so the shell makes sure one copy runs (keys.py itself
+        // exits when another copy holds its mutex).
+        public static void EnsureHotkeys()
+        {
+            try
+            {
+                string script = Path.Combine(Path.Combine(Path.Combine(Path.Combine(Root, "desktop"), "windows"), "hotkeys"), "keys.py");
+                if (!File.Exists(script)) { Log("keys: missing " + script); return; }
+                var start = new ProcessStartInfo(Python(true), "-X utf8 -B \"" + script + "\"");
+                start.WorkingDirectory = Root;
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                Process.Start(start);
+                Log("keys started: " + script);
+            }
+            catch (Exception ex) { Log("keys " + ex.Message); }
+        }
+
+        // ---- autostart (HKCU Run key, replaces the Task Scheduler entry for the exe) ---------------------------
+
+        public static bool Autostart
+        {
+            get
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return key != null && key.GetValue(RunName) != null;
+            }
+            set
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value) key.SetValue(RunName, "\"" + Exe + "\" --background");
+                    else key.DeleteValue(RunName, false);
+                }
+            }
+        }
+
+        // ---- helpers -----------------------------------------------------------------------------------------
+
+        static Assembly FromResources(object sender, ResolveEventArgs e)
+        {
+            string name = new AssemblyName(e.Name).Name;
+            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer." + name + ".dll"))
+            {
+                if (raw == null) return null;
+                var bytes = new byte[raw.Length];
+                int read = 0;
+                while (read < bytes.Length) read += raw.Read(bytes, read, bytes.Length - read);
+                return Assembly.Load(bytes);
+            }
+        }
+
+        public static void Log(string line)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LogPath));
+                File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + line + "\r\n");
+            }
+            catch (Exception) { }
+        }
+
+        static bool Has(string[] args, string flag) { return Array.IndexOf(args, flag) >= 0; }
+
+        static string Arg(string[] args, string flag)
+        {
+            int i = Array.IndexOf(args, flag);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+
+        static int ArgInt(string[] args, string flag, int fallback)
+        {
+            int value;
+            return int.TryParse(Arg(args, flag), out value) ? value : fallback;
+        }
+    }
+
+    static class Unpack
+    {
+        // Unpack the embedded player once. A marker holds the payload id; the same exe never unpacks again, so
+        // edits to the unpacked files survive restarts. A different exe (new build) unpacks over them.
+        public static void IfNeeded(string player)
+        {
+            string marker = Path.Combine(player, ".payload-id");
+            string id = Id();
+            if (File.Exists(marker) && File.ReadAllText(marker).Trim() == id) return;
+            Program.Log("unpacking payload " + id + " into " + player);
+            var watch = Stopwatch.StartNew();
+            string full = Path.GetFullPath(player) + Path.DirectorySeparatorChar;
+            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer.payload.zip"))
+            using (var zip = new ZipArchive(raw, ZipArchiveMode.Read))
+            {
+                foreach (ZipArchiveEntry entry in zip.Entries)
+                {
+                    string dest = Path.GetFullPath(Path.Combine(player, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!dest.StartsWith(full, StringComparison.OrdinalIgnoreCase)) continue;   // no escaping the folder
+                    if (entry.FullName.EndsWith("/", StringComparison.Ordinal)) { Directory.CreateDirectory(dest); continue; }
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    try { entry.ExtractToFile(dest, true); }
+                    catch (IOException ex) { Program.Log("kept " + dest + " (in use: " + ex.Message + ")"); }
+                }
+            }
+            File.WriteAllText(marker, id);
+            // The files are now this build's: a commit recorded by an earlier update from main no longer applies.
+            string source = Path.Combine(player, ".source-sha");
+            if (File.Exists(source)) File.Delete(source);
+            Program.Log("unpacked in " + watch.ElapsedMilliseconds + " ms");
+        }
+
+        public static string Id()
+        {
+            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer.payload-id.txt"))
+            using (var reader = new StreamReader(raw))
+                return reader.ReadToEnd().Trim();
+        }
+    }
+
+    sealed class Shell
+    {
+        public readonly ApplicationContext Context = new ApplicationContext();
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly Control invoker = new Control();
+        FramedWindow window;
+        WebView2 page;
+        bool quitting;
+
+        public Shell(bool background)
+        {
+            invoker.CreateControl();
+            tray.Icon = Icon.ExtractAssociatedIcon(Program.Exe);
+            tray.Text = "ADHD Player";
+            Updates.Start(invoker, Quit);
+            Accounts.Start(invoker);
+            // Everything that is not the web page lives in the tray's right-click menu (The owner 2026-12-08): sign-ins,
+            // updates, autostart, quit. Rebuilt each time it opens, so it shows the current state.
+            var menu = new ContextMenuStrip();
+            menu.ShowCheckMargin = true;
+            menu.ShowImageMargin = false;
+            menu.Opening += delegate { FillTrayMenu(menu); };
+            menu.Items.Add("…");   // an empty strip does not open at all
+            tray.ContextMenuStrip = menu;
+            Updates.Changed += delegate { UpdateTrayText(); };
+            Accounts.Changed += delegate { UpdateTrayText(); };
+            tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) TrayClick(); };
+            tray.Visible = true;
+            // At login (--background) only the worker starts, as the Task Scheduler entry did: no window, no sound
+            // until the listener opens the player from the tray or launches the exe again.
+            if (background) ThreadPool.QueueUserWorkItem(delegate { Program.EnsureWorker(TimeSpan.FromSeconds(120)); });
+            else ShowWindow();
+        }
+
+        void FillTrayMenu(ContextMenuStrip menu)
+        {
+            menu.Items.Clear();
+            bool shown = window != null && window.Visible && window.WindowState != FormWindowState.Minimized;
+            var show = menu.Items.Add(shown ? "Скрыть плеер" : "Показать плеер");
+            show.Font = new Font(show.Font, FontStyle.Bold);
+            show.Click += delegate { if (shown) window.Hide(); else ShowWindow(); };
+            menu.Items.Add(new ToolStripSeparator());
+
+            string drive = Accounts.Text("drive");
+            var driveItem = menu.Items.Add(drive == "ok" ? "Google Drive: вход выполнен · войти заново"
+                                         : drive == "reconnecting" ? "Google Drive: жду вход в браузере…"
+                                         : drive == "expired" ? "Google Drive: вход истёк · войти"
+                                         : drive == "none" ? "Google Drive: войти"
+                                         : "Google Drive: ?");
+            if (drive == "expired" || drive == "none") driveItem.Font = new Font(driveItem.Font, FontStyle.Bold);
+            driveItem.Enabled = drive != "reconnecting" && drive != "";
+            driveItem.Click += delegate { Accounts.Post("api/drive-login"); };
+
+            string youtube = Accounts.Text("youtube");
+            var ytItem = menu.Items.Add(youtube == "True" ? "YouTube Music: вход выполнен · войти заново" : "YouTube Music: войти");
+            if (youtube == "False") ytItem.Font = new Font(ytItem.Font, FontStyle.Bold);
+            ytItem.Click += delegate { new YouTubeLoginForm().Show(); };
+            if (Accounts.Text("firefox") == "True")
+                menu.Items.Add("YouTube Music: войти через Firefox").Click += delegate { Accounts.Post("api/youtube-login"); };
+
+            if (GitHubLogin.SignedIn())
+                menu.Items.Add("GitHub: вход выполнен · выйти").Click += delegate { GitHubLogin.SignOut(); Updates.CheckNow(); };
+            else if (Updates.Feed.Text("mode") != "git")
+            {
+                var gh = menu.Items.Add("GitHub (обновления): войти");
+                gh.Font = new Font(gh.Font, FontStyle.Bold);
+                gh.Click += delegate { Updates.SignIn(null); };
+            }
+            menu.Items.Add(new ToolStripSeparator());
+
+            var updates = new ToolStripMenuItem(Updates.Feed.Number("behind") > 0 || SelfUpdate.Available ? "Обновления · есть новое" : "Обновления");
+            var sub = updates.DropDown as ToolStripDropDownMenu;
+            if (sub != null) { sub.ShowCheckMargin = true; sub.ShowImageMargin = false; }
+            Updates.Fill(updates.DropDownItems, null);
+            menu.Items.Add(updates);
+
+            var autostart = new ToolStripMenuItem("Запускать вместе с Windows");
+            autostart.Checked = Program.Autostart;
+            autostart.Click += delegate
+            {
+                try { Program.Autostart = !autostart.Checked; }
+                catch (Exception ex) { Program.Log("autostart " + ex.Message); }
+            };
+            menu.Items.Add(autostart);
+            menu.Items.Add("Открыть папку плеера").Click += delegate { Process.Start("explorer.exe", "\"" + Program.Root + "\""); };
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Выход").Click += delegate { Quit(); };
+            Accounts.Refresh();
+        }
+
+        // Hovering the tray icon: what plays, and what needs a sign-in.
+        void UpdateTrayText()
+        {
+            string title = window != null ? window.Bar.Title : "";
+            if (title.StartsWith("ADHD Player · ", StringComparison.Ordinal)) title = title.Substring("ADHD Player · ".Length);
+            else if (title == "ADHD Player") title = "";
+            string head = title == "" ? "ADHD Player" : "▶ " + title;
+            string text = "";
+            string drive = Accounts.Text("drive");
+            if (drive == "expired" || drive == "none") text += "\nGoogle Drive: нужен вход";
+            if (Accounts.Text("youtube") == "False") text += "\nYouTube Music: нужен вход";
+            if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
+            else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || SelfUpdate.Available)) text += "\nЕсть обновление";
+            // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
+            if (Accounts.Text("cpu") != "")
+                text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +
+                    (Accounts.Text("cpu_peak") != "" ? " (пик " + Accounts.Text("cpu_peak") + "%)" : "") +
+                    (Accounts.Text("ram_mib") != "" ? " · " + Accounts.Text("ram_mib") + " МБ" : "");
+            // Windows shows at most 127 characters: a long track name gives way, the status lines stay.
+            int room = 127 - text.Length;
+            if (head.Length > room) head = head.Substring(0, Math.Max(1, room - 1)) + "…";
+            SetTrayText(head + text);
+        }
+
+        // NotifyIcon.Text refuses more than 63 characters on .NET Framework, while Windows itself takes 127.
+        void SetTrayText(string text)
+        {
+            if (text.Length > 127) text = text.Substring(0, 126) + "…";
+            try
+            {
+                const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+                Type type = typeof(NotifyIcon);
+                type.GetField("text", hidden).SetValue(tray, text);
+                if ((bool)type.GetField("added", hidden).GetValue(tray))
+                    type.GetMethod("UpdateIcon", hidden).Invoke(tray, new object[] { true });
+            }
+            catch (Exception)
+            {
+                tray.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text;
+            }
+        }
+
+        public void ShowFromOtherThread() { invoker.BeginInvoke((MethodInvoker)ShowWindow); }
+
+        bool peeking, shownBeforePeek;
+        public void PeekFromOtherThread(bool show) { invoker.BeginInvoke((MethodInvoker)delegate { Peek(show); }); }
+
+        void Peek(bool show)
+        {
+            bool visible = window != null && window.Visible && window.WindowState != FormWindowState.Minimized;
+            if (show)
+            {
+                if (peeking) return;
+                peeking = true;
+                shownBeforePeek = visible;
+                if (!visible) ShowWindow();
+            }
+            else
+            {
+                if (!peeking) return;
+                peeking = false;
+                if (!shownBeforePeek && window != null) window.Hide();
+            }
+        }
+
+        // Docked (no taskbar button), the tray icon is the window's button: a click shows it or hides it.
+        // Otherwise a click brings the window forward, as before.
+        void TrayClick()
+        {
+            if (window != null && window.Visible && window.WindowState != FormWindowState.Minimized && window.Docked)
+                window.Hide();
+            else ShowWindow();
+        }
+
+        void ShowWindow()
+        {
+            if (window == null) CreateWindow();
+            if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+            window.Show();
+            window.Activate();
+        }
+
+        void CreateWindow()
+        {
+            window = new FramedWindow();
+            window.Text = "ADHD Player";
+            window.Icon = tray.Icon;
+            // First launch: a narrow full-height column at the right edge, like a compact desktop music player.
+            // After that the window opens where it was left.
+            window.Restore(WindowFile);
+            page = new WebView2();
+            page.Dock = DockStyle.Fill;
+            page.DefaultBackgroundColor = Color.FromArgb(10, 10, 10);
+            window.Controls.Add(page);
+            page.BringToFront();   // docked last, so it fills what the title bar leaves
+            // Closing the window hides it: the music keeps playing. Quit is in the tray menu.
+            window.FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                window.Save(WindowFile);
+                if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; window.Hide(); }
+            };
+            window.Shown += delegate { OpenPage(); };
+            window.CreateControl();
+        }
+
+        static string WindowFile { get { return Path.Combine(Path.Combine(Program.Home, "player"), "window.txt"); } }
+
+        async void OpenPage()
+        {
+            try
+            {
+                CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(Program.Runtime, "webview2"));
+                var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+                string profile = Path.Combine(Path.Combine(Program.Home, "player"), "webview");
+                var env = await CoreWebView2Environment.CreateAsync(null, profile, options);
+                await page.EnsureCoreWebView2Async(env);
+                var core = page.CoreWebView2;
+                core.Settings.IsStatusBarEnabled = false;
+                // The bar shows the page's title: the track that plays.
+                core.DocumentTitleChanged += delegate
+                {
+                    window.Bar.Title = core.DocumentTitle;
+                    window.Text = window.Bar.Title;
+                    UpdateTrayText();
+                };
+                // Links to other sites open in the normal browser, never inside the player window.
+                core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e)
+                {
+                    e.Handled = true;
+                    OpenOutside(e.Uri);
+                };
+                core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e)
+                {
+                    if (e.Uri.StartsWith(Program.PlayerUrl, StringComparison.OrdinalIgnoreCase) || e.Uri.StartsWith("data:")) return;
+                    e.Cancel = true;
+                    OpenOutside(e.Uri);
+                };
+                core.NavigateToString(Message("Starting the player…<br><small>The first start takes your data from the old player folder: a few minutes.</small>"));
+                bool ready = await System.Threading.Tasks.Task.Run(() => Program.EnsureWorker(TimeSpan.FromSeconds(120)));
+                if (ready) core.Navigate(Program.PlayerUrl);
+                else core.NavigateToString(Message("The local player did not start.<br><small>Log: " +
+                                                   WebUtility.HtmlEncode(Program.LogPath) + "</small>"));
+            }
+            catch (Exception ex)
+            {
+                Program.Log("window " + ex);
+                MessageBox.Show(window, "The player window could not open (is Microsoft Edge WebView2 installed?)\n\n" +
+                                ex.Message, "ADHD Player");
+            }
+        }
+
+        static string Message(string html)
+        {
+            return "<body style=\"background:#0a0a0a;color:#bbb;font:14px system-ui;padding:24px\">" + html + "</body>";
+        }
+
+        static void OpenOutside(string uri)
+        {
+            if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+        }
+
+        // Quit closes the window and the tray. The worker keeps preparing music in the background, as it does
+        // without the app; the next launch shows it again.
+        void Quit()
+        {
+            quitting = true;
+            tray.Visible = false;
+            if (window != null) window.Close();
+            Context.ExitThread();
+        }
+    }
+}

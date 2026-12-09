@@ -1,0 +1,37 @@
+/auth/
+/browser/
+/cache/
+/library/
+/dev/INBOX.md
+__pycache__/
+
+# Private publication metadata and local runtime
+.env
+.env.*
+!.env.example
+*.dpapi
+*.key
+*.pem
+*.sqlite*
+*.db
+*.log
+*.exe
+*.dll
+*.zip
+
+/state/
+
+/models/
+
+/devtools/
+
+*.pyc
+
+/desktop/node_modules/
+/desktop/dist/
+/runtime/
+
+# ADHDPlayer.exe build (desktop/windows/exe/build.py)
+/desktop/windows/exe/vendor/
+/desktop/windows/exe/build/
+/desktop/windows/exe/dist/

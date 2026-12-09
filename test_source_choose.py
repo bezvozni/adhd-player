@@ -1,0 +1,151 @@
+"""Source availability must precede exploration and learned preference."""
+import sqlite3
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import sources
+from sources.common import stats_table
+
+
+class SourceChooseTests(unittest.TestCase):
+    def setUp(self):
+        # M50 shelves non-YouTube platforms by default; these tests keep the multi-platform contract for revival.
+        scope = patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube,spotify,soundcloud,tiktok'})
+        scope.start(); self.addCleanup(scope.stop)
+        self.con = sqlite3.connect(':memory:')
+        self.addCleanup(self.con.close)
+        stats_table(self.con)
+        self.liked = SimpleNamespace(NAME='favoured', platform='spotify', kind='saved')
+        self.other = SimpleNamespace(NAME='available', platform='youtube', kind='home')
+        p = patch.object(sources, 'ALL', [self.liked, self.other])
+        p.start()
+        self.addCleanup(p.stop)
+        p = patch.object(sources.source_graph, 'report', return_value=[dict(
+            platform='spotify', kind='saved', liked=20, played=20, done=20, skipped=0, skip_events=0)])
+        self.report = p.start()
+        self.addCleanup(p.stop)
+
+    def cooldown(self, job, until):
+        self.con.execute('create table if not exists feed_state(k text primary key,v text)')
+        self.con.execute('insert or replace into feed_state values(?,?)', (job.NAME + ':cooldown', str(until)))
+
+    def tried(self):
+        self.con.executemany('insert into source_stats(source,steps) values(?,10)',
+                             [(self.liked.NAME,), (self.other.NAME,)])
+
+    def at(self, job, timestamp):
+        self.con.execute("update source_stats set last_step=datetime(?,'unixepoch') where source=?",
+                         (timestamp, job.NAME))
+
+    def event(self, timestamp, outcome='alt_x'):
+        self.con.execute('create table if not exists plays(id integer primary key,outcome text,at text)')
+        self.con.execute("insert into plays(outcome,at) values(?,datetime(?,'unixepoch'))", (outcome, timestamp))
+
+    def test_cooled_favourite_cannot_starve_an_available_feed(self):
+        self.tried()
+        self.assertIs(sources.choose(self.con, now=100), self.liked)
+        self.cooldown(self.liked, 1000)
+        self.assertIs(sources.choose(self.con, now=100), self.other)
+
+    def test_untried_feed_does_not_bypass_cooldown_and_returns_at_exact_expiry(self):
+        self.cooldown(self.liked, 1000)
+        self.assertIs(sources.choose(self.con, now=999.99), self.other)
+        self.assertIs(sources.choose(self.con, now=1000), self.liked)
+
+    def test_all_cooling_returns_none_without_fetching_feedback(self):
+        self.cooldown(self.liked, 1000)
+        self.cooldown(self.other, 2000)
+        self.assertIsNone(sources.choose(self.con, now=100))
+        self.report.assert_not_called()
+        self.assertIs(sources.choose(self.con, now=1000), self.liked)
+
+    def test_fresh_database_has_no_feed_state_and_keeps_untried_order(self):
+        self.assertFalse(self.con.execute("select 1 from sqlite_master where name='feed_state'").fetchone())
+        self.assertIs(sources.choose(self.con, now=100), self.liked)
+
+    def test_default_clock_and_cooldown_value_are_not_fixed_at_import(self):
+        self.cooldown(self.liked, 1000)
+        with patch.object(sources.time, 'time', return_value=999):
+            self.assertIs(sources.choose(self.con), self.other)
+        with patch.object(sources.time, 'time', return_value=1000):
+            self.assertIs(sources.choose(self.con), self.liked)
+
+    def test_recent_skips_rotate_oldest_available_channel_even_against_likes(self):
+        self.tried()
+        third = SimpleNamespace(NAME='third', platform='soundcloud', kind='related')
+        self.con.execute("insert into source_stats(source,steps,last_step) values('third',3,datetime(700,'unixepoch'))")
+        self.at(self.liked, 800)
+        self.at(self.other, 900)
+        self.event(990)
+        with patch.object(sources, 'ALL', [self.liked, self.other, third]):
+            expected = [third, self.liked, self.other]
+            for i, job in enumerate(expected):
+                self.assertIs(sources.choose(self.con, now=1000+i), job)
+                self.at(job, 1000+i)
+
+    def test_recent_early_skip_respects_cooldown_and_excludes_future_events(self):
+        self.tried()
+        self.at(self.liked, 800)
+        self.at(self.other, 900)
+        self.event(995, 'early')
+        self.cooldown(self.liked, 1100)
+        self.assertIs(sources.choose(self.con, now=1000), self.other)
+        self.con.execute('delete from plays')
+        self.event(1001)
+        self.cooldown(self.liked, 0)
+        self.assertIs(sources.choose(self.con, now=1000), self.liked)
+
+    def test_skip_cutoff_uses_supplied_clock_at_45_second_boundary(self):
+        self.tried()
+        self.at(self.liked, 900)
+        self.at(self.other, 800)
+        third = SimpleNamespace(NAME='third', platform='soundcloud', kind='related')
+        self.con.execute("insert into source_stats(source,steps,last_step) values('third',10,datetime(950,'unixepoch'))")
+        self.event(955)
+        with patch.object(sources, 'ALL', [self.liked, self.other, third]):
+            self.assertIs(sources.choose(self.con, now=1000), self.other)
+            self.assertIs(sources.choose(self.con, now=1001), self.liked)
+
+    def test_overdue_feed_is_revisited_at_exact_deadline_despite_other_sources_quality(self):
+        self.tried()
+        third = SimpleNamespace(NAME='third', platform='tiktok', kind='feed')
+        self.con.execute("insert into source_stats(source,steps,last_step) values('third',10,datetime(4999,'unixepoch'))")
+        self.at(self.liked, 4900)
+        self.at(self.other, 4101)
+        with patch.object(sources, 'ALL', [self.liked, self.other, third]):
+            self.assertIs(sources.choose(self.con, now=5000), self.liked)
+            self.at(self.other, 4100)
+            self.assertIs(sources.choose(self.con, now=5000), self.other)
+            self.cooldown(self.other, 6000)
+            self.assertIs(sources.choose(self.con, now=5000), self.liked)
+
+    def test_normal_choice_never_repeats_last_job_when_an_alternative_is_available(self):
+        self.tried()
+        self.at(self.other, 800)
+        self.at(self.liked, 900)
+        self.assertIs(sources.choose(self.con, now=1000), self.other)
+        self.at(self.other, 1000)
+        self.assertIs(sources.choose(self.con, now=1001), self.liked)
+        self.cooldown(self.other, 1100)
+        self.assertIs(sources.choose(self.con, now=1002), self.liked)
+
+
+    def test_frequent_skips_try_native_tiktok_early_without_repeating_or_ignoring_cooldown(self):
+        self.tried()
+        self.con.execute("insert into source_stats(source,steps,last_step) values(?,10,datetime(800,'unixepoch'))",(sources.tiktok.NAME,))
+        self.at(self.liked,900);self.at(self.other,950)
+        self.con.execute('create table plays(id integer primary key,outcome text,at text,dwell_s real,heard_s real)')
+        for at in (980,985,990):
+            self.con.execute("insert into plays(outcome,at,dwell_s) values('early',datetime(?,'unixepoch'),3)",(at,))
+        with patch.object(sources,'ALL',[self.liked,self.other,sources.tiktok]):
+            self.assertIs(sources.choose(self.con,now=1000),sources.tiktok)
+            self.at(sources.tiktok,1000)
+            self.assertIsNot(sources.choose(self.con,now=1001),sources.tiktok)
+            self.at(sources.tiktok,800)
+            self.cooldown(sources.tiktok,2000)
+            self.assertIsNot(sources.choose(self.con,now=1000),sources.tiktok)
+
+
+if __name__ == '__main__':
+    unittest.main()

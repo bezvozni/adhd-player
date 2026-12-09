@@ -1,0 +1,10 @@
+# Packages inside ADHDPlayer.exe's embedded Python (M58). Same pins as ../../../requirements.txt, plus the
+# Windows volume packages. Left out on purpose: sentence-transformers and pyarrow (the local style model; the worker
+# logs "style model failed to load" and plays without it). A package added here needs a new exe build.
+ytmusicapi==1.12.3
+yt-dlp==2026.8.19
+numpy==2.4.6
+psutil==6.1.1
+websocket-client==1.9.0
+pycaw==20260927
+comtypes==1.5.0

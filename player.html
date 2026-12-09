@@ -1,0 +1,1786 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADHD Player</title>
+<link rel="manifest" href="/app/manifest.webmanifest">
+<meta name="theme-color" content="#090909">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090909'/%3E%3Cpath d='M26 17v27M26 21l22-5v23M26 29l22-5' fill='none' stroke='%23bdbdbd' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cellipse cx='19' cy='45' rx='9' ry='7' fill='%23bdbdbd'/%3E%3Cellipse cx='41' cy='40' rx='9' ry='7' fill='%23bdbdbd'/%3E%3C/svg%3E">
+<!-- The owner 24.10: plain HTML look, no CSS at all; must fit the window without scrolling and adapt to any width
+     (the script keeps every list short, so the page stays within one screen).
+     25.10: "нажать вообще ничего должно быть нельзя, только Alt+X и Alt+C" — the whole page is `inert` (plain
+     HTML): no buttons, no fields, nothing reacts to the mouse or keyboard; control is only the two hotkeys.
+     The platforms' players sit in a labelled block at the bottom: a forced block (YouTube requires its player to
+     be visible, at least 200x200), not for the owner. -->
+<!-- 24.11: the owner explicitly chose a separate modern player with CSS, animation and a stake chart. -->
+<!-- 24.11 correction: no animation without reviewing it with the owner; keep this interface static. -->
+<script id="live-host">
+/* Live UI (M58): when player.html changes (a local edit, or an update pulled from main), the page swaps in the new
+   styles, markup and code without reloading, so the music, position, volume and queue carry on. Each run of the page
+   code is a "generation": its listeners and timers belong to it and are dropped when the next one takes over, and it
+   hands its state to the next one (see liveHandover at the end of the page code). This host script itself is never
+   replaced in place: a change to it reloads the page. */
+(function(){
+  const nativeAdd=EventTarget.prototype.addEventListener, nativeTimeout=setTimeout.bind(window),
+        nativeInterval=setInterval.bind(window), nativeClearTimeout=clearTimeout.bind(window),
+        nativeClearInterval=clearInterval.bind(window);
+  let current=null, version=null, swapping=false;
+  const live=window.playerLive={generations:0, lastError:null,
+    command(c){ if(current&&!current.dead) current.command?.(c) },
+    inspect(){ return current?.inspect?.() },
+    enter(){
+      const gen={id:++live.generations, controller:new AbortController(), timeouts:new Set(), intervals:new Set(),
+        handover:null, prev:current?.handed??null, dead:false};
+      gen.alive=()=>!gen.dead;
+      current=gen;
+      return gen;
+    }};
+  // Listeners and timers created while a generation runs belong to it, unless the caller passes its own signal.
+  EventTarget.prototype.addEventListener=function(type,fn,options){
+    if(current&&!current.dead&&!(options&&typeof options==='object'&&options.signal)){
+      options=typeof options==='object'&&options?{...options,signal:current.controller.signal}
+                                               :{capture:!!options,signal:current.controller.signal};
+    }
+    return nativeAdd.call(this,type,fn,options);
+  };
+  window.setTimeout=function(fn,ms,...rest){ const g=current, id=nativeTimeout(function(){ g?.timeouts.delete(id); fn(...rest) },ms); g?.timeouts.add(id); return id };
+  window.setInterval=function(fn,ms,...rest){ const id=nativeInterval(fn,ms,...rest); current?.intervals.add(id); return id };
+  window.clearTimeout=id=>{ current?.timeouts.delete(id); nativeClearTimeout(id) };
+  window.clearInterval=id=>{ current?.intervals.delete(id); nativeClearInterval(id) };
+
+  const hostText=()=>document.getElementById('live-host')?.textContent;
+  const pageScript=doc=>[...doc.querySelectorAll('script:not([id]):not([src])')].at(-1);
+  function retire(gen){
+    gen.dead=true; gen.controller.abort();
+    gen.timeouts.forEach(nativeClearTimeout); gen.intervals.forEach(nativeClearInterval);
+  }
+  function note(text){ const el=document.getElementById('notice'); if(el) el.textContent=text }
+  async function check(){
+    let next=null;
+    try{
+      const r=await fetch('/api/ui-version',{cache:'no-store'});
+      if(r.ok) next=(await r.json()).v;
+    }catch(e){}
+    if(next&&version&&next!==version&&!swapping){
+      swapping=true;
+      try{ if(await swap()) version=next }
+      finally{ swapping=false }
+    }else if(next&&!version) version=next;
+    nativeTimeout(check,1000);
+  }
+  async function swap(){
+    const html=await (await fetch('/',{cache:'no-store'})).text();
+    const doc=new DOMParser().parseFromString(html,'text/html');
+    if(doc.getElementById('live-host')?.textContent!==hostText()){ location.reload(); return true }
+    const old=current, styles=[...doc.querySelectorAll('head style')];
+    const code=pageScript(doc)?.textContent, oldCode=pageScript(document)?.textContent;
+    const swapStyles=()=>{
+      const mine=[...document.querySelectorAll('head style')];
+      styles.forEach((st,i)=>{ if(mine[i]){ if(mine[i].textContent!==st.textContent) mine[i].textContent=st.textContent }
+                               else document.head.appendChild(st.cloneNode(true)) });
+      mine.slice(styles.length).forEach(st=>st.remove());
+    };
+    const body=markup(doc), oldBody=live.markup;
+    if(code===oldCode&&body===oldBody){ swapStyles(); return true }   // styles only: nothing else to do
+    const handed=old?.handover?.();
+    if(old&&!handed) return false;          // the page is mid-gesture (Alt+X): try again in a second
+    if(old){ old.handed=handed; retire(old) }
+    swapStyles();
+    const scripts=[...document.body.querySelectorAll('script')];
+    document.body.replaceChildren(...doc.body.cloneNode(true).childNodes);
+    document.body.querySelectorAll('script').forEach(s=>s.remove());
+    scripts.forEach(s=>document.body.appendChild(s));
+    pageScript(document).textContent=code;
+    live.markup=body;
+    try{ new Function(code)(); live.lastError=null; return true }
+    catch(error){
+      // The new code failed: run the previous code again on the same state so the music never stops.
+      console.error('live update failed',error); live.lastError=String(error);
+      if(current&&current!==old) retire(current);
+      if(old){ current={handed}; pageScript(document).textContent=oldCode; new Function(oldCode)() }
+      note('Update failed: '+String(error).slice(0,120));
+      return true;
+    }
+  }
+  // The markup as served (the page code changes the live DOM, so compare served with served).
+  const markup=doc=>[...doc.body.childNodes].filter(n=>n.nodeName!=='SCRIPT').map(n=>n.outerHTML??n.textContent).join('');
+  async function start(){
+    try{
+      const html=await (await fetch('/',{cache:'no-store'})).text();
+      live.markup=markup(new DOMParser().parseFromString(html,'text/html'));
+    }catch(e){}
+    check();
+  }
+  if(!/[?&](static|preview)\b/.test(location.search)) document.addEventListener('DOMContentLoaded',start,{once:true,signal:new AbortController().signal});
+})();
+</script>
+<style>
+:root{color-scheme:dark;background:#090909;color:#ddd;font:12px/1.45 "Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;min-width:0;background:#090909}main{--player-padding:12px;width:100%;min-width:0;padding:var(--player-padding)}
+#playback-bar{position:fixed;inset:0 0 auto;z-index:2;height:4px;background:#262626}
+#progress-fill{height:100%;width:0;background:#c4c4c4}
+#playback-bar+main{padding-block-start:calc(var(--player-padding) + 4px)}
+.track-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}.track-title{font-size:14px;font-weight:600;overflow-wrap:anywhere}#title{font-size:16px}
+.track-artist,.position,.track-meta,.track-media,.track-origins{font-size:11px;color:#aaa;overflow-wrap:anywhere}
+.position,.track-meta{font-variant-numeric:tabular-nums}.position{margin-top:3px}#status,#notice{margin-left:10px;color:#bbb}
+#track-list{display:flex;flex-flow:row-reverse wrap;gap:4px;list-style:none;margin:0;padding:0 0 0 25px}
+.track-row{min-inline-size:0;border-left:2px solid transparent}
+.track-row[data-inside]{position:absolute;container:track-column / size;background:#090909b8;overflow:clip;padding:7px 9px;border-radius:8px}
+/* M53: thin strips keep the essentials instead of vanishing — sideways text in tall slivers, one line in short wide ones */
+.track-row[data-orient]{padding:4px 5px}
+.track-row[data-orient] :is(.track-artwork,.track-secondary,.position){display:none!important}
+.track-row[data-orient] .track-line{display:block;overflow:clip;text-overflow:ellipsis;white-space:nowrap}
+.track-row[data-orient] :is(.track-title,#title){font-size:12px}
+.track-row[data-orient] .track-artist{font-size:11px;color:#aaa;margin-inline-start:6px}
+.track-row[data-orient="vertical"]{padding:6px 2px}
+.track-row[data-orient="vertical"] .track-info{writing-mode:vertical-rl;justify-content:flex-start;align-items:center;block-size:100%}
+.track-row[data-orient="vertical"] .track-line{max-block-size:100%}
+.track-row[data-orient="row"] .track-info{flex-direction:row;align-items:center;justify-content:flex-start}
+.track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
+.track-row[data-inside] .track-details{block-size:100%}
+#track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
+.track-info{display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-block-size:100%}
+.track-secondary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:6px 10px;align-items:start}
+.track-info>*,.track-secondary>*{min-inline-size:0}
+.track-row[data-inside] .track-info{block-size:100%;min-block-size:0}
+.track-row[data-inside] :is(.track-title,#title){font-size:clamp(12px,4.5cqi,18px)}
+.track-row[data-inside] :is(.track-title,.track-artist,.track-reasons,.track-components):not(:empty){
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--track-lines,2);overflow:clip}
+.track-row[data-inside] .position{overflow:clip;text-overflow:ellipsis;white-space:nowrap}
+.track-row[data-inside] :is(.track-media,.track-origins){max-block-size:24px;overflow:clip}
+.track-artwork{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);place-items:center;gap:6px;min-block-size:0;flex:1 1 0}
+.track-artwork img{inline-size:100%;block-size:100%;min-inline-size:0;min-block-size:0;object-fit:scale-down}
+.track-meta:empty,.track-media:empty,.track-origins:empty{display:none}
+.track-meta,.track-media,.track-origins{white-space:pre-line}
+.track-media,.track-origins{display:flex;flex-wrap:wrap;align-content:start;gap:3px}
+.track-mark{display:inline-flex;align-items:center;gap:3px;padding:2px;border:1px solid #444;border-radius:3px}
+.track-mark svg{width:13px;height:13px;flex:none}
+.track-reasons{color:#ddd}
+.track-row[data-hide~="origins"] .track-origins,
+.track-row[data-hide~="media"] .track-media,
+.track-row[data-hide~="components"] .track-components{display:none}
+.track-row[data-compact="true"]{padding:4px 5px}
+.track-row[data-compact="true"] .track-info{flex-direction:row;align-items:center;gap:5px}
+.track-row[data-compact="true"] .track-secondary{display:contents}
+.track-row[data-compact="true"] .track-identity{flex:1 1 0}
+.track-row[data-compact="true"] .track-meta{flex:2 1 0}
+.track-row[data-compact="true"] .track-meta:has(.track-reasons:empty){display:none}
+.track-row[data-compact="true"] :is(.track-title,.track-reasons){
+  display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track-row[data-compact="true"] .track-title{font-size:12px}
+.track-row[data-compact="true"] :is(.track-artist,.position,.track-media,.track-origins,.track-stake,.track-components){display:none}
+.track-detail-button{display:block;max-inline-size:min(15rem,65vw);min-block-size:32px;padding:0 7px;border:0;background:#181818;color:#ddd;
+  font:inherit;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;cursor:pointer}
+.track-detail-button:focus-visible{outline:2px solid #c4c4c4;outline-offset:-2px}
+.track-row:not([data-inside]){flex:none}
+.track-details[popover]{position:fixed;inset:auto 10px 10px;inline-size:min(26rem,calc(100% - 20px));margin:0 0 0 auto;
+  max-block-size:65dvh;overflow:auto;border:1px solid #444;border-left-width:3px;background:#151515;color:#ddd;padding:10px}
+@container track-column (max-width:220px){.track-line{display:block}}
+@container track-column (max-height:176px){
+  .track-info{justify-content:flex-start}
+  .track-info .track-artwork,.track-info .track-origins,.track-components{display:none}
+}
+@container track-column (max-height:104px){
+  .track-info{gap:3px;--track-lines:1}
+  .track-info .track-artist,.track-info .track-media,.track-stake{display:none}
+  .track-info .track-secondary{display:block}
+}
+@container track-column (max-height:42px){
+  .track-info{flex-direction:row;align-items:center}
+  .track-info .position{display:none}
+  .track-info .track-identity,.track-info .track-secondary{flex:1 1 0}
+}
+a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
+/* Volume, to look at only (The owner 2026-12-08: "просто не регулироваться пользователем", "полосой в нижнем краю").
+   A thin strip along the window's bottom edge: dim up to the Windows volume, bright up to what is heard after the
+   player's own gain. No pointer events: it can't be dragged. */
+/* The owner 2026-12-08: «шкала громкости внизу должна выглядеть как шкала», «можно прям две шкалы накладывать», «с двумя
+   шкалами пользователю должно визуально быть понятно принцип», «сделай шкалу нормально, чтобы её было видно, красиво».
+   No labels. A ruler (a tick every 5%, longer every 10%, the 50% Windows returns to in blue) over two bars on one axis:
+   lower = Windows, 0-100% of the width; upper = the player's own, stretched over exactly the Windows part, so its
+   bright fill ends where the heard sound ends. The white pointer = the listener's own level. */
+#volume-meter{position:fixed;left:0;right:0;bottom:0;height:36px;pointer-events:none;z-index:5;background:#101010;border-top:1px solid #262626}
+#volume-meter[hidden]{display:none}
+#volume-ruler,.volume-scale{position:absolute;left:0;right:0}
+#volume-ruler{top:3px;height:9px}
+.volume-tick{position:absolute;top:0;width:1px;height:4px;margin-left:-.5px;background:#444}
+.volume-tick.ten{height:7px;background:#6a6a6a}.volume-tick.home{height:9px;width:2px;margin-left:-1px;background:#8cbed2}
+.volume-scale{height:7px;border-radius:4px;overflow:hidden}
+.volume-scale.windows{bottom:5px;background:#1c1c1c}
+.volume-scale.ours{bottom:15px;right:auto;width:0;background:#3a2616}
+#volume-heard,#volume-windows{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
+#volume-heard{background:#ffad74}#volume-windows{background:#3a7fa3}
+#volume-mine{position:absolute;top:13px;bottom:3px;width:2px;margin-left:-1px;background:#fff;transition:left .6s}
+#volume-mine::before{content:"";position:absolute;left:-4px;top:-5px;border:5px solid transparent;border-top-color:#fff;border-bottom:0}
+#volume-mine[hidden]{display:none}
+#volume-track{position:absolute;inset:0 12px}
+#timeline-zoom{display:inline-flex;align-items:center;gap:2px}#timeline-zoom[hidden]{display:none}#timeline-zoom button{font:inherit;line-height:1;padding:0 6px;min-width:20px}#zoom-level{min-width:24px;text-align:center}
+#queue-status{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;margin:0 0 3px;font-size:10px;color:#aaa}
+#buffer{margin:0}#drive-tracks,#jev-spend,#codex-spend{font-variant-numeric:tabular-nums}
+#drive-tracks[data-state=expired]{color:#ff5a6e;cursor:pointer;text-decoration:underline}
+.queue-plot{position:relative;min-width:0;margin-right:calc(-1 * var(--player-padding))}
+/* The owner 2026-12-07: in a narrow window the queue becomes a vertical list (current track on top) that scrolls */
+#player-shell[data-layout="list"] :is(#bet-chart,#timeline-zoom){display:none!important}
+#player-shell[data-layout="list"] .queue-plot{margin-right:0}
+#player-shell[data-layout="list"] #track-list{flex-flow:column nowrap;padding:0;gap:6px;overflow:hidden}
+#player-shell[data-layout="list"] .track-row[data-inside]{position:static;inline-size:auto}
+html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the layout adapts instead */
+#bet-chart{display:block;width:100%;height:clamp(40px,min(64dvh,100dvh - 160px),530px);overflow:hidden}
+.chart-axis{stroke:#333;stroke-width:1}.chart-axis-label{fill:#aaa;font-size:10px}
+.bet-column{fill-opacity:.72}.bet-bar[data-phase="current"] .bet-column{fill-opacity:1}
+.bet-value{font-size:11px;font-variant-numeric:tabular-nums;text-anchor:middle;paint-order:stroke;stroke:#090909;stroke-width:2.5px}
+#loading{display:block;font-size:10px;color:#888}#loading:empty{display:none}details{margin-top:7px;color:#999;font-size:11px}
+summary{cursor:pointer}details p{margin:8px 0 3px}table{border-collapse:collapse;width:100%;font-size:10px}
+th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow-wrap:anywhere}
+#wlog{font:9px/1.5 Consolas,monospace;overflow-wrap:anywhere}#platform-feedback{line-height:1.7}[hidden]{display:none!important}
+/* Only the Alt+X chart transition uses motion. */
+*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.bet-segment{fill-opacity:.3;stroke-opacity:.55}.bet-segment[data-phase="current"]{fill-opacity:.55}.bet-segment[data-duration="unknown"]{stroke-dasharray:3 3}
+/* Platform styles */
+[data-platform="youtube"]{--platform-accent:#ff0033;--platform-ink:#ff778b;--platform-fill:#71303e;--platform-panel:#211317e8;--platform-radius:5px}
+[data-platform="spotify"]{--platform-accent:#1ed760;--platform-ink:#75e69d;--platform-fill:#27543a;--platform-panel:#101e16e8;--platform-radius:10px}
+[data-platform="soundcloud"]{--platform-accent:#ff5500;--platform-ink:#ffad74;--platform-fill:url(#soundcloud-bar);--platform-panel:#241810e8;--platform-radius:2px}
+[data-platform="tiktok"]{--platform-accent:#25f4ee;--platform-ink:#83ece7;--platform-fill:url(#tiktok-bar);--platform-panel:#141b20e8;--platform-radius:4px}
+.bet-bar[data-platform]:not([data-platform=""]) .bet-column{fill:var(--platform-fill);rx:var(--platform-radius);ry:var(--platform-radius)}
+.bet-bar[data-platform]:not([data-platform=""]) .bet-value{fill:var(--platform-ink)}
+.bet-segment[data-platform]:not([data-platform=""]){fill:var(--platform-accent);stroke:var(--platform-accent)}
+.track-row[data-inside]{background:var(--platform-panel,#090909b8)}
+.track-row[data-platform="spotify"] .track-title{font-weight:700;letter-spacing:-.02em}
+.track-row[data-platform="tiktok"][data-inside]{border-right:1px solid #fe2c55}
+/* End platform styles */
+</style>
+</head>
+<body>
+<!-- Playback is complete local audio files (since 24.11.2026); platforms are only where a track was found, credited
+     with a visible link where their terms ask for one. Playback is driven by the keys. -->
+<!-- elements the code still touches; not shown (there is nothing to click anymore) -->
+<div id="playback-bar" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><div id="progress-fill"></div></div>
+<div id="volume-meter" role="meter" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div id="volume-track"><div id="volume-ruler"></div><div class="volume-scale ours" id="volume-ours"><div id="volume-heard"></div></div><div class="volume-scale windows" id="volume-windows-scale"><div id="volume-windows"></div></div><div id="volume-mine" hidden></div></div></div>
+<main id="player-shell">
+<section id="queue-panel" aria-label="Track bets">
+<div id="queue-status"><p id="buffer"></p><button type="button" id="startbtn" hidden>Play music</button><span id="drive-tracks" hidden></span><span id="jev-spend" hidden></span><span id="codex-spend" hidden></span><span id="timeline-zoom" hidden><button type="button" id="zoom-out" aria-label="Show more of the queue">−</button><output id="zoom-level" aria-live="polite">1×</output><button type="button" id="zoom-in" aria-label="Zoom in on the current track">+</button></span></div>
+<div class="queue-plot" id="queue-plot"><svg id="bet-chart" viewBox="0 0 620 300" preserveAspectRatio="none" role="img" aria-label="Bar heights show bets relative to the visible range. The current track is on the right, upcoming tracks on the left. The bottom strip shows duration.">
+<defs id="platform-paints">
+<linearGradient id="soundcloud-bar"><stop stop-color="#73381e"/><stop offset="1" stop-color="#65451e"/></linearGradient>
+<linearGradient id="tiktok-bar"><stop stop-color="#24464a"/><stop offset=".68" stop-color="#30323d"/><stop offset="1" stop-color="#5b3247"/></linearGradient>
+</defs>
+<line id="bet-high" class="chart-axis"></line><line id="bet-low" class="chart-axis"></line>
+<text id="bet-max" class="chart-axis-label"></text><text id="bet-min" class="chart-axis-label"></text>
+<g id="bet-segments"></g><g id="bet-bars"></g></svg>
+<ol id="track-list" role="list">
+<!-- The track card: the current track's is this markup; buildTrackCard() makes the same one for every other track. -->
+<li id="track-current" class="track-row" data-inside>
+<div class="track-info">
+<div class="track-identity">
+<div id="track-line" class="track-line"><strong id="title" class="track-title">…</strong><span id="artist" class="track-artist"></span></div>
+<div class="position"><span id="elapsed">0:00</span> / <span id="duration">—</span><small id="status"></small><small id="notice"></small></div>
+</div>
+<div id="track-current-artwork" class="track-artwork" hidden></div>
+<div class="track-secondary">
+<div id="track-current-meta" class="track-meta"><div id="track-current-stake" class="track-stake"></div><div id="track-current-reasons" class="track-reasons"></div><div id="track-current-components" class="track-components"></div></div>
+<div id="track-current-media" class="track-media"></div>
+<div id="track-current-origins" class="track-origins"></div>
+</div>
+</div>
+</li>
+</ol>
+</div>
+<small id="loading"></small>
+</section>
+<details id="selection-lab" hidden><summary>Selection lab · Jev, taste &amp; mood</summary>
+<div id="selection-work">Waiting for a track.</div>
+</details>
+<details id="dev" lang="ru" hidden><summary>Диагностика</summary>
+<p id="player-resources" hidden></p>
+<p id="trust-metrics" hidden></p>
+<p id="jev-metrics" hidden></p>
+<p><small id="pick"></small></p><p><small id="health"></small></p>
+<p>Почему этот трек</p><div id="why">—</div><div><small id="platform-feedback"></small></div>
+<p>Прошлые ставки</p><div id="bet-history"></div><p>Источники</p><div id="sources"></div><p>Поиск</p><small id="wlog"></small>
+</details>
+</main>
+<div hidden><span id="modebadge"></span><span id="tags"></span><textarea id="note"></textarea><span id="sent"></span><span id="notes"></span></div>
+
+<script>
+const APP_NAME='ADHD Player';
+// Live UI (M58): this code may be replaced while it runs; see #live-host. LIVE.prev is the state handed over by the
+// previous generation (null on a normal page load).
+const LIVE=globalThis.playerLive?.enter?.()??{alive:()=>true, prev:null};
+const whenLoaded=fn=>LIVE.prev?fn():addEventListener('load',fn);
+let P=null, q=[], cur=null, maxPos=0, devForced=null, picked=new Set();
+const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
+const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest');
+// The owner 2026-12-08: the lab and diagnostics are not part of the player window; open the page with ?dev to see them.
+const DEV_PANELS=new URL(location.search,'http://localhost/').searchParams.has('dev');
+const PID=LIVE.prev?.PID??Math.random().toString(36).slice(2); let started=false, gate=null, dwell=0, lastPos=null, halfskip=false;  // dwell: seconds really listened
+addEventListener('pagehide',()=>{
+  commitAltx(true);
+  if(!GUEST&&!emergencyPaused&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
+  navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID}));
+});
+const replacedNode=document.createElement('div');
+const $=id=>LIVE.alive()?document.getElementById(id):replacedNode;  // a replaced generation writes nowhere
+const status=t=>$('status').textContent=t;
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const attr=s=>esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+const platformName=p=>({youtube:'YouTube Music',soundcloud:'SoundCloud',spotify:'Spotify',tiktok:'TikTok'}[p]||p||'Unknown');
+function platformLink(url,platform,label){
+  const text=esc(label), hosts={youtube:['music.youtube.com','www.youtube.com','youtube.com','youtu.be'],
+    soundcloud:['soundcloud.com','www.soundcloud.com','m.soundcloud.com'],spotify:['open.spotify.com'],tiktok:['www.tiktok.com','tiktok.com']};
+  try{
+    const u=new URL(url);
+    if(u.protocol!=='https:'||u.username||u.password||u.port||!hosts[platform]?.includes(u.hostname)) return text;
+    return `<a href="${attr(u.href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+  }catch(error){ return text }
+}
+async function api(path, body){
+  if(!LIVE.alive()&&path!=='/api/event') throw new Error('replaced by a newer page');
+  const response=await fetch(path, body?{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)
+  }:{});
+  if(!response.ok) throw new Error('HTTP '+response.status);
+  return response.json();
+}
+
+/* ---- dev mode: on while the owner is looking at this window (visible + focused); 🛠 forces on/off/auto ---- */
+function looking(){ return document.visibilityState==='visible' && document.hasFocus() }
+function applyMode(){ const on = !GUEST && DEV_PANELS;
+  $('dev').hidden = !on;
+  $('modebadge').textContent = devForced===null ? (on?'авто: смотришь':'авто') : (devForced?'вкл':'выкл');
+  if(on) refreshDev(); }
+function toggleDev(){ devForced = devForced===null ? true : devForced ? false : null; applyMode() }
+['focus','blur','visibilitychange'].forEach(e=>window.addEventListener(e,applyMode));
+
+const bar=(v,good)=>good ? `<meter min="0" max="1" low="0.5" optimum="1" value="${v||0}"></meter>`
+                            : `<meter min="0" max="1" high="0.5" optimum="0" value="${v||0}"></meter>`;
+const cut=(t,n=170)=>{ t=String(t??'—'); return n<=0 ? '' : t.length>n ? t.slice(0,n)+'…' : t };
+if(!GUEST) setInterval(()=>refreshDev(), 5000);
+document.querySelectorAll('#tags button').forEach(b=>b.onclick=()=>{ if(GUEST||!cur) return; const t=b.dataset.t;
+  b.dataset.on = b.dataset.on ? '' : '1'; b.textContent = (b.dataset.on?'✓ ':'') + b.textContent.replace(/^✓ /,''); api('/api/feedback',{videoId:cur.videoId,title:cur.title,artists:cur.artists,tags:[t]});
+  status('Marked · '+b.textContent.replace(/^✓ /,'')); if(['vocal','old','cover'].includes(t)) setTimeout(()=>nextTrack('alt_x'),400); });
+async function sendNote(){ const t=$('note').value.trim(); if(GUEST||!t) return;
+  await api('/api/feedback',{videoId:cur?.videoId,title:cur?.title,artists:cur?.artists,tags:[],text:t});
+  $('note').value=''; $('sent').textContent='сохранено — Claude прочитает'; setTimeout(()=>$('sent').textContent='',4000); refreshDev(); }
+
+/* ---- player ---- */
+const queueKey=t=>t.queue_id??(t.from_library?t.replay_token:t.videoId);
+function appendQueue(tracks){
+  const known=new Map(q.map(t=>[queueKey(t),t])), seen=new Set(), ordered=[];
+  const current=cur?queueKey(cur):null;
+  for(const t of tracks){
+    if(!t) continue;
+    const key=queueKey(t);
+    if(key==null||key===''||picked.has(key)||key===current||seen.has(key)) continue;
+    ordered.push(known.has(key)?Object.assign(known.get(key),t):t); seen.add(key);
+  }
+  q=ordered.concat(q.filter(t=>!seen.has(queueKey(t))&&!picked.has(queueKey(t))&&queueKey(t)!==current));
+  if(selection?.single_next) q=q.slice(0,1);
+}
+let selection=null, exploration=null, previewNext=null;
+let guestCatalog=[], guestDeck=[], guestSerial=0, guestLoading=null, guestRefreshAt=0;
+const guestFailed=new Set();
+function fillGuestChoices(){
+  selection={single_next:true,selection_depth:1,selection_trust:0,discovery_reserve:5};
+  exploration=(exploration||[]).filter(t=>!picked.has(queueKey(t))&&!guestFailed.has(t.videoId));
+  if(guestFailed.size) guestDeck=guestDeck.filter(t=>!guestFailed.has(t.videoId));
+  if(!exploration.length&&!guestDeck.length){
+    guestDeck=guestCatalog.filter(t=>!guestFailed.has(t.videoId));
+    for(let i=guestDeck.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      [guestDeck[i],guestDeck[j]]=[guestDeck[j],guestDeck[i]];
+    }
+    picked.clear();
+  }
+  while(exploration.length<5&&guestDeck.length){
+    exploration.push({...guestDeck.pop(),queue_id:'guest-'+(++guestSerial),exploratory:true});
+  }
+  primeQueue(); showQueue();
+}
+function refillGuest(){
+  if(guestLoading) return guestLoading;
+  if(guestCatalog.length>guestFailed.size||Date.now()<guestRefreshAt){
+    fillGuestChoices(); return Promise.resolve();
+  }
+  guestRefreshAt=Date.now()+30000;
+  guestLoading=api('/api/guest').then(data=>{
+    if(!Array.isArray(data.tracks)) throw new Error('Guest catalog unavailable');
+    const tracks=new Map(data.tracks.filter(t=>t?.videoId&&t.audio_url).map(t=>[t.videoId,t]));
+    for(const old of guestCatalog){
+      if(tracks.get(old.videoId)?.audio_url!==old.audio_url) guestFailed.delete(old.videoId);
+    }
+    guestCatalog=[...tracks.values()];
+    fillGuestChoices();
+  }).finally(()=>{guestLoading=null});
+  return guestLoading;
+}
+function queueTrust(){
+  const profile=selection??S;
+  if(Number.isFinite(profile?.selection_trust)) return profile.selection_metrics?profile.selection_trust:0;
+}
+function queueVisible(){ return (queueTrust()??100)>50 }
+function visibleQueue(){
+  if(selection?.single_next){
+    const next=q[0]??exploratoryChoice(cur);
+    return next?[next]:[];
+  }
+  return queueVisible()?q:[];
+}
+function renderPlaybackProgress(pos,dur){
+  const pct=Number.isFinite(dur)&&dur>0?Math.max(0,Math.min(100,(Math.max(0,pos||0)/dur)*100)):0;
+  const bar=$('playback-bar'), fill=$('progress-fill');
+  fill.style.width=pct.toFixed(3)+'%';
+  const whole=Math.round(pct);
+  bar.setAttribute('aria-valuenow',String(whole));
+  bar.setAttribute('aria-valuetext',whole+'%');
+}
+function primeQueue(){
+  const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
+  B.local.prime([cur,...q.slice(0,depth),...(exploration||[])]);
+}
+// Keep the last few confirmed reactions in this window. A new listener can
+// change direction immediately even while the next server ranking is pending.
+const moodTracks=new Map(), moodReactions=[];
+function rememberMood(data){
+  const track=moodTracks.get(data.queue_id??data.videoId);
+  if(!track) return;
+  const now=Date.now();
+  if(moodReactions.length && now-moodReactions.at(-1).at>20*60*1000) moodReactions.length=0;
+  let weight;
+  if(data.kind==='like' || data.kind==='end') weight=1;
+  else if(data.manual_switch && ['alt_x','early'].includes(data.kind)){
+    const ms=data.reaction_ms;
+    if(!Number.isFinite(ms) || ms<=0) return;
+    const recent=moodReactions.filter(r=>Number.isFinite(r.ms)).slice(-4).map(r=>r.ms).sort((a,b)=>a-b);
+    const baseline=Math.max(250,recent.length?recent[Math.floor(recent.length/2)]:1300);
+    // A pause relative to the person's recent skips is a weak positive.
+    // Durable positive feedback still comes from likes and sustained listening.
+    weight=Math.max(-1,Math.min(.55,Math.log2(ms/baseline)*.7-.15));
+  }else return;
+  moodReactions.push({track,weight,ms:data.reaction_ms,at:now});
+  if(moodReactions.length>6) moodReactions.shift();
+}
+function recentMoodScore(track){
+  let total=0, scale=0;
+  for(let i=moodReactions.length-1;i>=0;i--){
+    const r=moodReactions[i], other=r.track;
+    if(Date.now()-r.at>20*60*1000) break;
+    let similarity=0, evidence=0;
+    const distance=track.distances?.[other.videoId];
+    if(Number.isFinite(distance)){ similarity+=2*(1-2*distance); evidence+=2 }
+    for(const [a,b] of [[track.artists,other.artists],[track.mood??track.bet_mood,other.mood??other.bet_mood],
+                        [track.energy,other.energy],[track.pace,other.pace]]){
+      if(a && b){ similarity+=a===b?1:-.35; evidence++ }
+    }
+    if(evidence){
+      const recency=.56**(moodReactions.length-1-i);
+      total+=recency*r.weight*similarity/evidence;
+      scale+=recency;
+    }
+  }
+  return scale?total/scale:0;
+}
+function exploratoryChoice(anchor){
+  const singleGuest=GUEST&&guestCatalog.length-guestFailed.size===1;
+  const choices=exploration?.filter(t=>(t.videoId!==anchor?.videoId||(singleGuest&&queueKey(t)!==queueKey(anchor)))&&
+    !picked.has(queueKey(t))&&!guestFailed.has(t.videoId)&&!B.local.files.get(t.videoId)?.preloadFailed)||[];
+  const key=anchor?queueKey(anchor):null;
+  const existing=previewNext?.anchor===key&&choices.find(t=>t.videoId===previewNext.videoId);
+  const explore=!queueVisible()||selection?.skip_burst;
+  let choice=existing||undefined, highest=-Infinity;
+  if(!choice) for(const t of choices){
+    const local=recentMoodScore(t), server=t.session_mood?.score;
+    const mood=Number.isFinite(server)?server+.4*local:local;
+    const score=mood+(explore?(t.distances?.[anchor?.videoId]??.5):0);
+    if(score>highest){ highest=score; choice=t }
+  }
+  if(choice) previewNext={anchor:key,videoId:choice.videoId};
+  return choice;
+}
+function refreshSingleNext(tracks, options, announced){
+  const offered=[...tracks,...options];
+  const updated=offered.find(t=>announced&&queueKey(t)===queueKey(announced));
+  const head=updated??announced??tracks.find(t=>t.videoId!==cur?.videoId&&!picked.has(queueKey(t)));
+  const probe=announced&&announced!==q[0];
+  const seen=new Set([head?.videoId,cur?.videoId]);
+  q=[];
+  if(!probe) appendQueue([head]);
+  exploration=[...(probe?[head]:[]),...offered.filter(t=>{
+    if(seen.has(t.videoId)||picked.has(queueKey(t))) return false;
+    seen.add(t.videoId);
+    return true;
+  })].slice(0,selection.discovery_reserve??Infinity);
+}
+let refillPending=null, refillRequest='', settledTrack=null;
+function refill(){
+  if(GUEST) return refillGuest();
+  const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
+  const settled=cur&&!altxGesture&&listenedSeconds()>=3;
+  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(anchor?'&v='+encodeURIComponent(anchor):'');
+  if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
+  refillRequest=request;
+  refillPending=(async()=>{
+    if(eventDelivery) await eventDelivery;
+    const data=await api(request);
+    const announced=selection?.single_next?visibleQueue()[0]:null;
+    if(!Array.isArray(data)) selection=data;
+    const previous=new Map((exploration||[]).map(t=>[t.videoId,t]));
+    exploration=Array.isArray(data.exploration)?data.exploration.filter(t=>t.videoId!==cur?.videoId).map(t=>{
+      const old=previous.get(t.videoId);
+      return old?.queue_id<0&&t.queue_id<0?{...t,queue_id:old.queue_id}:t;
+    }):null;
+    if(data.single_next) refreshSingleNext(data.tracks??[],exploration??[],announced);
+    else if(exploration&&(!queueVisible()||!data.tracks?.length)) q=[];
+    else appendQueue(data.tracks??data);
+    primeQueue(); showQueue();
+  })().finally(()=>{ refillPending=null });
+  return refillPending;
+}
+if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
+/* No CSS, so the page is fitted by content: after every render fit() shortens lists and texts until the page is
+   no taller than the window (adaptive to any size; nothing scrolls). Data is cached, rendering is separate. */
+let W=null, S=null, N=[];
+const FULL={queue:5, log:8, src:8, ev:170, notes:3, srcw:40, wide:1};
+let LIM={...FULL};
+const stakePoints=v=>Number.isFinite(v)?(Math.max(-1,Math.min(1,v))+1)*50:null;
+function stakeText(v){
+  const points=stakePoints(v);
+  return points===null?'—':String(Math.round(points));
+}
+const componentText=(t,labels=[['experience','Опыт'],['game','Трек'],['similarity','Сходство'],['account','Библиотека']])=>labels
+  .filter(([key])=>Number.isFinite(t?.bet_components?.[key])).map(([key,label])=>label+' '+stakeText(t.bet_components[key])).join(' · ');
+function trackComponents(t){
+  return componentText(t,[['experience','Past listening'],['game','Track'],['similarity','Similarity'],['account','Library']]);
+}
+function choiceReasons(track){
+  const trait={timbre:'Timbre',dynamics:'Dynamics',pulse:'Rhythm'}[track.bet_intro];
+  const segment=track.start_fraction>0?'Excerpt':'Opening';
+  const mood={calm:'Calm',bright:'Upbeat',intense:'Intense',dark:'Dark',sad:'Melancholy',
+    energy_low:'Soft sound',energy_medium:'Moderate drive',energy_high:'High drive'}[track.bet_mood];
+  const labels={experience:'Past listening',game:'This session',similarity:'Similar tracks',novelty:'Novelty',
+    prior:'Initial rank',account:'Personal library',intro:trait?segment+' · '+trait:segment,
+    jev:'Jev'+(mood?' · '+mood:''),session_mood:'Current session mood'};
+  const exact=track.bet_contributions, saved=track.bet_components||{};
+  const contributions=exact||{experience:saved.experience,game:saved.game,similarity:saved.similarity,
+    prior:Number.isFinite(track.bet_prior)?-track.bet_prior:undefined,
+    account:Number.isFinite(saved.account)?saved.account+1:undefined};
+  const known=Object.entries(labels).filter(([key])=>Number.isFinite(contributions[key])&&contributions[key]!==0);
+  if(exact) known.sort(([a],[b])=>Math.abs(contributions[b])-Math.abs(contributions[a]));
+  return known.map(([key,label])=>label+' '+(contributions[key]>0?'↑':'↓')).join(' · ');
+}
+const chartNodes=new Map();
+const TRACK_COLORS=['#8cbed2','#d6ab82','#abc48e','#baa8dc','#d99fa8','#d1c886','#8fccc0','#a4b0de'];
+const trackTheme=platform=>['youtube','spotify','soundcloud','tiktok'].includes(platform)?platform:'';
+let chartTimeline=null;
+let trackDetailId=0;
+function sourceDisplayTitle(title){
+  return title.replace(/^(Spotify|SoundCloud): плейлист /,'$1 playlist: ')
+    .replace(/^Spotify: сохранённые треки$/,'Spotify saved tracks')
+    .replace(/^Spotify: каталог /,'Spotify artist catalog: ')
+    .replace(/^SoundCloud: похожие на /,'SoundCloud related to ')
+    .replace(/^YouTube Music: радио /,'YouTube Music radio: ');
+}
+function provenanceEntries(t){
+  const extra=t.phase==='current'&&W&&(!W.videoId||W.videoId===cur?.videoId)?W.sources||[]:[];
+  const records=new Map();
+  for(const s of [...t.sources||[],...extra]) records.set(s.id??[s.platform,s.kind,s.key,s.title].join('|'),s);
+  const all=[...records.values()], historical=s=>['historical','legacy'].includes(s.kind), specific=all.filter(s=>!historical(s));
+  const labels={search:'Search',playlist:'Playlist',home:'Recommendations · Home',radio:'Recommendations · Radio',
+    foryou:'Recommendations · Feed',related:'Recommendations · Related',recommendations:'Recommendations',saved:'Library',
+    liked:'Liked tracks',history:'Listening history',
+    artist_catalog:'Artist catalog',artist:'Artist catalog'};
+  const humanKey=s=>s&&!/^(?:\d+|[A-Za-z0-9_-]{16,}|\w+:[^\s]+|https?:\/\/)/.test(s)?s:'';
+  if(!all.length) return [{platform:t.platform,kind:'other',label:platformName(t.platform)+' · Other source · '+sourceDisplayTitle(t.source||'Unspecified')}];
+  return (specific.length?specific:all).map(s=>{
+    const kind=s.kind==='playlists'?'playlist':s.kind;
+    const category=historical(s)?'Other source · Historical record':labels[kind]||'Other source';
+    return {platform:s.platform,kind,label:platformName(s.platform)+' · '+category+' · '+sourceDisplayTitle(s.title||humanKey(s.key)||'Untitled')};
+  });
+}
+function provenanceText(t){return provenanceEntries(t).map(s=>s.label).join('\n')}
+function renderTrackMarks(box,groups){
+  const key=JSON.stringify(groups);
+  if(box.dataset.marks===key&&box.children.length) return;
+  box.dataset.marks=key;
+  box.textContent='';
+  const paths={youtube:'M2 4h12v8H2z M7 6l3 2-3 2z',spotify:'M2 5q6-3 12 1 M3 8q5-2 10 1 M4 11q4-2 8 1',
+    soundcloud:'M1 10v2 M3 8v4 M5 6v6 M7 4a4 4 0 0 1 6 3 2.5 2.5 0 0 1 0 5H7z',
+    tiktok:'M8 3v8a2.5 2.5 0 1 1-2.5-2.5 M8 3q1 4 5 4', audio:'M2 10V8a6 6 0 0 1 12 0v2 M2 9h3v5H2z M11 9h3v5h-3z',
+    search:'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M10 10l4 4',playlist:'M2 4h12 M2 8h9 M2 12h6',
+    recommendations:'M8 1l1.5 4.5L14 7l-4.5 1.5L8 13l-1.5-4.5L2 7l4.5-1.5z',
+    other:'M4 8h.1 M8 8h.1 M12 8h.1'};
+  for(const [icons,label] of groups){
+    const mark=document.createElement('span');mark.className='track-mark';
+    mark.setAttribute('role','img');mark.setAttribute('aria-label',label);mark.setAttribute('title',label);
+    for(const name of icons){
+      const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      icon.setAttribute('viewBox','0 0 16 16');icon.setAttribute('aria-hidden','true');icon.setAttribute('data-mark',name||'other');
+      const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+      path.setAttribute('d',paths[name]||paths.other);path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');
+      path.setAttribute('stroke-width','1.4');path.setAttribute('stroke-linejoin','round');path.setAttribute('stroke-linecap','round');
+      icon.appendChild(path);mark.appendChild(icon);
+    }
+    box.appendChild(mark);
+  }
+}
+function trackOriginMarks(track){
+  const groups=new Map();
+  for(const entry of provenanceEntries(track)){
+    const kind=['home','radio','foryou','related','recommendations'].includes(entry.kind)?'recommendations':
+      ['search','playlist'].includes(entry.kind)?entry.kind:'other';
+    const icons=[entry.platform,kind], key=icons.join('/');
+    const group=groups.get(key);
+    if(group) group[1]+='\n'+entry.label;
+    else groups.set(key,[icons,entry.label]);
+  }
+  return [...groups.values()];
+}
+function chartEntries(){
+  const current=cur?'q:'+String(queueKey(cur)):null, entries=[];
+  if(cur) entries.push({...cur,key:current,phase:'current'});
+  visibleQueue().forEach(t=>entries.push({...t,key:'q:'+String(queueKey(t)),phase:'queue'}));
+  return entries;
+}
+function nextTrackColor(used){
+  for(let i=0;;i++){
+    const color=TRACK_COLORS[i]??'hsl('+(i*137.508).toFixed(3)+' 47% 67%)';
+    if(!used.has(color)){ used.add(color); return color }
+  }
+}
+function formatClock(seconds){
+  return Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
+}
+function trackArtwork(track){
+  const values=track.artwork_urls||globalThis.playerArtwork?.[track.videoId];
+  if(!Array.isArray(values)) return [];
+  const hosts=['i.ytimg.com','yt3.googleusercontent.com','lh3.googleusercontent.com','yt3.ggpht.com','i.scdn.co','i1.sndcdn.com'];
+  return [...new Set(values.flatMap(value=>{
+    try{
+      const url=new URL(value);
+      return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&hosts.includes(url.host)?[url.href]:[];
+    }catch{return []}
+  }))];
+}
+function showTrackArtwork(gallery,urls,width,height){
+  const count=width<156||height<220?0:Math.min(3,Math.floor(width/144));
+  const density=Math.max(1,window.devicePixelRatio||1);
+  const visible=urls.slice(0,count), signature=density+' '+visible.join(' ');
+  if(gallery.dataset.artwork===signature) return;
+  gallery.dataset.artwork=signature;
+  gallery.hidden=!visible.length;
+  gallery.textContent='';
+  for(const url of visible){
+    const image=document.createElement('img');
+    image.setAttribute('alt','');image.setAttribute('decoding','async');
+    image.setAttribute('loading','lazy');image.setAttribute('referrerpolicy','no-referrer');
+    image.onerror=()=>{
+      image.hidden=true;
+      gallery.hidden=[...gallery.children].every(child=>child.hidden);
+    };
+    image.onload=()=>{
+      image.style.maxInlineSize=image.naturalWidth/density+'px';
+      image.style.maxBlockSize=image.naturalHeight/density+'px';
+    };
+    image.setAttribute('src',url);
+    gallery.appendChild(image);
+  }
+}
+// One track card for every track (The owner 2026-12-08: the same blocks in the playlist and on the timeline). The current
+// track's card is the markup in #track-current; buildTrackCard() makes the same structure for the others, inside a
+// button + popover pair so a card that does not fit can still be opened. fillTrackCard() fills either one; the
+// layouts (timeline, playlist) only place and size the cards.
+function buildTrackCard(key){
+  const make=(tag,name)=>{const element=document.createElement(tag);element.className=name;return element};
+  const row=make('li','track-row'), line=make('div','track-line'), name=make('strong','track-title'),
+        artist=make('span','track-artist'), meta=make('div','track-meta'), stake=make('div','track-stake'),
+        reasons=make('div','track-reasons'), components=make('div','track-components'), source=make('div','track-origins'),
+        details=make('div','track-details'), button=make('button','track-detail-button'),
+        info=make('div','track-info'), identity=make('div','track-identity'), secondary=make('div','track-secondary'),
+        time=make('div','position'), platforms=make('div','track-media'), gallery=make('div','track-artwork');
+  details.id='track-details-'+(++trackDetailId);
+  button.type='button';
+  button.setAttribute('popovertarget',details.id);
+  line.appendChild(name); line.appendChild(artist);
+  identity.appendChild(line); identity.appendChild(time);
+  gallery.hidden=true;
+  meta.appendChild(stake); meta.appendChild(reasons); meta.appendChild(components);
+  info.appendChild(identity); info.appendChild(gallery);
+  secondary.appendChild(meta); secondary.appendChild(platforms); secondary.appendChild(source);
+  info.appendChild(secondary);
+  details.appendChild(info);
+  row.appendChild(button); row.appendChild(details);
+  row.dataset.key=key;
+  return {row,name,artist,time,meta,stake,reasons,components,platforms,source,details,button,gallery};
+}
+function currentTrackCard(){
+  return {row:$('track-current'),stake:$('track-current-stake'),reasons:$('track-current-reasons'),
+          components:$('track-current-components'),platforms:$('track-current-media'),source:$('track-current-origins')};
+}
+function fillTrackCard(card,track,border){
+  const mediaMarks=[[['audio',track.audio_platform],track.mediaNote]], originMarks=trackOriginMarks(track);
+  if(track.platform!==track.audio_platform) mediaMarks.push([[track.platform],'Catalog: '+platformName(track.platform)]);
+  card.row.dataset.key=track.key;
+  card.row.setAttribute('data-platform',trackTheme(track.platform));
+  card.row.style.borderLeftColor=border;
+  if(card.details) card.details.style.borderLeftColor=border;
+  card.stake.textContent='Bet '+stakeText(track.bet_score);
+  card.reasons.textContent=choiceReasons(track);
+  card.components.textContent=trackComponents(track);
+  renderTrackMarks(card.platforms,mediaMarks);
+  renderTrackMarks(card.source,originMarks);
+}
+function renderTrackRow(track,node,duration,media,index){
+  const list=$('track-list'), border='var(--platform-accent, '+node.color+')';
+  const filled={...track,mediaNote:media};
+  if(track.phase==='current'){
+    node.row?.remove();
+    fillTrackCard(currentTrackCard(),filled,border);
+    return;
+  }
+  if(!node.row) Object.assign(node,buildTrackCard(track.key));
+  fillTrackCard(node,filled,border);
+  node.name.textContent=track.title||'';
+  node.artist.textContent=track.artists||'';
+  node.time.textContent=duration==null?'Duration unavailable':formatClock(duration);
+  node.button.textContent=stakeText(track.bet_score)+' · '+(track.title||'Track');
+  if(list.children[index]!==node.row) list.insertBefore(node.row,list.children[index]||null);
+}
+function chartDuration(track){
+  const audio=track.phase==='current'?X?.dur():B.local.files.get(track.videoId)?.duration;
+  return [audio,track.duration_s].find(seconds=>Number.isFinite(seconds)&&seconds>0);
+}
+function chartPosition(track){
+  return track?.phase==='current'&&cur&&track.key==='q:'+String(queueKey(cur))
+    ? Math.max(0,Math.min(track.seconds,X?.pos()||0)) : 0;
+}
+// M53: one pure rule for the shape a track card can take at a given size (tested on its own).
+//   full      the regular card with all adaptive tiers
+//   row       short and wide: one line, title · artist
+//   vertical  narrow and tall: sideways title · artist
+//   none      too small for readable text: the overflow chip takes over
+function trackCardShape(width,height,{fullWidth=126,fullHeight=92}={}){
+  if(width>=fullWidth&&height>=fullHeight) return 'full';
+  if(width>=fullWidth&&height>=24) return 'row';
+  if(width>=16&&width<fullWidth&&height>=120) return 'vertical';
+  return 'none';
+}
+function orientCard(row,shape){
+  if(shape==='row'||shape==='vertical') row.dataset.orient=shape; else delete row.dataset.orient;
+}
+function positionTrackInfo(item, py, right, width, baseline, remainingFraction){
+  const {n,phase}=item;
+  if(phase==='current'){
+    const room=Math.max(0,baseline-py);
+    const row=$('track-current'), compact=width<140||room<42;
+    const sliver=width<76&&trackCardShape(width,room,{fullWidth:76})==='vertical';
+    orientCard(row,sliver?'vertical':null);
+    const top=Math.max(0,py);
+    row.hidden=(width<76&&!sliver)||room<26;
+    row.dataset.compact=String(compact);
+    row.style.top=top+'px';
+    row.style.width=width+'px';
+    row.style.height=room+'px';
+    showTrackArtwork($('track-current-artwork'),n.artwork,width,baseline-py);
+    row.dataset.hide=width>=420||remainingFraction>=.65?''
+      :width>=310||remainingFraction>=.4?'origins'
+      :width>=200||remainingFraction>=.18?'origins media'
+      :'origins media components';
+    return !row.hidden&&!sliver;   // a sideways sliver leaves the bet label above the bar
+  }
+  const {row,details,button}=n;
+  const room=baseline-py;
+  // Waiting slivers keep their chip below the chart (it opens the full details); only the short-wide row shape is new here.
+  const shape=trackCardShape(width,room);
+  const inside=shape==='full'||shape==='row';
+  orientCard(row,shape);
+  showTrackArtwork(n.gallery,n.artwork,inside?width:0,room);
+  if(n.inside!==inside){
+    n.inside=inside;
+    button.hidden=inside;
+    if(inside){ row.setAttribute('data-inside',''); details.removeAttribute('popover') }
+    else { row.removeAttribute('data-inside'); details.setAttribute('popover','auto') }
+  }
+  if(inside){
+    row.style.left=(right-width)+'px';
+    row.style.top=py+'px';
+    row.style.width=width+'px';
+    row.style.height=room+'px';
+  }else{
+    row.style.width='';
+    row.style.height='';
+  }
+  return inside;
+}
+// Playlist mode: no chart, every track as a full card in one column, the current one first.
+// The owner 2026-12-08, two switches with memory in between:
+//   to the playlist  when the window is as tall as the screen but not as wide (docked at the edge);
+//   to the timeline  when the window is wider than it is tall (full screen, maximized, a strip along the edge);
+//   any other size keeps the mode it has. The page is a little shorter than the window (the exe's title bar,
+//   borders), hence the slack.
+const TIMELINE_PX_PER_SECOND=1.5, LIST_CARD_PX=84, LIST_GAP_PX=6, SCREEN_SLACK_PX=48;
+let listMode=false;
+function listLayout(){
+  const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
+  const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
+  if(tall&&!wide) listMode=true;
+  else if(w>h) listMode=false;
+  return listMode;
+}
+// Every card keeps one height; a shorter window shows fewer cards (the last ones go). Only when a single card is
+// left and even it does not fit does it shrink, and its container queries simplify it (The owner 2026-12-08).
+function listRoom(){
+  const list=$('track-list'), top=list.getBoundingClientRect?.().top||0;
+  const below=[...document.querySelectorAll('#player-shell > details')].reduce((h,d)=>h+(d.getBoundingClientRect?.().height||0)+7,0);
+  return Math.max(24,(document.documentElement.clientHeight||innerHeight)-top-below-12);
+}
+// The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
+// time left, as if it moved up behind the top edge, its content adapts (container queries), and the cards below
+// move up into the room it frees.
+let listState=null;
+function layoutList(items){
+  $('player-shell').dataset.layout='list';
+  listState={items};
+  items.forEach(({n,phase})=>{
+    const row=phase==='current'?$('track-current'):n.row;
+    if(phase==='current'){ row.dataset.compact='false'; row.dataset.hide=''; orientCard(row,null) }
+    else{
+      orientCard(row,'full');
+      if(n.inside!==true){ n.inside=true; n.button.hidden=true; row.setAttribute('data-inside',''); n.details.removeAttribute('popover') }
+    }
+  });
+  updateListProgress(true);
+}
+function listCurrentHeight(item){
+  if(!item||item.phase!=='current'||!(item.seconds>0)) return 0;
+  return Math.max(0,Math.round(LIST_CARD_PX*(1-chartPosition(item)/item.seconds)));
+}
+function updateListProgress(artwork=false){
+  if(!listState||$('player-shell').dataset.layout!=='list') return;
+  const {items}=listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
+  const currentHeight=current?Math.min(room,listCurrentHeight(current)):0;
+  const rest=room-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
+  const others=items.length-(current?1:0);
+  let fits=Math.max(0,Math.floor((rest+LIST_GAP_PX)/(LIST_CARD_PX+LIST_GAP_PX)));
+  // Nothing else fits: one card still shows, smaller (only when the current one has slid out or there is none).
+  const squeezed=!fits&&others&&currentHeight===0;
+  if(squeezed) fits=1;
+  let shownOthers=0;
+  items.forEach((item)=>{
+    const {n,phase}=item, row=phase==='current'?$('track-current'):n.row;
+    let height, shown;
+    if(phase==='current'){ height=currentHeight; shown=height>0 }
+    else{ shown=shownOthers<fits; if(shown) shownOthers++; height=squeezed?Math.min(LIST_CARD_PX,rest):LIST_CARD_PX }
+    const revealed=shown&&row.hidden;
+    row.hidden=!shown;
+    const px=height+'px';
+    if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
+    if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
+  });
+}
+function drawStakeAxis(left,right,baseline,low,high){
+  const digits=high>low?Math.max(1,Math.min(5,Math.ceil(-Math.log10(high-low)))):1;
+  for(const [line,id,y,value] of [['bet-high','bet-max',0,high],['bet-low','bet-min',baseline,low===high?null:low]]){
+    const label=$(id), grid=$(line);
+    label.textContent=value===null?'':String(Number(value.toFixed(digits)));
+    label.setAttribute('x',2);label.setAttribute('y',y===0?12:y-3);
+    for(const [key,coordinate] of Object.entries({x1:left,x2:right,y1:y,y2:y})) grid.setAttribute(key,coordinate);
+  }
+}
+function updateChartProgress(){
+  if(!chartTimeline) return;
+  const {left,right,baseline,scale,items}=chartTimeline;
+  if(items[0]?.phase==='current'&&(!cur||items[0].key!=='q:'+String(queueKey(cur)))) return;
+  const played=chartPosition(items[0]);
+  const finished=items[0]?.phase==='current'&&played>=items[0].seconds;
+  const visible=finished?items.slice(1):items;
+  const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
+  const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;
+  drawStakeAxis(left,right,baseline,low,high);
+  const current=items[0]?.phase==='current'?items[0]:null;
+  // M46: zoom stretches the time axis; the far end of the queue is clipped at the left edge.
+  const zoom=chartTimeline.zoom||1, zoomed=scale*zoom;
+  // The owner 2026-12-08: a resize never stretches or squeezes the timeline; tracks that do not fit are hidden at the
+  // left edge. Only a current track longer than the whole width scales down (renderChart picks that scale).
+  const currentWidth=current?Math.min(right-left,(current.seconds-played)*zoomed):0;
+  chartTimeline.queuedScale=scale;
+  // Single-next (one track waits): it takes the room the current track frees, as before.
+  const waitingSeconds=items.slice(current?1:0).reduce((sum,item)=>sum+item.seconds,0);
+  const queuedScale=chartTimeline.single&&waitingSeconds?(right-left-currentWidth)/waitingSeconds:zoomed;
+  let edge=right;
+  let lastLabel=Infinity;
+  for(const item of items){
+    const {n,seconds,stake,phase}=item;
+    const width=phase==='current'?currentWidth:seconds*queuedScale;
+    const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
+    const remaining=finished&&phase==='current'?0:Math.max(0,visibleRight-visibleLeft), x=visibleLeft+remaining/2;
+    edge=start;
+    n.segment.setAttribute('x',Math.min(right,visibleLeft).toFixed(3));
+    n.segment.setAttribute('width',remaining.toFixed(3));
+    n.g.setAttribute('visibility',remaining>0?'visible':'hidden');
+    if(phase!=='current'&&n.row) n.row.hidden=remaining<=0;   // no chip below the chart for a track off the left edge
+    const columnWidth=remaining-Math.min(4,remaining*.2);
+    const py=stake===null||!remaining?baseline:low===high?0:Math.min(baseline-2,baseline*(high-stake)/(high-low));
+    const remainingFraction=phase==='current'?1-played/seconds:1;
+    const detailsVisible=positionTrackInfo(item,py,visibleRight,columnWidth,baseline,remainingFraction);
+    n.bar.setAttribute('height',baseline-py);
+    if(remaining<=0) continue;
+    n.bar.setAttribute('width',columnWidth.toFixed(3));
+    n.bar.setAttribute('x',(remaining/2-columnWidth).toFixed(3));
+    const labelX=Math.min(right-11,Math.max(left+11,x));
+    const showLabel=!detailsVisible&&lastLabel-labelX>=24&&(phase!=='current'||columnWidth>=22);
+    n.value.setAttribute('visibility',showLabel?'visible':'hidden');
+    n.value.setAttribute('x',(labelX-x).toFixed(2));
+    n.value.setAttribute('y',py<16?12:-7);
+    if(showLabel) lastLabel=labelX;
+    const position='translate('+x.toFixed(2)+'px,'+py.toFixed(2)+'px)';
+    if(n.g.style.transform!==position) n.g.style.transform=position;
+  }
+}
+function renderChart(){
+  const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();
+  const list=$('track-list'), currentRow=$('track-current');
+  if(list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
+  if(!cur){
+    currentRow.dataset.key='';
+    currentRow.dataset.hide='';
+    currentRow.dataset.compact='false';
+    currentRow.hidden=false;
+    currentRow.removeAttribute('data-platform');
+    currentRow.style.borderLeftColor='';
+    currentRow.style.width='';
+    currentRow.style.top='';
+    currentRow.style.height='';
+    $('track-current-stake').textContent='';
+    $('track-current-reasons').textContent='';
+    $('track-current-components').textContent='';
+    showTrackArtwork($('track-current-artwork'),[],0,0);
+    $('track-current-media').textContent='';
+    $('track-current-origins').textContent='';
+  }
+  const bounds=$('queue-plot').getBoundingClientRect?.()||{}, width=Math.max(32,bounds.width||620);
+  const chart=$('bet-chart'), height=chart.getBoundingClientRect?.().height||300;
+  const left=25, right=width, baseline=height-14;
+  const make=tag=>document.createElementNS('http://www.w3.org/2000/svg',tag);
+  chart.setAttribute('viewBox','0 0 '+width+' '+height);
+  const durations=entries.map(chartDuration), placeholder=durations.find(Boolean)??1;
+  const usedColors=new Set(entries.map(t=>chartNodes.get(t.key)?.color).filter(Boolean));
+  const items=entries.map((t,i)=>{
+    keep.add(t.key); let n=chartNodes.get(t.key);
+    if(!n){
+      const g=make('g'), segment=make('rect'), bar=make('rect'), value=make('text'), title=make('title'), color=nextTrackColor(usedColors);
+      g.setAttribute('class','bet-bar');bar.setAttribute('class','bet-column');bar.setAttribute('fill',color);
+      value.setAttribute('class','bet-value');value.setAttribute('fill',color);
+      segment.setAttribute('class','bet-segment');segment.setAttribute('height',6);
+      segment.setAttribute('fill',color);segment.setAttribute('stroke',color);
+      g.appendChild(bar);g.appendChild(value);g.appendChild(title);
+      n={g,segment,bar,value,title,color};chartNodes.set(t.key,n);
+      bands.appendChild(segment);
+    }
+    const stake=stakePoints(t.bet_score), known=stake!==null;
+    const theme=trackTheme(t.platform);
+    n.artwork=trackArtwork(t);
+    const full=[t.artists,t.title].filter(Boolean).join(' — '), origins=provenanceText(t);
+    n.g.setAttribute('data-key',t.key);n.g.setAttribute('data-phase',t.phase);n.g.setAttribute('data-unknown',String(!known));
+    n.segment.setAttribute('data-phase',t.phase);
+    n.g.setAttribute('data-platform',theme);n.segment.setAttribute('data-platform',theme);
+    n.segment.setAttribute('y',baseline+5);
+    n.segment.setAttribute('data-duration',durations[i]==null?'unknown':'known');
+    n.value.textContent=stakeText(t.bet_score);
+    const audio='Audio: '+(t.audio_platform?platformName(t.audio_platform):'Local file')+(t.excerpt?' · Excerpt':'');
+    const catalog='Catalog: '+platformName(t.platform);
+    const tooltip=full+' · Bet '+(known?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
+      +(durations[i]==null?'\nDuration unavailable':'');
+    if(n.title.textContent!==tooltip)n.title.textContent=tooltip;
+    n.g.setAttribute('aria-label',n.title.textContent);
+    renderTrackRow(t,n,durations[i],audio,i+(cur?0:1));
+    if(root.children[i]!==n.g)root.insertBefore(n.g,root.children[i]||null);
+    return {n,key:t.key,phase:t.phase,seconds:durations[i]??placeholder,stake};
+  });
+  for(const [key,n]of chartNodes){if(!keep.has(key)){n.g.remove();n.segment.remove();n.row?.remove();chartNodes.delete(key)}}
+  if(listLayout()){ layoutList(items); chartTimeline=null; return }
+  delete $('player-shell').dataset.layout; listState=null;
+  const total=items.reduce((sum,item)=>sum+item.seconds,0);
+  const previous=chartTimeline?.items||[];
+  // Fixed seconds-to-pixels, so resizing only shows or hides tracks; scaling starts when one track no longer fits.
+  // One track on the timeline (single-next) fills the width: that is where scaling and adaptation start.
+  const single=items.length===1||(selection?.single_next&&items[0]?.phase==='current');
+  const fitted=(right-left)/(items[0]?.seconds||1);
+  const scale=single?fitted:Math.min(TIMELINE_PX_PER_SECOND,fitted);
+  const queued=items.filter(item=>item.phase!=='current').length;
+  const zoomable=queued>1;   // M46: only once more than one track waits
+  $('timeline-zoom').hidden=!zoomable;
+  $('zoom-level').textContent=(zoomable?timelineZoom:1)+'×';
+  $('zoom-out').disabled=!zoomable||timelineZoom<=ZOOM_STEPS[0];
+  $('zoom-in').disabled=!zoomable||timelineZoom>=ZOOM_STEPS.at(-1);
+  chartTimeline={left,right,baseline,scale,items,single,zoom:zoomable?timelineZoom:1};
+  updateChartProgress();
+}
+const ZOOM_STEPS=[1,1.5,2,3,4,6,8];
+let timelineZoom=1;
+function zoomTimeline(direction){
+  const index=ZOOM_STEPS.indexOf(timelineZoom)+direction;
+  const next=ZOOM_STEPS[Math.max(0,Math.min(ZOOM_STEPS.length-1,index))];
+  if(next===timelineZoom||$('timeline-zoom').hidden) return;
+  timelineZoom=next; fit();
+}
+$('zoom-in').onclick=()=>zoomTimeline(1);
+$('zoom-out').onclick=()=>zoomTimeline(-1);
+$('zoom-level').ondblclick=()=>{ timelineZoom=1; fit() };
+$('queue-plot').onwheel=event=>{
+  if(!event.ctrlKey||$('timeline-zoom').hidden) return;
+  event.preventDefault(); zoomTimeline(event.deltaY<0?1:-1);
+};
+let devRefreshPending=false, downloadState=null;
+async function refreshDev(){
+  if(GUEST || $('dev').hidden || devRefreshPending) return;
+  devRefreshPending=true;
+  try{
+    const track=cur, details=$('dev').open;
+    if(track && (details || !W)){
+      const why=await api('/api/track?v='+encodeURIComponent(track.videoId));
+      if(cur===track) W=why;
+    }
+    if(details){
+      S=await api('/api/stats');
+      downloadState=null;
+      N=await api('/api/feedback');
+    }else if(track && queueVisible()){
+      const progress=await api('/api/downloads');
+      if(Array.isArray(progress?.download_progress)) downloadState=progress;
+    }
+    fit();
+  }catch{
+    // Keep the last displayed information until the next diagnostics refresh.
+  }finally{ devRefreshPending=false }
+}
+function renderResources(data){
+  const row=$('player-resources');
+  row.hidden=!data;
+  if(!data) return;
+  const percent=value=>Number.isFinite(value)?value.toLocaleString('ru-RU')+'%':'—';
+  row.textContent='ЦП '+percent(data.cpu_percent)+' · пик за минуту '+percent(data.cpu_peak)+
+    ' · память '+data.ram_mib+' МиБ · пропуски '+data.manual_switches_per_minute+'/мин';
+  // Local sound fingerprints are off in the exe (no pyarrow/torch): not shown until they run (issue #136).
+  row.title='Сумма по процессам плеера. ЦП в процентах от мощности компьютера. Память по рабочим наборам процессов.';
+}
+async function refreshResources(){
+  if(GUEST||PREVIEW||!$('dev').open) return;
+  try{ renderResources(await api('/api/resources')) }catch{ renderResources(null) }
+}
+whenLoaded(()=>{setInterval(refreshResources,5000)});
+const JEV_USD_PER_MILLION_INPUT_TOKENS=.042;
+function renderCodexUsage(data){
+  const row=$('codex-spend');
+  row.hidden=!data;
+  if(!data) return;
+  const number=value=>value.toLocaleString('en-US');
+  const windowName=minutes=>minutes===10080?'weekly':minutes===300?'5h':
+    minutes==null?'':minutes+' min';
+  const windows=data.quota?.windows||[];
+  const quota=windows.map(w=>number(w.remaining_percent)+'% '+windowName(w.window_minutes)).join(' / ');
+  row.textContent='Codex · '+(quota?quota+' left':'quota unavailable')+' · '+
+    number(data.input_tokens+data.output_tokens)+' player tokens';
+  row.title='Player requests reported: '+number(data.runs)+' · input: '+number(data.input_tokens)+
+    ' · cached input: '+number(data.cached_input_tokens)+' · output: '+number(data.output_tokens)+
+    ' · requests with unknown usage: '+number(data.usage_unknown)+
+    (data.quota?.credit_balance!=null?' · account credits: '+data.quota.credit_balance:'')+
+    windows.filter(w=>w.resets_at).map(w=>' · resets '+new Date(w.resets_at*1000).toLocaleString()).join('');
+}
+function renderJevUsage(data){
+  const row=$('jev-spend');
+  row.hidden=false;
+  const {input_tokens:tokens,last_minute_input_tokens:recent,pending_requests:pending}=data??{};
+  if(![tokens,recent,pending].every(value=>Number.isSafeInteger(value)&&value>=0)){
+    row.textContent='Jev · usage unavailable';
+    row.title='';
+    return;
+  }
+  const dollars=tokens*JEV_USD_PER_MILLION_INPUT_TOKENS/1_000_000;
+  const cost=dollars>0&&dollars<.000001?'<$0.000001':'≈$'+dollars.toFixed(6);
+  const number=value=>value.toLocaleString('en-US');
+  // M07: the cost is our estimate from player tokens, never an account balance; the balance is marked unavailable.
+  row.textContent='Jev '+cost+' · '+number(tokens)+' tokens'+(recent?' · '+number(recent)+' last min':'')+' · balance n/a';
+  row.title='Player input tokens · last 60 seconds: '+number(recent)+
+    ' · estimated at $'+JEV_USD_PER_MILLION_INPUT_TOKENS+' per million input tokens · pending reports: '+number(pending)+
+    ' · account balance: unavailable (TypeSafe publishes no balance API; see the typesafe.ai dashboard)';
+}
+function renderDriveTracks(count,archive){
+  const row=$('drive-tracks');
+  const total=Number.isSafeInteger(archive?.tracks)&&archive.tracks>=0?archive.tracks:count;
+  const ok=Number.isSafeInteger(total)&&total>=0;
+  row.hidden=!ok;
+  if(!ok) return;
+  // 2026-12-08: an expired Google login emptied the queue silently. Say so, and renew it with one click.
+  if(archive?.auth==='expired'){
+    row.dataset.state='expired';
+    row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…':'Drive · вход истёк — войти заново';
+    row.title='Google Drive login expired, so no track can be fetched. Click: the browser opens Google consent; '+
+      'the queue refills by itself afterwards.';
+    row.onclick=archive.reconnecting?null:()=>{ fetch('/api/drive-login',{method:'POST',body:'{}'}).catch(()=>{}); row.textContent='Drive · вход: подтверди в браузере…' };
+    return;
+  }
+  delete row.dataset.state;
+  row.onclick=null;
+  const mbps=archive&&Number.isFinite(archive.mbps)&&archive.mbps>=0?archive.mbps:null;
+  const tps=archive&&Number.isFinite(archive.tracks_per_second)&&archive.tracks_per_second>=0?archive.tracks_per_second:null;
+  const speed=mbps!==null&&tps!==null?' · '+mbps.toFixed(1)+' Mbps · '+tps.toFixed(2)+' tr/s':'';
+  row.textContent='Drive · '+total.toLocaleString('en-US')+(total===1?' track':' tracks')+speed;
+  row.title='Verified audio tracks archived on Google Drive'+
+    (archive?.window_seconds?' (rolling '+archive.window_seconds+'s upload speed)':'');
+}
+let jevUsagePending=false;
+async function refreshJevUsage(){
+  if(GUEST||PREVIEW||jevUsagePending) return;
+  jevUsagePending=true;
+  try{ const data=await api('/api/jev-usage'); renderDriveTracks(data?.drive_tracks,data?.drive_archive); renderJevUsage(data); renderCodexUsage(data?.codex) }
+  catch{ renderDriveTracks(null,null); renderJevUsage(null); renderCodexUsage(null) }
+  finally{ jevUsagePending=false }
+}
+whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshJevUsage(); setInterval(refreshJevUsage,3000) } });
+let selectionLabSignature=null;
+function renderSelectionLab(){
+  const guest=new URL(location.search,'http://localhost/').searchParams.has('guest');
+  $('selection-lab').hidden=guest||!DEV_PANELS;
+  if(guest||!DEV_PANELS) return;
+  const panel=$('selection-work');
+  if(!cur){ panel.textContent='Waiting for a track.'; selectionLabSignature=null; return }
+  const parts=cur.bet_contributions??{};
+  const labels={experience:'Long-term listening',game:'Recent session',similarity:'Similar tracks',
+    account:'Connected library',intro:'Heard sound',session_mood:'Current session mood',
+    jev:'Jev track labels × local reactions',novelty:'Exploration',prior:'Prior',calibration:'Bet calibration'};
+  const signature=JSON.stringify([queueKey(cur),cur.title,cur.artists,cur.bet_score,cur.bet_mood,parts]);
+  if(signature===selectionLabSignature) return;
+  selectionLabSignature=signature;
+  const points=value=>{const n=value*50;return (n>0?'+':'')+n.toFixed(1)};
+  const rows=Object.entries(labels).filter(([key])=>Number.isFinite(parts[key]))
+    .map(([key,label])=>'<tr><td>'+esc(label)+'</td><td>'+points(parts[key])+'</td></tr>').join('');
+  const signal=typeof cur.bet_mood==='string'?cur.bet_mood.replaceAll('_',' '):'Not recorded';
+  panel.innerHTML='<p><strong>'+esc([cur.title,cur.artists].filter(Boolean).join(' — '))+'</strong></p>'+
+    '<p>Task: classify the track’s character and energy using public metadata and measured sound summaries. Personal reactions stay local.</p>'+
+    '<p>Taste is longer-term preference. Current mood is temporary session evidence; neither is the same as a track’s Jev label.</p>'+
+    '<p>Bet: '+(Number.isFinite(cur.bet_score)?esc(stakeText(cur.bet_score)):'Not recorded')+
+    ' · Strongest contributing Jev label: '+esc(signal)+'</p>'+
+    (rows?'<table><caption>Recorded contributions · bet points on the 0–100 scale</caption><thead><tr><th>Evidence</th><th>Effect</th></tr></thead><tbody>'+rows+'</tbody></table>':'<p>Contributions: Not recorded.</p>')+
+    '<p>Missing contributions are not evidence of zero effect. These are recorded score components, not model thoughts or proof of a good recommendation.</p>';
+}
+function render(){
+  renderSelectionLab();
+  const jev=$('jev-metrics');
+  jev.hidden=!S?.jev?.classified;
+  if(!jev.hidden) jev.textContent='Джеф · есть сигнал подбора у '+S.jev.recognized+' из '+S.jev.classified+' треков';
+  if(W){ $('why').innerHTML = `
+      Современность ${bar(W.modern_score,true)} <b>${(W.modern_score??0).toFixed(2)}</b> <small>${esc(cut(W.modern_evidence,LIM.ev))}</small><br>
+      Вокал ${bar(W.vocal_score,false)} <b>${(W.vocal_score??0).toFixed(2)}</b> <small>${esc(cut(W.vocal_evidence,LIM.ev))}</small><br>
+      <small>Откуда: ${esc(cut(W.sources?.length ? W.sources.map(s=>s.title||s.kind).join(' · ') : (W.source||'—')+(W.src_playlist?` · плейлист «${W.src_playlist}» по запросу «${W.query}»`:''),LIM.ev))}<br>
+      Близость к твоему вкусу: ${(W.affinity??0).toFixed(1)} · вышел: ${esc(W.earliest??'?')} · релиз: ${esc((W.vtype||'').replace('MUSIC_VIDEO_TYPE_',''))}</small>`; }
+  else $('why').textContent='—';
+  const feedbackStatus={confirmed:'история подтверждена',sent_unconfirmed:'отправка без подтверждения',
+    unsupported:'локальная история недоступна',failed:'ошибка',sending:'отправляется'};
+  $('platform-feedback').innerHTML=(W?.platform_feedback||[]).map(f=>
+    `<span${f.error?' title="'+attr(f.error)+'"':''}>${esc(platformName(f.platform))}: ${esc(feedbackStatus[f.status]||'статус неизвестен')}</span>`).join(' · ');
+  $('bet-history').innerHTML=(S?.bet_history||[]).length?'<table class="history-table"><tr><th>Трек</th><th>Ставка</th><th>Итог</th></tr>'+
+    (S.bet_history||[]).slice(-12).map(t=>'<tr><td>'+esc([t.artists,t.title].filter(Boolean).join(' — '))+'</td><td>'+stakeText(t.bet_score)+'</td><td>'+stakeText(t.reward)+'</td></tr>').join('')+'</table>':'—';
+  const trust=queueTrust();
+  const metrics=queueVisible()?(selection?.selection_metrics??S?.selection_metrics):null, evidence=$('trust-metrics');
+  evidence.hidden=!metrics;
+  if(metrics){
+    const percent=value=>value==null?'—':Math.round(value)+'%';
+    evidence.textContent='База '+metrics.catalog_size+' · Прослушано в среднем '+percent(metrics.listened_percent)+
+      ' · Точность ставок '+percent(metrics.bet_accuracy_percent)+(metrics.bet_count?' ('+metrics.bet_count+')':'');
+  }
+  if(S){
+    $('sources').innerHTML = `<small>Каталог ${S.counts.pool} · кандидатов ${S.candidates??0} · 👍 ${S.counts.liked} · 👎 ${S.counts.disliked}<br>Файлы: новых ${S.ready??0} · временных ${S.prepared??0} · сохранённых ${S.library??0}</small>
+    <table border="1" cellpadding="2"><tr><th>источник</th>${LIM.wide?'<th>найдено</th><th>прошло</th>':''}<th>файлы</th><th>👍</th><th>👎</th></tr>
+    ${S.sources.slice(0,LIM.src).map(r=>`<tr><td>${esc(cut(r.title||r.source,LIM.srcw))}</td>${LIM.wide?`<td>${r.found}</td><td>${r.passed}</td>`:''}<td>${r.ready}</td><td>${r.liked}</td><td>${r.skipped}</td></tr>`).join('')}</table>`;
+    $('wlog').innerHTML = (S.worker_log||[]).slice(-LIM.log).map(l=>esc(cut(l,110))).join('<br>');
+    const H=S.health||{};
+    $('health').textContent=H.state==='struggling' ? '⚠ Выдача пока не улучшилась: последние ходы '+H.recent+' против '+H.before : '';
+  }
+  $('notes').innerHTML = N.slice(0,LIM.notes).map(x=>`${esc(x.at)} · ${esc(cut(x.title||'',40))} · ${esc(x.tags||'')} ${x.text?'— '+esc(cut(x.text,80)):''}`).join('<br>');
+  const upcoming=visibleQueue().length;
+  const picking=altxTransition?.outgoing&&(!cur||cur===altxTransition.outgoing);
+  $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
+    picking?'Picking the next track…':cur?'Now playing':'Queue empty';
+  renderChart();
+  finishAltxTransition();
+  const progress=downloadState??S;
+  const downloads=queueVisible()?progress?.download_progress||[]:[];
+  $('loading').innerHTML=(queueVisible()&&progress?.downloading ? 'Downloading '+progress.downloading : '')+
+    downloads.slice(0,3).map(t=>'<br>'+esc(cut(t.title||t.videoId,65))+(Number.isFinite(t.percent)?' · '+Math.round(t.percent)+'%':'')).join('');
+}
+function fit(){
+  // 24.11: CSS now owns layout; one stable render replaces historical repeated shrinking above.
+  LIM={...FULL}; render();
+}
+addEventListener('resize',fit);
+document.addEventListener('toggle',fit,true);
+$('dev').ontoggle=()=>{ if($('dev').open) refreshDev() };
+let renderPending=false;
+function showQueue(){ if(renderPending) return; renderPending=true; requestAnimationFrame(()=>{renderPending=false;fit()}) }
+/* ---- playback backend: load(track), play(), pause(), pos() s, dur() s, seek(s); it calls begun() / ended() /
+   failed(code). The only backend is B.local (complete local or Drive-archived audio files). */
+let X=null;            // backend of the current track
+const B={};
+let emergencyPaused=false, emergencyResume=false;
+$('startbtn').onclick=()=>resumePlayback();
+function emergencyPause(){
+  emergencyPaused=true;
+  ++playVersion; clearTimeout(retry); clearTimeout(gate);
+  X?.pause();
+  started=false;
+  for(const audio of B.local.files.values()) audio.pause();
+  $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
+  status('Emergency pause · Resume when ready');
+}
+// M19: the hotkey's Emergency Pause key pauses at once; pressing it again resumes the same track.
+function togglePause(){ return emergencyPaused?resumePlayback():emergencyPause() }
+function resumePlayback(){
+  emergencyResume=emergencyPaused&&started_&&cur&&X?.audio&&!X.audio.ended;
+  emergencyPaused=false;
+  $('startbtn').textContent='Play music';
+  if(cur&&X?.audio&&!X.audio.ended) return X.play();
+  return play();
+}
+function begun(){
+  if(emergencyPaused){ X?.pause(); return }
+  if($('status').textContent==='Waiting for audio…') status('');
+  if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
+  $('player-shell').dataset.playing='true';
+  if(started) return;
+  started_=true; started=true; if(!emergencyResume) ev('start'); emergencyResume=false;
+  // How long from opening the page to the first sound (The owner wants a faster start): one line in worker.log per page.
+  if(!firstSoundLogged&&!GUEST&&!PREVIEW){ firstSoundLogged=true; api('/api/startup',{ms:Math.round(performance.now()), videoId:cur?.videoId||''}).catch(()=>{}) }
+  updateTransport(); if(!altxGesture) refill();
+}
+let started_=false, firstSoundLogged=false;
+function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
+function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); $('notice').textContent='Could not play “'+cur?.title+'” · '+code+' · Skipping'; ev('unplayable:'+code); X?.pause(); play() }
+
+// One clock per track occurrence. Count only intervals in which both clocks advance
+// during unmuted playback. A media-position jump cannot add the skipped material.
+class AudibleTime {
+  constructor(audio){ this.audio=audio; this.total=0; this.since=null; this.running=false; this.observed=false; this.covered=[] }
+  resume(){
+    const a=this.audio;
+    if(!this.running||a.paused||a.seeking||a.muted||a.volume===0||this.since!==null) return;
+    this.since=performance.now(); this.position=a.currentTime; this.rate=a.playbackRate||1;
+    this.observed=true;
+  }
+  milliseconds(now=performance.now()){
+    if(!this.observed) return undefined;
+    const range=this.segment(now);
+    return this.total+(range?(range[1]-range[0])*1000/this.rate:0);
+  }
+  segment(now=performance.now()){
+    const seconds=this.since===null||this.audio.seeking?0:
+      Math.min(Math.max(0,now-this.since)*this.rate/1000,Math.max(0,this.audio.currentTime-this.position));
+    return seconds>0?[this.position,this.position+seconds]:null;
+  }
+  played(){
+    const ranges=this.covered.map(range=>[...range]), current=this.segment();
+    if(current) ranges.push(current);
+    ranges.sort((a,b)=>a[0]-b[0]);
+    const merged=[];
+    for(const range of ranges){
+      const last=merged.at(-1);
+      if(last&&range[0]<=last[1]) last[1]=Math.max(last[1],range[1]);
+      else merged.push(range);
+    }
+    return merged;
+  }
+  stop(seeking=false){
+    if(this.since===null) return;
+    if(!seeking){
+      const now=performance.now(), range=this.segment(now), last=this.covered.at(-1);
+      this.total=this.milliseconds(now);
+      if(range){
+        if(last&&range[0]>=last[0]&&range[0]<=last[1]) last[1]=Math.max(last[1],range[1]);
+        else this.covered.push(range);
+      }
+    }
+    this.since=null;
+  }
+  checkpoint(){
+    if(this.since===null||this.audio.seeking) return;
+    this.stop(); this.resume();
+  }
+}
+let audibleTime=null;
+B.local={audio:null, files:new Map(), generation:0,
+  prime(tracks){
+    tracks=[...tracks,altxGesture?.snapshot.cur].filter(Boolean);
+    const wanted=new Set([cur?.videoId,...tracks.filter(Boolean).map(t=>t.videoId)]);
+    for(const [id,a] of this.files){ if(!wanted.has(id)){ a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id) } }
+    for(const t of tracks.filter(Boolean)){
+      if(!t.audio_url||this.files.has(t.videoId)) continue;
+      const a=new Audio(); a.preload='auto'; a.src=t.audio_url; a.volume=gainLinear();
+      this.wire(a,t.videoId);
+      this.files.set(t.videoId,a); a.load();
+    }
+  },
+  // Listeners of one audio file. A newer page generation wires the same playing files again (liveAdopt).
+  wire(a,videoId){
+      const t={videoId};
+      const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId;
+      a.addEventListener('loadedmetadata',()=>{ if(this.audio===a) this.applyStart(); if(this.files.get(t.videoId)===a) showQueue() });
+      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport() } });
+      a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
+      a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume() });
+      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false } });
+      for(const name of ['ratechange','volumechange']) a.addEventListener(name,()=>{
+        if(active()){ audibleTime.stop(); audibleTime.resume() }
+      });
+      a.addEventListener('playing',()=>{
+        if(emergencyPaused){ a.pause(); return }
+        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun() }
+      });
+      a.addEventListener('pause',()=>{
+        if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false' }
+      });
+      a.addEventListener('ended',()=>{ if(active()&&a.ended) ended() });
+      a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file') });
+  },
+  load(t){ this.prime([t,...q.slice(0,5),...(exploration||[])]);
+    const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
+    if(this.audio&&this.audio!==a) this.audio.pause(); this.audio=a;
+    audibleTime=new AudibleTime(a);
+    if(a.preloadFailed||a.error){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
+    this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
+    a.currentTime=0; this.applyStart(); this.play(); },
+  applyStart(){
+    const s=this.startSeek;
+    if(!s||s.applied||s.audio!==this.audio||s.track!==cur||!Number.isFinite(s.fraction)||s.fraction<=0||s.fraction>=1) return;
+    if(!Number.isFinite(s.audio.duration)||s.audio.duration<=0) return;
+    s.applied=true; this.seek(s.audio.duration*s.fraction);
+    halfskip=true; lastPos=null; maxPos=Math.max(maxPos,s.audio.currentTime);
+  },
+  play(){
+    if(emergencyPaused) return;
+    const a=this.audio; if(!a) return;
+    const generation=++this.generation; a.playGeneration=generation;
+    a.play().catch(error=>{
+      if(this.audio!==a||this.generation!==generation||error?.name==='AbortError') return;
+      if(error?.name==='NotSupportedError'){ a.preloadFailed=true; failed('Unsupported local file format') }
+      else{
+        clearTimeout(gate);
+        const button=$('startbtn');
+        button.hidden=false;
+        status(error?.name==='NotAllowedError'?'Your browser needs permission to play audio':'Could not start audio');
+        if(document.activeElement===document.body) button.focus?.({preventScroll:true});
+      }
+    });
+  },
+  pause(){
+    audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
+    ++this.generation; this.startSeek=null; this.audio?.pause(); started=false; $('player-shell').dataset.playing='false';
+  },
+  pos(){ return this.audio?.currentTime||0 },
+  dur(){ return Number.isFinite(this.audio?.duration)?this.audio.duration:0 },
+  played(){ return audibleTime?.audio===this.audio?audibleTime.played():[] },
+  seek(s){
+    if(!this.audio) return;
+    audibleTime?.stop();
+    this.audio.currentTime=Math.max(0,Math.min(s,this.dur()));
+    audibleTime?.resume();
+  }
+};
+
+function listenedSeconds(played=X?.played?.()||[]){
+  return X===B.local||played.length?played.reduce((seconds,[start,end])=>seconds+Math.max(0,end-start),0):dwell;
+}
+function eventData(kind,manualSwitch=false){ if(!cur) return null; const pos=X?X.pos():0, dur=X?X.dur():0;
+  const played=X?.played?.()||[];
+  const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds():undefined;
+  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:Math.max(pos,maxPos),dur,
+    reaction_ms:Number.isFinite(reaction)?Math.round(reaction):undefined,
+    dwell:Math.round(listenedSeconds(played)*1000)/1000, halfskip, played, exploratory:cur.exploratory,
+    start_moment:cur.start_fraction>0?cur.start_moment:undefined} }
+let eventDelivery=null;
+function sendEvent(data){
+  if(!data) return;
+  rememberMood(data);
+  if(GUEST&&data.kind!=='start') return;
+  const post=api;
+  const deliver=()=>{ try{ return GUEST?post('/api/guest-active',{pid:PID}):post('/api/event',data) }catch(error){ return Promise.reject(error) } };
+  const pending=eventDelivery?eventDelivery.then(deliver):deliver();
+  const tail=Promise.resolve(pending).catch(()=>{});
+  eventDelivery=tail;
+  tail.then(()=>{ if(eventDelivery===tail) eventDelivery=null });
+  return tail;
+}
+function ev(kind,manualSwitch=false){
+  if(kind!=='start') commitAltx();
+  const data=eventData(kind,manualSwitch);
+  if(data) data.manual_switch=manualSwitch;
+  if(data&&kind==='start'&&altxGesture&&cur!==altxGesture.snapshot.cur){
+    altxGesture.previewTrack=cur; altxGesture.previewStart=data; return;
+  }
+  return sendEvent(data);
+}
+// M45: the now-playing line turns like a page when the track changes (forward on skip/advance, back on Alt+X undo).
+// Motion only: audio is never held; a newer flip cancels the one in flight; reduced motion shows no flip.
+let pageFlip=null, flippedTrack=null;
+function flipTrack(back=false){
+  const key=cur?(cur.queue_id??cur.videoId):null;
+  if(key===flippedTrack) return;
+  const first=flippedTrack===null; flippedTrack=key;
+  pageFlip?.cancel(); pageFlip=null;
+  if(first||!key||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const turn=back?'80deg':'-80deg';
+  pageFlip=$('track-line').animate?.([
+    {transform:`perspective(900px) rotateY(${turn})`,transformOrigin:back?'right center':'left center',opacity:.15},
+    {transform:'perspective(900px) rotateY(0deg)',transformOrigin:back?'right center':'left center',opacity:1}],
+    {duration:280,easing:'cubic-bezier(.2,.7,.3,1)'})||null;
+}
+function showTrack(back=false){
+  flipTrack(back);
+  moodTracks.set(cur.queue_id??cur.videoId,cur);
+  if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
+  $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
+  status(cur.from_library?'Playing from your library · New tracks are downloading':''); $('title').textContent=cur.title;
+  $('artist').textContent=(cur.artists||'')+(cur.audio_platform==='tiktok'||cur.excerpt?' · Excerpt':'');
+  $('elapsed').textContent='0:00'; $('duration').textContent='—'; renderPlaybackProgress(0,0);
+  document.title=APP_NAME+' · '+cur.title;
+  if('mediaSession' in navigator){ navigator.mediaSession.metadata=new MediaMetadata({title:cur.title,artist:cur.artists,album:APP_NAME});
+    navigator.mediaSession.setActionHandler('nexttrack',()=>nextTrack('early'));
+    navigator.mediaSession.setActionHandler('pause',emergencyPause);
+    navigator.mediaSession.setActionHandler('play',resumePlayback); }
+}
+let playVersion=0, retry=null;
+async function play(){
+  if(emergencyPaused) return;
+  const version=++playVersion; clearTimeout(retry);
+  if(!q.length&&!exploratoryChoice(cur)){
+    try{ await refill() }catch(error){
+      if(version!==playVersion) return;
+      status('Could not load the queue · Retrying…'); retry=setTimeout(play,1000); return;
+    }
+  }
+  if(version!==playVersion) return;
+  cur=q.shift()??exploratoryChoice(cur); maxPos=0; dwell=0; lastPos=null; halfskip=false;
+  document.querySelectorAll('#tags button').forEach(b=>{ b.dataset.on=''; b.textContent=b.textContent.replace(/^✓ /,'') });
+  clearTimeout(gate); $('startbtn').hidden=true; W=null; $('why').textContent='—'; $('platform-feedback').textContent='';
+  if(!cur){
+    X?.pause(); started=false; started_=false;
+    renderPlaybackProgress(0,0);
+    $('title').textContent='No track ready'; $('artist').textContent=''; $('pick').textContent='';
+    document.title=APP_NAME;
+    if('mediaSession' in navigator) navigator.mediaSession.metadata=null;
+    status(GUEST?'Waiting for a playable guest track…':'Downloading the next tracks…'); showQueue();
+    retry=setTimeout(play,1000); return;
+  }
+  picked.add(queueKey(cur));
+  showTrack();
+  started=false; started_=false;
+  if(PREVIEW){ showQueue(); return }
+  X=B.local;
+  X.load(cur); updateTransport(); showQueue();
+  if(!altxGesture){ refill(); refreshDev() }
+  clearTimeout(gate); gate=setTimeout(()=>{ if(!started) status('Waiting for audio…') },6000); }
+function nextTrack(kind,tentative=false){
+  if(emergencyPaused) return;
+  if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
+  // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
+  X?.pause(); return play(); }
+let altxGesture=null;
+let altxTransition=null;
+function cancelAltxTransition(){
+  altxTransition?.animation?.cancel();
+  altxTransition=null;
+}
+function beginAltxTransition(){
+  cancelAltxTransition();
+  const plot=$('queue-plot');
+  const animation=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?null:
+    plot.animate?.([{opacity:1},{opacity:.6}],{duration:200,easing:'ease-out',fill:'forwards'});
+  altxTransition={outgoing:cur,animation};
+  showQueue();
+}
+function finishAltxTransition(){
+  if(!altxTransition?.outgoing||!cur||cur===altxTransition.outgoing) return;
+  const {animation}=altxTransition;
+  cancelAltxTransition();
+  if(animation) altxTransition={animation:$('queue-plot').animate(
+    // The owner 2026-12-08: in the playlist the next track comes up from below (the list runs down), a little more visibly.
+    $('player-shell').dataset.layout==='list'?
+      [{opacity:.6,translate:'0 18px'},{opacity:1,translate:'0 0px'}]:[{opacity:.75,translate:'-12px 0'},{opacity:1,translate:'0px 0'}],
+    {duration:$('player-shell').dataset.layout==='list'?300:240,easing:'ease-out'})};
+}
+function commitAltx(beacon=false){
+  const g=altxGesture; if(!g) return;
+  clearTimeout(g.timer); altxGesture=null;
+  if(beacon&&GUEST) return;
+  const send=data=>{ if(data) return beacon ? navigator.sendBeacon('/api/event',JSON.stringify(data)) : sendEvent(data) };
+  send(g.oldEvent);
+  if(cur===g.previewTrack) send(g.previewStart);
+  primeQueue();
+  if(!beacon){ refill(); refreshDev() }
+}
+function restoreAltx(){
+  const g=altxGesture; if(!g) return;
+  clearTimeout(g.timer); altxGesture=null;
+  cancelAltxTransition();
+  ++playVersion; clearTimeout(retry); clearTimeout(gate); X?.pause();
+  const s=g.snapshot;
+  const preview=cur&&cur!==s.cur?cur:null, tail=q;
+  cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
+  previewNext=s.previewNext;
+  if(!exploration||queueVisible()) appendQueue([preview?.queue_id<0?null:preview,...tail]);
+  dwell=s.dwell; halfskip=true; lastPos=null;
+  const target=s.pos+0.3*Math.max(0,s.dur-s.pos);
+  maxPos=Math.max(s.maxPos,target); started=s.started; started_=s.started_;
+  W=s.why; showTrack(true);
+  primeQueue(); showQueue();
+  if(X===B.local){ X.audio=s.audio; audibleTime=s.audibleTime }
+  X?.seek(target); X?.play();
+  status('Previous track restored · Jumped ahead 30% of the remaining time');
+}
+function altx(){
+  if(emergencyPaused) return;
+  if(altxGesture){ restoreAltx(); return }
+  if(!cur) return;
+  const oldEvent=eventData('early',true);
+  oldEvent.manual_switch=true;
+  $('notice').textContent='';
+  const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
+    pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
+  altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null};
+  altxGesture.timer=setTimeout(commitAltx,200);
+  beginAltxTransition();
+  return nextTrack('early',true);
+}
+function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); refill();
+  if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
+function startUp(){
+  startClocks();
+  play(); }
+function startClocks(){
+  setInterval(()=>{ if(!X||!started_) return; const p=X.pos(); maxPos=Math.max(maxPos,p);
+    if(lastPos!==null && p>lastPos && p-lastPos<2.5) dwell+=p-lastPos;  // real listening, not a seek jump
+    lastPos=p; updateTransport() },1000);
+  if(!PREVIEW) poll(); }
+function updateTransport(){
+  const p=cur&&X?X.pos():0, d=cur&&X?X.dur():0;
+  $('elapsed').textContent=formatClock(p); $('duration').textContent=d>0?formatClock(d):'—';
+  renderPlaybackProgress(p,d);
+  updateChartProgress();
+  updateListProgress();
+  if(selection?.skip_burst&&cur&&cur!==settledTrack&&!altxGesture&&listenedSeconds()>=3){
+    settledTrack=cur;
+    refill().catch(()=>status('Could not refresh the queue'));
+  }
+}
+if(!LIVE.prev) addEventListener('DOMContentLoaded', startUp, {once:true});
+async function yieldToActivePage(){
+  // A queued yield may arrive after this window has started playing again.
+  if(altxGesture) await new Promise(resolve=>setTimeout(resolve,200));
+  const generation=B.local.generation, version=playVersion, wasPlaying=started;
+  if(eventDelivery) await eventDelivery;
+  const {active}=await api('/api/alive');
+  if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
+  ++playVersion; clearTimeout(retry); clearTimeout(gate);
+  X?.pause();
+  $('startbtn').hidden=!X?.audio;
+  status('Playing in another window · This window is paused');
+}
+function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
+      else if(c.cmd==='pausetoggle') togglePause();
+      else if(c.cmd==='altx') altx(); else if(c.cmd==='altc') like();
+      else if(c.cmd==='volup') volumeKey();
+      else if(c.cmd==='yield') yieldToActivePage().catch(()=>{ /* Keep playing if the owner cannot be confirmed. */ });
+      else if(c.cmd==='next') nextTrack('early');
+      else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
+LIVE.command=command;
+LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads the running generation
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID);
+      // a key pressed while a newer page took over goes to the newer page
+      if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
+      command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
+/* ---- volume flow (dev/volume-flow.md; the owner 2026-12-08, three rules) ----
+   What the listener hears is the Windows volume plus the player's gain, both in decibels (Windows' own taper).
+   1. The player's gain always falls, far too slowly to hear (the drain, M44), yet noticeably over an hour.
+   2. With the Windows volume the listener sets the player's maximum: once they are done (SETTLE_MS without a change)
+      what they hear is their own level (ceilingDb, "100% for us"). A raise is a like.
+   3. Then the player slowly, unheard, brings Windows back to 50% (WINDOWS_HOME; the owner is not sure of 50), from above
+      or below, adjusting its own gain by exactly what each Windows step gave (moveStep), so only the drain is heard.
+      The gain smooths Windows' coarse steps.
+   4. The volume key adds a third of what is left up to their level.
+   The gain survives a restart (localStorage), so a new run never starts louder than the last one. */
+let volumeSetting=false;
+const RAISE_DB=0.5, GAIN_FLOOR_DB=-40, SETTLE_MS=4000, MOVE_STEP_DB=0.5, MOVE_EVERY_MS=2000, WINDOWS_HOME=50;
+const DRAIN_DB=20*Math.log10(0.995);   // -0.04 dB a step: far below what an ear notices
+/* M44: the more often the listener raises volume, the slower the hidden gain drains; the rarer, the faster.
+   No raise in the last 10 minutes -> one step every 10 s; each recent raise adds 10 s, up to 2 min. */
+const DRAIN_MIN_MS=10000, DRAIN_MAX_MS=120000, RAISE_WINDOW_MS=600000;
+const VOLUME_STORE='adhd-player.volume-flow';
+let raiseTimes=[], lastDrainAt=Date.now();
+let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or set, in dB
+let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
+let handAt=0, handStartDb=null;       // the listener's current gesture on the Windows volume
+let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
+try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
+  if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
+  if(s&&Number.isFinite(s.ceilingDb)) ceilingDb=s.ceilingDb }catch(e){}
+function saveVolumeFlow(){
+  try{ globalThis.localStorage?.setItem(VOLUME_STORE,JSON.stringify({gainDb,ceilingDb})) }catch(e){}
+}
+function drainInterval(now=Date.now()){
+  raiseTimes=raiseTimes.filter(t=>now-t<RAISE_WINDOW_MS);
+  return Math.min(DRAIN_MAX_MS, DRAIN_MIN_MS*(1+raiseTimes.length));
+}
+function noteVolumeRaise(now=Date.now()){ raiseTimes.push(now); }
+function drainTick(now=Date.now()){
+  if(now-lastDrainAt<drainInterval(now)) return false;
+  lastDrainAt=now; gainDb=Math.max(GAIN_FLOOR_DB, gainDb+DRAIN_DB); applyGain(); saveVolumeFlow(); return true;
+}
+function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
+// Every prepared file plays at the gain, so the next track starts at the same level.
+function applyGain(){ const v=gainLinear(); for(const a of B.local.files.values()) a.volume=v; renderVolume(); }
+// The scale along the bottom edge: Windows volume (dim) and what is heard after the gain (bright); not draggable.
+(()=>{ const r=$('volume-ruler'); if(!r) return;
+  for(let p=0;p<=100;p+=5){ const i=document.createElement('i'); i.className='volume-tick'+(p===WINDOWS_HOME?' home':p%10?'':' ten'); i.style.left=p+'%'; r.appendChild(i) } })();
+function renderVolume(){
+  const box=$('volume-meter'); if(!box||!Number.isFinite(lastLevel)||lastDb===null) return;
+  const heard=lastLevel*gainLinear();   // on the Windows axis
+  box.hidden=false;
+  $('volume-windows').style.width=lastLevel+'%';
+  $('volume-ours').style.width=lastLevel+'%';
+  $('volume-heard').style.width=(gainLinear()*100).toFixed(1)+'%';
+  const mine=$('volume-mine');
+  if(ceilingDb!==null){ mine.hidden=false; mine.style.left=Math.min(100,lastLevel*Math.pow(10,(ceilingDb-lastDb)/20)).toFixed(1)+'%' }
+  box.setAttribute('aria-valuenow',String(Math.round(heard)));
+}
+let lastLevel=null;   // the Windows volume in percent, for the feedback record
+// A raise is recorded with the second within the track and the queue occurrence, to find the strong moments later.
+function volumeFeedback(){ api('/api/volume-event',{level:lastLevel, direction:'up', videoId:cur?.videoId||'',
+  pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null, queue_id:cur?.queue_id??null}).catch(()=>{}) }
+async function setSystem(body){
+  volumeSetting=true;
+  try{ const r=await api('/api/volume',{...body, silent:true});
+    if(Number.isFinite(r?.db)) lastDb=r.db; if(Number.isFinite(r?.volume)) lastLevel=r.volume; return r }
+  finally{ volumeSetting=false }
+}
+// The listener moved the Windows volume (seen by the poll, or set by the volume key).
+function handMoved(db, now=Date.now()){
+  if(handStartDb===null) handStartDb=lastDb;
+  if(db>lastDb+0.01){ noteVolumeRaise(now); volumeFeedback() }
+  handAt=now; lastDb=db;
+}
+// The gesture is over: decide what the player quietly does next (rules 2 and 3).
+function handSettled(){
+  handStartDb=null;
+  ceilingDb=lastDb+gainDb;   // what they hear now is their level
+}
+/* One quiet step of Windows toward 50% (The owner 2026-12-08: the listener sets the player's maximum with the Windows
+   volume; the player accepts it and then slowly, unheard, brings Windows back to 50%, adjusting its own gain).
+   Down: Windows first, then the gain up by exactly what Windows gave. Up: the gain down first, then Windows, then
+   the gain back by whatever Windows did not give. Either way a step can only dip for a moment, never get louder.
+   The gain cannot go above 0 dB, so a loud level keeps Windows higher until the drain makes room. */
+async function moveStep(now=Date.now()){
+  if(volumeSetting||lastDb===null||!Number.isFinite(lastLevel)||now-lastMoveAt<MOVE_EVERY_MS) return false;
+  // At the very bottom the listener wants silence: Windows 0% is silent, which no gain can match, so leave it.
+  if(lastLevel<2) return false;
+  const off=lastLevel-WINDOWS_HOME;
+  if(Math.abs(off)<=1) return false;
+  const before=lastDb, size=MOVE_STEP_DB*(1+moveStuck);
+  if(off>0){
+    const want=Math.min(size,-gainDb);                   // the gain can rise at most to 0 dB
+    if(want<0.01) return false;
+    lastMoveAt=now;
+    await setSystem({db:before-want});
+    const took=Math.max(0,before-lastDb);
+    moveStuck=took<0.01?Math.min(5,moveStuck+1):0;
+    gainDb=Math.min(0,gainDb+took);
+  } else {
+    const want=Math.min(size,gainDb-GAIN_FLOOR_DB);
+    if(want<0.01) return false;
+    lastMoveAt=now;
+    gainDb-=want; applyGain();
+    await setSystem({db:before+want});
+    const gave=Math.max(0,lastDb-before);
+    moveStuck=gave<0.01?Math.min(5,moveStuck+1):0;
+    gainDb=Math.min(0,gainDb+Math.max(0,want-gave));
+  }
+  applyGain(); saveVolumeFlow(); renderVolume();
+  return true;
+}
+// The volume key (Alt+C rule, the owner 2026-12-08): each tap adds a third of what is left up to the listener's own level,
+// the last one they set in Windows (ceilingDb, "100% for us"). The gain rises first; only what it cannot hold goes
+// to Windows. A tap is a like but never sets a new level; above their level is the boost (M60).
+async function volumeKey(){
+  if(GUEST||volumeSetting||lastDb===null||ceilingDb===null) return false;
+  const heard=lastDb+gainDb;
+  if(heard>ceilingDb-0.05) return false;
+  const r=Math.pow(10,(heard-ceilingDb)/20);
+  const up=Math.min(ceilingDb-heard, ceilingDb+20*Math.log10(r+(1-r)/3)-heard);
+  const toGain=Math.min(up,-gainDb), toWindows=up-toGain;
+  if(toWindows>0.01) await setSystem({db:lastDb+toWindows});
+  gainDb=Math.min(0,gainDb+toGain); applyGain();
+  noteVolumeRaise(); volumeFeedback(); saveVolumeFlow(); renderVolume();
+  return true;
+}
+async function pollVolume(now=Date.now(),seen=null){
+  if(GUEST||volumeSetting) return;
+  try{
+    const data=seen||await api('/api/volume');
+    const db=data?.db;
+    if(!Number.isFinite(db)||volumeSetting) return;
+    if(Number.isFinite(data.volume)) lastLevel=data.volume;
+    if(lastDb===null){ lastDb=db; if(ceilingDb===null||ceilingDb<db+gainDb) ceilingDb=db+gainDb; applyGain() }
+    else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);
+    if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled();
+    if(handStartDb===null) await moveStep(now);
+    renderVolume();
+  }catch(e){}
+}
+// The owner 2026-12-07: the listener never sets volume in the page (keys and Windows do); no slider.
+// The owner 2026-12-08: the Windows bar mirrors the real volume at once. The worker holds this request until the
+// volume differs from what the page saw, so a hand change shows within a few tens of milliseconds.
+async function watchVolume(){
+  while(LIVE.alive()){
+    let data=null;
+    try{ data=await api('/api/volume-wait?db='+(lastDb??'')) }catch(e){}
+    if(Number.isFinite(data?.db)){ await pollVolume(Date.now(),data);
+      if(Math.abs(data.db-(lastDb??data.db))>0.01) await new Promise(r=>setTimeout(r,50)) }   // our own change in flight
+    else await new Promise(r=>setTimeout(r,3000));
+  }
+}
+if(!GUEST){ pollVolume(); setInterval(pollVolume,1000); setInterval(()=>drainTick(), 2000); watchVolume(); }
+/* ---- live UI handover (M58): the state the next generation of this code takes over ---- */
+LIVE.handover=()=>{
+  if(altxGesture||altxTransition) return null;   // finish the gesture first; the host retries
+  return {PID,P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,
+    guestCatalog,guestDeck,guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
+    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
+    selectionLabSignature,local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
+    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
+    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb};
+};
+function liveAdopt(s){
+  ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
+    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
+    selectionLabSignature,emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
+  // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
+  if(!Number.isFinite(gainDb)) gainDb=0;
+  if(!Number.isFinite(lastDb)) lastDb=null;
+  if(!Number.isFinite(ceilingDb)) ceilingDb=null;
+  s.guestFailed.forEach(v=>guestFailed.add(v)); s.moodTracks.forEach(([k,v])=>moodTracks.set(k,v));
+  moodReactions.push(...s.moodReactions);
+  Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});
+  for(const [id,a] of B.local.files) B.local.wire(a,id);
+  X=s.local?B.local:null;
+  audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
+  selectionLabSignature=null;   // draw the lab again in the new markup
+  if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
+  showQueue(); updateTransport(); refreshDev();
+  $('startbtn').hidden=!(X?.audio?.paused&&!emergencyPaused);
+  startClocks();
+}
+if(LIVE.prev) liveAdopt(LIVE.prev);
+applyMode();
+</script>
+</body>
+</html>

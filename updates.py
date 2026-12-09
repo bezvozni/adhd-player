@@ -1,0 +1,306 @@
+# -*- coding: utf-8 -*-
+"""Updates from GitHub main, shown in the exe's title bar (The owner 2026-12-08: "в шапке должны быть видны обновления и
+возможность обновиться").
+
+Two kinds of player folder:
+  git    a checkout (The owner's own): `git fetch origin main` every 10 minutes; updating = `git merge --ff-only origin/main`.
+  token  the folder the exe unpacked (no .git): the GitHub API with a read-only token (The owner 2026-12-07: "токен только на
+         чтение", kept locally): github-token.txt beside ADHDPlayer.exe, or state/github-token.txt. The commit the
+         folder holds is in .source-sha (written here after an update) or .payload-id (written by the exe build).
+         Updating = download main as a zip and write its files over the folder. The listener's data folders are
+         never in the zip, so they are never touched.
+
+After an update the worker restarts itself (a detached helper waits for its lock to free and starts it again);
+player.html changes reach the open page by themselves (live UI, /api/ui-version).
+
+  GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy}
+  POST /api/update {action: check|apply}
+"""
+import io, json, os, subprocess, sys, threading, time, zipfile
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+HERE = Path(__file__).resolve().parent
+REPO = "bezvozni/adhd-player"
+BRANCH = "main"
+EVERY = 600            # seconds between checks
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Never written by a token update, even if a future main ever held them.
+KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
+
+_lock = threading.Lock()
+_state = {"mode": "", "current": "", "latest": "", "behind": 0, "subjects": [], "files": [], "restart": False,
+          "error": "", "checked": 0, "busy": "", "waiting": False, "boundary_at": 0.0}
+
+# The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
+#   auto_web   pull and apply at once when the new commits change only the page (player.html, app/, docs, tests):
+#              no restart, the open page swaps itself in place.
+#   auto_core  also apply commits that change the worker's Python; the worker restarts between tracks
+#              (right after a track ends or is skipped), never in the middle of one.
+#   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs), right after a track
+#              boundary, which the shell reads here as boundary_at.
+DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False}
+SETTINGS = HERE / "state" / "update-settings.json"
+
+
+def settings():
+    try:
+        saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {k: bool(saved.get(k, v)) for k, v in DEFAULTS.items()}
+
+
+def save_settings(change):
+    now = settings()
+    now.update({k: bool(v) for k, v in (change or {}).items() if k in DEFAULTS})
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    return now
+
+
+def needs_restart(files):
+    """True when a changed file is code the running worker (or its key process) has loaded."""
+    for f in files:
+        name = f.rsplit("/", 1)[-1]
+        if name.startswith("test_") or f.startswith(("docs/", "dev/", ".github/", "app/", "experiments/")):
+            continue
+        if f.endswith((".py", ".json", ".txt")) or f.startswith(("rules/", "sources/", "platforms/", "desktop/")):
+            return True
+    return False
+
+
+def _log(msg):
+    try:
+        import music
+        music.log("updates: " + msg)
+    except Exception:
+        pass
+
+
+def mode(root=HERE):
+    if (root / ".git").exists():
+        return "git"
+    return "token" if token_file(root) else "none"
+
+
+def token_file(root=HERE):
+    for f in (root.parent / "github-token.txt", root / "state" / "github-token.txt"):
+        if f.is_file() and f.read_text(encoding="utf-8-sig").strip():
+            return f
+    return None
+
+
+# ---------------- git checkout ----------------
+
+def git(root, *args, timeout=60):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, env=env, creationflags=NO_WINDOW)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"git {args[0]} failed")
+    return r.stdout.strip()
+
+
+def check_git(root):
+    git(root, "fetch", "--quiet", "origin", BRANCH, timeout=120)
+    current = git(root, "rev-parse", "--short=7", "HEAD")
+    latest = git(root, "rev-parse", "--short=7", f"origin/{BRANCH}")
+    behind = int(git(root, "rev-list", "--count", f"HEAD..origin/{BRANCH}") or 0)
+    subjects = git(root, "log", "--format=%s", "-8", f"HEAD..origin/{BRANCH}").splitlines() if behind else []
+    files = git(root, "diff", "--name-only", f"HEAD...origin/{BRANCH}").splitlines() if behind else []
+    return {"current": current, "latest": latest, "behind": behind, "subjects": subjects, "files": files}
+
+
+def apply_git(root):
+    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != BRANCH:
+        raise RuntimeError(f"the checkout is on {branch}, not {BRANCH}")
+    git(root, "merge", "--ff-only", f"origin/{BRANCH}", timeout=120)
+
+
+# ---------------- unpacked folder + read-only token ----------------
+
+def api(path, token, raw=False):
+    req = Request(f"https://api.github.com/repos/{REPO}/{path}", headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "adhd-player-update"})
+    with urlopen(req, timeout=60) as r:
+        data = r.read()
+    return data if raw else json.loads(data)
+
+
+def source_sha(root):
+    for name in (".source-sha", ".payload-id"):
+        f = root / name
+        if f.is_file():
+            return f.read_text(encoding="utf-8").strip().split("-")[0]
+    return ""
+
+
+def check_token(root):
+    token = token_file(root).read_text(encoding="utf-8-sig").strip()
+    head = api(f"commits/{BRANCH}", token)
+    current = source_sha(root)
+    latest = head["sha"]
+    if not current:
+        return {"current": "?", "latest": latest[:7], "behind": 1, "subjects": [head["commit"]["message"].splitlines()[0]],
+                "files": ["?"]}
+    if latest.startswith(current):
+        return {"current": current[:7], "latest": latest[:7], "behind": 0, "subjects": [], "files": []}
+    cmp = api(f"compare/{current}...{latest}", token)
+    subjects = [c["commit"]["message"].splitlines()[0] for c in reversed(cmp.get("commits", []))][:8]
+    files = [f["filename"] for f in cmp.get("files", [])] or ["?"]
+    return {"current": current[:7], "latest": latest[:7], "behind": int(cmp.get("ahead_by") or 0), "subjects": subjects,
+            "files": files}
+
+
+def apply_token(root):
+    token = token_file(root).read_text(encoding="utf-8-sig").strip()
+    sha = api(f"commits/{BRANCH}", token)["sha"]
+    archive = zipfile.ZipFile(io.BytesIO(api(f"zipball/{sha}", token, raw=True)))
+    write_tree(archive, root)
+    (root / ".source-sha").write_text(sha, encoding="utf-8")
+
+
+def write_tree(archive, root):
+    """Write a GitHub zipball (one top folder) over root; data folders are never written."""
+    written = 0
+    for info in archive.infolist():
+        name = info.filename.split("/", 1)[1] if "/" in info.filename else ""
+        if not name or info.is_dir() or name.startswith(KEEP) or ".." in name.split("/"):
+            continue
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".update")
+        tmp.write_bytes(archive.read(info))
+        os.replace(tmp, dest)
+        written += 1
+    return written
+
+
+# ---------------- shared ----------------
+
+def status():
+    with _lock:
+        out = dict(_state)
+    out["settings"] = settings()
+    out.pop("files", None)
+    return out
+
+
+def check(root=HERE):
+    m = mode(root)
+    with _lock:
+        _state["mode"] = m
+        if _state["busy"]:
+            return dict(_state)
+        _state["busy"] = "check"
+    try:
+        found = check_git(root) if m == "git" else check_token(root) if m == "token" else {}
+        error = "" if m != "none" else "нет входа в GitHub (кнопка в меню обновлений)"
+    except Exception as e:  # network, auth, git: shown in the bar, retried next round
+        found, error = {}, f"{type(e).__name__}: {e}"[:200]
+        _log("check " + error)
+    with _lock:
+        _state.update(found, error=error, checked=int(time.time()), busy="")
+        _state["restart"] = needs_restart(_state.get("files") or []) or "?" in (_state.get("files") or [])
+    auto(root)
+    return status()
+
+
+def auto(root=HERE):
+    """Apply what the settings allow: page-only changes at once, worker changes at the next track boundary."""
+    s = settings()
+    with _lock:
+        if not _state["behind"] or _state["error"]:
+            _state["waiting"] = False
+            return
+        if not _state["restart"]:
+            go = s["auto_web"]
+        else:
+            go = False
+            _state["waiting"] = s["auto_core"]   # applied by track_boundary()
+    if go:
+        apply(root, restart=False)
+
+
+def track_boundary(root=HERE):
+    """Called by the player when a track ends or is skipped: the moment a worker restart interrupts nothing."""
+    with _lock:
+        _state["boundary_at"] = time.time()
+        ready = _state["waiting"] and not _state["busy"]
+        _state["waiting"] = False
+    if ready and settings()["auto_core"]:
+        threading.Thread(target=apply, args=(root,), daemon=True).start()
+
+
+def apply(root=HERE, restart=None):
+    """restart None: restart the worker only when the update changes code it runs."""
+    with _lock:
+        if _state["busy"]:
+            return dict(_state)
+        _state["busy"] = "apply"
+    try:
+        m = mode(root)
+        if m == "git":
+            apply_git(root)
+        elif m == "token":
+            apply_token(root)
+        else:
+            raise RuntimeError("no github-token.txt")
+        _log(f"updated to {BRANCH} ({m})")
+    except Exception as e:
+        with _lock:
+            _state.update(error=f"{type(e).__name__}: {e}"[:200], busy="")
+        _log("apply " + _state["error"])
+        return status()
+    with _lock:
+        if restart is None:
+            restart = _state["restart"]
+        _state.update(behind=0, subjects=[], files=[], error="", waiting=False, busy="restart" if restart else "",
+                      current=_state["latest"] or _state["current"], restart=False)
+    if restart:
+        threading.Thread(target=restart_worker, daemon=True).start()
+    return status()
+
+
+def restart_worker(root=HERE):
+    """Start a detached helper that waits for this worker's lock to free and starts the worker again, then exit."""
+    time.sleep(1)   # let the HTTP answer leave
+    cmd = [sys.executable, "-X", "utf8", "-B", str(root / "updates.py"), "restart", str(os.getpid())]
+    exe = Path(sys.executable)
+    if exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():
+        cmd[0] = str(exe.parent / "pythonw.exe")
+    flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(cmd, cwd=root, creationflags=flags, close_fds=True)
+    os._exit(0)
+
+
+def watch(root=HERE):
+    """Worker thread: check at start and every EVERY seconds."""
+    def loop():
+        time.sleep(20)
+        while True:
+            check(root)
+            time.sleep(EVERY)
+    threading.Thread(target=loop, daemon=True, name="updates").start()
+
+
+def _restart_main(pid):
+    sys.path.insert(0, str(HERE))
+    import desktop
+    lock = HERE / "cache" / "worker.lock"
+    for _ in range(120):
+        if not desktop.is_locked(str(lock)):
+            break
+        time.sleep(0.5)
+    flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(HERE / "music.py"), "ensure-worker"], cwd=HERE,
+                     creationflags=flags, close_fds=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "restart":
+        _restart_main(sys.argv[2] if len(sys.argv) > 2 else "")
+    else:
+        print(json.dumps(check(), ensure_ascii=False, indent=1))

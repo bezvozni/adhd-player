@@ -1,0 +1,369 @@
+import json
+import hashlib
+from contextlib import contextmanager
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+import threading
+from unittest.mock import Mock, patch
+
+import catalog
+import recommendation_archive as archive
+
+
+class RecommendationArchiveTests(unittest.TestCase):
+    def test_unavailable_recommendation_does_not_starve_untouched_candidates(self):
+        self.con.executemany('insert into recommendation_audio(videoId,updated) values(?,?)',
+                             [('unavailable', 0), ('fresh-track', 1)])
+        self.con.commit()
+        @contextmanager
+        def session(**kwargs):
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'synthetic-request', session=session)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'cache/audio').mkdir(parents=True)
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'download_bytes', side_effect=RuntimeError('unavailable')) as download:
+                archive.archive_one(self.con)
+                # Even when its retry becomes due, an untouched candidate goes first.
+                self.con.execute('update recommendation_audio set next_attempt=0')
+                self.con.commit()
+                archive.archive_one(self.con)
+        self.assertEqual([c.args[0].split('=')[-1] for c in download.call_args_list],
+                         ['unavailable', 'fresh-track'])
+
+    def test_http_client_needs_no_provider_source_tree(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory):
+            self.assertEqual(archive.client().api_url, 'http://127.0.0.1:18889')
+
+    def test_unresolved_request_survives_worker_restart_and_gateway_downtime(self):
+        request_id = '1796200000000-' + 'a'*32
+        self.con.execute("insert into recommendation_audio(videoId,state,request_id,updated) "
+                         "values('AbCdEf123_-','working',?,0)", (request_id,))
+        self.con.commit()
+        @contextmanager
+        def session(**kwargs):
+            self.assertEqual(kwargs['request_id'], request_id)
+            raise archive.route_gateway.RouteUnavailable('route_api_unavailable')
+            yield
+        hub = Mock(session=session)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'cache/audio').mkdir(parents=True)
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'download_bytes') as download:
+                self.assertIsNone(archive.archive_one(self.con))
+                download.assert_not_called()
+        self.assertEqual(self.con.execute('select state,request_id from recommendation_audio').fetchone(),
+                         ('route_unknown', request_id))
+        hub.new_request_id.assert_not_called()
+
+    def test_album_source_keeps_release_year_with_the_recording(self):
+        self.con.execute('update recommendation_frontier set next_fetch=9999999999')
+        archive.frontier(self.con, 'album', 'MPREfixture', dict(title='Album'))
+        track = dict(videoId='AbCdEf123_-', title='Track', artists=[dict(id='artist', name='Artist')],
+                     album=dict(id='MPREfixture', name='Album'))
+        api = Mock()
+        api.get_album.return_value = dict(title='Album', year='2024', tracks=[track])
+        with patch.object(archive.music, 'api', return_value=api):
+            self.assertTrue(archive.collect(self.con))
+        self.assertEqual(catalog.recording_metadata(self.con, track['videoId'])['release_year'], 2024)
+
+    def test_activation_retires_old_audio_without_deleting_preferences_or_files(self):
+        archive.drive_audio.table(self.con)
+        for index in range(2):
+            vid = 'new-' + str(index)
+            self.con.execute("insert into local_audio(videoId,state) values(?,'ready')", (vid,))
+            self.con.execute("insert into recommendation_audio(videoId,state,updated) values(?,'archived',0)", (vid,))
+            self.con.execute("insert into drive_audio values(?,?,?,4,?,100,1)", (vid, vid, 'fixture.m4a', 'a'*64))
+        self.con.execute("insert into local_audio(videoId,state,retained,path) values('old','ready',1,'rollback-original')")
+        self.con.execute('create table liked(videoId text)')
+        self.con.execute("insert into liked values('old')")
+        self.assertEqual(archive.activate(self.con), 2)
+        self.assertEqual(self.con.execute("select state,path from local_audio where videoId='old'").fetchone(),
+                         ('legacy', 'rollback-original'))
+        self.assertEqual(self.con.execute('select videoId from liked').fetchone()[0], 'old')
+        self.assertTrue(archive.drive_audio.primary(self.con))
+
+    def test_routed_archive_admits_into_an_extended_existing_pool_without_disk_cache(self):
+        self.con.execute('create table pool(videoId text primary key,title text,artists text,added_at text,source text,src_pl text)')
+        vid = 'AbCdEf123_-'
+        sid = archive.frontier(self.con, 'mix', 'fixture', {})
+        archive.ingest(self.con, sid, 'mix', 'fixture', 'Mix',
+                       [dict(videoId=vid, title='Track', artists=[dict(id='artist', name='Artist')])], {})
+        self.con.commit()
+        @contextmanager
+        def session(**kwargs):
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'synthetic-request', session=session)
+        data = b'fixture audio'
+        facts = dict(duration=100, sha256=hashlib.sha256(data).hexdigest())
+        def download_bytes(url, **kwargs):
+            self.assertIn('proxy', kwargs)
+            self.assertEqual(kwargs['max_bytes'], archive.drive_audio.MAX_TRACK_BYTES)
+            return data, '.webm', dict(facts, expected_duration=100, duration_verified=False)
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent / 'cache') as directory:
+            Path(directory, 'cache/audio').mkdir(parents=True)
+            with patch.object(archive.music, 'HERE', directory), patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'download_bytes', side_effect=download_bytes), \
+                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], 100.0)), \
+                 patch.object(archive.intro, 'cache'), \
+                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
+                result = archive.archive_one(self.con)
+            self.assertIsNotNone(result)
+            self.assertEqual(list(Path(directory, 'cache/audio').iterdir()), [])
+        self.assertEqual(self.con.execute('select videoId,src_pl from pool').fetchone(), (vid, None))
+        self.assertEqual(self.con.execute('select state,path from local_audio').fetchone(), ('ready', None))
+        self.assertEqual(self.con.execute('select state from recommendation_audio').fetchone()[0], 'archived')
+
+    def test_slow_metadata_source_does_not_block_audio_queue(self):
+        entered, release, archived, stop = (threading.Event() for _ in range(4))
+        def collect(con):
+            entered.set()
+            release.wait(2)
+        def audio(con):
+            if entered.wait(1):
+                archived.set()
+            stop.set()
+            release.set()
+            return None
+        with patch.object(archive, 'preparing', return_value=True), \
+             patch.object(archive.music, 'db', return_value=Mock()), patch.object(archive, 'ensure'), \
+             patch.object(archive, 'collect', side_effect=collect), patch.object(archive, 'archive_one', side_effect=audio):
+            worker = threading.Thread(target=archive.maintain, args=(stop,))
+            worker.start()
+            worker.join(4)
+            release.set()
+        self.assertTrue(archived.is_set())
+        self.assertFalse(worker.is_alive())
+
+    def setUp(self):
+        self.con = sqlite3.connect(':memory:')
+        self.addCleanup(self.con.close)
+        self.con.execute('create table tracks(videoId text primary key,title text,artists text)')
+        archive.ensure(self.con)
+
+    def test_due_home_refreshes_before_a_deep_album_and_artist_backlog(self):
+        # M47: 78k albums/artists with next_fetch=0 starved Home for ~38 hours.
+        for index in range(50):
+            archive.frontier(self.con, 'album', f'MPRE{index:04d}', dict(title='Album'))
+            archive.frontier(self.con, 'artist', f'UC{index:04d}', dict(title='Artist'))
+        self.con.execute("update recommendation_frontier set next_fetch=0 where kind in ('album','artist')")
+        self.con.execute("update recommendation_frontier set next_fetch=9999999999 where kind in ('explore','charts','moods')")
+        self.con.execute("update recommendation_frontier set next_fetch=5 where kind='home'")
+        self.con.commit()
+        api = Mock()
+        api.get_home.return_value = []
+        with patch.object(archive.music, 'api', return_value=api):
+            self.assertTrue(archive.collect(self.con))
+        api.get_home.assert_called_once()
+        api.get_album.assert_not_called()
+        api.get_artist.assert_not_called()
+
+    def test_fresh_home_recommendations_are_archived_before_older_album_backfill(self):
+        album = archive.frontier(self.con, 'album', 'MPREold', dict(title='Old album'))
+        archive.ingest(self.con, album, 'album', 'MPREold', 'Old album',
+                       [dict(videoId='OldAlbum001', title='Old')], {})
+        self.con.execute('update recommendation_audio set updated=0')
+        home = archive.frontier(self.con, 'recommendations', 'home:Quick picks', dict(title='Quick picks'))
+        archive.ingest(self.con, home, 'recommendations', 'home:Quick picks', 'Quick picks',
+                       [dict(videoId='FreshHome01', title='Fresh')], {})
+        self.con.commit()
+        self.assertEqual(self.con.execute(
+            "select videoId from recommendation_audio order by priority,updated,videoId").fetchone()[0], 'FreshHome01')
+        # The same recording later seen in an album keeps its better priority.
+        archive.ingest(self.con, album, 'album', 'MPREold', 'Old album', [dict(videoId='FreshHome01', title='Fresh')], {})
+        self.assertEqual(self.con.execute(
+            "select priority from recommendation_audio where videoId='FreshHome01'").fetchone()[0], 0)
+
+    def test_explore_charts_and_moods_add_recommendation_sources(self):
+        self.con.execute("update recommendation_frontier set next_fetch=9999999999")
+        self.con.commit()
+        api = Mock()
+        api.get_explore.return_value = dict(
+            top_songs=dict(items=[dict(videoId='TopSong0001', title='Top')]),
+            trending=dict(items=[dict(videoId='Trending001', title='Trend')]),
+            moods_and_genres=[dict(title='Chill', params='p')])
+        api.get_charts.return_value = dict(countries=dict(selected='ZZ'),
+                                           videos=[dict(playlistId='PLchart', title='Top videos')])
+        api.get_mood_categories.return_value = {'Moods': [dict(title=f'm{i}', params=f'p{i}') for i in range(40)]}
+        api.get_mood_playlists.return_value = [dict(playlistId='PLmood', title='Focus')]
+        with patch.object(archive.music, 'api', return_value=api):
+            for kind in ('explore', 'charts', 'moods'):
+                self.con.execute('update recommendation_frontier set next_fetch=9999999999')
+                self.con.execute('update recommendation_frontier set next_fetch=0 where kind=?', (kind,))
+                self.con.commit()
+                self.assertTrue(archive.collect(self.con))
+        queued = {row[0] for row in self.con.execute('select videoId from recommendation_audio')}
+        self.assertEqual(queued, {'TopSong0001', 'Trending001'})
+        kinds = {row[0] for row in self.con.execute(
+            "select kind from recommendation_frontier where source_key in ('PLchart','PLmood')")}
+        self.assertEqual(kinds, {'playlist'})
+        self.assertEqual(api.get_mood_playlists.call_count, archive.MOOD_PLAYLIST_CATEGORIES)
+        self.assertTrue(archive.REFRESH_SECONDS['explore'] < archive.REFRESH_SECONDS['charts']
+                        < archive.REFRESH_SECONDS['moods'])
+
+    def test_existing_audio_queue_gains_a_priority_column(self):
+        con = sqlite3.connect(':memory:')
+        self.addCleanup(con.close)
+        con.execute('create table tracks(videoId text primary key,title text,artists text)')
+        con.execute("create table recommendation_audio(videoId text primary key, state text not null default 'queued', "
+                    "next_attempt real not null default 0, request_id text, error text, updated real not null)")
+        con.execute("insert into recommendation_audio(videoId,updated) values('Existing001',1)")
+        con.execute("insert into recommendation_audio(videoId,updated) values('SeenOnHome1',2)")
+        con.execute("create table recommendation_seen(source_id text not null, videoId text not null, "
+                    "observed_at real not null, position integer not null, primary key(source_id,videoId,observed_at,position))")
+        con.execute("create table recommendation_source_edges(parent_id text not null, child_id text not null, "
+                    "first_seen real not null, last_seen real not null, primary key(parent_id,child_id))")
+        archive.source_graph.ensure(con)
+        home = archive.source_graph.register(con, 'youtube', 'home', 'home', 'YouTube Music Home')
+        con.execute("insert into recommendation_source_edges values(?,'shelf',0,0)", (home,))
+        con.execute("insert into recommendation_seen values('shelf','SeenOnHome1',0,0)")
+        archive.ensure(con)
+        self.assertEqual(dict(con.execute('select videoId,priority from recommendation_audio').fetchall()),
+                         {'Existing001': 3, 'SeenOnHome1': 0})
+
+    def test_multiple_sources_keep_attributes_and_occurrences_but_one_audio_job(self):
+        row = dict(videoId='AbCdEf123_-', title='Track', artists=[dict(id='artist', name='Artist')],
+                   album=dict(id='album', name='Album'), custom_feature=dict(value=7), duration_seconds=100)
+        for key in ('first mix', 'second mix'):
+            sid = archive.frontier(self.con, 'mix', key, dict(title=key))
+            archive.ingest(self.con, sid, 'mix', key, key, [row, row], dict(custom_source_attribute='kept'))
+        self.assertEqual(self.con.execute('select count(*) from recommendation_audio').fetchone()[0], 1)
+        self.assertEqual(self.con.execute('select count(*) from track_sources').fetchone()[0], 2)
+        self.assertEqual(self.con.execute('select count(*) from recommendation_seen').fetchone()[0], 4)
+        values = [json.loads(r[0]) for r in self.con.execute('select metadata_json from catalog_observation')]
+        self.assertTrue(any(v.get('custom_feature') == {'value': 7} for v in values))
+        self.assertTrue(any(v.get('custom_source_attribute') == 'kept' for v in values))
+
+    def test_discovered_playlists_albums_and_artists_keep_parent_links(self):
+        parent = archive.frontier(self.con, 'home', 'fixture-home', {})
+        rows = [dict(playlistId='RDfixture', title='Mix'), dict(playlistId='PLfixture', title='Playlist'),
+                dict(browseId='MPREfixture', title='Album'), dict(browseId='UCfixture', title='Artist')]
+        archive.ingest(self.con, parent, 'home', 'fixture-home', 'Home', rows, {})
+        self.assertEqual(self.con.execute('select count(*) from recommendation_source_edges where parent_id=?',
+                                         (parent,)).fetchone()[0], 4)
+
+    def test_open_player_keeps_audio_archiving_running_while_pausing_metadata(self):
+        with patch.object(archive, 'preparing', return_value=False), \
+             patch.object(archive.music, 'db', return_value=Mock()), patch.object(archive, 'ensure'), \
+             patch.object(archive, 'collect') as collect, \
+             patch.object(archive, 'archive_one', return_value=dict(videoId='AbCdEf123_-', bytes=4, sha256='a'*64)) as audio:
+            result = archive.step()
+            collect.assert_not_called()
+            audio.assert_called_once()
+            self.assertEqual(result['collected'], False)
+            self.assertEqual(result['archived']['videoId'], 'AbCdEf123_-')
+
+    def test_maintain_runs_multiple_archive_workers_concurrently_even_with_open_player(self):
+        barrier = threading.Barrier(2, timeout=2)
+        both_ran = threading.Event()
+        stop = threading.Event()
+        def audio(con):
+            try:
+                barrier.wait()
+                both_ran.set()
+            except threading.BrokenBarrierError:
+                pass
+            stop.set()
+            return None
+        with patch.object(archive, 'preparing', return_value=False), \
+             patch.object(archive.music, 'db', return_value=Mock()), patch.object(archive, 'ensure'), \
+             patch.object(archive, 'collect') as collect, patch.object(archive, 'archive_one', side_effect=audio):
+            worker = threading.Thread(target=archive.maintain, args=(stop, 2))
+            worker.start()
+            worker.join(4)
+        self.assertTrue(both_ran.is_set())
+        collect.assert_not_called()
+        self.assertFalse(worker.is_alive())
+
+    def test_adaptive_controller_scales_up_down_and_enforces_ram_byte_budget(self):
+        t = [100.0]
+        free_ram = [2000 * 1024 * 1024]
+        ctrl = archive.AdaptiveController(
+            initial=4, minimum=2, maximum=8,
+            inflight_budget=40 * 1024 * 1024,
+            ram_probe=lambda: free_ram[0],
+            upload_interval=0.0,
+            clock=lambda: t[0],
+        )
+        stop = threading.Event()
+        # Acquire 4 slots (100% saturated) with small 2 MiB tracks -> scale up after STEP_UP_INTERVAL.
+        slots = [ctrl.acquire_slot(stop, estimate=2 * 1024 * 1024) for _ in range(4)]
+        self.assertEqual(ctrl.active, 4)
+        t[0] += archive.STEP_UP_INTERVAL + 1.0
+        ctrl.note_success()
+        self.assertEqual(ctrl.target, 8)
+        # Update one active slot to a large 30 MiB file -> byte budget (40 MiB) prevents grabbing another 8 MiB slot.
+        ctrl.update_bytes(slots[0], 30 * 1024 * 1024)
+        self.assertEqual(ctrl.inflight_bytes, 36 * 1024 * 1024)
+        blocked_stop = threading.Event()
+        timer = threading.Timer(0.15, blocked_stop.set)
+        timer.start()
+        try:
+            self.assertIsNone(ctrl.acquire_slot(blocked_stop, estimate=8 * 1024 * 1024))
+        finally:
+            timer.cancel()
+        # Releasing the large 30 MiB slot immediately frees RAM byte budget for new workers.
+        ctrl.release_slot(slots[0])
+        self.assertEqual(ctrl.inflight_bytes, 6 * 1024 * 1024)
+        extra = ctrl.acquire_slot(stop, estimate=8 * 1024 * 1024)
+        self.assertIsNotNone(extra)
+        # Isolated RouteAcquisitionUnknown does not shrink; burst of 3 does.
+        ctrl.note_congestion('RouteAcquisitionUnknown')
+        ctrl.note_congestion('RouteAcquisitionUnknown')
+        self.assertEqual(ctrl.target, 8)
+        # Drive rate_limited shrinks immediately (8 -> 5), with cooldown preventing immediate cascade.
+        ctrl.note_congestion('drive_rate_limited')
+        self.assertEqual(ctrl.target, 5)
+        ctrl.note_congestion('drive_rate_limited')
+        self.assertEqual(ctrl.target, 5)
+        # Low system free RAM shrinks further once cooldown passes.
+        t[0] += archive.STEP_DOWN_COOLDOWN + 1.0
+        free_ram[0] = 500 * 1024 * 1024
+        ctrl._cached_ram_at = 0.0
+        ctrl.note_congestion('low_ram')
+        self.assertEqual(ctrl.target, 3)
+        for s in slots[1:] + [extra]:
+            ctrl.release_slot(s)
+        self.assertEqual((ctrl.active, ctrl.inflight_bytes), (0, 0))
+
+    def test_route_selector_avoids_bot_blocked_services_and_prefers_fast_routes(self):
+        t = [100.0]
+        sel = archive.RouteSelector(clock=lambda: t[0])
+        hub = Mock()
+        hub.status.return_value = {'providers': [
+            {'id': 'psiphon-00', 'service': 'psiphon', 'healthy': True, 'available': True, 'latency_ms': 200, 'speed': {'download_mbps': 7.0}},
+            {'id': 'psiphon-01', 'service': 'psiphon', 'healthy': True, 'available': True, 'latency_ms': 250, 'speed': {'download_mbps': 5.0}},
+            {'id': 'opera-fast', 'service': 'opera', 'healthy': True, 'available': True, 'latency_ms': 400, 'speed': {'download_mbps': 4.5}},
+            {'id': 'opera-slow', 'service': 'opera', 'healthy': True, 'available': True, 'latency_ms': 1500, 'speed': {'download_mbps': 0.3}},
+        ]}
+        p1, s1 = sel.pick(hub)
+        self.assertEqual((p1, s1), ('psiphon-00', 'psiphon'))
+        sel.record_failure(p1, s1, kind='bot')
+        sel.release(p1)
+        p2, s2 = sel.pick(hub)
+        self.assertEqual((p2, s2), ('psiphon-01', 'psiphon'))
+        # Second bot block cools down the entire psiphon service for 600s.
+        sel.record_failure(p2, s2, kind='bot')
+        sel.release(p2)
+        p3, s3 = sel.pick(hub)
+        self.assertEqual((p3, s3), ('opera-fast', 'opera'))
+        sel.release(p3)
+        # Error classifier distinguishes bot-check, proxy error, and dead video.
+        self.assertEqual(archive._classify_download_error(RuntimeError("Sign in to confirm you're not a bot")), 'bot')
+        self.assertEqual(archive._classify_download_error(RuntimeError('Tunnel connection failed: 502 Proxy Error')), 'proxy')
+        self.assertEqual(archive._classify_download_error(RuntimeError('ERROR: [youtube] x: Video unavailable')), 'video_unavailable')
+
+    def test_missing_route_provider_never_falls_back_to_direct_audio(self):
+        with patch.object(archive, 'client', side_effect=OSError('missing route')), \
+             patch.object(archive.local_audio, 'download_bytes') as download:
+            with self.assertRaises(OSError):
+                archive.archive_one(self.con)
+            download.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

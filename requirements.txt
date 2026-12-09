@@ -1,0 +1,8 @@
+# Versions observed in the local Python environment during source recovery.
+ytmusicapi==1.12.3
+yt-dlp==2026.8.19
+numpy==2.4.6
+psutil==6.1.1
+sentence-transformers==5.5.1
+pyarrow==24.0.0; sys_platform == "win32"
+websocket-client==1.9.0

@@ -1,0 +1,76 @@
+from contextlib import nullcontext
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import resource_usage
+
+
+def process(pid, parent, name, command=()):
+    obj = SimpleNamespace(pid=pid, info={"ppid": parent, "name": name, "create_time": 200 + pid}, used=0.)
+    facts = dict(obj.info)
+    obj.as_dict = lambda attrs: {key: facts[key] for key in attrs}
+    obj.cmdline = lambda: list(command)
+    obj.oneshot = nullcontext
+    obj.cpu_times = lambda: SimpleNamespace(user=obj.used, system=0)
+    obj.memory_info = lambda: SimpleNamespace(rss=20 * 1024 ** 2)
+    return obj
+
+
+class ResourceTests(unittest.TestCase):
+    def test_other_process_iteration_cannot_replace_sampler_identity(self):
+        worker = process(1, 0, 'pythonw.exe')
+        decoder = process(2, 1, 'ffmpeg.exe')
+
+        def processes(*args, **kwargs):
+            yield worker
+            # psutil reuses Process objects; another process_iter(attrs) replaces info.
+            worker.info = {'name': 'pythonw.exe'}
+            yield decoder
+            decoder.info = {'cmdline': ['fixture-ffmpeg']}
+
+        with patch.object(resource_usage.psutil, 'process_iter', side_effect=processes):
+            self.assertEqual(resource_usage.Sampler('D:/fixture/adhd-player', 1).sample(10),
+                             {'cpu_percent': None, 'cpu_peak': None, 'ram_mib': 40, 'processes': 2})
+
+    def test_only_player_trees_count_and_cpu_is_a_share_of_the_machine(self):
+        worker = process(1, 0, "pythonw.exe")
+        decoder = process(2, 1, "ffmpeg.exe")
+        chrome = process(3, 0, "chrome.exe", ["--user-data-dir=D:/project/music/browser/chrome-player"])
+        renderer = process(4, 3, "chrome.exe")
+        unrelated = process(5, 0, "chrome.exe", ["--user-data-dir=D:/other"])
+        tasks = [worker, decoder, chrome, renderer, unrelated]
+        with (patch.object(resource_usage.psutil, 'process_iter', return_value=tasks),
+              patch.object(resource_usage.os, 'cpu_count', return_value=4)):
+            sampler = resource_usage.Sampler("D:/project/music", 1)
+            self.assertEqual(sampler.sample(10), {"cpu_percent": None, "cpu_peak": None, "ram_mib": 80, "processes": 4})
+            worker.used = 1
+            decoder.used = 1
+            unrelated.used = 50
+            self.assertEqual(sampler.sample(12), {"cpu_percent": 25, "cpu_peak": 25, "ram_mib": 80, "processes": 4})
+            self.assertEqual(sampler.sample(73)["cpu_peak"], 0)
+
+    def test_disappearing_or_inaccessible_process_does_not_end_sampling(self):
+        worker = process(1, 0, 'pythonw.exe')
+        vanished = process(2, 1, 'ffmpeg.exe')
+        vanished.as_dict = lambda **kwargs: (_ for _ in ()).throw(resource_usage.psutil.NoSuchProcess(2))
+        denied = process(3, 1, 'ffmpeg.exe')
+        denied.as_dict = lambda **kwargs: dict(name='ffmpeg.exe', ppid=1, create_time=None)
+        with patch.object(resource_usage.psutil, 'process_iter', return_value=[worker, vanished, denied]):
+            sampler = resource_usage.Sampler('D:/fixture/adhd-player', 1)
+            self.assertEqual(sampler.sample(10)['processes'], 1)
+            self.assertEqual(sampler.sample(12)['cpu_percent'], 0)
+
+    def test_reused_pid_does_not_inherit_the_previous_process_cpu(self):
+        worker = process(1, 0, 'pythonw.exe')
+        with patch.object(resource_usage.psutil, 'process_iter', return_value=[worker]), \
+             patch.object(resource_usage.os, 'cpu_count', return_value=1):
+            sampler = resource_usage.Sampler('D:/fixture/adhd-player', 1)
+            sampler.sample(10)
+            worker.as_dict = lambda **kwargs: dict(name='pythonw.exe', ppid=0, create_time=999)
+            worker.used = 50
+            self.assertEqual(sampler.sample(12)['cpu_percent'], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

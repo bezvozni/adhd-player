@@ -1,0 +1,1755 @@
+/* Offline execution of recovered browser controls. No SDKs, audio or HTTP. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const html = fs.readFileSync(path.join(__dirname, 'player.html'), 'utf8');
+const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
+const htmlEscape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+class Element {
+  constructor(tag='div'){this.tag=tag;this.children=[];this.attrs={};this.style={};this.dataset={};this.hidden=false;this.value='';this._text='';this._html='';this.parentNode=null}
+  set textContent(v){this._text=String(v??'');this._html='';this.children=[]}
+  get textContent(){return this.children.length?this.children.map(n=>n.textContent).join(''):this._text}
+  set innerHTML(v){this._html=String(v);this._text='';this.children=[]}
+  get innerHTML(){return this.children.length?this.children.map(n=>n.outerHTML).join(''):this._html||htmlEscape(this._text)}
+  get outerHTML(){return '<'+this.tag+Object.entries({...this.attrs,...(this.className?{class:this.className}:{})}).map(([k,v])=>' '+k+'="'+htmlEscape(v)+'"').join('')+'>'+this.innerHTML+'</'+this.tag+'>'}
+  setAttribute(k,v){this.attrs[k]=String(v)} getAttribute(k){return this.attrs[k]??null}
+  removeAttribute(k){delete this.attrs[k]}
+  appendChild(n){return this.insertBefore(n,null)}
+  insertBefore(n,before){if(n===before)return n;n.remove();const i=before?this.children.indexOf(before):-1;this.children.splice(i<0?this.children.length:i,0,n);n.parentNode=this;return n}
+  remove(){if(this.parentNode){const a=this.parentNode.children;a.splice(a.indexOf(this),1);this.parentNode=null}}
+}
+const elements = new Map();
+const element = id => {
+  if (!elements.has(id)) elements.set(id,new Element());
+  return elements.get(id);
+};
+let clock=0, timerId=0;
+const timers=new Map();
+function advance(ms){
+  const until=clock+ms;
+  while(true){
+    const due=[...timers].filter(([,t])=>t.at<=until).sort((a,b)=>a[1].at-b[1].at)[0];
+    if(!due) break;
+    clock=due[1].at; timers.delete(due[0]); due[1].fn();
+  }
+  clock=until;
+}
+const context = vm.createContext({
+  console, URL,
+  location:{search:'?preview&dev'},
+  navigator:{sendBeacon(){}},
+  document:{getElementById:element, querySelectorAll:()=>[], addEventListener(){},
+    createElement:tag=>new Element(tag),createElementNS:(ns,tag)=>new Element(tag),
+    visibilityState:'visible', hasFocus:()=>true,
+    documentElement:{clientWidth:1200,clientHeight:900,scrollWidth:1200,scrollHeight:900}},
+  addEventListener(){}, setInterval(){}, requestAnimationFrame:fn=>fn(),
+  setTimeout(fn,ms){ const id=++timerId; timers.set(id,{at:clock+ms,fn}); return id },
+  clearTimeout(id){ timers.delete(id) },
+  performance:{now:()=>0},
+  innerWidth:1200, innerHeight:900,
+});
+context.window = context;
+// Suppress only initial page activation; exercise the original control functions.
+vm.runInContext(script.replace(/\napplyMode\(\);\s*$/, '\n'), context, {timeout:1000});
+vm.runInContext(`
+  var calls=[], seeks=[], moves=[], played=0, savedRefill=refill, savedPlay=play, savedShowQueue=showQueue;
+  api=async (url,body)=>{ calls.push({url,body}); return [] };
+  refill=async ()=>{};
+  cur={queue_id:'fixture-queue',videoId:'sp:fixture',title:'Momentum',artists:'Fixture Artist',platform:'spotify'};
+  X={pos:()=>20,dur:()=>100,seek:p=>seeks.push(p),play:()=>played++,pause(){}};
+  started=true; started_=true; dwell=3; halfskip=false;
+  var originalNext=nextTrack;
+  nextTrack=kind=>moves.push(kind);
+`, context);
+
+vm.runInContext("calls=[]; halfskip=true; ev('early')", context);
+assert.equal(vm.runInContext('calls[0].body.dwell', context), 3);
+assert.equal(vm.runInContext('calls[0].body.pos', context), 20);
+assert.equal(vm.runInContext('calls[0].body.halfskip', context), true);
+assert.equal(vm.runInContext('calls[0].body.queue_id',context),'fixture-queue');
+assert.equal(vm.runInContext('calls[0].body.queue_size',context),0);
+assert.equal(vm.runInContext('calls[0].body.manual_switch',context),false);
+
+vm.runInContext('calls=[]; like()', context);
+assert.equal(vm.runInContext("calls.find(x=>x.url==='/api/rate').body.rating", context), 'LIKE');
+vm.runInContext('started=false; calls=[]; like()', context);
+assert.equal(vm.runInContext('played', context), 1);
+assert.equal(vm.runInContext('calls.length', context), 0);
+
+vm.runInContext(`
+  started=true; nextTrack=originalNext; play=async ()=>{played++};
+  q=[{queue_id:'queued-1',videoId:'sp:queued'},{queue_id:'queued-2',videoId:'sp:second'}];
+  nextTrack('end');
+`, context);
+assert.equal(vm.runInContext('JSON.stringify(q.map(queueKey))',context),JSON.stringify(['queued-1','queued-2']));
+assert.equal(vm.runInContext('played',context),2);
+assert(!html.includes('src="https://www.youtube.com/iframe_api"'));
+assert(html.includes("addEventListener('DOMContentLoaded', startUp, {once:true})"));
+const created=[];
+context.Audio=class {
+  constructor(){ this.currentTime=0; this.duration=100; this.listeners={}; created.push(this) }
+  addEventListener(kind, fn){ this.listeners[kind]=fn }
+  load(){}
+  pause(){ this.paused=true }
+  play(){ this.paused=false; return Promise.resolve() }
+  removeAttribute(name){ delete this[name] }
+};
+vm.runInContext(`
+  var first={videoId:'sc:first',audio_url:'/api/audio?v=sc:first'};
+  var second={videoId:'sc:second',audio_url:'/api/audio?v=sc:second'};
+  cur=first; q=[second]; X=B.local;
+  B.local.prime([first,second]);
+  var prepared=B.local.files.get(second.videoId);
+  cur=second; B.local.load(second); B.local.seek(60);
+`, context);
+assert.equal(created.length,2);
+assert.equal(vm.runInContext('B.local.audio===prepared',context),true);
+assert.equal(vm.runInContext('B.local.pos()',context),60);
+assert.equal(created[1].paused,false);
+assert(!html.includes('src="https://sdk.scdn.co/spotify-player.js"'));
+assert(!html.includes('src="https://w.soundcloud.com/player/api.js"'));
+
+function gestureHarness(query=''){
+  let now=0, id=0;
+  const pending=new Map(), dom=new Map(), handlers=new Map(), beacons=[], frames=[];
+  const getElement=key=>{
+    if(!dom.has(key)) dom.set(key,new Element());
+    return dom.get(key);
+  };
+  const c=vm.createContext({console,URL,performance:{now:()=>now},location:{search:query},navigator:{sendBeacon(url,body){ beacons.push({url,body:JSON.parse(body)}) }},
+    document:{getElementById:getElement,querySelectorAll:()=>[],addEventListener(){},
+      createElement:tag=>new Element(tag),createElementNS:(ns,tag)=>new Element(tag),
+      visibilityState:'visible',hasFocus:()=>true,
+      documentElement:{clientWidth:1200,clientHeight:900,scrollWidth:1200,scrollHeight:900}},
+    addEventListener(name,fn){handlers.set(name,fn)},setInterval(){},requestAnimationFrame:fn=>frames.push(fn),
+    setTimeout(fn,ms){ const key=++id; pending.set(key,{at:now+ms,fn}); return key },
+    clearTimeout(key){ pending.delete(key) },
+    Audio:class {
+      constructor(){ this.currentTime=0; this.duration=100; this.listeners={}; this.paused=true }
+      get ended(){ return this.currentTime>=this.duration }
+      addEventListener(kind,fn){ this.listeners[kind]=fn }
+      load(){}
+      pause(){ this.paused=true }
+      play(){ this.paused=false; this.listeners.playing?.(); return Promise.resolve() }
+      removeAttribute(name){ delete this[name] }
+    },
+  });
+  c.window=c;
+  const run=code=>vm.runInContext(code,c);
+  run(script.replace(/\napplyMode\(\);\s*$/, '\n'));
+  run(`
+    var calls=[];
+    var savedApi=api;
+    api=async (url,body)=>{ calls.push({url,body}); return [] };
+    var savedRefresh=refreshDev, savedQueueView=showQueue;
+    showQueue=()=>{}; refreshDev=async()=>{};
+    var tracks=['a','b','c','d'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
+    q=[...tracks];
+  `);
+  return {run,dom,
+    flushFrames(){while(frames.length)frames.shift()()},
+    fire(name){ handlers.get(name)?.() },
+    beacons(){ return beacons.filter(x=>x.url==='/api/event').map(x=>x.body) },
+    beaconUrls(){ return beacons.map(x=>x.url) },
+    async start(){
+      await run('play()'); await settle(); this.tick(3000);
+      run('X.audio.currentTime=3; X.audio.listeners.timeupdate(); X.seek(20); dwell=3; maxPos=20; lastPos=20; calls=[]');
+    },
+    tick(ms){
+      const until=now+ms;
+      while(true){
+        const due=[...pending].filter(([,t])=>t.at<=until).sort((a,b)=>a[1].at-b[1].at)[0];
+        if(!due) break;
+        now=due[1].at; pending.delete(due[0]); due[1].fn();
+      }
+      now=until;
+    },
+    events(){ return JSON.parse(run("JSON.stringify(calls.filter(x=>x.url==='/api/event').map(x=>x.body))")) },
+  };
+}
+async function settle(){ for(let i=0;i<6;i++) await Promise.resolve() }
+async function testSkipBeforeSoundReportsNavigationEvidence(){
+  const page=gestureHarness();
+  page.run('Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }');
+  await page.run('play()'); await settle();
+  assert.equal(page.run('started_'),false,'Selecting a prepared file is not evidence of audible playback');
+  page.run('var announced=visibleQueue()[0]; altx()');
+  assert.equal(page.run('cur===announced'),true,'The announced ready choice switches before any server reply');
+  page.tick(210); await settle();
+  const event=page.events().find(e=>e.kind==='early');
+  assert.equal(event.videoId,'a');
+  assert.equal(event.manual_switch,true);
+  assert.equal(event.dwell,0);
+  assert.deepEqual(event.played,[],'No media progress is sent as explicit empty coverage');
+  assert.equal(page.events().some(e=>e.kind==='start'),false,'A deferred play cannot create a platform start');
+}
+async function testPlayedRangesBelongToOneOccurrence(){
+  const page=gestureHarness();
+  await page.run('play()'); await settle();
+  page.tick(100000);
+  page.run(`
+    X.audio.currentTime=100; X.audio.listeners.timeupdate();
+    var reusedAudio=X.audio;
+    reusedAudio.played={length:1,start:()=>0,end:()=>100};
+    q=[{...tracks[0],queue_id:'second-occurrence'},...tracks.slice(1)];
+  `);
+  await page.run('play()'); await settle();
+  assert.equal(page.run('X.audio===reusedAudio'),true,'The complete ready file remains cached');
+  assert.equal(page.run("eventData('early',true).dwell"),0,'A replay cannot inherit the previous occurrence\'s listening');
+  assert.equal(page.run('JSON.stringify(X.played())'),'[]');
+  page.tick(500); page.run('X.audio.currentTime=.5; X.audio.listeners.timeupdate()');
+  assert.equal(page.run('JSON.stringify(X.played())'),'[[0,0.5]]');
+  page.run('X.pause()'); page.tick(3000);
+  assert.equal(page.run('JSON.stringify(X.played())'),'[[0,0.5]]','Paused time adds no coverage');
+  page.run('X.play(); X.seek(90)'); page.tick(500);
+  page.run('X.audio.currentTime=90.5; X.audio.listeners.timeupdate()');
+  assert.equal(page.run('JSON.stringify(X.played())'),'[[0,0.5],[90,90.5]]','A seek cannot bridge unheard audio');
+  page.run('X.audio.muted=true; X.audio.listeners.volumechange()'); page.tick(1000);
+  page.run('X.audio.currentTime=91.5; X.audio.muted=false; X.audio.listeners.volumechange()');
+  page.tick(500); page.run('X.audio.currentTime=92; X.audio.listeners.timeupdate()');
+  assert.equal(page.run('JSON.stringify(X.played())'),'[[0,0.5],[90,90.5],[91.5,92]]','Muted playback adds no coverage');
+  assert.equal(page.run('eventData("end").dwell'),1.5);
+}
+async function testEmergencyPause(){
+  const page=gestureHarness(); await page.start();
+  await page.run('eventDelivery');
+  page.run('calls=[]; var pausedTrack=cur, pausedAudio=X.audio; emergencyPause(); emergencyPause()');
+  assert.equal(page.run('X.audio.paused'),true,'Emergency Pause stops the current audio immediately');
+  assert.equal(page.run('X.pos()'),20);
+  page.run("X.play(); ended(); failed('late error'); nextTrack('end'); altx()");
+  page.tick(7000); await settle();
+  assert.equal(page.run('cur===pausedTrack && X.audio===pausedAudio'),true);
+  assert.equal(page.run('X.audio.paused'),true,'Automatic starts, errors and repeated commands cannot undo the pause');
+  assert.equal(page.events().length,0,'Pause does not create listening feedback');
+  assert.equal(page.run('calls.some(x=>x.url==="/api/rate")'),false);
+  assert.equal(page.dom.get('startbtn').hidden,false);
+  assert.equal(page.dom.get('startbtn').textContent,'Resume music');
+  page.fire('pagehide');
+  assert.equal(page.beacons().length,0,'Closing an emergency-paused page is not a skip');
+  page.run('pausedAudio.paused=false; pausedAudio.listeners.playing()');
+  assert.equal(page.run('pausedAudio.paused'),true,'A late playing event must be silenced even after the generation changed');
+  await page.run('resumePlayback()'); await settle(); await page.run('eventDelivery');
+  assert.equal(page.run('X.audio.paused'),false);
+  assert.equal(page.run('cur===pausedTrack && X.pos()===20'),true,'Explicit resume keeps the same track and position');
+  assert.equal(page.events().length,0,'Resuming an existing occurrence is not another start or a like');
+  page.run(`
+    var mediaActions=new Map();
+    MediaMetadata=class {constructor(value){Object.assign(this,value)}};
+    navigator.mediaSession={setActionHandler:(name,fn)=>mediaActions.set(name,fn)};
+    showTrack(); mediaActions.get('pause')(); mediaActions.get('pause')();
+  `);
+  assert.equal(page.run('X.audio.paused'),true,'Media Pause has the same one-way emergency semantics');
+  page.run("mediaActions.get('play')()");
+  assert.equal(page.run('X.audio.paused'),false,'Media Play explicitly resumes without a volume command');
+  assert.equal(page.run('X.pos()'),20);
+  page.run('calls=[]; togglePause()');
+  assert.equal(page.run('X.audio.paused'),true,'The Emergency Pause key pauses');
+  await page.run('togglePause()'); await settle();
+  assert.equal(page.run('X.audio.paused'),false,'Pressing it again resumes');
+  assert.equal(page.run('X.pos()'),20,'on the same track and position');
+  assert.equal(page.run('calls.some(x=>x.url==="/api/rate")'),false,'Toggling pause never rates');
+
+  const waiting=gestureHarness();
+  waiting.run(`
+    q=[]; cur=null;
+    var releaseQueue;
+    refill=()=>new Promise(resolve=>{ releaseQueue=()=>{q=[...tracks];resolve()} });
+    var pendingPlay=play();
+    emergencyPause(); releaseQueue();
+  `);
+  await waiting.run('pendingPlay');
+  assert.equal(waiting.run('cur'),null,'An outstanding queue request cannot start audio after Emergency Pause');
+  waiting.tick(7000); await settle();
+  assert.equal(waiting.run('X'),null);
+  await waiting.run('resumePlayback()');
+  assert.equal(waiting.run('cur.videoId'),'a');
+  assert.equal(waiting.run('X.audio.paused'),false);
+
+  const preview=gestureHarness(); await preview.start();
+  preview.run('applyMode(); renderSelectionLab()');
+  assert.equal(preview.run("$('dev').hidden && $('selection-lab').hidden"),true,'Lab and diagnostics stay out of the player window without ?dev');
+  preview.run('altx(); emergencyPause()');
+  preview.tick(250); await settle();
+  assert.equal(preview.run('X.audio.paused'),true,'The optimistic skip timer cannot undo Emergency Pause');
+  assert.equal(preview.run('cur.videoId'),'b');
+
+  const late=gestureHarness();
+  late.run(`
+    var settleStart, rejectStart;
+    Audio=class extends Audio {
+      play(){this.paused=false; return new Promise((resolve,reject)=>{settleStart=resolve;rejectStart=reject})}
+    };
+  `);
+  await late.run('play()');
+  late.run("emergencyPause(); rejectStart({name:'NotSupportedError'})");
+  await settle(); late.tick(7000);
+  assert.equal(late.run('cur.videoId'),'a');
+  assert.equal(late.run('X.audio.paused'),true);
+  assert.equal(late.events().length,0,'A rejected start cancelled by pause cannot become an unplayable skip');
+}
+async function testQueueHttpFailurePreservesReadyPlayback(){
+  const page=gestureHarness(); await page.start();
+  await page.run('refillPending');
+  const before=page.run('JSON.stringify(q)');
+  page.run(`
+    selection={selection_trust:70};
+    api=savedApi;
+    var errorBodiesRead=0;
+    fetch=async()=>({ok:false,status:503,json:async()=>{errorBodiesRead++;return {error:'busy'}}});
+  `);
+  await assert.rejects(page.run('refill()'),/HTTP 503/);
+  assert.equal(page.run('JSON.stringify(q)'),before);
+  assert.equal(page.run('selection.selection_trust'),70,'An HTTP failure must not replace selection state');
+  assert.equal(page.run('errorBodiesRead'),0);
+  assert.equal(page.run('X.audio.paused'),false,'A failed refill must leave the current audio playing');
+  assert.equal(page.run('refillPending'),null);
+  page.run("fetch=async()=>({ok:true,status:200,json:async()=>tracks.slice(1)})");
+  await page.run('refill()');
+  assert.equal(page.run('JSON.stringify(q)'),before,'The next successful refill recovers without duplicates');
+}
+function testAdaptiveVolumeDrain(){
+  // M44: frequent volume raises slow the hidden fade; no raises speed it up, within bounds.
+  vm.runInContext('raiseTimes=[]; gainDb=0; lastDrainAt=0',context);
+  const t0=1e9;
+  assert.equal(vm.runInContext(`drainInterval(${t0})`,context),10000,'No recent raise drains fastest');
+  vm.runInContext(`for(let i=0;i<3;i++) noteVolumeRaise(${t0}-i*1000)`,context);
+  assert.equal(vm.runInContext(`drainInterval(${t0})`,context),40000,'Three recent raises drain four times slower');
+  vm.runInContext(`for(let i=0;i<30;i++) noteVolumeRaise(${t0})`,context);
+  assert.equal(vm.runInContext(`drainInterval(${t0})`,context),120000,'The slow end is capped');
+  assert.equal(vm.runInContext(`drainInterval(${t0}+600001)`,context),10000,'Raises older than ten minutes stop counting');
+  vm.runInContext(`raiseTimes=[]; noteVolumeRaise(${t0}); lastDrainAt=${t0}; gainDb=0`,context);
+  assert.equal(vm.runInContext(`drainTick(${t0}+19999)`,context),false,'One raise: no step before 20 s');
+  assert.equal(vm.runInContext(`drainTick(${t0}+20000)`,context),true);
+  assert(Math.abs(vm.runInContext('gainLinear()',context)-0.995)<1e-9,'One step is half a percent of loudness');
+}
+async function testVolumeFlow(){
+  // dev/volume-flow.md (The owner 2026-12-08): Windows sets the player's maximum, then quietly returns to 50%.
+  const near=(a,b,msg,eps=1e-6)=>assert(Math.abs(a-b)<eps,`${msg}: ${a} vs ${b}`);
+  const run=code=>vm.runInContext(code,context);
+  // A fake Windows: -10 dB is 50%, 2 points per dB.
+  run(`var volumeCalls=[], windowsDb=-20, prevApi=api, pct=()=>Math.max(0,Math.min(100,50+2*(windowsDb+10)));
+    api=async (url,body)=>{ volumeCalls.push({url,body});
+      if(url==='/api/volume'&&body&&Number.isFinite(body.db)) windowsDb=Math.min(0,body.db);
+      if(url==='/api/volume'&&body&&Number.isFinite(body.level)) windowsDb=(body.level-50)/2-10;
+      return url==='/api/volume'?{volume:pct(), db:windowsDb}:{ok:true} };
+    var probe={volume:1}; B.local.files.set('probe',probe);
+    gainDb=0; lastDb=null; ceilingDb=null; handStartDb=null; lastMoveAt=0; moveStuck=0; volumeSetting=false; raiseTimes=[];`);
+  let t=1e9;
+  const poll=async (dt=1000)=>{ t+=dt; await run(`pollVolume(${t})`) };
+  const settle=async (n=40)=>{ for(let i=0;i<n;i++){ const heard=run('lastDb+gainDb'); await poll(2000);
+    assert(run('lastDb+gainDb')<=heard+1e-9,'A quiet step never gets louder') } };
+  run('windowsDb=-10'); await poll();
+  near(run('lastDb'),-10,'The first reading is remembered');
+  run('gainDb=-6; applyGain()');
+  near(run('probe.volume'),Math.pow(10,-6/20),'Every prepared file plays at the gain');
+  // A raise by hand is a like; nothing moves while the listener is still at it.
+  run('volumeCalls=[]; windowsDb=-7');
+  await poll(); run('windowsDb=-6'); await poll();
+  assert.equal(run("volumeCalls.filter(c=>c.url==='/api/volume-event').length"),2,'Each raise is a like');
+  assert.equal(run("volumeCalls.filter(c=>c.body&&Number.isFinite(c.body.db)).length"),0,'Nothing moves before they are done');
+  // Once done, what they hear is their level, and Windows quietly returns to 50% while the gain makes it up.
+  await poll(4000);
+  near(run('ceilingDb'),-12,'Their level ("100% for us") is what they heard when they set Windows');
+  await settle();
+  near(run('lastDb+gainDb'),-12,'What is heard did not change');
+  assert(Math.abs(run('pct()')-50)<=1,'Windows is back near 50%');
+  near(run('gainDb'),-2,'The gain holds what Windows gave back',0.6);
+  // Too loud to fit: the gain is full, so Windows stays as high as it must.
+  run('gainDb=0; windowsDb=-4'); await poll(); await poll(4000); await settle();
+  near(run('windowsDb'),-4,'No room in the gain: Windows stays'); near(run('lastDb+gainDb'),-4,'and nothing changes');
+  // Below 50%: Windows comes up to 50% and the gain goes down by the same.
+  run('gainDb=0; applyGain(); windowsDb=-16'); await poll(); await poll(4000);
+  await settle();
+  assert(Math.abs(run('pct()')-50)<=1,'Windows up to near 50%');
+  near(run('lastDb+gainDb'),-16,'What is heard did not change');
+  // All the way down: silence is what they want, so Windows stays at the bottom.
+  run('gainDb=0; applyGain(); windowsDb=-35; volumeCalls=[]'); await poll(); await poll(4000); await settle(5);
+  near(run('windowsDb'),-35,'Windows 0% is left alone');
+  assert.equal(run("volumeCalls.filter(c=>c.body&&Number.isFinite(c.body.db)).length"),0,'Nothing is set');
+  // The listener moving it during the return wins: a new gesture first, the return after it settles.
+  run('windowsDb=-2'); await poll();
+  assert.notEqual(run('handStartDb'),null,'A new gesture');
+  // The volume key adds a third of what is left up to their level: the gain first, then Windows.
+  run('handStartDb=null; windowsDb=-20; lastDb=-20; lastLevel=40; ceilingDb=-20; gainDb=20*Math.log10(0.4); volumeCalls=[]');
+  assert.equal(await run('volumeKey()'),true);
+  near(run('gainLinear()'),0.6,'40% of their level + a third of the remaining 60%');
+  near(run('windowsDb'),-20,'The gain had room: Windows untouched');
+  assert.equal(run("volumeCalls.filter(c=>c.url==='/api/volume-event').length"),1,'A tap is positive feedback');
+  near(run('ceilingDb'),-20,'A tap never sets a new level');
+  run('gainDb=0; windowsDb=-26; lastDb=-26; ceilingDb=-20');   // their level is above what Windows alone gives
+  await run('volumeKey()');
+  { const r=Math.pow(10,-6/20); near(run('lastDb'),-20+20*Math.log10(r+(1-r)/3),'Without room in the gain, Windows takes the rest') }
+  assert(run('lastDb+gainDb')<=-20+1e-9,'Never above their level');
+  run('windowsDb=-20; lastDb=-20; gainDb=0; ceilingDb=-20');
+  assert.equal(await run('volumeKey()'),false,'At their level: nothing more (boost is M60)');
+  // Two scales on one axis: Windows (0-100%) and ours stretched over the Windows part; a mark at their level.
+  run('lastLevel=50; lastDb=-20; ceilingDb=-20; gainDb=20*Math.log10(0.5); renderVolume()');
+  assert.equal(context.document.getElementById('volume-meter').hidden,false);
+  assert.equal(context.document.getElementById('volume-windows').style.width,'50%');
+  assert.equal(context.document.getElementById('volume-heard').style.width,'50.0%');
+  assert.equal(context.document.getElementById('volume-ours').style.width,'50%','Ours spans exactly the Windows part');
+  assert.equal(context.document.getElementById('volume-mine').style.left,'50.0%','The mark: their own level');
+  run("B.local.files.delete('probe'); api=prevApi; gainDb=0; lastDb=null; ceilingDb=null; handStartDb=null");
+}
+async function testJevUsageRefresh(){
+  const player=gestureHarness();
+  const label=player.dom;
+  player.run(`
+    var releaseUsage;
+    api=url=>{calls.push(url); return new Promise(resolve=>{releaseUsage=resolve})};
+  `);
+  const pending=player.run('refreshJevUsage()');
+  await player.run('refreshJevUsage()');
+  assert.equal(player.run('calls.length'),1);
+  assert.equal(player.run('calls[0]'),'/api/jev-usage');
+  player.run('releaseUsage({input_tokens:5000,last_minute_input_tokens:200,pending_requests:1,drive_tracks:1265,drive_archive:{tracks:1265,mbps:11.4,tracks_per_second:0.48,window_seconds:60}})');
+  await pending;
+  assert.equal(label.get('drive-tracks').hidden,false);
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 1,265 tracks · 11.4 Mbps · 0.48 tr/s');
+  assert.match(label.get('drive-tracks').title,/Google Drive.*60s upload speed/);
+  assert.equal(label.get('jev-spend').textContent,'Jev ≈$0.000210 · 5,000 tokens · 200 last min · balance n/a');
+  assert.match(label.get('jev-spend').title,/pending reports: 1/);
+  assert.match(label.get('jev-spend').title,/account balance: unavailable/,'An estimate is never shown as a balance');
+  await player.run("api=async()=>{throw Error('offline')}; refreshJevUsage()");
+  assert.equal(label.get('drive-tracks').hidden,true);
+  assert.equal(label.get('jev-spend').textContent,'Jev · usage unavailable');
+  await player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:1}); refreshJevUsage()');
+  assert.equal(label.get('drive-tracks').hidden,false);
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 1 track');
+  assert.equal(label.get('jev-spend').textContent,'Jev ≈$0.000000 · 0 tokens · balance n/a');
+  await player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:0}); refreshJevUsage()');
+  assert.equal(label.get('drive-tracks').hidden,false);
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 0 tracks');
+  player.run(`
+    renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
+      quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
+  `);
+  assert.equal(label.get('codex-spend').textContent,'Codex · 86% weekly left · 5,030 player tokens');
+  assert.match(label.get('codex-spend').title,/cached input: 4,000.*account credits: 0/);
+}
+async function testTrackCardShape(){
+  const player=gestureHarness(); await player.start();
+  const shape=(w,h,o)=>player.run(`trackCardShape(${w},${h}${o?','+o:''})`);
+  assert.equal(shape(300,200),'full');
+  assert.equal(shape(126,92),'full');
+  assert.equal(shape(300,40),'row','Short wide strips keep one line');
+  assert.equal(shape(300,20),'none');
+  assert.equal(shape(30,200),'vertical','Thin tall strips turn the text sideways');
+  assert.equal(shape(12,200),'none','Below 16 px nothing readable fits');
+  assert.equal(shape(60,100),'none');
+  assert.equal(shape(80,200,'{fullWidth:76}'),'full');
+  player.run(`var card=document.createElement('li'); orientCard(card,'vertical')`);
+  assert.equal(player.run('card.dataset.orient'),'vertical');
+  player.run(`orientCard(card,'full')`);
+  assert.equal(player.run('card.dataset.orient'),undefined,'A full card drops the sliver orientation');
+  assert(html.includes('.track-row[data-inside]{position:absolute;container:track-column / size;background:#090909b8;overflow:clip;padding:7px 9px;border-radius:8px}'),'Cards are rounded');
+  assert(html.includes('writing-mode:vertical-rl'));
+}
+async function testTimelineZoom(){
+  const time=gestureHarness(); await time.start();
+  time.run(`
+    q=[{...tracks[1],duration_s:200,bet_score:.2}];
+    selection={selection_trust:70,selection_depth:1,selection_metrics:{}};
+    X.seek(0); fit();
+    var band=(id,name)=>Number(chartNodes.get('q:q-'+id).segment.getAttribute(name));
+  `);
+  assert.equal(time.dom.get('timeline-zoom').hidden,true,'One waiting track keeps the plain timeline');
+  time.run('zoomTimeline(1)');
+  assert.equal(time.run('timelineZoom'),1,'Zoom is not available with one waiting track');
+  time.run(`q=[{...tracks[1],duration_s:200,bet_score:.2},{...tracks[2],duration_s:200,bet_score:.5}]; fit()`);
+  assert.equal(time.dom.get('timeline-zoom').hidden,false,'Zoom appears with more than one waiting track');
+  assert.equal(time.dom.get('zoom-level').textContent,'1×');
+  assert.equal(time.dom.get('zoom-out').disabled,true);
+  const before={a:time.run("band('a','width')"),c:time.run("band('c','width')"),total:time.run("band('a','width')+band('b','width')+band('c','width')")};
+  const plot=time.run('chartTimeline.right-chartTimeline.left');
+  // The owner 2026-12-08: a fixed seconds-to-pixels scale; what does not fit is clipped at the left, never squeezed.
+  assert(Math.abs(time.run("band('b','width')")-time.run('chartTimeline.items[1].seconds*TIMELINE_PX_PER_SECOND'))<.01,'Unzoomed tracks keep the fixed scale');
+  assert(before.total<=plot+.01,'The timeline never overflows the plot');
+  time.run('zoomTimeline(1); zoomTimeline(1)');
+  assert.equal(time.run('timelineZoom'),2);
+  assert.equal(time.dom.get('zoom-level').textContent,'2×');
+  const zoomedA=time.run("band('a','width')");
+  assert(zoomedA>before.a*1.5,'Zooming in widens the current track');
+  assert(time.run("band('c','width')")<before.c,'The far end of the queue is clipped');
+  assert(time.run("band('a','x')+band('a','width')")<=time.run('chartTimeline.right')+.01,'Nothing passes the right edge');
+  assert(time.run("Math.min(band('a','x'),band('b','x'),band('c','x'))")>=time.run('chartTimeline.left')-.01,'Nothing passes the left edge');
+  assert.equal(time.run('X.audio.paused'),false,'Zoom never touches playback');
+  time.run('$("queue-plot").onwheel({ctrlKey:true,deltaY:100,preventDefault(){}})');
+  assert.equal(time.run('timelineZoom'),1.5,'Ctrl+wheel zooms out');
+  time.run('$("queue-plot").onwheel({ctrlKey:false,deltaY:100,preventDefault(){ throw Error("plain scroll kept") }})');
+  assert.equal(time.run('timelineZoom'),1.5,'Plain wheel scrolls as usual');
+  time.run('zoomTimeline(-1); zoomTimeline(-1)');
+  assert(Math.abs(time.run("band('a','width')+band('b','width')+band('c','width')")-before.total)<.01,'Back at 1× the same tracks show again');
+}
+async function testTrackPageFlip(){
+  const player=gestureHarness(); await player.start();
+  player.run(`
+    var flips=[];
+    $('track-line').animate=(frames,options)=>{
+      const effect={frames,options,cancelled:false,cancel(){ this.cancelled=true }};
+      flips.push(effect); return effect;
+    };
+  `);
+  assert.equal(player.run('flips.length'),0,'The first track appears without a flip');
+  player.run("nextTrack('end'); fit()");
+  assert.equal(player.run('flips.length'),1,'A natural advance turns the page');
+  assert.match(player.run('flips[0].frames[0].transform'),/rotateY\(-80deg\)/);
+  assert.equal(player.run('flips[0].options.duration'),280);
+  assert.equal(player.run('X.audio.paused'),false,'The flip never holds audio');
+  player.run('altx(); fit()');
+  assert.equal(player.run('flips.length'),2,'A manual skip turns the page');
+  assert.equal(player.run('flips[0].cancelled'),true,'A newer flip replaces the one in flight');
+  player.run('altx(); fit()');
+  assert.equal(player.run('flips.length'),3,'Undoing Alt+X turns the page back');
+  assert.match(player.run('flips[2].frames[0].transform'),/rotateY\(80deg\)/);
+  assert.equal(player.run('flips[1].cancelled'),true);
+  player.run("window.matchMedia=()=>({matches:true}); nextTrack('end'); fit()");
+  assert.equal(player.run('flips.length'),3,'Reduced motion shows no flip');
+  assert.equal(player.run('flips[2].cancelled'),true,'and clears the one in flight');
+}
+async function testListSlideRunsVertically(){
+  // The owner 2026-12-08: in the playlist the slide runs vertically, from below, a little more visibly.
+  const player=gestureHarness(); await player.start();
+  player.run(`
+    var effects=[];
+    $('queue-plot').animate=(frames,options)=>{ const effect={frames,options,cancel(){}}; effects.push(effect); return effect };
+    var realListLayout=listLayout; listLayout=()=>true; fit(); altx(); fit();
+  `);
+  assert.equal(player.run('effects.length'),2);
+  assert.equal(player.run('effects[1].frames[0].translate'),'0 18px');
+  assert.equal(player.run('effects[1].frames[0].opacity'),.6);
+  player.run('listLayout=realListLayout; listMode=false; fit()');
+  await player.run('eventDelivery'); await settle();
+}
+async function testAltXChartTransition(){
+  const player=gestureHarness(); await player.start();
+  player.run(`
+    var effects=[];
+    $('queue-plot').animate=(frames,options)=>{
+      const effect={frames,options,cancelled:false,cancel(){ this.cancelled=true }};
+      effects.push(effect); return effect;
+    };
+    fit(); altx(); fit();
+  `);
+  assert.equal(player.run('cur.videoId'),'b');
+  assert.equal(player.run('X.audio.paused'),false,'Chart motion does not hold the ready file');
+  assert.equal(player.run('effects.length'),2);
+  assert.equal(player.run('effects[0].cancelled'),true);
+  assert.equal(player.run('effects[1].frames[0].translate'),'-12px 0');
+  player.run('altx(); fit()');
+  assert.equal(player.run('effects[1].cancelled'),true);
+  assert.equal(player.run('X.pos()'),44,'Double Alt+X cancels the motion and still seeks');
+  player.run("nextTrack('end'); fit()");
+  assert.equal(player.run('effects.length'),2,'Natural advance stays static');
+  await player.run('eventDelivery'); await settle();
+
+  const loading=player.run(`
+    q=[]; var releaseNext;
+    api=(url,body)=>url.startsWith('/api/next')?new Promise(resolve=>{releaseNext=resolve}):Promise.resolve({});
+    altx();
+  `);
+  player.run('fit()');
+  assert.equal(player.dom.get('buffer').textContent,'Picking the next track…');
+  assert.equal(player.run("effects.at(-1).options.fill"),'forwards');
+  player.run('releaseNext([tracks[2]])');
+  await loading;
+  player.run('fit()');
+  assert.equal(player.run('cur.videoId'),'c');
+  assert.equal(player.run('effects.at(-2).cancelled'),true,'A resolved pick releases the waiting effect');
+  assert.notEqual(player.dom.get('buffer').textContent,'Picking the next track…');
+  player.run("altx(); window.matchMedia=()=>({matches:true}); q=[tracks[3]]; altx(); fit()");
+  assert.equal(player.run('effects.length'),4,'Reduced motion skips both effects');
+  assert.equal(player.run('cur.videoId'),'d');
+}
+async function testSkipBurstReadyReserve(){
+  const player=gestureHarness(); await player.run('play()'); await settle();
+  player.run(`
+    q=[]; dwell=0;
+    var roomy=Array.from({length:10},(_,i)=>({...tracks[1],videoId:'reserve-'+i,queue_id:-i-10,
+      audio_url:'/audio/reserve-'+i}));
+    var burstReply=false, holdRefill=false;
+    api=async (url,body)=>{
+      calls.push({url,body});
+      if(!url.startsWith('/api/next')) return {};
+      if(holdRefill) return new Promise(()=>{});
+      const burst=burstReply&&!url.includes('settled=1');
+      return {tracks:[],exploration:burst?roomy.slice(2):roomy.slice(0,4),
+        skip_burst:burst?3:0,discovery_reserve:burst?8:4,single_next:true,
+        selection_trust:70,selection_metrics:{}};
+    };
+  `);
+  await player.run('refill()');
+  assert.equal(player.run('exploration.length'),4);
+  assert.equal(player.run('visibleQueue()[0].videoId'),'reserve-0');
+  player.run('burstReply=true');
+  await player.run('refill()');
+  assert.equal(player.run('exploration.length'),8);
+  assert.equal(player.run('visibleQueue()[0].videoId'),'reserve-0','A new batch keeps the announced track');
+  player.tick(500); player.run("X.audio.currentTime=.5; X.seek(40); calls=[]; updateTransport()");
+  assert.equal(player.run('calls.length'),0,'Seeking does not count as sustained listening');
+  player.tick(2500); player.run("X.audio.currentTime=42.5; updateTransport()");
+  await player.run('refillPending');
+  assert.equal(player.run('selection.skip_burst'),0);
+  assert.equal(player.run('exploration.length'),4);
+  assert.equal(player.run('visibleQueue()[0].videoId'),'reserve-0');
+  await player.run("nextTrack('early')"); await settle();
+  await player.run('refill()');
+  player.run('holdRefill=true');
+  for(let i=0;i<6;i++){
+    assert.equal(player.run(`
+      var next=visibleQueue()[0], cached=B.local.files.get(next.videoId);
+      altx();
+      cur.videoId===next.videoId&&X.audio===cached&&!X.audio.paused
+    `),true,'Rapid browsing plays the preloaded element before refill returns');
+    player.tick(210); await settle();
+  }
+  assert.equal(player.run('visibleQueue().length'),1);
+}
+async function testOptimisticGestures(){
+  const rollback=gestureHarness(); await rollback.start();
+  rollback.run('var previousAudio=X.audio; altx()');
+  assert.equal(rollback.run('cur.videoId'),'b','First Alt+X switches immediately');
+  assert.equal(rollback.run('X.audio.paused'),false,'Next file plays immediately');
+  assert.equal(rollback.run("B.local.files.get('a')===previousAudio"),true,'Old Audio stays pinned');
+  assert.equal(rollback.events().length,0,'Tentative old skip and preview start are deferred');
+  rollback.tick(100); rollback.run('altx()');
+  assert.equal(rollback.run('cur.videoId'),'a');
+  assert.equal(rollback.run('X.audio===previousAudio'),true);
+  assert.equal(rollback.run('X.pos()'),44,'Target uses first-press position and remaining duration');
+  assert.equal(rollback.run('dwell'),3);
+  assert.equal(rollback.run('halfskip'),true);
+  assert.equal(rollback.run('lastPos'),null,'Seek jump cannot inflate listening time');
+  assert.equal(rollback.run("picked.has('q-b')"),false,'Canceled preview remains eligible');
+  assert.equal(rollback.run('q[0].videoId'),'b','Rollback restores the queue');
+  rollback.run("B.local.files.get('b').listeners.playing()");
+  rollback.run('previousAudio.listeners.ended()');
+  assert.equal(rollback.run('cur.videoId'),'a','Queued old ended after rollback cannot end a track that was just seeked');
+  rollback.tick(300); await settle();
+  assert.equal(rollback.events().length,0,'Canceled preview creates no learning or platform event');
+  assert.equal(rollback.dom.get('title').textContent,'Song a');
+
+  const committed=gestureHarness(); await committed.start();
+  committed.run('altx()'); committed.tick(199);
+  assert.equal(committed.events().length,0);
+  committed.tick(1);
+  assert.deepEqual(committed.events().map(e=>[e.kind,e.videoId]),[['early','a']],'First event posts immediately; preview start waits for its receipt');
+  await committed.run('eventDelivery');
+  assert.deepEqual(committed.events().map(e=>[e.kind,e.videoId]),[['early','a'],['start','b']]);
+  assert.equal(committed.events()[0].pos,20);
+  assert.equal(committed.events()[0].dwell,3);
+  assert.equal(committed.events()[0].queue_size,3);
+  assert.equal(committed.events()[0].manual_switch,true);
+  assert.equal(committed.events()[1].manual_switch,false);
+  assert.equal(committed.events()[1].queue_size,2);
+  assert.equal(committed.run("calls.some(x=>x.url==='/api/rate')"),false,'Next is not a permanent dislike');
+  committed.tick(200);
+  assert.equal(committed.events().length,2,'Commit sends each event once');
+  assert.equal(committed.events().filter(e=>e.manual_switch).length,1,'One confirmed manual switch emits exactly one growth event');
+
+  const liked=gestureHarness(); await liked.start();
+  liked.run('altx(); like()');
+  await liked.run('eventDelivery');
+  assert.deepEqual(liked.events().map(e=>[e.kind,e.videoId]),[['early','a'],['start','b'],['like','b']]);
+  assert.equal(liked.run("calls.find(x=>x.url==='/api/rate').body.rating"),'LIKE');
+
+  const endedPreview=gestureHarness(); await endedPreview.start();
+  endedPreview.run("altx(); X.audio.currentTime=100; X.audio.listeners.ended()");
+  assert.equal(endedPreview.run('cur.videoId'),'c');
+  await endedPreview.run('eventDelivery');
+  const afterEnd=endedPreview.events();
+  assert.deepEqual(afterEnd.slice(0,3).map(e=>[e.kind,e.videoId]),[['early','a'],['start','b'],['end','b']]);
+  endedPreview.tick(200);
+  assert.equal(endedPreview.run('cur.videoId'),'c','Old decision timer cannot switch another track');
+  assert.equal(endedPreview.events().length,afterEnd.length);
+
+  const delayed=gestureHarness(); await delayed.start();
+  delayed.run(`
+    q=[]; var releaseNext;
+    api=(url,body)=>{ calls.push({url,body}); return new Promise(resolve=>{releaseNext=resolve}) };
+  `);
+  const pendingPlay=delayed.run('altx()');
+  delayed.tick(100); delayed.run('altx()');
+  delayed.run('releaseNext([tracks[1]])');
+  await pendingPlay; await settle();
+  assert.equal(delayed.run('cur.videoId'),'a','Late next response cannot replace restored track');
+  assert.equal(delayed.run('X.pos()'),44);
+  assert.equal(delayed.run('X.audio.paused'),false);
+  assert.equal(delayed.events().length,0);
+  delayed.run('cur=null; altx(); altx()');
+
+  const empty=gestureHarness(); await empty.start();
+  await empty.run('q=[]; altx()');
+  assert.equal(empty.run('cur'),undefined);
+  empty.run('altx()');
+  assert.equal(empty.run('cur.videoId'),'a','Double restores old audio even while queue is empty');
+  assert.equal(empty.run('X.pos()'),44);
+  assert.equal(empty.run('X.audio.paused'),false);
+  empty.tick(300);
+  assert.equal(empty.events().length,0);
+
+  const oldEnded=gestureHarness(); await oldEnded.start();
+  oldEnded.run(`
+    q=[]; var releaseNext;
+    api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next') ?
+      new Promise(resolve=>{releaseNext=resolve}) : Promise.resolve({}) };
+  `);
+  const loadingNext=oldEnded.run('altx()');
+  oldEnded.run('altxGesture.snapshot.audio.currentTime=100; altxGesture.snapshot.audio.listeners.ended()');
+  assert.equal(oldEnded.events().length,0,'Queued old ended must not commit the tentative transition');
+  assert.equal(oldEnded.run('altxGesture!==null'),true);
+  oldEnded.tick(200); oldEnded.run('releaseNext([tracks[1]])');
+  await loadingNext; await settle();
+  await oldEnded.run('eventDelivery');
+  assert.deepEqual(oldEnded.events().map(e=>[e.kind,e.videoId]),[['early','a'],['start','b']]);
+
+  const aborted=gestureHarness(); await aborted.start();
+  aborted.run(`
+    var rejectPreview;
+    B.local.files.get('b').play=function(){ this.paused=false;
+      return new Promise((_,reject)=>{rejectPreview=reject}) };
+    altx(); altx();
+  `);
+  const restoredStatus=aborted.dom.get('status').textContent;
+  aborted.run("rejectPreview(Object.assign(new Error('paused preview'),{name:'AbortError'}))");
+  await settle();
+  assert.equal(aborted.dom.get('status').textContent,restoredStatus,'Expected preview abort cannot overwrite restored-player status');
+  assert.equal(aborted.run('cur.videoId'),'a');
+  assert.equal(aborted.run('X.audio.paused'),false);
+  aborted.run("X.audio.play=()=>Promise.reject(Object.assign(new Error('autoplay'),{name:'NotAllowedError'})); X.play()");
+  await settle();
+  assert.equal(aborted.dom.get('startbtn').hidden,false,'An actual current playback failure offers a direct gesture');
+  assert.equal(aborted.dom.get('status').textContent,'Your browser needs permission to play audio');
+}
+
+async function testPlayOnOpen(){
+  const fresh=gestureHarness();
+  fresh.run("q=[]; poll=()=>{}; api=async(url,body)=>{calls.push({url,body}); return url.startsWith('/api/next') ? tracks : {}}");
+  fresh.fire('DOMContentLoaded');
+  await settle();
+  assert.equal(fresh.run('cur.videoId'),'a');
+  assert.equal(fresh.run('X.audio.paused'),false,'Opening the page plays the first prepared track without a command');
+  assert.equal(fresh.dom.get('startbtn').hidden,true);
+  fresh.fire('pagehide');
+  assert.equal(fresh.beacons().length,0,'A playing event without media progress is not heard audio');
+  fresh.tick(120); fresh.run('X.audio.currentTime=.12; X.audio.listeners.timeupdate()');
+  fresh.fire('pagehide');
+  assert.equal(fresh.beacons().length,1,'Closing after actual media progress preserves the heard interval');
+
+  const blocked=gestureHarness();
+  blocked.run(`
+    poll=()=>{};
+    var allowedPlay=Audio.prototype.play;
+    Audio.prototype.play=()=>Promise.reject(Object.assign(new Error(),{name:'NotAllowedError'}));
+  `);
+  blocked.fire('DOMContentLoaded');
+  await settle();
+  assert.equal(blocked.dom.get('startbtn').hidden,false);
+  assert.equal(blocked.events().length,0);
+  blocked.fire('pagehide');
+  assert.equal(blocked.beacons().length,0,'Closing a blocked page must not train skip feedback');
+  blocked.tick(6000);
+  assert.equal(blocked.dom.get('status').textContent,'Your browser needs permission to play audio');
+  blocked.run("Audio.prototype.play=allowedPlay; $('startbtn').onclick()");
+  await settle();
+  assert.equal(blocked.run('X.audio.paused'),false);
+  assert.equal(blocked.dom.get('startbtn').hidden,true);
+  assert.deepEqual(blocked.events().map(e=>[e.kind,e.videoId]),[['start','a']]);
+
+  const output=gestureHarness();
+  output.run("poll=()=>{}; Audio.prototype.play=()=>Promise.reject(new Error('Audio device unavailable'))");
+  output.fire('DOMContentLoaded'); await settle(); output.tick(6000);
+  assert.equal(output.dom.get('status').textContent,'Could not start audio','An output failure is not a permission diagnosis');
+  assert.equal(output.dom.get('startbtn').hidden,false);
+  assert.equal(output.run('cur.videoId'),'a');
+  assert.equal(output.events().length,0,'A failed output cannot fabricate listening or consume another track');
+}
+
+async function testStaleYieldAndResume(){
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var owner=PID, releaseOwner=null;
+    api=async(url,body)=>{
+      calls.push({url,body});
+      if(url==='/api/alive') return releaseOwner===false ?
+        new Promise(resolve=>{releaseOwner=resolve}) : {active:owner};
+      return [];
+    };
+  `);
+  await page.run('yieldToActivePage()');
+  assert.equal(page.run('X.audio.paused'),false,'Discard a delayed yield after ownership returns');
+  page.run("owner='other'; releaseOwner=false");
+  const delayed=page.run('yieldToActivePage()'); await settle();
+  await page.run("nextTrack('end')");
+  page.run("releaseOwner({active:owner}); releaseOwner=null");
+  await delayed; await settle();
+  assert.equal(page.run('X.audio.paused'),false,'A handoff reply cannot pause a newer playback attempt');
+  await page.run('yieldToActivePage()');
+  assert.equal(page.run('X.audio.paused&&!started'),true);
+  assert.equal(page.dom.get('startbtn').hidden,false);
+  page.run('calls=[]; like()'); await settle();
+  assert.equal(page.run('started&&!X.audio.paused'),true);
+  assert.deepEqual(page.events().map(e=>e.kind),['start']);
+  assert.equal(page.run("calls.some(c=>c.url==='/api/rate')"),false);
+  page.run('calls=[]; X.audio.pause(); like()'); await settle();
+  assert.equal(page.run('X.audio.paused'),false,'Paused audio resumes even before the native pause event arrives');
+  assert.deepEqual(page.events().map(e=>e.kind),['start']);
+  assert.equal(page.run("calls.some(c=>c.url==='/api/rate')"),false);
+}
+
+async function testAudibleReaction(){
+  const page=gestureHarness();
+  await page.run('play()'); await settle();
+  page.tick(127); page.run("X.audio.currentTime=.127; X.audio.listeners.waiting()");
+  page.tick(700); page.run("X.audio.listeners.playing()");
+  page.tick(42); page.run("X.audio.currentTime=.169; X.audio.muted=true; X.audio.listeners.volumechange()");
+  page.tick(400); page.run("X.audio.currentTime=.569; X.audio.muted=false; X.audio.listeners.volumechange()");
+  page.tick(11); page.run("X.audio.currentTime=.580; X.seek(22); X.pause()");
+  page.tick(300); page.run("X.play()");
+  page.tick(93); page.run("X.audio.currentTime=22.093; altx()");
+  assert.equal(page.run('altxGesture.oldEvent.reaction_ms'),273);
+  page.tick(200); await page.run('eventDelivery');
+  assert.equal(page.events().find(e=>e.kind==='early').reaction_ms,273,'The double-press window adds no listening time');
+
+  const undo=gestureHarness();
+  await undo.run('play()'); await settle(); undo.run('calls=[]');
+  undo.tick(79); undo.run("X.audio.currentTime=.079; altx()");
+  undo.tick(120); undo.run("X.audio.currentTime=.120; altx()");
+  undo.tick(33); undo.run("X.audio.currentTime+=.033; altx()");
+  undo.tick(200); await undo.run('eventDelivery');
+  const skips=undo.events().filter(e=>e.kind==='early');
+  assert.equal(skips.length,1);
+  assert.equal(skips[0].reaction_ms,112,'Undo restores the original clock across the seek and excludes preview time');
+
+  const blocked=gestureHarness();
+  blocked.run('Audio.prototype.play=()=>Promise.resolve()');
+  await blocked.run('play()'); blocked.tick(1500); blocked.run('altx()');
+  assert.equal(blocked.run('altxGesture.oldEvent.reaction_ms'),undefined,'No sound onset provides no reaction sample');
+}
+
+async function testGuestPlayback(){
+  assert.equal(gestureHarness('?name=guest').run('GUEST'),false);
+  async function openGuest(size){
+    const page=gestureHarness('?guest');
+    page.run(`
+      q=[]; calls=[];
+      var guestRows=Array.from({length:${size}},(_,i)=>({videoId:'id'+i,title:'Song '+i,
+        artists:'Artist '+i,platform:'youtube',audio_url:'/audio/'+i,mood:'calm'}));
+      api=(url,body)=>{
+        calls.push({url,body});
+        if(url==='/api/guest') return Promise.resolve({tracks:guestRows});
+        if(url.startsWith('/api/cmd?')) return new Promise(()=>{});
+        if(url==='/api/guest-active') return Promise.resolve({});
+        throw Error('Unexpected guest request '+url);
+      };
+      applyMode();
+    `);
+    page.fire('DOMContentLoaded'); await settle(); await settle();
+    return page;
+  }
+  const page=await openGuest(11);
+  assert.equal(page.run('GUEST&&!X.audio.paused&&q.length===0'),true);
+  assert.equal(page.dom.get('dev').hidden,true);
+  const heard=[];
+  for(let i=0;i<11;i++){
+    heard.push(page.run('cur.videoId'));
+    const next=page.run('visibleQueue()[0].videoId');
+    assert(page.run('B.local.files.size<=6'));
+    page.run("var cachedGuest=B.local.files.get(visibleQueue()[0].videoId); nextTrack('end')");
+    assert.equal(page.run('cur.videoId'),next);
+    assert.equal(page.run('X.audio===cachedGuest&&!X.audio.paused'),true);
+    await settle();
+  }
+  assert.equal(new Set(heard).size,11,'Use the catalog before replaying');
+  assert.notEqual(page.run('cur.videoId'),heard.at(-1),'A new round avoids immediate repeats');
+  await page.run('eventDelivery');
+  page.run("like(); $('dev').open=true; $('note').value='guest'; sendNote(); savedRefresh(); refreshResources(); refreshJevUsage()");
+  assert.equal(page.run('moodReactions.at(-1).weight'),1);
+  page.run('altx()'); page.fire('pagehide');
+  assert.deepEqual(page.beaconUrls(),['/api/bye']);
+  assert.equal(page.run("calls.filter(c=>c.url==='/api/guest').length"),1);
+  assert.equal(page.run("calls.every(c=>c.url==='/api/guest'||c.url.startsWith('/api/cmd?')||(c.url==='/api/guest-active'&&Object.keys(c.body).join(',')==='pid'))"),true);
+
+  const one=await openGuest(1);
+  one.run("var firstGuest=cur.queue_id; nextTrack('end')");
+  assert.equal(one.run("cur.videoId==='id0'&&cur.queue_id!==firstGuest&&!X.audio.paused"),true);
+  one.run('X.audio.listeners.error()'); await settle();
+  one.tick(3000); await settle();
+  assert.equal(one.run('cur==null&&guestFailed.has("id0")'),true);
+  assert.equal(one.run("calls.filter(c=>c.url==='/api/guest').length"),1,'A failed sole file cannot trigger a request loop');
+}
+
+async function testCommittedFIFO(){
+  const fifo=gestureHarness(); await fifo.start();
+  fifo.run(`
+    for(let i=4;i<33;i++) tracks.push({queue_id:'q-extra-'+i,videoId:'extra-'+i,title:'Extra '+i,
+      artists:'Artist',audio_url:'/audio/extra-'+i});
+    var serverQueue=tracks.slice(1), target=32;
+    api=async(url,body)=>{
+      calls.push({url,body});
+      if(url.startsWith('/api/next')) return [...serverQueue];
+      if(url==='/api/stats') return {counts:{pool:25,liked:0,disliked:0},sources:[],queue_target:target,queued:serverQueue.length};
+      if(url==='/api/feedback') return [];
+      if(url.startsWith('/api/track')) return {};
+      if(url==='/api/event'&&body.kind==='start') serverQueue=serverQueue.filter(t=>t.queue_id!==body.queue_id);
+      return {};
+    };
+  `);
+  const expected=JSON.parse(fifo.run('JSON.stringify(tracks.slice(1).map(queueKey))'));
+  await fifo.run('refill()'); await fifo.run('savedRefresh()');
+  assert.deepEqual(JSON.parse(fifo.run('JSON.stringify(q.map(queueKey))')),expected,'Growth appends to the existing FIFO');
+  assert.equal(fifo.run('q.length'),32,'Server-owned queue has no client-side hard cap');
+  assert.equal(fifo.run('B.local.files.size'),6,'Only current and five next files are browser-preloaded');
+  assert.equal(fifo.dom.get('bet-bars').children.length,33,'Current plus every waiting member is in the primary graph');
+  assert.equal(fifo.run('chartNodes.size'),33);
+  assert(!html.includes('id="queue-tail"'));
+  assert(!html.includes('id="queue-more"'));
+  assert(fifo.dom.get('bet-bars').textContent.includes('Extra 32'));
+
+  fifo.run('like()'); await fifo.run('refill()');
+  assert.deepEqual(JSON.parse(fifo.run('JSON.stringify(q.map(queueKey))')),expected,'A like cannot replace or clear queued entries');
+  fifo.run('target=2'); await fifo.run('refill()'); await fifo.run('savedRefresh()');
+  assert.deepEqual(JSON.parse(fifo.run('JSON.stringify(q.map(queueKey))')),expected,'A smaller target drains without truncation');
+  assert.equal(fifo.dom.get('buffer').textContent,'32 in queue');
+
+  await fifo.run("nextTrack('end')"); await fifo.run('eventDelivery'); await settle();
+  assert.equal(fifo.run('cur.queue_id'),expected[0]);
+  await fifo.run("nextTrack('early')"); await fifo.run('eventDelivery'); await settle();
+  assert.equal(fifo.run('cur.queue_id'),expected[1]);
+  while(fifo.run('q.length')){ await fifo.run("nextTrack('end')"); await fifo.run('eventDelivery'); await settle() }
+  assert.deepEqual(fifo.events().filter(e=>e.kind==='start').map(e=>e.queue_id),expected,'Every committed entry airs once, in FIFO order');
+  assert.equal(fifo.run('serverQueue.length'),0);
+  assert.equal(fifo.run("calls.some(x=>x.url.includes('branch='))"),false);
+  assert.equal(fifo.run("calls.filter(x=>x.url.startsWith('/api/next')).every(x=>x.url.startsWith('/api/next?view=1'))"),true,'Client fetches the complete canonical queue and its trust depth');
+
+  const restored=gestureHarness(); await restored.start();
+  restored.run('altx()'); await settle();
+  restored.run(`
+    var tail=[{queue_id:'q-e',videoId:'e',title:'Song e',audio_url:'/audio/e'},
+      {queue_id:'q-f',videoId:'f',title:'Song f',audio_url:'/audio/f'}];
+    api=async(url,body)=>{ calls.push({url,body}); return [...tracks.slice(1),...tail] };
+  `);
+  await restored.run('refill()');
+  assert.deepEqual(JSON.parse(restored.run('JSON.stringify(q.map(queueKey))')),['q-c','q-d','q-e','q-f']);
+  restored.run('altx()');
+  assert.deepEqual(JSON.parse(restored.run('JSON.stringify(q.map(queueKey))')),['q-b','q-c','q-d','q-e','q-f'],'Rollback puts preview back at the original head and retains the appended tail');
+  assert.equal(restored.events().length,0);
+
+  const failedHead=gestureHarness(); await failedHead.start();
+  failedHead.run("B.local.files.get('b').play=function(){this.listeners.error(); return Promise.resolve()}; nextTrack('end')");
+  assert.equal(failedHead.run('cur.videoId'),'c');
+  await failedHead.run('eventDelivery');
+  assert(failedHead.dom.get('notice').textContent.includes('Song b'));
+  assert(failedHead.events().some(e=>e.kind==='unplayable:Local file'&&e.queue_id==='q-b'));
+}
+
+async function testDiagnosticsRequests(){
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var releaseStats;
+    api=async(url,body)=>{
+      calls.push({url,body});
+      if(url==='/api/stats') return new Promise(resolve=>{releaseStats=resolve});
+      if(url==='/api/track?v=a') return {};
+      return [];
+    };
+  `);
+  await page.run('savedRefresh()');
+  assert.equal(page.run("calls.filter(c=>c.url==='/api/stats').length"),0);
+  page.run("$('dev').open=true; var pendingRefresh=savedRefresh()");
+  await settle(); await page.run('savedRefresh()');
+  assert.equal(page.run("calls.filter(c=>c.url==='/api/stats').length"),1);
+  page.run("releaseStats({counts:{},sources:[]})"); await page.run('pendingRefresh');
+}
+
+async function testManualSwitchFlags(){
+  for(const kind of ['early','alt_x']){
+    const manual=gestureHarness(); await manual.start();
+    await manual.run(`nextTrack('${kind}')`);
+    const marked=manual.events().filter(e=>e.manual_switch);
+    assert.equal(marked.length,1);
+    assert.equal(marked[0].queue_id,'q-a');
+    assert.equal(marked[0].queue_size,3,'Reported size is captured before shifting the next head');
+  }
+  for(const action of ["nextTrack('end')",'like()',"failed('файл')"]){
+    const automatic=gestureHarness(); await automatic.start();
+    await automatic.run(action);
+    assert.equal(automatic.events().some(e=>e.manual_switch),false,'End, like and failure cannot grow the queue as manual switches');
+  }
+
+  const closed=gestureHarness(); await closed.start(); closed.fire('pagehide');
+  assert.equal(closed.beacons().length,1);
+  assert.equal(!!closed.beacons()[0].manual_switch,false,'Closing the page is not a manual next');
+  assert.equal(closed.beacons()[0].queue_size,3);
+
+  const pending=gestureHarness(); await pending.start(); pending.run('altx()'); pending.fire('pagehide');
+  assert.equal(pending.beacons().filter(e=>e.manual_switch).length,1,'Page close commits the pending manual event only once');
+  pending.tick(200);
+  assert.equal(pending.beacons().filter(e=>e.manual_switch).length,1);
+  assert.equal(pending.events().filter(e=>e.manual_switch).length,0);
+
+  const canceled=gestureHarness(); await canceled.start(); canceled.run('altx(); altx()'); canceled.fire('pagehide'); canceled.tick(200);
+  assert.equal([...canceled.events(),...canceled.beacons()].some(e=>e.manual_switch),false,'A rolled-back double gesture cannot grow the queue');
+}
+
+async function testOrderedEventDelivery(){
+  for(const kind of ['end','early']){
+    const ordered=gestureHarness(); await ordered.start();
+    ordered.run(`
+      var releaseAdvance;
+      api=(url,body)=>{ calls.push({url,body});
+        return url==='/api/event'&&body.kind==='${kind}' ?
+          new Promise(resolve=>{releaseAdvance=resolve}) : Promise.resolve([]) };
+      nextTrack('${kind}');
+    `);
+    assert.equal(ordered.run('cur.videoId'),'b','Audio switches while advance delivery is held');
+    assert.equal(ordered.run('X.audio.paused'),false);
+    assert.deepEqual(ordered.events().map(e=>[e.kind,e.videoId]),[[kind,'a']],'Advance POST begins immediately, new start waits');
+    ordered.run('releaseAdvance({ok:true})');
+    await ordered.run('eventDelivery');
+    assert.deepEqual(ordered.events().map(e=>[e.kind,e.videoId]),[[kind,'a'],['start','b']]);
+  }
+
+  const tentative=gestureHarness(); await tentative.start();
+  tentative.run(`
+    var releaseAdvance;
+    api=(url,body)=>{ calls.push({url,body});
+      return url==='/api/event'&&body.kind==='early' ?
+        new Promise(resolve=>{releaseAdvance=resolve}) : Promise.resolve([]) };
+    altx();
+  `);
+  assert.equal(tentative.run('cur.videoId'),'b');
+  assert.equal(tentative.run('X.audio.paused'),false);
+  assert.equal(tentative.events().length,0);
+  tentative.tick(200);
+  assert.deepEqual(tentative.events().map(e=>[e.kind,e.videoId]),[['early','a']]);
+  tentative.run('releaseAdvance({ok:true})');
+  await tentative.run('eventDelivery');
+  assert.deepEqual(tentative.events().map(e=>[e.kind,e.videoId]),[['early','a'],['start','b']],'Committed preview start waits for the captured manual receipt');
+
+  for(const failure of ['return Promise.reject(new Error("offline"))','throw new Error("offline")']){
+    const recovered=gestureHarness(); await recovered.start();
+    recovered.run(`
+      api=(url,body)=>{ calls.push({url,body}); if(url==='/api/event'&&body.kind==='end'){${failure}} return Promise.resolve([]) };
+      nextTrack('end');
+    `);
+    assert.equal(recovered.run('X.audio.paused'),false);
+    await recovered.run('eventDelivery');
+    await recovered.run("ev('like')");
+    assert.deepEqual(recovered.events().map(e=>[e.kind,e.videoId]),[['end','a'],['start','b'],['like','b']],'Rejected delivery cannot poison subsequent queued events');
+  }
+}
+
+async function testFailedPreloadRecovery(){
+  const repaired=gestureHarness(); await repaired.start();
+  repaired.run(`
+    var broken=B.local.files.get('b'), nativePlay=broken.play, reloads=0;
+    broken.error={code:4}; broken.listeners.error();
+    broken.load=function(){reloads++; this.error=null};
+    broken.play=function(){ return this.error ? Promise.reject(Object.assign(new Error('missing preload'),{name:'NotSupportedError'})) : nativePlay.call(this) };
+  `);
+  assert.equal(repaired.events().length,0,'Inactive preload failure cannot consume a queued item');
+  await repaired.run("nextTrack('end')"); await settle(); await repaired.run('eventDelivery');
+  assert.equal(repaired.run('reloads'),1,'Selecting a failed preload must reload the repaired source');
+  assert.equal(repaired.run('broken.src'),'/audio/b');
+  assert.equal(repaired.run('cur.videoId'),'b');
+  assert.equal(repaired.run('X.audio.paused'),false);
+  assert.equal(repaired.events().some(e=>e.kind.startsWith('unplayable:')),false);
+
+  const unsupported=gestureHarness(); await unsupported.start();
+  unsupported.run(`
+    var broken=B.local.files.get('b');
+    broken.play=()=>Promise.reject(Object.assign(new Error('unsupported file'),{name:'NotSupportedError'}));
+    nextTrack('end');
+  `);
+  await settle(); await unsupported.run('eventDelivery');
+  assert.equal(unsupported.run('cur.videoId'),'c','An unsupported active file must advance to the next FIFO head');
+  assert(unsupported.dom.get('notice').textContent.includes('Song b'));
+  assert(unsupported.dom.get('notice').textContent.includes('Unsupported'));
+  assert(unsupported.events().some(e=>e.kind.startsWith('unplayable:')&&e.queue_id==='q-b'));
+  unsupported.run('broken.listeners.error()');
+  await settle(); await unsupported.run('eventDelivery');
+  assert.equal(unsupported.events().filter(e=>e.kind.startsWith('unplayable:')&&e.queue_id==='q-b').length,1,'Promise rejection and native error must not skip twice');
+
+  const cold=gestureHarness();
+  cold.run("q=[]; api=()=>Promise.reject(new Error('first queue request failed'))");
+  await cold.run('play()');
+  assert(cold.dom.get('status').textContent.includes('Retrying'));
+  cold.run('api=async()=>[...tracks]');
+  await cold.run('refill()');
+  cold.tick(1000); await settle();
+  assert.equal(cold.run('cur.videoId'),'a','A failed first queue request must retry the already-filled FIFO');
+  assert.equal(cold.run('X.audio.paused'),false);
+  assert.deepEqual(JSON.parse(cold.run('JSON.stringify(q.map(queueKey))')),['q-b','q-c','q-d']);
+
+  const appended=gestureHarness();
+  appended.run(`
+    q=[]; api=async()=>[...tracks];
+    var savedPrime=primeQueue;
+    primeQueue=()=>{primeQueue=savedPrime; throw new Error('first preload failed after append')};
+  `);
+  await appended.run('play()');
+  assert.equal(appended.run('q.length'),4);
+  appended.tick(1000); await settle();
+  assert.equal(appended.run('cur.videoId'),'a','A rejected initial refill after append cannot strand the populated queue');
+}
+
+function testPlatformPresentation(){
+  const view=gestureHarness();
+  view.run(`
+    cur={queue_id:'presentation',videoId:'presentation',title:'Song',artists:'Uploader & <Artist>',platform:'soundcloud',audio_platform:'youtube',
+      url:'https://soundcloud.com/uploader/song',source_url:'https://music.youtube.com/watch?v=fixture&list=radio'};
+    showTrack(); render();
+  `);
+  const artist=view.dom.get('artist').innerHTML;
+  assert(artist.includes('Uploader &amp; &lt;Artist&gt;'));
+  assert.equal(view.dom.get('artist').textContent,'Uploader & <Artist>','Header contains only artist, not verbose platform metadata');
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: YouTube Music'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Catalog: SoundCloud'));
+  view.run("cur={...cur,platform:'spotify',audio_platform:'soundcloud',url:'https://open.spotify.com/track/fixture',source_url:'https://soundcloud.com/actual/audio'}; showTrack(); render()");
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: SoundCloud'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Catalog: Spotify'));
+  view.run('delete cur.audio_platform; showTrack(); render()');
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: Local file'));
+
+  for(const url of ['javascript:alert(1)','https://soundcloud.com.evil.invalid/song',
+                    'https://user@soundcloud.com/song','https://soundcloud.com:8443/song',
+                    'https://soundcloud.com/" onclick="alert(1)']){
+    view.run(`cur={...cur,platform:'soundcloud',audio_platform:'soundcloud',url:${JSON.stringify(url)},source_url:${JSON.stringify(url)}}; showTrack()`);
+    const safe=view.dom.get('artist').innerHTML;
+    assert(!safe.includes('" onclick="'));
+    assert(!safe.includes('<script'));
+    if(!url.includes('/"')) assert(!safe.includes('<a '),'Untrusted URL cannot become a clickable platform credit');
+  }
+  assert.equal(view.run('platformLink("https://music.youtube.com/watch?v=x", "soundcloud", "SoundCloud")'),'SoundCloud','URL host must match the claimed platform');
+
+  view.run(`
+    W={platform_feedback:[
+      {platform:'youtube',status:'confirmed'},
+      {platform:'youtube',status:'sent_unconfirmed'},
+      {platform:'spotify',status:'unsupported'},
+      {platform:'soundcloud',status:'failed',error:'403 "blocked" <denied> & retry'},
+      {platform:'soundcloud',status:'sending'}]};
+    render();
+  `);
+  const feedback=view.dom.get('platform-feedback').innerHTML;
+  for(const label of ['YouTube Music: история подтверждена','YouTube Music: отправка без подтверждения',
+                      'Spotify: локальная история недоступна','SoundCloud: ошибка','SoundCloud: отправляется']) assert(feedback.includes(label));
+  assert(feedback.includes('title="403 &quot;blocked&quot; &lt;denied&gt; &amp; retry"'));
+  assert(!feedback.includes('рекомендации обучены'));
+  view.run('W=null; render()');
+  assert.equal(view.dom.get('platform-feedback').innerHTML,'','Feedback from the previous track is cleared');
+  view.run("cur={...cur,platform:'tiktok',audio_platform:'tiktok',excerpt:true,url:'https://www.tiktok.com/music/original-123',source_url:'https://www.tiktok.com/music/original-123'};showTrack();render()");
+  assert(view.dom.get('artist').textContent.endsWith(' · Excerpt'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: TikTok · Excerpt'));
+  assert.equal(view.run('platformLink("https://signed.tiktokcdn.com/audio?token=private", "tiktok", "TikTok")'),'TikTok');
+}
+
+async function testPriorityChartAndStartPolicy(){
+  const priority=gestureHarness(); await priority.start();
+  priority.run(`
+    cur.bet_score=.25; cur.start_fraction=0;
+    appendQueue([{...tracks[3],bet_score:.9},{...tracks[1],bet_score:.4,start_fraction:1/3},
+      {...tracks[0],bet_score:9,start_fraction:1/3}]);
+  `);
+  assert.deepEqual(JSON.parse(priority.run('JSON.stringify(q.map(queueKey))')),['q-d','q-b','q-c'],'Server priority reorders members while missing stale-response members survive');
+  assert.equal(priority.run('cur.start_fraction'),0,'Polling cannot change the current start policy');
+  assert.equal(priority.run('X.pos()'),20);
+  assert.equal(priority.run('eventData("early").bet_score'),.25);
+  priority.run(`
+    S={counts:{pool:4,liked:0,disliked:0},sources:[],bet_history:[{queue_id:'past',videoId:'past',title:'Past song',bet_score:-.8,reward:.7}]};
+    render(); var barGroup=chartNodes.get('q:q-b').g, row=chartNodes.get('q:q-b').row, color=row.style.borderLeftColor;
+    var oldTransform=barGroup.style.transform;
+    appendQueue([{...tracks[1],bet_score:1.4},{...tracks[3],bet_score:.6},{...tracks[2],bet_score:-.2},
+      {queue_id:'unknown',videoId:'unknown',title:'Unknown forecast'}]); render();
+  `);
+  assert.equal(priority.run("chartNodes.get('q:q-b').g===barGroup"),true,'Chart bar identity survives repricing/reordering');
+  assert.equal(priority.run("chartNodes.get('q:q-b').row===row"),true,'Track row identity survives reordering');
+  assert.equal(priority.run("row.style.borderLeftColor===color"),true,'Track color survives reordering');
+  assert.notEqual(priority.run('barGroup.style.transform'),priority.run('oldTransform'));
+  assert(priority.run("chartNodes.get('q:q-b').title.textContent").includes('Bet 100'));
+  assert.equal(priority.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))"),priority.run('chartTimeline.baseline'));
+  assert(!priority.run("chartNodes.get('q:q-b').title.textContent").includes('%'));
+  assert.equal(priority.run("chartNodes.get('q:unknown').g.getAttribute('data-unknown')"),'true');
+  assert.equal(priority.run("chartNodes.get('q:unknown').bar.getAttribute('height')"),'0');
+  assert(priority.run("chartNodes.get('q:unknown').title.textContent").includes('pending'));
+  assert.equal(priority.run("chartNodes.has('q:past')"),false,'History is separate from the current queue graph');
+  assert(priority.dom.get('bet-history').innerHTML.includes('Past song'));
+  assert(priority.dom.get('bet-history').innerHTML.includes('>85<'));
+  assert.equal(priority.dom.get('bet-max').textContent,'100');
+  assert.equal(priority.dom.get('bet-min').textContent,'0');
+  assert(Math.abs(Number(priority.run("chartNodes.get('q:q-c').bar.getAttribute('height')"))/priority.run('chartTimeline.baseline')-.4)<1e-9);
+  assert.equal(priority.run('stakePoints(.2)'),60);
+  assert.equal(priority.run('stakePoints(0)'),50);
+  assert.equal(priority.run('stakePoints(-1)'),0);
+  assert.equal(priority.run('stakePoints(1)'),100);
+  assert.equal(priority.run('stakePoints(-2)'),0);
+  assert.equal(priority.run('stakePoints(NaN)'),null);
+  assert.equal(priority.run("choiceReasons({bet_contributions:{game:-.18,similarity:.03,account:0}})"),
+    'This session ↓ · Similar tracks ↑');
+  assert.equal(priority.run("choiceReasons({bet_components:{experience:0,account:0},bet_prior:0})"),
+    'Personal library ↑');
+  assert.equal(priority.run("choiceReasons({platform:'spotify',sources:[{title:'Playlist'}]})"),'');
+
+  const immediate=gestureHarness(); await immediate.start();
+  immediate.run('tracks[1].start_fraction=1/3; tracks[1].start_moment=100/3; tracks[1].bet_score=-.33; altx()');
+  assert(Math.abs(immediate.run('X.pos()')-100/3)<1e-6);
+  assert.equal(immediate.run('dwell'),0);
+  assert.equal(immediate.run('halfskip'),true);
+  assert.equal(immediate.run('altxGesture.previewStart.bet_score'),-.33);
+  assert.equal(immediate.run('altxGesture.previewStart.start_moment'),100/3);
+  immediate.tick(100); immediate.run('altx(); X.audio.listeners.loadedmetadata()');
+  assert.equal(immediate.run('cur.videoId'),'a');
+  assert.equal(immediate.run('X.pos()'),44,'Rollback preserves exact old snapshot and cancels pending prefix seek');
+  assert.equal(immediate.run('dwell'),3);
+
+  const metadata=gestureHarness(); await metadata.start();
+  metadata.run(`
+    tracks[1].start_fraction=1/3;
+    var prepared=B.local.files.get('b'); prepared.duration=NaN; prepared.play=function(){this.paused=false;return Promise.resolve()};
+    nextTrack('end');
+  `);
+  assert.equal(metadata.run('X.pos()'),0);
+  metadata.run('prepared.duration=120; prepared.listeners.loadedmetadata(); prepared.listeners.playing()');
+  assert.equal(metadata.run('X.pos()'),40);
+  assert.equal(metadata.run('dwell'),0);
+  assert.equal(metadata.run('halfskip'),true);
+  metadata.run('prepared.currentTime=45; prepared.listeners.loadedmetadata(); B.local.play()');
+  assert.equal(metadata.run('X.pos()'),45,'Metadata/resume cannot repeat the automatic start seek');
+
+  const nonblocking=gestureHarness(); await nonblocking.start();
+  nonblocking.run('var draws=0, originalChart=renderChart; renderChart=()=>{draws++;originalChart()}; showQueue=savedQueueView; altx()');
+  assert.equal(nonblocking.run('cur.videoId'),'b');
+  assert.equal(nonblocking.run('X.audio.paused'),false);
+  assert.equal(nonblocking.run('draws'),0,'Audio control cannot wait for chart/layout animation');
+  nonblocking.flushFrames();
+  assert.equal(nonblocking.run('draws'),1);
+  assert(html.includes('@media(prefers-reduced-motion:reduce)'));
+}
+
+async function testColoredTrackList(){
+  const all=gestureHarness(); await all.start();
+  all.run(`
+    q=Array.from({length:25},(_,i)=>({queue_id:'whole-'+i,videoId:'whole-'+i,
+      title:'Трек '+i+(i===3?' '+('ОченьДлинноеНазваниеБезОбрезки '.repeat(12)):''),artists:'Artist '+i,
+      bet_score:i/25-.5,platform:'soundcloud',audio_platform:'youtube',sources:[
+        {id:'search-'+i,platform:'soundcloud',kind:'search',title:'Melodic search '+i},
+        {id:'list-'+i,platform:'spotify',kind:'playlist',title:'Playlist & <name> '+i},
+        {id:'old-'+i,platform:'soundcloud',kind:'historical',title:'Historical ignored'}]}));
+    cur.sources=[{id:'old-current',platform:'youtube',kind:'historical',title:'Old record'}];
+    W={videoId:cur.videoId,sources:[{id:'radio-current',platform:'youtube',kind:'radio',title:'Actual Radio'}]};
+    $('queue-plot').getBoundingClientRect=()=>({width:620}); render();
+  `);
+  assert.equal(all.dom.get('bet-bars').children.length,26,'All 25 waiting tracks and current have bars');
+  assert.equal(all.dom.get('track-list').children.length,26);
+  assert.equal(all.dom.get('track-list').children[0],all.dom.get('track-current'));
+  assert.equal(all.run('chartNodes.size'),26);
+  assert(!html.includes('id="bet-line"'));
+  for(let i=0;i<25;i++){
+    const n=all.run(`chartNodes.get('q:whole-${i}')`);
+    assert(n.name.textContent.includes('Трек '+i));
+    assert.equal(n.row,all.dom.get('track-list').children[i+1]);
+    assert.equal(n.g.children.length,3,'The graph carries the bar, its stake and a tooltip');
+    assert.equal(n.value.textContent,all.run(`stakeText(q[${i}].bet_score)`));
+    assert.equal(n.segment.getAttribute('height'),'6','Duration stays below the bet graph');
+    assert.equal(n.g.parentNode,all.dom.get('bet-bars'));
+    assert.deepEqual([n.g,n.segment,n.row].map(element=>element.getAttribute('data-platform')),
+      ['soundcloud','soundcloud','soundcloud'],'The theme follows the catalog across audio providers');
+    assert.equal(n.row.style.borderLeftColor,'var(--platform-accent, '+n.color+')');
+    assert.equal(n.segment.getAttribute('stroke'),n.color);
+    assert.equal(n.bar.getAttribute('fill'),n.color);
+    assert.equal(n.details.getAttribute('popover'),n.inside?null:'auto','Narrow bars expose full details through a compact label');
+    const origins=n.source.children.map(mark=>mark.getAttribute('aria-label'));
+    assert(origins.includes('SoundCloud · Search · Melodic search '+i));
+    assert(origins.includes('Spotify · Playlist · Playlist & <name> '+i));
+    assert(!origins.some(label=>label.includes('Historical ignored')));
+    assert.deepEqual(n.source.children[0].children.map(icon=>icon.getAttribute('data-mark')),['soundcloud','search']);
+    assert.deepEqual(n.platforms.children.map(mark=>mark.getAttribute('title')),['Audio: YouTube Music','Catalog: SoundCloud']);
+    assert.equal(n.details.children[0].children[2].children.length,3,'Secondary info shares a responsive grid');
+  }
+  assert(all.run("chartNodes.get('q:whole-3').name.textContent").includes('ОченьДлинноеНазваниеБезОбрезки '.repeat(12)));
+  assert(all.dom.get('track-current-origins').children.some(mark=>
+    mark.getAttribute('aria-label')==='YouTube Music · Recommendations · Radio · Actual Radio'));
+  assert.equal(all.run('new Set([...chartNodes.values()].map(n=>n.color)).size'),26);
+  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'artist',title:'Actual Artist'}]})"),'Spotify · Artist catalog · Actual Artist');
+  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlists',title:'Imported playlist'}]})"),'Spotify · Playlist · Imported playlist');
+  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlist',title:'Spotify: плейлист Моя музыка'}]})"),'Spotify · Playlist · Spotify playlist: Моя музыка');
+  assert(all.run("provenanceText({platform:'soundcloud',sources:[{platform:'soundcloud',kind:'historical',title:'Actual legacy'}]})").includes('Other source · Historical record'));
+  assert(all.run("provenanceText({platform:'tiktok',sources:[]})").includes('TikTok · Other source · Unspecified'));
+  // Fixed scale (2026-12-08): the far end of a long queue is off the left edge and hidden.
+  const coords=all.run("[...chartNodes.values()].filter(n=>n.g.getAttribute('visibility')==='visible').map(n=>Number(n.g.style.transform.match(/translate\\(([-.0-9]+)/)[1]))");
+  assert(coords.length>1&&coords.length<26,'Some tracks show, the rest wait past the left edge');
+  assert(coords.every((x,i)=>i===0||x<coords[i-1]),'Queue order runs from the playing edge to the left');
+  assert(!html.includes('id="queue-more"'));assert(!html.includes('id="queue-tail"'));
+  assert(html.indexOf('id="queue-plot"')<html.indexOf('id="track-list"'));
+  assert(!html.includes('id="track-panel"'));
+  const css=html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert(css.includes('background:#090909'));assert(!css.includes('gradient'));assert(!css.includes('box-shadow'));
+  assert(!css.includes('@keyframes'));assert(!/transition:\s*(?:transform|all|r\b)/.test(css));
+  assert(css.includes('animation:none!important;transition:none!important;scroll-behavior:auto!important'));
+  assert.match(css,/\.track-row\[data-inside\]\{[^}]*container:track-column \/ size[^}]*overflow:clip/);
+  assert(css.includes('@container track-column (max-height:104px)'));
+  all.run(`
+    $('queue-plot').getBoundingClientRect=()=>({width:1100});
+    cur.bet_score=.4; X.seek(0);
+    q=[{...tracks[1],bet_score:.8,duration_s:100}]; render();
+  `);
+  const currentWidth=Number(all.run("chartNodes.get('q:q-a').bar.getAttribute('width')"));
+  assert(currentWidth>=126,'At the fixed scale a 100 s track is wide enough for its full card');
+  assert(Math.abs(parseFloat(all.dom.get('track-current').style.width)-currentWidth)<.001);
+  const waiting=all.run("chartNodes.get('q:q-b')");
+  assert.equal(waiting.row.getAttribute('data-inside'),'');
+  assert(Math.abs(parseFloat(waiting.row.style.width)-Number(waiting.bar.getAttribute('width')))<.001);
+  assert.equal(parseFloat(waiting.row.style.height),Number(waiting.bar.getAttribute('height')));
+}
+
+async function testTrustScaleAndImmediatePreparedResponse(){
+  const early=gestureHarness(); await early.start();
+  early.run(`
+    api=async(url,body)=>{
+      calls.push({url,body});
+      return url.startsWith('/api/next') ?
+        {tracks:[...q],selection_trust:12,selection_depth:1} : {};
+    };
+  `);
+  await early.run('refill()');
+  early.run(`
+    S={counts:{pool:4,liked:0,disliked:0},sources:[],downloading:1,
+       download_progress:[{title:'Surprise track',percent:70}]};
+    fit();
+  `);
+  assert.equal(early.dom.get('buffer').textContent,'Now playing');
+  assert.equal(early.dom.get('contact-scale'),undefined,'Top Contact bar is removed in favor of playback progress');
+  assert.equal(early.dom.get('bet-bars').children.length,1);
+  assert.equal(early.dom.get('track-list').children.length,1);
+  assert.equal(early.dom.get('loading').innerHTML,'');
+  assert.equal(early.run('q.length'),3,'Earlier commitments remain available for play');
+  assert.equal(early.run("B.local.files.has('b')"),true,'The hidden next track remains preloaded');
+  assert(early.run("calls.some(x=>x.url.endsWith('&v=a'))"));
+  early.run('calls=[]; altx()');
+  assert.equal(early.run('cur.videoId'),'b');
+  assert.equal(early.run('X.audio.paused'),false);
+  assert.equal(early.run('calls.length'),0,'Playing the prepared response needs no request');
+  early.tick(200); await early.run('refill()');
+  assert.deepEqual(early.events().map(e=>[e.kind,e.videoId]),[['early','a'],['start','b']]);
+  assert(early.run("calls.at(-1).url.endsWith('&v=b')"));
+  early.run('selection={selection_trust:50,selection_depth:5,selection_metrics:{}}; fit()');
+  assert.equal(early.dom.get('bet-bars').children.length,1);
+  early.run('selection.selection_trust=51; fit()');
+  assert.equal(early.dom.get('bet-bars').children.length,3);
+  early.run('selection.selection_depth=1; fit()');
+  assert.equal(early.dom.get('bet-bars').children.length,3,'A lower admission target does not conceal committed tracks in trust');
+  early.run('selection={selection_trust:90,selection_depth:5}; fit()');
+  assert.equal(early.dom.get('bet-bars').children.length,1);
+}
+
+async function testUncommittedExplorationAndMillisecondListening(){
+  const view=gestureHarness(); await view.run('play()'); await settle();
+  view.run(`
+    var options=[{...tracks[1],queue_id:-1,exploratory:true,bet_score:.9,distances:{a:.12}},
+      {...tracks[2],queue_id:-2,exploratory:true,bet_score:.1,distances:{a:.95}}];
+    api=async (url,body)=>{calls.push({url,body});return url.startsWith('/api/next')?
+      {tracks:[],exploration:options.map(t=>({...t})),single_next:true,selection_trust:20,selection_depth:1,selection_metrics:{}}:{}};
+  `);
+  await view.run('refill()');
+  assert.equal(view.run('q.length'),0,'Low contact has prepared options and no committed head');
+  assert.equal(view.run('visibleQueue().length'),1);
+  assert.equal(view.run('visibleQueue()[0].videoId'),'c','Getting to know you shows the exploratory next track');
+  view.run('options[0].distances.a=1; options[1].distances.a=.2; options[1].queue_id=-200');
+  await view.run('refill()');
+  assert.equal(view.run('visibleQueue()[0].videoId'),'c','Preload refresh keeps the next track already shown');
+  assert.equal(view.run('visibleQueue()[0].queue_id'),-2,'The announced reserve track keeps its visual identity on refresh');
+  assert.equal(view.run("B.local.files.has('b')&&B.local.files.has('c')"),true);
+  view.run('calls=[]; var originalAudio=X.audio; altx()');
+  assert.equal(view.run('cur.videoId'),'c','Immediate choice maximizes difference, independent of the higher bet');
+  assert.equal(view.run('calls.length'),0);
+  view.run('altx()');
+  assert.equal(view.run('X.audio===originalAudio'),true);
+  assert.equal(view.run('q.length'),0,'A restored probe does not become a queued track');
+  assert.equal(view.events().length,0);
+  view.tick(273); view.run("X.audio.currentTime+=.273; altx()");
+  view.tick(200);
+  await settle();
+  assert.equal(view.events()[0].dwell,.273,'The switch captures the audible fraction before the one-second timer');
+  assert.equal(view.events()[1].queue_id,-2);
+}
+
+async function testDurationTimelineAndNaturalHandoff(){
+  const time=gestureHarness(); await time.start();
+  time.run(`
+    cur.bet_score=.8; cur.bet_contributions={game:.2}; cur.artwork_urls=['https://i.scdn.co/image/cover'];
+    q=[{...tracks[1],duration_s:200,bet_score:.2}];
+    selection={selection_trust:70,selection_depth:1,selection_metrics:{}};
+    X.seek(0); B.local.files.get('b').duration=NaN; fit();
+    const band=(id, name)=>Number(chartNodes.get('q:q-'+id).segment.getAttribute(name));
+    const barRight=id=>{
+      const {g,bar}=chartNodes.get('q:q-'+id);
+      const center=parseFloat(g.style.transform.slice('translate('.length));
+      return center+Number(bar.getAttribute('x'))+Number(bar.getAttribute('width'));
+    };
+  `);
+  const widthA=time.run("band('a','width')"), widthB=time.run("band('b','width')");
+  const columnA=time.run("Number(chartNodes.get('q:q-a').bar.getAttribute('width'))");
+  const leftB=time.run("band('b','x')");
+  assert(Math.abs(time.run("barRight('a')-chartTimeline.right"))<.01,'Current bar touches the right edge');
+  assert.equal(parseFloat(time.dom.get('track-current').style.height),time.run('chartTimeline.baseline'));
+  time.run("showTrackArtwork($('track-current-artwork'),['https://i.scdn.co/image/cover'],360,240)");
+  assert.equal(time.dom.get('track-current-artwork').hidden,false);
+  assert.equal(time.dom.get('track-current-artwork').children[0].getAttribute('src'),'https://i.scdn.co/image/cover');
+  time.run('fit()');
+  assert.deepEqual(JSON.parse(time.run(`(() => {
+    const gallery=document.createElement('div');
+    const originalDensity=window.devicePixelRatio;
+    const caps=[1,2].map(density=>{
+      window.devicePixelRatio=density;
+      showTrackArtwork(gallery,['cover'],360,240);
+      const image=gallery.children[0];
+      image.naturalWidth=48;
+      image.naturalHeight=32;
+      image.onload();
+      return [image.style.maxInlineSize,image.style.maxBlockSize];
+    });
+    window.devicePixelRatio=originalDensity;
+    return JSON.stringify(caps);
+  })()`)),[['48px','32px'],['24px','16px']]);
+  assert.deepEqual(JSON.parse(time.run(`
+    JSON.stringify([600,400,200,100].map(width=>{
+      const gallery=document.createElement('div');
+      showTrackArtwork(gallery,['one','two','three'],width,300);
+      return gallery.children.length;
+    }))
+  `)),[3,2,1,0]);
+  assert(Math.abs(time.run("barRight('b')-band('a','x')"))<.01,'Waiting bar ends at the start of the current slot');
+  assert(time.run("barRight('a')-barRight('b')")>columnA,'There is a gap between adjacent bars');
+  assert(Math.abs(widthB/widthA-2)<.001,'Full widths mirror measured file durations');
+  assert.equal(time.run("chartNodes.get('q:q-b').segment.getAttribute('data-duration')"),'known');
+  time.run("X.seek(25); X.audio.listeners.seeking()");
+  assert(Math.abs(time.run("barRight('a')-chartTimeline.right"))<.01);
+  assert(Math.abs(time.run("band('a','width')") - .75*widthA)<.002);
+  assert(Math.abs(time.run("Number(chartNodes.get('q:q-a').bar.getAttribute('width'))")-columnA+.25*widthA)<.002);
+  // Fixed scale (2026-12-08): the queue slides toward the playing edge instead of stretching.
+  assert(Math.abs(time.run("band('b','x')") - leftB - .25*widthA)<.002,'The queue slides right as the current track plays');
+  assert(Math.abs(time.run("band('b','width')") - widthB)<.002,'A waiting track keeps its width');
+  assert.equal(time.dom.get('track-current').dataset.hide,'','Full information fits at the start');
+  time.run("X.seek(50); X.audio.listeners.seeking()");
+  assert.equal(time.dom.get('track-current').dataset.hide,'origins');
+  assert.equal(time.dom.get('track-current').dataset.compact,'true');
+  assert.equal(time.dom.get('track-current').hidden,false);
+  assert.equal(time.dom.get('track-current-artwork').hidden,true);
+  time.run("X.seek(75); X.audio.listeners.seeking()");
+  assert.equal(time.dom.get('track-current').dataset.hide,'origins media');
+  assert.equal(time.dom.get('track-current').hidden,false,'M53: a thin tall strip keeps the title, sideways');
+  assert.equal(time.dom.get('track-current').dataset.orient,'vertical');
+  assert.equal(time.run("chartNodes.get('q:q-a').value.getAttribute('visibility')"),'visible');
+  time.run("X.seek(90); X.audio.listeners.seeking()");
+  assert.equal(time.dom.get('track-current').dataset.hide,'origins media components');
+  assert.equal(time.run("chartNodes.get('q:q-a').value.getAttribute('visibility')"),'hidden');
+  time.run("B.local.files.get('b').duration=200; X.seek(100); X.audio.listeners.timeupdate()");
+  assert.equal(time.run("band('a','width')"),0);
+  assert.equal(time.run("chartNodes.get('q:q-a').g.getAttribute('visibility')"),'hidden');
+  assert.equal(time.dom.get('track-current').dataset.key,'q:q-a');
+  assert.equal(time.dom.get('track-current-stake').textContent,'Bet 90');
+  assert.equal(time.dom.get('track-current-reasons').textContent,'This session ↑');
+  assert.equal(time.dom.get('track-current').hidden,true,'Nothing stays pinned after the bar exits');
+  assert.equal(time.dom.get('track-current').style.width,'0px');
+  assert.equal(time.dom.get('bet-max').textContent,'60','The scale omits a bar after it leaves the chart');
+  assert.equal(time.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))"),time.run('chartTimeline.baseline'));
+  const atEnd=time.run("band('b','x')");
+  const atEndWidth=time.run("band('b','width')");
+  const nextColor=time.run("chartNodes.get('q:q-b').row.style.borderLeftColor");
+  time.run("X.audio.listeners.ended(); fit()");
+  assert.equal(time.run('cur.videoId'),'b');
+  assert.equal(time.run('X.audio.paused'),false);
+  assert.equal(time.dom.get('track-current').hidden,false,'The next track can show its details again');
+  // Alone on the timeline, the next track fills it (2026-12-08: one track is where scaling starts).
+  assert(Math.abs(time.run("band('b','x')")-time.run('chartTimeline.left'))<.01,'A lone track fills the timeline');
+  const aloneWidth=time.run('chartTimeline.right-chartTimeline.left');
+  assert(Math.abs(time.run("barRight('b')-chartTimeline.right"))<.01,'Successor touches the right edge after handoff');
+  assert(Math.abs(time.run("band('b','width')")-aloneWidth)<.01);
+  assert.equal(time.dom.get('track-current').style.borderLeftColor,nextColor);
+  assert.equal(time.dom.get('track-list').children.length,1);
+  time.run("X.seek(50); X.audio.listeners.timeupdate()");
+  assert(Math.abs(time.run("band('b','width')") - .75*aloneWidth)<.002);
+}
+
+async function testBetGraphRescalesOnQueueGrowth(){
+  const graph=gestureHarness(); await graph.start();
+  graph.run(`
+    selection={selection_trust:70,selection_depth:3,selection_metrics:{}};
+    cur.bet_score=.6; q=[{...tracks[1],bet_score:.6}]; render();
+  `);
+  const bars=graph.dom.get('bet-bars');
+  const heights=()=>bars.children.map(group=>Number(group.children[0].getAttribute('height')));
+  const labels=()=>['bet-max','bet-min'].map(id=>graph.dom.get(id).textContent);
+  const baseline=graph.run('chartTimeline.baseline');
+  assert.deepEqual(heights(),[baseline,baseline]);
+
+  graph.run('appendQueue([...q,{...tracks[2],bet_score:.604}]); render()');
+  const [c80,f80,m802]=heights();
+  assert.equal(m802,baseline,'A higher bet that rounds to the same whole point takes the top alone');
+  assert(Math.abs(c80/baseline-80/80.2)<1e-9&&Math.abs(f80/baseline-80/80.2)<1e-9,'Lower bets scale proportionally against a 0 baseline');
+  assert.deepEqual(labels(),['80.2','0']);
+  assert.equal(bars.children[2].children[1].textContent,'80','Track labels keep their whole-point format');
+
+  graph.run('appendQueue([...q,{...tracks[3],bet_score:.62}]); render()');
+  const [current,first,formerMax,newMax]=heights();
+  assert.equal(newMax,baseline);
+  assert(Math.abs(current/baseline-80/81)<1e-9&&Math.abs(first/baseline-80/81)<1e-9);
+  assert(Math.abs(formerMax/baseline-80.2/81)<1e-9,'The previous maximum takes its proportional height in the new 0-to-max range');
+  assert.deepEqual(labels(),['81','0']);
+
+  // Regression: in a 2-track view (Bet 87 current, Bet 84 next), the lower-bet next track keeps its proportional height and visible inside info.
+  graph.run('cur.bet_score=.74; q=[{...tracks[1],bet_score:.68}]; X.pos=()=>44; render()');
+  const [h87,h84]=heights();
+  assert.deepEqual(labels(),['87','0']);
+  assert.equal(h87,baseline);
+  assert(Math.abs(h84/baseline-84/87)<1e-9);
+  assert.equal(graph.run("chartNodes.get('q:q-b').row.getAttribute('data-inside')"),'','Next track keeps its info card inside the column');
+}
+
+async function testBetGraphWithAnEmptyQueue(){
+  const empty=gestureHarness(); await empty.start();
+  empty.run('q=[]; cur.bet_score=-.4; selection={selection_trust:20,selection_depth:1}; fit(); updateTransport()');
+  assert.equal(empty.dom.get('buffer').textContent,'Now playing');
+  assert.equal(empty.dom.get('title').textContent,'Song a');
+  assert.equal(empty.dom.get('elapsed').textContent,'0:20');
+  assert.equal(empty.dom.get('progress-fill').style.width,'20.000%','Top progress bar matches current playback percentage');
+  assert.equal(empty.dom.get('playback-bar').getAttribute('aria-valuenow'),'20');
+  assert(empty.dom.get('track-current-stake').textContent.includes('Bet 30'));
+  assert.equal(empty.dom.get('bet-bars').children.length,1);
+  assert.equal(empty.dom.get('track-list').children.length,1);
+  assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
+  empty.run('cur.bet_score=-1; fit()');
+  assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
+  assert.equal(empty.run("chartNodes.get('q:q-a').value.textContent"),'0');
+  empty.run('cur.bet_score=-.4; fit()');
+  assert.equal(empty.run("chartNodes.get('q:q-a').value.textContent"),'30');
+  assert.deepEqual(['bet-max','bet-min'].map(id=>empty.dom.get(id).textContent),['30','0']);
+  empty.run('q=[tracks[1]]; selection={selection_trust:0,selection_depth:1,selection_metrics:{}}; fit()');
+  assert.equal(empty.dom.get('bet-bars').children.length,1);
+  assert.equal(empty.run('q.length'),1,'An empty visible queue does not remove a prepared track');
+  empty.run('cur=null; q=[]; fit()');
+  assert.equal(empty.dom.get('bet-bars').children.length,0);
+  assert.equal(empty.dom.get('bet-segments').children.length,0);
+  assert.equal(empty.dom.get('track-current').dataset.key,'');
+}
+
+async function testShortSuccessorStartsAtFullWidth(firstDuration=100,nextDuration=12){
+  const view=gestureHarness(); await view.start();
+  view.run(`
+    selection={single_next:true,selection_trust:70,selection_depth:1,selection_metrics:{}};
+    appendQueue(tracks.slice(1));
+    exploration=[{...tracks[2],queue_id:-3,exploratory:false}]; primeQueue();
+    B.local.files.get('a').duration=${firstDuration};
+    B.local.files.get('b').duration=${nextDuration}; X.seek(0); fit();
+    const width=id=>Number(chartNodes.get('q:q-'+id).segment.getAttribute('width'));
+    const plot=chartTimeline.right-chartTimeline.left;
+  `);
+  assert.equal(view.run('q.length'),1);
+  assert.equal(view.run("width('a')"),view.run('plot'));
+  view.run(`X.seek(${firstDuration/2}); X.audio.listeners.timeupdate()`);
+  assert.equal(view.run("width('b')"),view.run('plot/2'));
+  view.run(`X.seek(${firstDuration}); X.audio.listeners.timeupdate()`);
+  assert.equal(view.run("width('b')"),view.run('plot'));
+  view.run("calls=[]; altx(); fit()");
+  assert.equal(view.run('X.dur()'),nextDuration);
+  assert.equal(view.run('calls.length'),0,'A manual switch and its new up-next track do not wait for the server');
+  assert.equal(view.run('visibleQueue()[0].videoId'),'c','A replacement is chosen from ready files before the next request resolves');
+  assert.equal(view.run("width('b')"),view.run('plot'),'The next short track starts full width even with another track known');
+  assert.equal(view.run("Number(chartNodes.get('q:-3').segment.getAttribute('width'))"),0);
+}
+
+async function testCurrentInfoStaysInsideItsBetColumn(){
+  const view=gestureHarness(); await view.start();
+  view.run(`
+    selection={single_next:true,selection_trust:70,selection_depth:1,selection_metrics:{}};
+    cur.bet_score=-.9; tracks[1].bet_score=.9; appendQueue([tracks[1]]); fit();
+  `);
+  assert.equal(view.dom.get('track-current').hidden,true,
+    'A two-pixel low-bet column cannot pin a 144-pixel metadata panel above itself');
+  view.run('cur.bet_score=.9; tracks[1].bet_score=-.9; fit()');
+  assert.equal(view.dom.get('track-current').hidden,false);
+  assert(view.run("choiceReasons({bet_contributions:{experience:.02,session_mood:.4,jev:.1}})")
+    .startsWith('Current session mood ↑'), 'The strongest recorded mood contribution survives compact clipping');
+  view.run('X.seek(99); fit()');
+  assert.equal(view.dom.get('track-current').hidden,true,'Final-second metadata must leave with the column');
+}
+
+Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
+vm.runInContext(`
+  var releaseRefill, refillCalls=0;
+  showQueue=()=>{};
+  api=()=>{refillCalls++; return new Promise(resolve=>{releaseRefill=resolve})};
+  q=[]; cur={queue_id:'old-current',videoId:'sc:old-current'}; picked=new Set(['heard']);
+  var pendingRefill=savedRefill();
+  var joinedRefill=savedRefill();
+  q=[{queue_id:'queued',videoId:'sc:queued'}]; cur={queue_id:'new-current',videoId:'sc:new-current'};
+  picked.add(queueKey(cur));
+  releaseRefill([{queue_id:'queued',videoId:'sc:queued'},{queue_id:'new-current',videoId:'sc:new-current'},
+                 {queue_id:'heard',videoId:'sc:heard'},{queue_id:'next',videoId:'sc:next'},{queue_id:'next',videoId:'sc:next'}]);
+`,context);
+return vm.runInContext('pendingRefill',context);
+}).then(async ()=>{
+  assert.equal(vm.runInContext('pendingRefill===joinedRefill',context),true);
+  assert.equal(vm.runInContext('refillCalls',context),1,'Concurrent refills share one server request');
+  await testQueueHttpFailurePreservesReadyPlayback();
+  await testPlayedRangesBelongToOneOccurrence();
+  await testSkipBeforeSoundReportsNavigationEvidence();
+  await testEmergencyPause();
+  testAdaptiveVolumeDrain();
+  await testVolumeFlow();
+  await testJevUsageRefresh();
+  await testAltXChartTransition();
+  await testListSlideRunsVertically();
+  await testTrackCardShape();
+  await testTimelineZoom();
+  await testTrackPageFlip();
+  await testSkipBurstReadyReserve();
+  await testOptimisticGestures();
+  await testPlayOnOpen();
+  await testStaleYieldAndResume();
+  await testAudibleReaction();
+  await testGuestPlayback();
+  await testCommittedFIFO();
+  await testDiagnosticsRequests();
+  await testManualSwitchFlags();
+  await testOrderedEventDelivery();
+  await testFailedPreloadRecovery();
+  testPlatformPresentation();
+  await testPriorityChartAndStartPolicy();
+  await testColoredTrackList();
+  await testTrustScaleAndImmediatePreparedResponse();
+  await testUncommittedExplorationAndMillisecondListening();
+  await testDurationTimelineAndNaturalHandoff();
+  await testBetGraphRescalesOnQueueGrowth();
+  await testBetGraphWithAnEmptyQueue();
+  await testShortSuccessorStartsAtFullWidth();
+  await testShortSuccessorStartsAtFullWidth(12,100);
+  await testCurrentInfoStaysInsideItsBetColumn();
+  assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
+  vm.runInContext(`
+    var libraryId=0;
+    play=savedPlay; refill=savedRefill;
+    api=async ()=>[{videoId:'sc:library',title:'Saved song',artists:'Artist',from_library:true,
+      queue_id:'library-'+(++libraryId),audio_url:'/api/audio?v=sc:library'}];
+    q=[]; cur=null; picked=new Set();
+  `,context);
+  await vm.runInContext('play()',context);
+  vm.runInContext('B.local.load(cur); B.local.seek(100)',context);
+  const firstToken=vm.runInContext('cur.queue_id',context);
+  await vm.runInContext('refill()',context);
+  assert.equal(vm.runInContext('q.length',context),1,'A committed library replay has its own queue identity');
+  await vm.runInContext("nextTrack('end')",context);
+  assert.equal(vm.runInContext('cur.videoId',context),'sc:library');
+  assert.notEqual(vm.runInContext('cur.queue_id',context),firstToken);
+  assert.equal(vm.runInContext('picked.size',context),2,'Each intentional replay has its own identity');
+  const audioCount=created.length;
+  vm.runInContext('B.local.load(cur)',context);
+  assert.equal(created.length,audioCount,'Replay reuses the complete local file');
+  assert.equal(vm.runInContext('B.local.pos()',context),0);
+  assert.equal(element('status').textContent,'Playing from your library · New tracks are downloading');
+
+  vm.runInContext(`
+    picked.add('heard'); q=[];
+    api=async ()=>[
+      {videoId:'sc:library',from_library:true,queue_id:cur.queue_id},
+      {videoId:'sc:heard',queue_id:'heard'},
+      {videoId:'sc:new',queue_id:'new',title:'Next'}, {videoId:'sc:new',queue_id:'new',title:'Duplicate'}
+    ];
+  `,context);
+  await vm.runInContext('refill()',context);
+  assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:new']));
+
+  vm.runInContext(`
+    showQueue=savedShowQueue;
+    q=Array.from({length:5},(_,i)=>({videoId:'q'+i,title:'Ready '+i,artists:'Artist'}));
+    W={sources:[{title:'Playlist & Radio'}]};
+    S={counts:{pool:782,liked:2,disliked:13},candidates:614,ready:5,prepared:6,library:1,selection_trust:82,
+      selection_metrics:{catalog_size:782,listened_percent:62.5,bet_accuracy_percent:71.8,bet_count:8},
+      downloading:2,download_progress:[{videoId:'loading',title:'New & warm',percent:42.6}],
+      sources:[{source:'SoundCloud related',found:20,passed:10,ready:5,liked:1,skipped:2}]};
+    showQueue();
+  `,context);
+  assert.equal(element('bet-bars').children.length,6);
+  assert(element('bet-bars').textContent.includes('Ready 4'));
+  assert(element('buffer').textContent.includes('5'));
+  assert.equal(element('trust-metrics').textContent,'База 782 · Прослушано в среднем 63% · Точность ставок 72% (8)');
+  assert(element('loading').innerHTML.includes('New &amp; warm · 43%'));
+  assert(element('loading').innerHTML.includes('Downloading 2'));
+  assert(element('sources').innerHTML.includes('кандидатов 614'));
+  assert(element('sources').innerHTML.includes('новых 5'));
+  assert(element('sources').innerHTML.includes('<th>файлы</th>'));
+  assert(!element('sources').innerHTML.includes('готово к игре'));
+  assert(element('why').innerHTML.includes('Playlist &amp; Radio'));
+
+  vm.runInContext('q=[]; api=async()=>[]',context);
+  await vm.runInContext('play()',context);
+  assert.equal(vm.runInContext('cur',context),undefined);
+  assert.equal(element('title').textContent,'No track ready');
+  assert.equal(element('artist').textContent,'');
+  assert.equal(element('pick').textContent,'');
+  assert.equal(element('why').textContent,'—');
+  const appName=vm.runInContext('APP_NAME',context);
+  assert.equal(context.document.title,appName);
+  assert(html.includes(`<title>${appName}</title>`));
+  assert(!html.includes('готовлю полностью загруженные треки'));
+  // M39: actual selection evidence stays distinct from track labels and current mood.
+  vm.runInContext(`
+    var labAudio={currentTime:12,paused:false}, labCalls=calls.length;
+    X={audio:labAudio,play(){throw Error('Lab must not play')},pause(){throw Error('Lab must not pause')}};
+    cur={videoId:'fixture',title:'<track>',artists:'Artist',bet_score:.2,
+      bet_mood:'energy_high',bet_contributions:{experience:.08,game:-.04,jev:.12,session_mood:0}};
+    renderSelectionLab();
+  `,context);
+  assert(element('selection-work').innerHTML.includes('&lt;track&gt;'));
+  assert(!element('selection-work').innerHTML.includes('<track>'));
+  assert(element('selection-work').innerHTML.includes('Long-term listening'));
+  assert(element('selection-work').innerHTML.includes('+6.0'));
+  assert(element('selection-work').innerHTML.includes('-2.0'));
+  assert(element('selection-work').innerHTML.includes('0.0'));
+  assert(element('selection-work').innerHTML.includes('energy high'));
+  assert(!element('selection-work').innerHTML.includes('not saved'),'What does not work yet is not shown');
+  assert.equal(vm.runInContext('X.audio===labAudio && labAudio.currentTime===12 && !labAudio.paused && calls.length===labCalls',context),true);
+  vm.runInContext('cur={title:"Unscored",bet_contributions:{jev:NaN,game:Infinity}}; renderSelectionLab()',context);
+  assert(element('selection-work').innerHTML.includes('Not recorded'));
+  assert(!element('selection-work').innerHTML.includes('NaN'));
+  assert(!element('selection-work').innerHTML.includes('Infinity'));
+  assert(!element('selection-work').innerHTML.includes('energy high'));
+  vm.runInContext("location.search='?guest'; renderSelectionLab()",context);
+  assert.equal(element('selection-lab').hidden,true);
+  vm.runInContext("location.search='?preview'",context);
+  vm.runInContext('cur=null; renderSelectionLab()',context);
+  assert.equal(element('selection-work').textContent,'Waiting for a track.');
+  vm.runInContext(`
+    var resourceAudio=X.audio, resourceCalls=calls.length;
+    renderResources({cpu_percent:12.5,cpu_peak:25,ram_mib:80,
+      manual_switches_per_minute:4,local_fingerprints:96});
+  `,context);
+  assert.equal(element('player-resources').hidden,false);
+  assert(element('player-resources').textContent.includes('12,5%'));
+  assert(element('player-resources').textContent.includes('25%'));
+  assert(element('player-resources').textContent.includes('80'));
+  assert(!element('player-resources').textContent.includes('96'),'Fingerprints are off in the exe: not shown');
+  assert.equal(vm.runInContext('X.audio===resourceAudio && calls.length===resourceCalls',context),true);
+  vm.runInContext('renderResources(null)',context);
+  assert.equal(element('player-resources').hidden,true);
+  // The owner 2026-12-08: to the playlist when full-height and narrower than the screen; to the timeline when wider than
+  // tall; any other size keeps the mode.
+  const layoutFor=(w,h)=>vm.runInContext(`(()=>{ const d=document.documentElement, keep=[d.clientWidth,d.clientHeight,window.screen];
+    window.screen={availWidth:1920,availHeight:1040}; d.clientWidth=${w}; d.clientHeight=${h};
+    const r=listLayout(); [d.clientWidth,d.clientHeight,window.screen]=keep; return r })()`,context);
+  assert.equal(layoutFor(1920,1012),false,'maximized / full screen: timeline');
+  assert.equal(layoutFor(500,600),false,'taller than wide but not full height: keeps the timeline');
+  assert.equal(layoutFor(400,1012),true,'docked full-height column: playlist');
+  assert.equal(layoutFor(500,600),true,'taller than wide but not full height: keeps the playlist');
+  assert.equal(layoutFor(800,700),false,'wider than tall: timeline');
+  assert.equal(layoutFor(1920,300),false,'full-width strip: timeline');
+  vm.runInContext('listMode=false',context);
+  // The current card in the playlist slides out with the time left (X.pos()=20 of 100 s here).
+  vm.runInContext("cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a'}; X={pos:()=>20,dur:()=>100,seek(){},play(){},pause(){}}",context);
+  assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
+  assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
+  assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  console.log('Browser contracts passed, including HTTP error recovery');
+}).catch(error=>{console.error(error);process.exitCode=1});

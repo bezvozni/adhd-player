@@ -1,0 +1,164 @@
+// The exe updates itself from GitHub Releases (the shell: window, tray, frame, bundled runtimes). The player's own
+// files (Python, the page) update separately from main through updates.py; this is only for the exe.
+//
+// CI publishes a release "exe-<commit>" with ADHDPlayer.exe whenever a main commit changes the shell
+// (.github/workflows/windows-exe.yml). The repository is private: the same read-only token as the file updates is
+// used (github-token.txt beside the exe, or player\state\github-token.txt).
+//
+// Swapping: the new exe is downloaded beside the running one, the running exe is renamed to ADHDPlayer.old.exe (Windows
+// allows renaming a running exe), the new one takes its name and starts with --replace, which waits for this one to
+// exit. The worker keeps running; only the window reopens (a short pause in the music, so automatic swaps happen right
+// after a track ends).
+//
+// C# 5 only.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace AdhdPlayer
+{
+    static class SelfUpdate
+    {
+        const string Api = "https://api.github.com/repos/bezvozni/adhd-player/releases/latest";
+        public static string LatestTag = "";      // "exe-<commit>" of the newest release, "" when unknown
+        static string assetUrl = "";
+        public static string Error = "";
+        public static volatile bool Busy;
+
+        public static string Current { get { return "exe-" + Unpack.Id().Split('-')[0]; } }
+
+        static DateTime latestPublished = DateTime.MinValue;
+
+        // A different release that was published after this exe was built (an older release never counts as new).
+        public static bool Available { get { return LatestTag != "" && LatestTag != Current && latestPublished > Built(); } }
+
+        static DateTime Built()
+        {
+            try
+            {
+                using (Stream raw = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer.build-time.txt"))
+                using (var reader = new StreamReader(raw))
+                    return DateTime.Parse(reader.ReadToEnd().Trim(), System.Globalization.CultureInfo.InvariantCulture,
+                                          System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+            }
+            catch (Exception) { return DateTime.MinValue; }
+        }
+
+        static string Token()
+        {
+            foreach (var file in new[] { Path.Combine(Program.Home, "github-token.txt"),
+                                         Path.Combine(Path.Combine(Program.Root, "state"), "github-token.txt") })
+                if (File.Exists(file))
+                {
+                    string token = File.ReadAllText(file).Trim().TrimStart('\uFEFF');
+                    if (token != "") return token;
+                }
+            return null;
+        }
+
+        static HttpWebRequest Request(string url, string token, string accept)
+        {
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.UserAgent = "adhd-player-exe";
+            request.Accept = accept;
+            request.Timeout = 30000;
+            if (token != null) request.Headers["Authorization"] = "Bearer " + token;
+            return request;
+        }
+
+        // Ask GitHub for the newest exe release. Off the UI thread.
+        public static void Check()
+        {
+            string token = Token();
+            if (token == null) { Error = "нет входа в GitHub"; return; }
+            try
+            {
+                string text;
+                using (var response = Request(Api, token, "application/vnd.github+json").GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                    text = reader.ReadToEnd();
+                var release = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
+                string tag = Convert.ToString(release["tag_name"]);
+                string url = "";
+                foreach (var item in (System.Collections.IEnumerable)release["assets"])
+                {
+                    var asset = item as Dictionary<string, object>;
+                    if (asset != null && Convert.ToString(asset["name"]) == "ADHDPlayer.exe") url = Convert.ToString(asset["url"]);
+                }
+                if (url == "" || !tag.StartsWith("exe-", StringComparison.Ordinal)) { Error = "в релизе нет exe"; return; }
+                LatestTag = tag;
+                assetUrl = url;
+                latestPublished = DateTime.Parse(Convert.ToString(release["published_at"]), System.Globalization.CultureInfo.InvariantCulture,
+                                                 System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+                Error = "";
+            }
+            catch (WebException ex)
+            {
+                var response = ex.Response as HttpWebResponse;
+                Error = response != null && (int)response.StatusCode == 404 ? "релизов exe ещё нет" : "GitHub: " + ex.Message;
+            }
+            catch (Exception ex) { Error = ex.Message; }
+        }
+
+        // Download, swap and restart. Returns false (and sets Error) when it could not; the running exe is untouched then.
+        public static bool Apply(Action quit)
+        {
+            if (Busy || !Available) return false;
+            Busy = true;
+            string exe = Program.Exe;
+            string fresh = Path.Combine(Program.Home, "ADHDPlayer.new.exe");
+            string old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");
+            try
+            {
+                string token = Token();
+                // The asset URL answers with a redirect to a signed download link that must not get the token.
+                var first = Request(assetUrl, token, "application/octet-stream");
+                first.AllowAutoRedirect = false;
+                string location;
+                using (var response = (HttpWebResponse)first.GetResponse())
+                    location = response.Headers["Location"];
+                if (string.IsNullOrEmpty(location)) throw new IOException("no download link");
+                var second = Request(location, null, "application/octet-stream");
+                second.Timeout = 300000;
+                using (var response = second.GetResponse())
+                using (var body = response.GetResponseStream())
+                using (var file = File.Create(fresh))
+                    body.CopyTo(file);
+                if (new FileInfo(fresh).Length < 10 * 1024 * 1024) throw new IOException("download too small");
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(exe, old);
+                try { File.Move(fresh, exe); }
+                catch { File.Move(old, exe); throw; }
+                Program.Log("self-update: " + Current + " -> " + LatestTag);
+                Process.Start(new ProcessStartInfo(exe, "--replace") { UseShellExecute = false, WorkingDirectory = Program.Home });
+                quit();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Error = "обновление exe: " + ex.Message;
+                Program.Log("self-update failed: " + ex);
+                try { if (File.Exists(fresh)) File.Delete(fresh); } catch (IOException) { }
+                return false;
+            }
+            finally { Busy = false; }
+        }
+
+        // At start: a previous swap leaves the old exe behind; it is free to delete once that process has exited.
+        public static void CleanUp()
+        {
+            string old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");
+            for (int i = 0; i < 20 && File.Exists(old); i++)
+            {
+                try { File.Delete(old); }
+                catch (Exception) { Thread.Sleep(500); }
+            }
+        }
+    }
+}

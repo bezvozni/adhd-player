@@ -1,0 +1,376 @@
+# -*- coding: utf-8 -*-
+"""The player's local HTTP server: http://127.0.0.1:8791, the page plus a JSON API.
+
+It runs as a thread of the worker (music.py worker), so it is always up. Each endpoint is one small function in the
+route tables below; the work itself is done by the module named in it (player: the queue and what happened,
+page_bus: commands to the page, volume_events: Windows volume, updates, accounts, drive_audio, ...).
+
+  GET  /                  the page (uncached, so an edit shows at once)
+  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
+  POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard, pos, dur, ...}
+  POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
+  GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
+  GET  /api/audio         the audio bytes, with Range
+  ... and the rest in GET_ROUTES / POST_ROUTES.
+"""
+import json
+import mimetypes
+import sqlite3
+import subprocess
+import threading
+import time
+import webbrowser
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import codex_planner
+import desktop
+import drive_audio
+import guest_catalog
+import jev_mood
+import local_audio
+import music
+import page_bus
+import player
+import resource_usage
+import updates
+import volume_events
+
+PORT = 8791
+WORKER_STARTED = time.time()
+PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+
+PAGE_FILE = Path(music.HERE, "player.html")
+# 04.12: installable app window (PWA). No service worker and no-store everywhere: the window always shows the
+# current player.html, so a change is visible after a reload.
+APP_DIR = Path(music.HERE, "app")
+APP_FILES = {"manifest.webmanifest": "application/manifest+json", "icon.svg": "image/svg+xml",
+             "icon-192.png": "image/png", "icon-512.png": "image/png"}
+
+
+def ui_version():
+    """Changes whenever player.html changes on disk (an edit, or an update pulled from main)."""
+    try:
+        st = Path(PAGE_FILE).stat()
+        return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+    except OSError:
+        return ""
+
+
+def _local_origin(origin):
+    """Requests from the player page, the exe's title bar (no Origin) or a local script; never another web page."""
+    return origin in (None, "", "null") + PLAYER_ORIGINS
+
+
+def _read_only_db():
+    """A read-only connection to the music database, so a busy writer never delays the page."""
+    uri = Path(music.DB).resolve().as_uri() + "?mode=ro"
+    return closing(sqlite3.connect(uri, uri=True, timeout=1))
+
+
+# ---------------- sign-ins for the exe's tray menu ----------------
+
+_accounts_cache = {"at": 0.0, "youtube": None}
+
+
+def account_states():
+    """Sign-ins the tray menu shows: Google Drive (rclone token), YouTube Music (music Firefox profile cookies)."""
+    if not drive_audio.CONFIG.exists():
+        drive = "none"
+    elif drive_audio.AUTH.get("reconnecting"):
+        drive = "reconnecting"
+    else:
+        drive = drive_audio.auth_state()
+    import accounts
+    now = time.time()
+    try:
+        saved_at = Path(accounts.SAVED).stat().st_mtime
+    except OSError:
+        saved_at = 0.0
+    # Reading Firefox's cookie store is not free: once a minute is enough, or at once after the exe saved a sign-in.
+    if now - _accounts_cache["at"] > 60 or saved_at != _accounts_cache.get("saved_at"):
+        _accounts_cache["saved_at"] = saved_at
+        try:
+            _accounts_cache["youtube"] = bool(accounts.status().get("youtube_music"))
+        except Exception:
+            _accounts_cache["youtube"] = None
+        _accounts_cache["at"] = now
+    # 2026-12-08: the tray tooltip also shows what the player costs the computer.
+    load = resource_usage.snapshot() or {}
+
+    def whole(value):
+        return round(value) if isinstance(value, (int, float)) else None
+    return {"drive": drive, "youtube": _accounts_cache["youtube"], "firefox": bool(desktop.firefox_path()),
+            "cpu": whole(load.get("cpu_percent")), "cpu_peak": whole(load.get("cpu_peak")),
+            "ram_mib": whole(load.get("ram_mib"))}
+
+
+def drive_login():
+    """Renew the Drive login, or make the first one when this folder has no rclone token yet."""
+    if drive_audio.CONFIG.exists():
+        return drive_audio.reconnect()
+    threading.Thread(target=drive_audio.connect, daemon=True).start()
+    for _ in range(60):   # rclone prints its local consent URL; open it in the browser
+        time.sleep(0.5)
+        try:
+            state = json.loads(drive_audio.STATUS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if state.get("url"):
+            webbrowser.open(state["url"])
+            return True
+        if state.get("state") in ("authorization_failed", "configured"):
+            break
+    return False
+
+
+# ---------------- audio ----------------
+
+def serve_local_file(h, path):
+    """Send a local audio file, honouring a byte Range (seeking asks for the rest of the file)."""
+    size = path.stat().st_size
+    try:
+        start, end, partial = local_audio.byte_range(h.headers.get('Range'), size)
+    except ValueError:
+        h.send_response(416)
+        h.send_header('Content-Range', f'bytes */{size}')
+        h.end_headers()
+        return
+    h.send_response(206 if partial else 200)
+    h.send_header('Content-Type', mimetypes.guess_type(path.name)[0] or 'application/octet-stream')
+    h.send_header('Content-Length', str(end - start + 1))
+    h.send_header('Accept-Ranges', 'bytes')
+    if partial:
+        h.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+    h.end_headers()
+    try:
+        with path.open('rb') as audio:
+            audio.seek(start)
+            remaining = end - start + 1
+            while remaining:
+                block = audio.read(min(65536, remaining))
+                if not block:
+                    break
+                h.wfile.write(block)
+                remaining -= len(block)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        pass  # seeking/next cancels the preceding Range request
+
+
+def get_audio(h, qs):
+    """The track's audio: from the Drive archive through RAM, or from a local file while Drive is not primary."""
+    try:
+        with _read_only_db() as con:
+            vid = (qs.get('v') or [''])[0]
+            cloud = drive_audio.lookup(con, vid)
+            path = None if cloud or drive_audio.primary(con) else local_audio.audio_path(con, vid)
+    except sqlite3.Error:
+        return h._send(503, '{"error":"audio index unavailable"}')
+    if cloud:
+        try:
+            data = drive_audio.RAM.get(cloud['name'], cloud['file_id'], cloud['size'], cloud['sha256'])
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return h._send(503, '{"error":"Drive audio unavailable"}')
+        return drive_audio.serve(h, data, cloud['name'], local_audio.byte_range)
+    if not path:
+        return h._send(404, '{"error":"audio not ready"}')
+    return serve_local_file(h, path)
+
+
+# ---------------- GET ----------------
+
+def get_page(h, qs):
+    return h._send(200, PAGE_FILE.read_text(encoding="utf-8"), "text/html")
+
+
+def get_ping(h, qs):
+    """Root and pid: the exe tells its own worker from one started elsewhere."""
+    return h._json({"ok": True, "root": music.HERE, "pid": music.os.getpid()})
+
+
+def get_next(h, qs):
+    n = int(qs['n'][0]) if 'n' in qs else None
+    return h._json(player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
+                                      settled=qs.get('settled') == ['1']))
+
+
+def get_jev_usage(h, qs):
+    try:
+        with _read_only_db() as con:
+            usage = jev_mood.usage(con)
+            usage['codex'] = codex_planner.usage(con)
+            drive = drive_audio.archive_rate(con)
+            usage['drive_tracks'] = drive['tracks']
+            usage['drive_archive'] = dict(drive, auth=drive_audio.auth_state(),
+                                          reconnecting=bool(drive_audio.AUTH.get('reconnecting')))
+    except sqlite3.Error:
+        return h._send(503, '{"error":"usage unavailable"}')
+    return h._json(usage)
+
+
+def get_volume_wait(h, qs):
+    """The page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
+    return h._json(volume_events.wait_volume_change(volume_events.number((qs.get("db") or [""])[0])))
+
+
+GET_ROUTES = {
+    "/": get_page,
+    "/api/ping": get_ping,
+    "/api/update": lambda h, qs: h._json(updates.status()),
+    "/api/accounts": lambda h, qs: h._json(account_states()),
+    "/api/ui-version": lambda h, qs: h._json({"v": ui_version()}),
+    "/api/guest": lambda h, qs: h._json({'tracks': guest_catalog.tracks()}),
+    "/api/audio": get_audio,
+    "/api/next": get_next,
+    "/api/track": lambda h, qs: h._json(player.track_info((qs.get("v") or [""])[0])),
+    "/api/stats": lambda h, qs: h._json(player.stats()),
+    "/api/jev-usage": get_jev_usage,
+    "/api/downloads": lambda h, qs: h._json(local_audio.download_progress()),
+    "/api/resources": lambda h, qs: h._json(resource_usage.snapshot()),
+    "/api/volume": lambda h, qs: h._json(volume_events.current()),
+    "/api/volume-wait": get_volume_wait,
+    "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
+    "/api/cmd": lambda h, qs: h._json({"cmd": page_bus.poll_command((qs.get("pid") or ["?"])[0])}),
+    "/api/alive": lambda h, qs: h._json(page_bus.alive()),
+}
+
+
+# ---------------- POST ----------------
+# A handler returns what _send returned when it answered itself; None means a plain {"ok": true}.
+
+def post_guest_active(h, body):
+    if h.headers.get('Origin') not in PLAYER_ORIGINS:
+        return h._send(403, '{"error":"player origin required"}')
+    pid = body.get('pid') if isinstance(body, dict) else None
+    if not isinstance(pid, str) or not music.re.fullmatch(r'[A-Za-z0-9_-]{1,80}', pid):
+        return h._send(400, '{"error":"invalid player id"}')
+    page_bus.set_active(pid)
+
+
+def post_update(h, body):
+    if not _local_origin(h.headers.get("Origin")):
+        return h._send(403, '{"error":"player origin required"}')
+    if isinstance(body, dict) and isinstance(body.get("settings"), dict):
+        updates.save_settings(body["settings"])
+        updates.auto()
+    action = body.get("action") if isinstance(body, dict) else None
+    result = updates.check() if action == "check" else updates.apply() if action == "apply" else updates.status()
+    return h._json(result)
+
+
+def post_drive_login(h, body):
+    """"Drive: login expired" in the page: renew it in the browser."""
+    if not _local_origin(h.headers.get("Origin")):
+        return h._send(403, '{"error":"player origin required"}')
+    threading.Thread(target=drive_login, daemon=True).start()
+
+
+def post_youtube_login(h, body):
+    """The exe's tray menu: sign in to YouTube Music in the music Firefox."""
+    if not _local_origin(h.headers.get("Origin")):
+        return h._send(403, '{"error":"player origin required"}')
+    _accounts_cache["at"] = 0.0
+    ok = desktop.open_signin("https://music.youtube.com", music.PROFILE, fallback=False)
+    return h._json({"ok": ok, "error": "" if ok else "firefox not found"}, 200 if ok else 409)
+
+
+def post_bye(h, body):
+    """The page closed: forget it at once, so the keys can open a new one."""
+    page_bus.forget(body.get("pid"))
+    return h._send(200, "{}")
+
+
+def post_event(h, body):
+    if body.get("kind") == "start" and body.get("pid"):
+        page_bus.set_active(body["pid"])
+    # Acknowledging a move or a start means the next bet can already see it.
+    player.on_event(body)
+
+
+def post_cmd(h, body):
+    if not page_bus.send(body.get("cmd")):
+        return h._send(409, '{"error":"no player page open"}')
+
+
+def post_startup(h, body):
+    """Time from opening the page to the first sound: one log line per page."""
+    if isinstance(body, dict) and isinstance(body.get("ms"), (int, float)):
+        music.log(f"player: first sound {int(body['ms'])} ms after the page opened, "
+                  f"worker up {int(time.time() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
+
+
+def post_volume_event(h, body):
+    if isinstance(body, dict):
+        volume_events.record_volume_change(body.get("videoId"), body.get("level"), body.get("direction"),
+                                           body.get("pos"), body.get("queue_id"))
+
+
+def in_background(target):
+    """A POST handler that answers at once and does the work in a thread."""
+    return lambda h, body: threading.Thread(target=target, args=(body,), daemon=True).start()
+
+
+POST_ROUTES = {
+    "/api/guest-active": post_guest_active,
+    "/api/update": post_update,
+    "/api/drive-login": post_drive_login,
+    "/api/youtube-login": post_youtube_login,
+    "/api/bye": post_bye,
+    "/api/event": post_event,
+    "/api/rate": in_background(player.on_rate),
+    "/api/cmd": post_cmd,
+    "/api/feedback": in_background(player.on_feedback),
+    "/api/volume": lambda h, body: h._json(volume_events.set_volume(body)),
+    "/api/startup": post_startup,
+    "/api/volume-event": post_volume_event,
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype if ctype.startswith("image/png") else ctype + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+        return code
+
+    def _json(self, value, code=200):
+        return self._send(code, json.dumps(value, ensure_ascii=False))
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
+            return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+        route = GET_ROUTES.get(u.path)
+        if route is None:
+            return self._send(404, '{"error":"not found"}')
+        return route(self, parse_qs(u.query))
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        route = POST_ROUTES.get(u.path)
+        if route is None:
+            return self._send(404, '{"error":"not found"}')
+        sent = route(self, body)
+        return self._send(200, '{"ok":true}') if sent is None else sent
+
+
+def open_server():
+    return ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+
+
+def serve(server=None):
+    server = server or open_server()
+    threading.Thread(target=resource_usage.monitor, args=(music.DB, music.HERE), daemon=True,
+                     name='music-resource-sampler').start()
+    # 2026-12-08: the queue's Drive tracks go to disk while they wait, nearest first.
+    threading.Thread(target=drive_audio.fill_forever, args=(music.DB,), daemon=True, name='drive-disk-fill').start()
+    server.serve_forever()

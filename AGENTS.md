@@ -1,0 +1,125 @@
+# ADHD Player
+
+*Music That Works — classic-style desktop player on top of streaming services.*
+
+<!-- carousel-core-rules v2026-12-06f источник: bezvozni/agentic-carousel protocols/CORE_RULES.md -->
+## Правила карусели для всех агентов (v2026-12-06f)
+
+Для всех агентов (Codex, Claude Code и других) во всех репозиториях.
+
+**Начало работы.**
+- Прочитать этот блок до любой правки. Если в репозитории его нет, прочитать `protocols/CORE_RULES.md` в `bezvozni/agentic-carousel`.
+- Координатор, запуская другую сессию или поток, пишет первой строкой брифа: «Сначала прочитай AGENTS.md репозитория и следуй блоку carousel-core-rules».
+- Правила обновляются в `main`, а сессия читает копию из своей ветки. Поэтому в начале задачи, после сжатия контекста и перед открытием PR сверить версию: `git fetch origin main`, затем `git show origin/main:AGENTS.md | grep -m1 carousel-core-rules`. Если в `main` версия новее — смержить `origin/main` в свою ветку, перечитать блок и работать по нему. CI отклоняет PR, чья строка версии старше блока в `main`.
+
+**Сначала готовый инструмент.**
+- Прежде чем писать свою страницу, просмотрщик, сервис или прослойку, проверить, нет ли готового инструмента, который это уже делает: например, Grafana для графиков и логов, Datasette для SQLite или штатный интерфейс самой системы. Начинать с уже установленного.
+- Если готовый инструмент подходит, прямо сказать об этом до начала работы и рекомендовать его, даже когда the owner попросил сделать своё. Свой код писать, только когда готового нет или он явно не подходит, и назвать причину.
+- Прежде чем обещать возможность инструмента, проверить, что она есть в установленной версии и конфигурации: пробным запуском, документацией этой версии или проверкой. По памяти не обещать.
+- Правило не расширяет разрешения: скачивание и установка нового инструмента по-прежнему требуют согласия the owner.
+
+**Чужая работа — через the owner.**
+- Пока харнессы не дают одному чату позвать другой, агент не берётся сам за работу в зоне другого чата или проекта: правку, проверку, разбор чужого кода. Признак: вопрос касается кода, данных или решений, у которых есть свой владелец (другой проект, репозиторий или модуль со своим чатом).
+- Вместо этого агент в том же ответе даёт the owner готовый промпт для ответственного чата, одним блоком для копирования: кому (чат или проект), контекст в две-три строки со ссылками (issue, файлы, коммит), что сделать или проверить и что вернуть. Сам делает только свою часть, например описывает контракт своего модуля для этой проверки.
+- Если ответственного нет или агент его не знает, спрашивает the owner, брать ли работу самому.
+- Записать задачу в issue по-прежнему нужно сразу; правило меняет только то, кто её делает.
+
+**GitHub Flow через штатные интеграции.**
+- Все агенты работают по GitHub Flow: короткая ветка от `main` → PR → ревью → слияние в `main`.
+- На GitHub агент действует в первую очередь через штатную GitHub-интеграцию своего харнесса (GitHub App Claude, коннектор Codex, Copilot и т.п.).
+- Наши боты — запасной путь, только если штатной интеграции нет. Это два GitHub App: автор (ветки, PR, комментарии) и проверяющий (одобрение и слияние); вход `<workspace>/tools/github-bot/github_bot.py`, подробности — в `<workspace>/AGENTS.md`, раздел «Постоянный GitHub workflow».
+- Если штатная интеграция есть, но не работает, сообщить об этом the owner, а не переходить молча на обходной путь. Если не работает ничего, остановиться и спросить the owner.
+- Без посредников работает только сама карусель как агент (её проект и треды): она действует напрямую через API GitHub в любом репозитории. Остальные агенты личным входом не действуют, если the owner явно не скажет обратное.
+
+**Одна правка — одно issue, одна ветка и один PR.**
+- Не коммитить прямо в `main`/`master`. Каждую самостоятельную правку начинать новой веткой от свежего `origin/main`.
+- Исправления по ревью — в той же ветке. Несвязанная правка — новая ветка и новый PR.
+- На каждую правку своё issue в её репозитории: найти подходящее или создать до начала работы. PR закрывает его (`Closes #<issue>`). PR сливается только после явного «да» the owner; автоматического merge нет.
+- Исследование и ревью без правки файлов ветки не требуют.
+- PR открывается как draft. В описании PR строка `Правила: carousel-core-rules v2026-12-06f` — по какой версии работал агент.
+- Ревью делает отдельная свежая сессия, не автор. Ревьюер проверяет и то, что PR содержит одну правку.
+- Если правило соблюсти нельзя (например, имя ветки задаёт платформа), написать в описании PR раздел `## Отклонения`: какое правило и почему. Молча не отступать. Проверка `Agent rules` в CI смотрит имя ветки, draft, `Closes #` и что строка версии не старше блока в `main`.
+
+**Решения и тесты.**
+- Значимое решение (дорого менять; следующий агент может нарушить, не зная причины) записывается ADR: `docs/adr/NNNN-<суть>.md` по шаблону `docs/adr/0000-template.md` и строка в `docs/adr/README.md`. Принятый ADR не переписывают: новое решение — новый ADR, старый получает `Superseded by`.
+- В ADR раздел `## Verification`: пути в backticks к тестам или проверкам, которые падают при нарушении решения. Без проверки ADR остаётся `Proposed`.
+- Изменение поведения идёт с тестом в том же PR. Тесты работают без сети и секретов, CI гоняет их на каждом PR. Проверка `ADR` в CI смотрит реестр и что файлы из `Verification` существуют.
+- Если в репозитории уже есть свой журнал решений, вести его и не заводить второй; шаблон ADR — только там, где журнала нет.
+
+**Каждый агент — в своей ветке и своём worktree.**
+- У каждого агента постоянная ветка `<агент>/main` в его постоянном worktree. Каждая правка — подветка `<агент>/<N>/<issue>-<суть>` от неё.
+- Когда the owner просит внести что-то для всех агентов, агент делает правку подветкой и сам сливает её в `main`: просьба the owner и есть «да». Остальные правки сливаются только после явного «да» the owner.
+- Когда the owner переходит к другому агенту или в другую сессию, он просит «подтяни общие обновления». Агент мержит `origin/main` в свою постоянную ветку и перечитывает этот блок. Сам по себе агент новых правил не узнаёт.
+- Имя ветки: `<агент>/<N>/<issue>-<правка>`, например `codex/7/12-branch-rules`. Агент — `codex`, `claude`, у других агентов — их имя. N — порядковый номер чата этого агента в репозитории, `<issue>` — номер issue правки. `<правка>` — суть правки короткими английскими словами (a-z, цифры, дефис), например `fix-search-timeout`, а не общее `fix` или `update`.
+- Номер нового чата: посмотреть на GitHub все свои ветки `<агент>/<N>/…`, включая слитые и удалённые (их видно по закрытым PR: `gh api "repos/<владелец>/<репо>/pulls?state=all&per_page=100"`), и взять наибольший N + 1. Если пуш отклонён, потому что номер занят, взять следующий.
+- Номер не держать в памяти чата: брать из текущей ветки своего worktree (`git branch --show-current`).
+- Каждый коммит агента заканчивается метками `Harness: <программа и версия>`, `Model: <модель>`, `Effort: <уровень усилия>` и `Session: <полный UUID сессии>`. Значения берутся из настроек сессии в момент коммита; чего агент не знает, пишет `unknown`, не угадывает. Сменились модель или усилие — новый коммит. `Session:` связывает номер ветки с чатом.
+- В описании PR таблица «Who did what» из шаблона: кто писал, проверял, ревьюил PR и сливал, с программой, моделью, усилием и сессией. Каждый участник заполняет свою строку. Метки — заявления: CI их не проверяет, ревьюер смотрит, что они есть. Где харнесс берёт модель и усилие, описывает адаптация агента в его `<агент>/main`.
+- Своя ветка живёт в своей папке (git worktree), а не в общей рабочей копии: `git worktree add ../<репо>-<агент>-<N>-<issue> -b <агент>/<N>/<issue>-<правка> <агент>/main`. Если проект задаёт своё место для worktree, следовать ему.
+- Чужие ветки и worktree не трогать: не пушить в них, не править там файлы, не переключать там ветку. Подтянуть чужую работу можно `git fetch` и merge/rebase в свою ветку.
+- Известные минусы: номер сам ничего не говорит (смысл — в `Session:` и PR); в разных репозиториях номера свои; облачному чату без постоянного worktree номер нужно сохранить иначе (например, в описании PR); вторая правка того же чата требует второго worktree или переключения ветки в своём.
+<!-- /carousel-core-rules -->
+
+## Developer with ADHD
+
+The user named this mode on November 26, 2026. Use English for the mode, its rules, and development tasks. The user can send ideas in any order and mix topics in one message. The agent owns capture, prioritization, and continuity. GitHub is the development Kanban.
+
+1. Read the bound GitHub board before starting or resuming work. Read each new message in full. Capture every distinct request on its card before implementation. Add a clarification to the existing card. When a later instruction supersedes one, record the change and link the cards. Answer simple questions directly.
+2. Follow the shared rule in `<workspace>/agentic-carousel/protocols/DEVELOPER_COLLABORATION.md`: one change has its own branch, and this agent works on one change at a time. Another agent may have a different card In Progress. Set the project Agent field to `name/N`, the same prefix as this agent's branch, while the card is In Progress. Assignees stays the human account. New ideas enter Todo without displacing this agent's active task. After capture, return to the active item. A new idea is not an implicit instruction to pause or replace it; switch only for an explicit priority/stop instruction or an actual blocker with a continuation checkpoint. When the user changes the priority, first record what worked and the next unfinished step, return the displaced card to Todo, clear Agent, and continue on the other change's branch. A request to stop pauses implementation, including delegated work. Capture can continue during a pause.
+3. For each item, record the result the user wants and what would demonstrate it. Distinguish a draft, a passing test, a deployed change, and a result observed by the listener. Record any concrete blocker as soon as it is known.
+4. After a batch of ideas, briefly acknowledge what was captured and what is active. The user can ask “Where were we?” at any time. Give the current task, next step, and anything that needs their decision. Maintain IDs and links yourself.
+5. Before closing a task, check new messages against the board. Record the ID, result and evidence on the card and in the commit or PR. Use [project history](HISTORY.md) for consequential decisions when working in the parent workspace. Move accepted work to Done. Preserve the reason when the user cancels or replaces an idea.
+
+These rules apply to the music project. Capture a new unrelated topic for later routing. Follow the workspace rules for creating a separate chat or changing projects. Future changes to how we develop the player together belong in M11 or a linked item.
+
+## From a wish to a pull request
+
+The contributor can start with one sentence in their own language. The agent owns the technical steps. Keep the instructions, decisions and checks needed for the change in the repository so another model can continue in a fresh chat.
+
+1. Record the wish on its GitHub card. Describe one thing the listener could see or hear when it works. If two plausible interpretations would produce different experiences, ask one concrete question. Handle routine implementation choices yourself.
+2. From the directory containing this file, run the relevant check before editing. For the web page, start with `player.html` and `node test_player.cjs`. For queue behavior, start with `play_queue.py` and `python -B -m unittest test_play_queue` (create the local `cache` directory first). Use the [README](README.md) to find other components. Record an existing failure before diagnosing the change.
+3. Make one change in the contributor's fork. Express the wish as a test when it can be measured. For a question of taste, give the listener a short example to try. After an interruption, record the last verified result and next action on the GitHub card.
+4. Run the check again. Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) to draft the contributor's wish, the actual change, the evidence and what still needs a listener. The agent prepares the branch, commit and PR text. When asked to submit, open the PR from the contributor's fork and return its link. Keep personal accounts, listening history and media local.
+
+**One branch per change.** Every separate change gets its own branch, created from the latest `main`, and its own pull request. Never commit to `main` directly. Do not bundle unrelated changes into one branch; when a request splits into independent changes, open one branch and PR for each. A change that needs another unmerged one branches from it and says so in its PR. Push and open PRs only through the agent harness's own GitHub integration (or the workspace github-bot apps), never with the owner's personal login. The owner set this rule on December 4, 2026.
+
+For example, “Small covers look blurry on my big screen” becomes a size check. A 48×32 image in a wide column must occupy at most 48×32 physical pixels at both 1× and 2× display density. The offline browser suite exercises this case.
+
+## Keep the Kanban board up to date
+
+The agent operates the board as part of ordinary development. A contributor can make a wish entirely in chat. They can also edit a card or drag it to another column on GitHub. Run `python -B project_board.py list` at the start of a session and again before changing a card. Read the latest title, description and status from GitHub. Carry a person's edits into the next action. The board owns current tasks, statuses and continuation checkpoints.
+
+- Read the `inbox` from `list`. A person can add an ordinary issue to the project without an M-number. Use `adopt ISSUE_URL` for that issue to preserve its words, URL and status while assigning a stable number from GitHub. Include archived project cards and repository issues when finding reserved numbers.
+- Split a mixed message into distinct wishes. Match each wish against existing cards. Append a clarification with `note`. For a new wish, choose the next free M-number from GitHub, write a short concrete title and describe an observable result in the body. Use `add` with status `Todo`.
+- When this agent starts a card, move it to `In Progress` with `--agent name/N`. Another agent's card may already be In Progress. If interrupted, leave the last verified result and next step with `note`. When blocked or switching, record what is needed, return the card to `Todo`, and clear Agent before starting another. If a person has already moved the card, read their changes before proceeding.
+- Record the result and checks, use `link-pr` when there is a PR and move the card to `Done` after acceptance. A future agent can recover the result from the card. Keep the stable M-number and machine marker when editing descriptions. A natural-language heading and the body must make sense to a person reading the board.
+- If GitHub is unreachable, authentication fails, or a checkout has no project binding, report that the live Kanban is unavailable. Wishes still visible in the chat are pending until a remote write is confirmed. Resume by reading the live board. Maintain no local task list, mirrored statuses or offline Kanban. Each fork chooses its own GitHub project binding.
+
+## Working without project_board.py
+
+A cloud agent sees only this repository. It has no local `project_board.py` and cannot call GraphQL, so it cannot move a card or set the Agent field. An open draft PR together with a `wip:` label on the issue is then the "taken" mark that other agents read.
+
+1. Before starting, read the open draft PRs (`GET /repos/bezvozni/adhd-player/pulls?state=open`) and the issues labelled `wip:*`, with the files each draft PR changes (`GET /repos/bezvozni/adhd-player/pulls/{n}/files`). If another agent's PR or `wip:` issue covers the same files, do not take the task: tell the owner which PR or issue holds them.
+2. When you start an issue, put the label `wip:<agent>/<N>` on it, with the same `<agent>/<N>` as your branch: `POST /repos/bezvozni/adhd-player/issues/{n}/labels` with `{"labels": ["wip:claude/1"]}` (GitHub creates a missing label).
+3. Open a draft PR right away, before the work is done. Its description says `Closes #<n>` and lists the files you plan to change. Update the list when the plan changes.
+4. After the PR is merged or rejected, remove the label: `DELETE /repos/bezvozni/adhd-player/issues/{n}/labels/wip:<agent>%2F<N>`.
+
+Agents that have `project_board.py` also read the `wip:` labels and draft PRs before taking a card. Copying `wip:*` labels into the board's Agent field during `list` is a separate change.
+
+## Continuing in another coding agent
+
+Before continuing through Antigravity or another harness, read the current
+[technical handoff in PROJECT-CONTEXT.md](PROJECT-CONTEXT.md#resume-in-another-coding-agent-on-this-pc--december-2-2026)
+and the latest live GitHub continuation. Use this same working tree, preserve its
+modified/untracked source and ignored private runtime, and establish one source
+writer. A remote clone does not contain every tested local implementation. The
+handoff does not stop the ordinary player worker or transfer browser control.
+
+User clarification, December 2, 2026: while the listener is playing music and
+recommendations are archiving, continue development in an isolated test copy.
+Do not restart, stop or reconfigure the live player/archive processes, use their
+accounts/database for tests, or deploy changes into their active files. Pushing
+and deployment are not currently required. Use source-only copies, synthetic
+state/media and separate test ports/profiles. The current audio archive already
+continues while the player is open; only metadata collection yields. Read the
+latest archive runbook before proposing changes to that behavior.

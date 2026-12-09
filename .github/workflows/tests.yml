@@ -1,0 +1,41 @@
+# Unit tests on every pull request (issue #164): the Python suite and the offline browser contracts.
+# They need no network, accounts or secrets. Windows-only code is tested through mocks and passes on Linux;
+# a test that truly needs the owner's PC must call unittest.skip with the reason instead of being left out here.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python unittests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"  # the Python the Windows exe ships
+          cache: pip
+      # sentence-transformers pulls in torch (gigabytes); the tests do not import it.
+      - run: grep -v '^sentence-transformers' requirements.txt > "$RUNNER_TEMP/requirements-ci.txt"
+      - run: pip install -r "$RUNNER_TEMP/requirements-ci.txt"
+      - run: mkdir -p cache
+      - run: python -B -m unittest discover -p "test_*.py"
+
+  browser:
+    name: Player page contracts (node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node test_player.cjs

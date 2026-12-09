@@ -1,0 +1,158 @@
+"""Track/source provenance; existing liked.videoId remains the like relation.
+
+All transactions and connection locking belong to the caller. No commits,
+network requests, or inferred metadata are performed here.
+"""
+import hashlib
+import json
+import re
+
+import catalog
+
+
+def ensure(con):
+    con.execute("""create table if not exists sources(
+        source_id text primary key, platform text not null, kind text not null,
+        key text not null, title text, unique(platform,kind,key))""")
+    con.execute("""create table if not exists track_sources(
+        videoId text not null references tracks(videoId),
+        source_id text not null references sources(source_id),
+        primary key(videoId,source_id))""")
+    con.execute("create index if not exists track_sources_by_source on track_sources(source_id,videoId)")
+
+
+def account_evidence(con):
+    """Bound preference evidence from imported personal collections, per distinct track."""
+    has_legacy = con.execute("select 1 from sqlite_master where type='table' and name='sources'").fetchone()
+    rows = catalog.account_evidence(con)
+    refreshed = {(platform, kind, identifier) for platform, kind, identifier, *_ in rows}
+    evidence = {}
+    if has_legacy:
+        for platform, kind, key, vid, artists in con.execute("""select s.platform,s.kind,substr(s.key,9),t.videoId,t.artists
+            from sources s join track_sources ts using(source_id) join tracks t on t.videoId=ts.videoId
+            where s.key glob 'account:*' and s.kind in ('liked','saved','playlist','playlists','history')"""):
+            kind = 'playlist' if kind == 'playlists' else kind
+            if (platform, kind, key if kind == 'playlist' else 'me') not in refreshed:
+                evidence.setdefault(vid, []).append((kind, artists))
+    for _, kind, _, vid, artists in rows:
+        if vid:
+            evidence.setdefault(vid, []).append((kind, artists))
+    strength = {'liked': 1., 'saved': .85, 'playlist': .4, 'history': .2}
+    return [(vid, next((artists for _, artists in entries if artists), ''), max(strength[kind] for kind, _ in entries))
+            for vid, entries in evidence.items()]
+
+
+def register(con, platform, kind, key, title=None):
+    """Register an exact source identity; return its stable SHA256 ID."""
+    if not all(isinstance(x, str) and x for x in (platform, kind, key)):
+        raise ValueError("platform, kind and key must be nonempty strings")
+    ensure(con)
+    raw = json.dumps([platform, kind, key], ensure_ascii=False, separators=(",", ":"))
+    sid = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    con.execute("insert or ignore into sources(source_id,platform,kind,key,title) values(?,?,?,?,?)",
+                (sid, platform, kind, key, title))
+    if title is not None:
+        con.execute("update sources set title=? where source_id=?", (title, sid))
+    return sid
+
+
+def link(con, video_id, source_id):
+    """Add provenance, preserving all earlier edges. Reject dangling IDs."""
+    ensure(con)
+    if not con.execute("select 1 from tracks where videoId=?", (video_id,)).fetchone():
+        raise ValueError("unknown track")
+    if not con.execute("select 1 from sources where source_id=?", (source_id,)).fetchone():
+        raise ValueError("unknown source")
+    con.execute("insert or ignore into track_sources(videoId,source_id) values(?,?)", (video_id, source_id))
+
+
+def sources_for(con, video_id):
+    """Canonical source identities for one track, without legacy lookups."""
+    ensure(con)
+    rows = con.execute("""select s.source_id,s.platform,s.kind,s.key,s.title
+        from sources s join track_sources ts on ts.source_id=s.source_id
+        where ts.videoId=? order by s.platform,s.kind,s.key""", (video_id,)).fetchall()
+    return [dict(id=sid, source_id=sid, source=title or key, title=title or key,
+                 platform=platform, kind=kind, key=key)
+            for sid, platform, kind, key, title in rows]
+
+
+def backfill(con):
+    """Preserve legacy labels, then extract only explicit platform search queries.
+
+    Original pool rows and likes are never changed. Legacy labels always retain
+    their own historical edge, even when a precise query can also be recovered.
+    Tracks absent from the catalog get only the recorded title and artists.
+    """
+    ensure(con)
+    for table in ("pool", "liked"):
+        con.execute(f"""insert or ignore into tracks(videoId,title,artists)
+            select videoId,title,artists from {table} where videoId is not null and videoId<>''""")
+    for vid, label in con.execute("select videoId,source from pool where videoId is not null and videoId<>''").fetchall():
+        if not label:
+            continue
+        match = re.match(r"^(spotify|soundcloud):", label)
+        platform = match.group(1) if match else "unknown"
+        historical = register(con, platform, "historical", label, label)
+        link(con, vid, historical)
+        # Only quoted query syntax written by platform_search is recoverable.
+        query = re.match(r"^(spotify|soundcloud):\s*«([^»]+)»(?:\s*\[[^\]]*\])?\s*$", label)
+        if query:
+            sid = register(con, platform, "search", query.group(2), query.group(2))
+            link(con, vid, sid)
+
+
+def report(con, ready_ids=()):
+    """Return real track/source counts; ready_ids must name complete local files.
+
+    found counts linked catalog tracks, not upstream search totals. played and
+    skip_events count listening events; liked/skipped count distinct tracks.
+    """
+    ensure(con)
+    ready = set(ready_ids)
+    ready_counts = {}
+    if ready:
+        for vid, sid in con.execute("select videoId,source_id from track_sources"):
+            if vid in ready:
+                ready_counts[sid] = ready_counts.get(sid, 0) + 1
+    rows = con.execute("""
+        select s.source_id,s.platform,s.kind,s.key,s.title,
+          count(ts.videoId),
+          sum(case when p.videoId is not null then 1 else 0 end),
+          sum(case when l.videoId is not null then 1 else 0 end),
+          sum(case when d.videoId is not null then 1 else 0 end),
+          coalesce(sum(h.played),0),coalesce(sum(h.done),0),
+          coalesce(sum(h.skip_events),0),coalesce(sum(h.listened),0)
+        from sources s left join track_sources ts on ts.source_id=s.source_id
+        left join pool p on p.videoId=ts.videoId
+        left join liked l on l.videoId=ts.videoId
+        left join (select distinct videoId from disliked) d on d.videoId=ts.videoId
+        left join (
+          select videoId,count(*) played,
+            sum(case when outcome='done' then 1 else 0 end) done,
+            sum(case when outcome in ('alt_x','early','skip') then 1 else 0 end) skip_events,
+            sum(case when length_s>0 and heard_s>0 then min(1.0,1.0*heard_s/length_s) else 0 end) listened
+          from plays group by videoId
+        ) h on h.videoId=ts.videoId
+        group by s.source_id order by s.platform,s.kind,s.key
+    """).fetchall()
+    out = []
+    for sid, platform, kind, key, title, found, pool, liked, skipped, played, done, skips, listened in rows:
+        out.append(dict(id=sid, source_id=sid, source=title or key, platform=platform,
+                        kind=kind, key=key, found=found, pool=pool, passed=pool,
+                        ready=ready_counts.get(sid, 0), liked=liked, skipped=skipped,
+                        played=played, done=done, skip_events=skips, listened=listened))
+    return out
+
+
+def scores(con):
+    """Smoothed feedback: retain exploration; repeated skips lower priority."""
+    return {r["id"]: (3*r["liked"] + r["done"] + .25*r["listened"]
+                       - r["skip_events"] - .5*r["skipped"])
+            / (2 + r["liked"] + r["played"] + r["skipped"]) for r in report(con)}
+
+
+def select_order(con, source_ids):
+    """Order source IDs by feedback, preserving input order for ties/unknowns."""
+    score = scores(con)
+    return sorted(source_ids, key=lambda sid: -score.get(sid, 0.0))

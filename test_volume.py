@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+import sqlite3
+import unittest
+from contextlib import nullcontext
+from unittest.mock import Mock, patch
+
+import player
+import server
+import volume_events
+
+
+def _spy():
+    """Return (real_connection, mock_connection): the mock forwards writes to the real one but close() is a no-op."""
+    real = sqlite3.connect(":memory:")
+    spy = Mock()
+    spy.execute = Mock(side_effect=real.execute)
+    spy.commit = Mock(side_effect=real.commit)
+    spy.close = Mock()
+    return real, spy
+
+
+class VolumeWaitTests(unittest.TestCase):
+    def test_returns_as_soon_as_windows_moves(self):
+        readings = iter([-10.0, -10.0, -10.0, -14.5])
+        with patch.object(volume_events.desktop, "system_volume_db", side_effect=lambda: next(readings)), \
+             patch.object(volume_events.desktop, "system_volume", return_value=40):
+            self.assertEqual(volume_events.wait_volume_change(-10.0, timeout=5, every=0), {"volume": 40, "db": -14.5})
+
+    def test_windows_change_event_wakes_the_wait(self):
+        readings = iter([-10.0, -6.0])
+        waits = []
+        with patch.object(volume_events.desktop, "system_volume_db", side_effect=lambda: next(readings)), \
+             patch.object(volume_events.desktop, "system_volume", return_value=60), \
+             patch.object(volume_events.desktop, "wait_volume_event", side_effect=waits.append):
+            self.assertEqual(volume_events.wait_volume_change(-10.0), {"volume": 60, "db": -6.0})
+        self.assertEqual(len(waits), 1)
+
+    def test_unknown_volume_or_first_look_returns_at_once(self):
+        with patch.object(volume_events.desktop, "system_volume_db", return_value=None), \
+             patch.object(volume_events.desktop, "system_volume", return_value=None):
+            self.assertEqual(volume_events.wait_volume_change(-10.0), {"volume": None, "db": None})
+        with patch.object(volume_events.desktop, "system_volume_db", return_value=-3.0), \
+             patch.object(volume_events.desktop, "system_volume", return_value=80):
+            self.assertEqual(volume_events.wait_volume_change(None), {"volume": 80, "db": -3.0})
+
+    def test_gives_up_after_the_timeout(self):
+        with patch.object(volume_events.desktop, "system_volume_db", return_value=-10.0), \
+             patch.object(volume_events.desktop, "system_volume", return_value=50):
+            self.assertEqual(volume_events.wait_volume_change(-10.0, timeout=0.05, every=0.01)["db"], -10.0)
+
+
+class VolumeChangeTests(unittest.TestCase):
+    def tearDown(self):
+        volume_events._last_volume[0] = None
+
+    def test_record_volume_change_writes_level_delta_and_direction(self):
+        real, spy = _spy()
+        volume_events._last_volume[0] = 40
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", nullcontext()):
+            volume_events.record_volume_change("sp:fixture", 45)
+        row = real.execute("select videoId, level, delta, direction from volume_changes").fetchone()
+        self.assertEqual(row, ("sp:fixture", 45, 5, "up"))
+        real.close()
+
+    def test_volume_key_records_up_without_a_windows_change(self):
+        real, spy = _spy()
+        volume_events._last_volume[0] = 40
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", nullcontext()):
+            volume_events.record_volume_change("sp:fixture", 40, "up")
+        row = real.execute("select level, delta, direction from volume_changes").fetchone()
+        self.assertEqual(row, (40, 0, "up"))
+        real.close()
+
+    def test_volume_change_keeps_the_second_in_the_track_and_the_occurrence(self):
+        real, spy = _spy()
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", nullcontext()):
+            volume_events.record_volume_change("sp:fixture", 40, "up", 73.2468, 12)
+            volume_events.record_volume_change("sp:fixture", 41, "up", "bad", None)
+        rows = real.execute("select pos_s, queue_id from volume_changes order by rowid").fetchall()
+        self.assertEqual(rows, [(73.247, 12), (None, None)])
+        real.close()
+
+    def test_old_volume_table_gains_the_new_columns(self):
+        real, spy = _spy()
+        real.execute("create table volume_changes(videoId text, at text, level int, delta int, direction text)")
+        real.execute("insert into volume_changes values('old',datetime('now'),30,null,null)")
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", nullcontext()):
+            volume_events.record_volume_change("sp:fixture", 40, "up", 5, -3)
+        self.assertEqual(real.execute("select count(*), max(queue_id) from volume_changes").fetchone(), (2, -3))
+        real.close()
+
+    def test_played_segments_are_kept_as_json(self):
+        self.assertEqual(player.played_segments([[0, 12.34567], [40, 55.5], ["x", 1], [9, 3]]),
+                         '[[0.0, 12.346], [40.0, 55.5]]')
+        self.assertEqual(player.played_segments([]), '[]')
+        self.assertIsNone(player.played_segments(None))
+
+    def test_record_volume_change_ignores_non_numeric_level(self):
+        real, spy = _spy()
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", nullcontext()):
+            volume_events.record_volume_change("sp:fixture", None)
+        spy.execute.assert_not_called()
+        real.close()
+
+
+class StartupTiming(unittest.TestCase):
+    def test_first_sound_is_logged_once_per_page(self):
+        import io, json as _json
+        from unittest.mock import MagicMock
+        handler = MagicMock()
+        handler.path = "/api/startup"
+        body = _json.dumps({"ms": 4321, "videoId": "sp:fixture"}).encode()
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        with patch.object(volume_events.music, "log") as log:
+            server.Handler.do_POST(handler)
+        self.assertIn("first sound 4321 ms", log.call_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

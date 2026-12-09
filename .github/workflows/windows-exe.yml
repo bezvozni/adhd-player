@@ -1,0 +1,119 @@
+# M58: build ADHDPlayer.exe on Windows, check that it unpacks and starts the player, and keep the exe as an artifact.
+# A tag exe-v* also publishes it as a GitHub Release.
+name: Windows exe
+
+on:
+  pull_request:
+    paths: ["desktop/**", "*.py", "player.html", "app/**", "sources/**", "platforms/**", "rules/**", ".github/workflows/windows-exe.yml"]
+  push:
+    branches: [main]
+    tags: ["exe-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: desktop/windows/exe/vendor
+          key: exe-vendor-${{ hashFiles('desktop/windows/exe/build.py', 'desktop/windows/exe/runtime-requirements.txt') }}
+      - name: Build
+        run: python desktop/windows/exe/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ADHDPlayer-exe
+          path: desktop/windows/exe/dist/ADHDPlayer.exe
+          retention-days: 30
+      - name: Smoke test (unpack, imports, worker answers on 8791)
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'adhd'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item desktop/windows/exe/dist/ADHDPlayer.exe $dir
+          $exe = Join-Path $dir 'ADHDPlayer.exe'
+          $t = Measure-Command { $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit() }
+          "first unpack: $([math]::Round($t.TotalSeconds,1)) s, exit $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'unpack failed' }
+          $t = Measure-Command { $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit() }
+          "second start (no unpack): $([math]::Round($t.TotalSeconds,1)) s"
+          $py = Join-Path $dir 'player\runtime\python\python.exe'
+          & $py -X utf8 -B -c "import music, player, desktop, numpy, yt_dlp, pycaw.pycaw, psutil; print('imports ok', desktop.system_volume())"
+          if ($LASTEXITCODE -ne 0) { throw 'imports failed' }
+          # the player keys start, register Raw Input and log it (they listen only; nothing is pressed here)
+          New-Item -ItemType Directory -Force (Join-Path $dir 'player\cache') | Out-Null
+          $k = Start-Process (Join-Path $dir 'player\runtime\python\python.exe') -ArgumentList '-X','utf8','-B',(Join-Path $dir 'player\desktop\windows\hotkeys\keys.py') -PassThru
+          Start-Sleep 5
+          Get-Content (Join-Path $dir 'player\cache\keys.log')
+          if ($k.HasExited) { throw "keys.py exited with $($k.ExitCode)" }
+          if (!(Select-String -Quiet 'keys started' (Join-Path $dir 'player\cache\keys.log'))) { throw 'keys did not start' }
+          Stop-Process $k
+          & (Join-Path $dir 'player\runtime\tools\ffmpeg\bin\ffmpeg.exe') -version | Select-Object -First 1
+          & (Join-Path $dir 'player\runtime\tools\rclone\rclone.exe') version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'rclone missing' }
+          # not -Wait: it also waits for the worker the exe leaves running
+          $p = Start-Process $exe -ArgumentList '--no-window','--wait','120' -PassThru
+          $p.WaitForExit()
+          Get-Content (Join-Path $dir 'player\shell.log')
+          $log = Join-Path $dir 'player\cache'
+          if (Test-Path $log) { Get-ChildItem $log -Filter *.log | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 30 } }
+          if ($p.ExitCode -ne 0) { throw "worker did not start (exit $($p.ExitCode))" }
+          (Invoke-WebRequest http://127.0.0.1:8791/api/ping -UseBasicParsing).Content
+          (Invoke-WebRequest http://127.0.0.1:8791/api/update -UseBasicParsing).Content
+          (Invoke-WebRequest http://127.0.0.1:8791/ -UseBasicParsing).StatusCode
+          Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
+          "exe size: $([math]::Round((Get-Item $exe).Length / 1MB, 1)) MB"
+      - name: Window check (own title bar, first launch docked right)
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'adhd\ADHDPlayer.exe'
+          $p = Start-Process $exe -PassThru
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; } [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r); }'
+          $h = [IntPtr]::Zero
+          for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $p.Refresh(); $h = $p.MainWindowHandle }
+          if ($h -eq [IntPtr]::Zero) { Get-Content (Join-Path $env:RUNNER_TEMP 'adhd\player\shell.log'); throw 'no window' }
+          Start-Sleep 20
+          $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          "window: $($r.L),$($r.T) - $($r.Ri),$($r.B); working area: $area"
+          $shot = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          $g = [System.Drawing.Graphics]::FromImage($shot); $g.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          New-Item -ItemType Directory -Force window-shot | Out-Null
+          $shot.Save((Join-Path (Get-Location) 'window-shot\screen.png'))
+          if ($r.Ri -ne $area.Right -or $r.T -ne $area.Top -or $r.B -ne $area.Bottom) { throw 'first launch is not docked to the right edge' }
+          Stop-Process -Id $p.Id -Force
+          Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-screenshot
+          path: window-shot/
+          if-no-files-found: ignore
+      - name: Publish the exe for self-update (main commits that change the shell)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $changed = git diff --name-only HEAD~1 HEAD -- desktop/windows/exe .github/workflows/windows-exe.yml
+          if (-not $changed) { 'shell unchanged: no exe release'; exit 0 }
+          $tag = 'exe-' + (git rev-parse --short=12 HEAD)
+          gh release create $tag desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player $tag" --notes "Shell build from $(git rev-parse HEAD). The running exe updates itself from the latest release." --latest
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/exe-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player ${{ github.ref_name }}" --generate-notes

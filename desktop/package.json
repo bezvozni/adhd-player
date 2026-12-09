@@ -1,0 +1,26 @@
+{
+  "name": "adhd-player-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thin desktop shell around the ADHD Player (Music That Works) local web player",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test-backend.js",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "45.3.4",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "dev.executive-prosthetics.adhd-player",
+    "productName": "ADHD Player",
+    "files": ["main.js", "backend.js", "package.json"],
+    "extraResources": [
+      {"from": "..", "to": "player", "filter": ["*.py", "player.html", "requirements.txt", "sources/**", "platforms/**", "rules/**", "hotkeys/**", "!desktop/**", "!cache/**", "!auth/**", "!browser/**", "!library/**", "!state/**"]},
+      {"from": "../runtime", "to": "player/runtime", "filter": ["**/*"]}
+    ],
+    "win": {"target": "portable"}
+  }
+}
