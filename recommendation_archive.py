@@ -24,11 +24,13 @@ import drive_audio
 import intro
 import local_audio
 import music
+import platform_scope
 import route_gateway
 import source_graph
 
 DOMAINS = ('youtube.com', 'googlevideo.com', 'youtubei.googleapis.com', 'ytimg.com',
            'ggpht.com', 'googleusercontent.com', 'google.com')
+SOUNDCLOUD_DOMAINS = ('soundcloud.com', 'sndcdn.com', 'api-v2.soundcloud.com')
 MIN_ARCHIVE_WORKERS = 4
 DEFAULT_ARCHIVE_WORKERS = 24
 MAX_ARCHIVE_WORKERS = 48
@@ -398,8 +400,59 @@ def ensure(con):
     root = frontier(con, 'home', 'home', {'title': 'YouTube Music Home'})
     for kind, title in SURFACES:
         frontier(con, kind, kind, {'title': title})
+    _queue_active_foreign_pool(con)
     con.commit()
     return root
+
+
+def queue_foreign(con, video_id, priority=1):
+    """Queue an approved Spotify/SoundCloud track for Drive audio archiving (M66)."""
+    if not video_id or not video_id.startswith(('sp:', 'sc:')):
+        return False
+    if not platform_scope.active(platform_scope.of_video(video_id)):
+        return False
+    if not con.execute("select 1 from sqlite_master where type='table' and name='recommendation_audio'").fetchone():
+        return False
+    con.execute('''insert into recommendation_audio(videoId,updated,priority) values(?,?,?)
+        on conflict(videoId) do update set priority=min(priority, excluded.priority)
+        where state<>'archived' ''', (video_id, time.time(), priority))
+    return True
+
+
+def _queue_active_foreign_pool(con):
+    """Backfill already-approved Spotify/SoundCloud pool tracks into the Drive archive queue."""
+    if not con.execute("select 1 from sqlite_master where type='table' and name='pool'").fetchone():
+        return 0
+    rows = con.execute("""
+        select p.videoId from pool p
+        left join local_audio a on a.videoId = p.videoId
+        left join recommendation_audio r on r.videoId = p.videoId
+        where (p.videoId like 'sp:%' or p.videoId like 'sc:%')
+          and coalesce(a.state, '') <> 'ready'
+          and r.videoId is null
+    """).fetchall()
+    queued = 0
+    for (vid,) in rows:
+        if queue_foreign(con, vid, priority=1):
+            queued += 1
+    return queued
+
+
+def _resolve_download(con, vid):
+    """Return (download_url, allowed_domains) for a YouTube, Spotify, or SoundCloud id."""
+    if not vid.startswith(('sp:', 'sc:', 'tt:')):
+        return 'https://music.youtube.com/watch?v=' + vid, DOMAINS
+    with music._lock:
+        row = con.execute('select title,artists from tracks where videoId=?', (vid,)).fetchone()
+        if not row and con.execute("select 1 from sqlite_master where type='table' and name='pool'").fetchone():
+            row = con.execute('select title,artists from pool where videoId=?', (vid,)).fetchone()
+    title, artists = row if row else ('', '')
+    urls = local_audio.audio_sources(con, {'videoId': vid, 'title': title or '', 'artists': artists or ''})
+    if not urls:
+        raise ValueError('no exact downloadable source')
+    url = urls[0]
+    domains = SOUNDCLOUD_DOMAINS if local_audio._audio_platform(url) == 'soundcloud' else DOMAINS
+    return url, domains
 
 
 # M47: fresh personal recommendations go first, both when fetching sources and when archiving audio.
@@ -558,8 +611,9 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
     drive_audio._check_rate_limit()
     hub = client()  # Missing routing is a failure, never permission for direct download.
     with music._lock:
-        row = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
-                          'and next_attempt<=? order by priority,updated,videoId limit 1', (time.time(),)).fetchone()
+        candidates = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
+                                 'and next_attempt<=? order by priority,updated,videoId limit 25', (time.time(),)).fetchall()
+        row = next((r for r in candidates if platform_scope.active(platform_scope.of_video(r[0]))), None)
         if not row:
             return None
         vid, request_id = row
@@ -572,10 +626,10 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
     if selector is not None and not unresolved:
         picked_provider, picked_service = selector.pick(hub)
     try:
-        url = 'https://music.youtube.com/watch?v=' + vid
+        url, allowed_domains = _resolve_download(con, vid)
         on_size = (lambda sz: controller.update_bytes(_slot, sz)) if (controller is not None and _slot is not None) else None
         try:
-            with hub.session(provider=picked_provider, ttl_seconds=300, allowed_domains=DOMAINS,
+            with hub.session(provider=picked_provider, ttl_seconds=300, allowed_domains=allowed_domains,
                              wait_seconds=15, recovery_wait_seconds=20,
                              request_id=request_id) as route:
                 unresolved = False
@@ -623,14 +677,16 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
         cloud = drive_audio.archive_bytes(con, vid, data, ext, facts['duration'],
                                           sha256=facts['sha256'], lock=music._lock)
         with music._lock:
-            subject = catalog.entity(con, 'youtube', 'track', vid)
+            platform = platform_scope.of_video(vid)
+            subject = catalog.entity(con, platform, 'track', vid)
             catalog.observe(con, subject, 'yt-dlp:audio', facts)
             intro.cache(con, vid, facts['sha256'], vector, highlights)
-            title, artists = con.execute('select title,artists from tracks where videoId=?', (vid,)).fetchone()
+            trow = con.execute('select title,artists from tracks where videoId=?', (vid,)).fetchone()
+            title, artists = trow if trow else ('', '')
             music.pool_table(con)
             con.execute("insert or ignore into pool(videoId,title,artists,added_at,source) "
-                        "values(?,?,?,datetime('now'),'youtube_recommendations')",
-                        (vid, title, artists))
+                        "values(?,?,?,datetime('now'),?)",
+                        (vid, title, artists, f'{platform}_recommendations'))
             con.execute("insert or replace into local_audio(videoId,state,path,title,artists,source_url,updated) "
                         "values(?,'ready',null,?,?,?,?)", (vid, title, artists, url, time.time()))
             con.execute("update recommendation_audio set state='archived',error=null,request_id=null,updated=? where videoId=?",
