@@ -18,7 +18,7 @@ import re
 
 import music
 import voice_audio
-from . import Assessment, clamp, titles
+from . import Assessment, clamp, evidence, titles
 
 OUT = 0.5
 INSTR_TITLE = re.compile(r"instrumental|no vocals?|without vocals|without words|без слов|без слів|beat\b|beats\b", re.I)
@@ -41,7 +41,7 @@ def assess(con, t, source_title=""):
         r = con.execute("select lyrics_chars from tracks where videoId=?", (t["videoId"],)).fetchone()
     n = r[0] if r and r[0] is not None else None
     if n is None:
-        n = music.lyrics_chars(t["videoId"])
+        n = evidence.lyrics_chars(t["videoId"])
         with music._lock:
             con.execute("insert or ignore into tracks(videoId,title,artists) values(?,?,?)", (t["videoId"], title, arts))
             con.execute("update tracks set lyrics_chars=? where videoId=?", (n, t["videoId"]))
@@ -58,7 +58,7 @@ def assess(con, t, source_title=""):
     for a in (t.get("artists") or [])[:2]:
         if not a.get("name"):
             continue
-        music.singer(con, a)  # fills the artists table if needed
+        evidence.singer(con, a)  # fills the artists table if needed
         with music._lock:
             row = con.execute("select top_checked, top_sung, coalesce(heard_n,0), singer from artists where name=?",
                               (a["name"],)).fetchone()

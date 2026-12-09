@@ -11,7 +11,7 @@ from unittest.mock import patch
 import music
 import player
 import page_bus
-from rules import Assessment, modernity, vocal
+from rules import Assessment, evidence, modernity, vocal
 
 ROOT = Path(__file__).resolve().parent
 
@@ -188,7 +188,7 @@ class MusicRecoveryTests(unittest.TestCase):
         self.addCleanup(con.close)
         facts = {"id": "sp:fixture", "platform": "spotify", "title": "Momentum", "artists": "Fixture Artist",
                  "years": [(2025, 1, "single")], "vocal": [(-.5, "instrumental")], "tags": "techno", "url": ""}
-        with patch.object(foreign, "_youtube_twin", return_value=None), patch.object(music, "singer", return_value=False):
+        with patch.object(foreign, "_youtube_twin", return_value=None), patch.object(evidence, "singer", return_value=False):
             result = foreign.to_pool(con, [facts], "spotify_search", "fixture")
         self.assertEqual(result["passed"], 1)
         # Reject malformed IDs even though current YouTube feeds support local playback.
