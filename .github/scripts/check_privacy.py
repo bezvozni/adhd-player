@@ -1,11 +1,11 @@
-"""Keep personal data out of what a pull request adds to GitHub (issue #180).
+"""Keep personal data out of what a pull request adds to GitHub.
 
 The repository is meant to be public. A mass scraper reads commit authors, commit
 messages and file contents, so this check fails a pull request when:
 
 - a commit's author or committer email is not a noreply address;
 - a commit message or an added line holds a personal email address, a Windows
-  user-profile path (C:/Users/<name>), or a link to a private ChatGPT/Claude chat.
+  user-profile path (C:/Users/<name>), or a link to a private ChatGPT/Claude chat or Claude Code session.
 
 Placeholders such as C:/Users/<user> or %USERPROFILE% pass. A URL's user part
 (https://user@host) is not an email. What a machine cannot judge (account
@@ -30,7 +30,7 @@ USER_PATH = re.compile(
     r"(?![<%${]|(?:public|default|all users|user|username|you|name|example)(?:\\|/|$|[\s\"'`)]))"
     r"[^\\/\s\"'`)]+"
 )
-PRIVATE_CHAT = re.compile(r"(?i)\b(?:chatgpt\.com|chat\.openai\.com)/(?:c|share|g)/|\bclaude\.ai/(?:chat|share)/")
+PRIVATE_CHAT = re.compile(r"(?i)\b(?:chatgpt\.com|chat\.openai\.com)/(?:c|share|g)/|\bclaude\.ai/(?:chat|share|code)/")
 
 
 def findings(text):

@@ -1,4 +1,4 @@
-# Issue #180: nothing personal reaches GitHub. Fails a PR whose commits carry a personal
+# Nothing personal reaches GitHub. Fails a PR whose commits carry a personal
 # author email, or whose commit messages or added lines hold a personal email, a Windows
 # user-profile path or a private chat link. Rule: AGENTS.md, "Nothing personal on GitHub".
 name: Privacy

@@ -34,6 +34,8 @@ class Findings(unittest.TestCase):
         self.assertEqual(kinds(WIN_PATH.replace("/", "\\\\")), ["user-profile path"])
         self.assertEqual(kinds(f"see [chat]({CHAT})"), ["private chat link"])
         self.assertEqual(kinds("https://claude.ai" + "/share/abc"), ["private chat link"])
+        self.assertEqual(kinds("Claude-Session: https://claude.ai" + "/code/session_01abc"), ["private chat link"])
+        self.assertEqual(kinds("[thread](https://claude.ai" + "/code/project/chan_01x?thread=cmsg_01y)"), ["private chat link"])
 
     def test_safe_text_passes(self):
         for text in (
@@ -44,7 +46,6 @@ class Findings(unittest.TestCase):
             "C:" + "/Users/<user>/AppData",
             "C:" + "\\Users\\%USERNAME%\\AppData",
             "C:" + "/Users/Public/Music",
-            "Claude-Session: https://claude.ai/code/session_01abc",
             "git clone git" + AT + "github.com:owner/repo.git",
         ):
             self.assertEqual(kinds(text), [], text)
