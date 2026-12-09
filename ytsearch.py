@@ -4,7 +4,7 @@
 
   songs(query, n)            — songs (official tracks) for a query; also the base of the search_tracks source
   playlists(query, n)        — community (user) playlists for a query            -> sources/user_playlists
-  artist_id(name)            — channel id of an artist by exact name             -> music.artist_id, singer checks
+  artist_id(name)            — channel id of an artist by exact name             -> rules/evidence.artist_id, singer checks
   versions(artist, title, n) — the same title by this artist across albums       -> rules/modernity (earlier releases)
   title_elsewhere(title, n)  — the same title by anyone                          -> rules/modernity (covers)
   resolve(artist, title)     — one song for "artist — title"                      -> seeds, Alt+C like
