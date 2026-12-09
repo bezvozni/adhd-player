@@ -104,13 +104,13 @@ class KeyLogic(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "x_two-keys.txt")
             self.assertEqual(K.load_keys(path), K.DEFAULTS)
-            path.write_text("\ufeff20,160")                 # two values (PowerShell BOM)
+            path.write_text("\ufeff20,160", encoding="utf-8")                 # two values (PowerShell BOM)
             self.assertEqual(K.load_keys(path), (20, 160))
-            path.write_text("81,80,119")                     # the old separate pause key is ignored
+            path.write_text("81,80,119", encoding="utf-8")                     # the old separate pause key is ignored
             self.assertEqual(K.load_keys(path), (81, 80))
             K.save_keys(path, (162, 163))
             self.assertEqual(K.load_keys(path), (162, 163))
-            path.write_text("5,5")
+            path.write_text("5,5", encoding="utf-8")
             self.assertEqual(K.load_keys(path), K.DEFAULTS)
 
 
