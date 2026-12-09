@@ -226,6 +226,32 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #player-shell[data-layout="list"] #track-list{flex-flow:column nowrap;padding:0;gap:6px;overflow:hidden}
 #player-shell[data-layout="list"] .track-row[data-inside]{position:static;inline-size:auto}
 html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the layout adapts instead */
+/* M73 (The owner 2026-12-08): «там в плеере есть пустое место. размести там подробную динамическую информацию о работе
+   алгоритма… я хочу хотя бы видеть как он работает». The room under the timeline shows how the current track was
+   picked, how recent bets turned out and which sources feed the pool. It only describes: the queue is never changed
+   from here. It takes whatever height is left and clips (no scrolling); a short window keeps only the summary line. */
+#player-shell{display:flex;flex-direction:column;block-size:100dvh}
+#volume-meter:not([hidden]) ~ #player-shell{padding-block-end:calc(var(--player-padding) + 37px)}
+#queue-panel,#player-shell>details{flex:none}
+#algo-panel{flex:1 1 0;min-block-size:0;overflow:hidden;container:algo / size;margin-top:8px;border-top:1px solid #262626;padding-top:6px;color:#bbb;font-size:11px}
+#algo-summary{margin:0 0 6px;color:#ddd;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#algo-summary[data-health="struggling"]{color:#ffad74}
+#algo-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:6px 18px;align-items:start}
+#algo-columns>section{min-inline-size:0;overflow:hidden}
+#algo-columns h2{margin:0 0 4px;font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#888}
+.algo-line{margin:0 0 3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.algo-table{inline-size:100%;table-layout:fixed;font-variant-numeric:tabular-nums}
+.algo-table td{padding:2px 4px;border-bottom:1px solid #1e1e1e}
+.algo-table td:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;inline-size:auto}
+.algo-table td:not(:first-child){inline-size:3.6em;text-align:right;white-space:nowrap}
+.algo-table td.algo-bar-cell{inline-size:38%}
+.algo-bar{position:relative;display:block;block-size:6px;background:#1c1c1c;border-radius:3px}
+.algo-bar>i{position:absolute;top:0;bottom:0;border-radius:3px;background:#8cbed2}
+.algo-bar>i[data-sign="-"]{background:#d99fa8}
+.algo-bar::after{content:"";position:absolute;left:50%;top:-1px;bottom:-1px;width:1px;background:#555}
+.algo-hit{color:#abc48e}.algo-miss{color:#d99fa8}
+#player-shell[data-layout="list"] #algo-panel{display:none}
+@container algo (max-height:110px){#algo-columns{display:none}}
 #bet-chart{display:block;width:100%;height:clamp(40px,min(64dvh,100dvh - 160px),530px);overflow:hidden}
 .chart-axis{stroke:#333;stroke-width:1}.chart-axis-label{fill:#aaa;font-size:10px}
 .bet-column{fill-opacity:.72}.bet-bar[data-phase="current"] .bet-column{fill-opacity:1}
@@ -288,6 +314,14 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 </ol>
 </div>
 <small id="loading"></small>
+</section>
+<section id="algo-panel" aria-label="How the player picks tracks" aria-live="off" hidden>
+<p id="algo-summary"></p>
+<div id="algo-columns">
+<section id="algo-current" aria-label="Why this track"></section>
+<section id="algo-recent" aria-label="Recent bets and what happened"></section>
+<section id="algo-sources" aria-label="Sources feeding the picks"></section>
+</div>
 </section>
 <details id="selection-lab" hidden><summary>Selection lab · Jev, taste &amp; mood</summary>
 <div id="selection-work">Waiting for a track.</div>
@@ -1166,8 +1200,116 @@ function renderSelectionLab(){
     (rows?'<table><caption>Recorded contributions · bet points on the 0–100 scale</caption><thead><tr><th>Evidence</th><th>Effect</th></tr></thead><tbody>'+rows+'</tbody></table>':'<p>Contributions: Not recorded.</p>')+
     '<p>Missing contributions are not evidence of zero effect. These are recorded score components, not model thoughts or proof of a good recommendation.</p>';
 }
+/* ---- M73: how the player picks (the panel under the timeline). It reads what /api/next (selection, cur) and
+   /api/stats already return and only describes them: nothing here changes the queue. ---- */
+const ALGO_LABELS={experience:'Long-term listening',game:'This session',similarity:'Similar tracks',account:'Your library',
+  intro:'Heard sound',session_mood:'Session mood',jev:'Jev labels',novelty:'Exploration',prior:'Initial rank',
+  calibration:'Bet calibration'};
+const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;  // the server keeps /api/stats for 5 s
+let algoStats=null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
+function algoContributions(t){
+  if(t?.bet_contributions&&typeof t.bet_contributions==='object') return t.bet_contributions;
+  const saved=t?.bet_components||{};
+  return {experience:saved.experience,game:saved.game,similarity:saved.similarity,
+    prior:Number.isFinite(t?.bet_prior)?-t.bet_prior:undefined,account:Number.isFinite(saved.account)?saved.account+1:undefined};
+}
+const algoPoints=v=>{ const n=v*50; return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(1) };
+function algoMode(sel){
+  const trust=sel?.selection_trust;
+  if(!Number.isFinite(trust)) return 'Mode: waiting for the first pick';
+  const mode=trust>50?'Proven picks · '+(sel.selection_depth??1)+' planned ahead':'Exploring · picks among ready tracks';
+  const options=Array.isArray(sel.exploration)?' · '+sel.exploration.length+' ready options':'';
+  return mode+' · trust '+Math.round(trust)+'/100'+options+(sel.skip_burst?' · fast skips: searching wider':'');
+}
+function algoHealth(h){
+  if(!h?.state) return '';
+  if(h.state==='learning') return 'Learning ('+(h.moves??0)+' rated plays so far)';
+  const signed=v=>Number.isFinite(v)?(v>0?'+':'')+v.toFixed(2):'—';
+  return (h.state==='struggling'?'⚠ Skips are not improving picks':'Picks are holding')+': last '+signed(h.recent)+
+    ' vs before '+signed(h.before)+(Number.isFinite(h.fast_skips)?' · fast skips '+Math.round(h.fast_skips*100)+'%':'');
+}
+function renderAlgoPanel(){
+  const panel=$('algo-panel');
+  panel.hidden=GUEST;
+  if(GUEST) return;
+  const stats=algoStats, sel=selection, track=cur;
+  const signature=JSON.stringify([track&&queueKey(track),track?.title,track?.artists,track?.bet_score,track?.bet_mood,
+    track?.bet_contributions,track?.bet_components,track?.sources,sel?.selection_trust,sel?.selection_depth,
+    sel?.selection_metrics,sel?.skip_burst,sel?.exploration?.length,stats?.bet_history,stats?.health,stats?.sources,
+    stats?.counts,stats?.selection_metrics]);
+  if(signature===algoSignature) return;
+  algoSignature=signature;
+  const percent=v=>Number.isFinite(v)?Math.round(v)+'%':'—';
+  const metrics=sel?.selection_metrics??stats?.selection_metrics;
+  const summary=[algoMode(sel)];
+  if(metrics) summary.push('Catalog '+(metrics.catalog_size??'—')+' · heard '+percent(metrics.listened_percent)+
+    ' of each track · bets '+percent(metrics.bet_accuracy_percent)+' accurate'+(metrics.bet_count?' ('+metrics.bet_count+')':''));
+  const health=algoHealth(stats?.health);
+  if(health) summary.push(health);
+  $('algo-summary').textContent=summary.join(' · ');
+  $('algo-summary').dataset.health=stats?.health?.state||'';
+  $('algo-summary').title=summary.join('\n');
+
+  let now='<h2>Why this track</h2>';
+  if(!track) now+='<p class="algo-line">Waiting for a track.</p>';
+  else{
+    const name=[track.artists,track.title].filter(Boolean).join(' — ')||'Track';
+    now+='<p class="algo-line" title="'+attr(name)+'"><strong>'+esc(name)+'</strong></p>';
+    now+='<p class="algo-line">'+(Number.isFinite(track.bet_score)?'Bet '+esc(stakeText(track.bet_score))+' of 100':
+      'No bet: an exploration pick')+(typeof track.bet_mood==='string'?' · mood '+esc(track.bet_mood.replaceAll('_',' ')):'')+'</p>';
+    const parts=algoContributions(track);
+    const shown=Object.entries(ALGO_LABELS).filter(([key])=>Number.isFinite(parts[key])&&parts[key]!==0)
+      .sort(([a],[b])=>Math.abs(parts[b])-Math.abs(parts[a])).slice(0,6);
+    const largest=Math.max(...shown.map(([key])=>Math.abs(parts[key])),0);   // bars are relative to the strongest signal
+    const rows=shown.map(([key,label])=>{
+        const v=parts[key], width=50*Math.abs(v)/largest;
+        return '<tr data-signal="'+key+'"><td>'+esc(label)+'</td><td class="algo-bar-cell"><span class="algo-bar"><i data-sign="'+(v<0?'-':'+')+
+          '" style="'+(v<0?'right:50%':'left:50%')+';width:'+width.toFixed(1)+'%"></i></span></td><td>'+algoPoints(v)+'</td></tr>';
+      }).join('');
+    now+=rows?'<table class="algo-table" aria-label="What moved the bet, in points of 100">'+rows+'</table>':
+      '<p class="algo-line">No signal breakdown recorded for this track.</p>';
+    now+=provenanceEntries({...track,phase:'current'}).slice(0,3)
+      .map(s=>'<p class="algo-line" title="'+attr(s.label)+'">From '+esc(s.label)+'</p>').join('');
+  }
+  $('algo-current').innerHTML=now;
+
+  const history=(stats?.bet_history||[]).slice(-8).reverse();
+  $('algo-recent').innerHTML='<h2>Recent bets → what happened</h2>'+(history.length?
+    '<table class="algo-table"><tr><td></td><td>Bet</td><td>Heard</td></tr>'+history.map(t=>{
+      const bet=stakePoints(t.bet_score), got=stakePoints(t.reward), close=bet!==null&&got!==null&&Math.abs(bet-got)<=25;
+      return '<tr><td title="'+attr(t.title||t.videoId||'')+'">'+esc(t.title||t.videoId||'Track')+'</td><td>'+stakeText(t.bet_score)+
+        '</td><td class="'+(close?'algo-hit':'algo-miss')+'">'+stakeText(t.reward)+'</td></tr>';
+    }).join('')+'</table>':'<p class="algo-line">'+(stats?'No rated plays yet.':'Loading…')+'</p>');
+
+  const sources=[...(stats?.sources||[])].filter(r=>r.ready||r.liked||r.skipped||r.played)
+    .sort((a,b)=>(b.ready||0)-(a.ready||0)||(b.played||0)-(a.played||0)).slice(0,8);
+  $('algo-sources').innerHTML='<h2>Sources feeding the picks</h2>'+(sources.length?
+    '<table class="algo-table"><tr><td></td><td title="Tracks ready to play">Ready</td><td>👍</td><td>👎</td></tr>'+sources.map(r=>{
+      const title=sourceDisplayTitle(String(r.source||r.title||r.key||'Source')), platform=platformName(r.platform);
+      const name=title.startsWith(platform.split(' ')[0])?title:platform+' · '+title;
+      return '<tr><td title="'+attr(name)+'">'+esc(name)+'</td><td>'+(r.ready??0)+'</td><td>'+(r.liked??0)+'</td><td>'+(r.skipped??0)+'</td></tr>';
+    }).join('')+'</table>'+(stats?.counts?'<p class="algo-line">Pool '+stats.counts.pool+' · 👍 '+stats.counts.liked+' · 👎 '+stats.counts.disliked+'</p>':''):
+    '<p class="algo-line">'+(stats?'No source has ready tracks.':'Loading…')+'</p>');
+}
+// Read the stats when the track changes (twice: the server keeps them for 5 s), after a like, and every 15 s.
+async function refreshAlgoStats(){
+  if(GUEST||PREVIEW||algoStatsPending||!LIVE.alive()) return;
+  const key=cur?queueKey(cur):'', now=Date.now();
+  const changed=key!==algoStatsKey, recheck=algoRecheckAt&&now>=algoRecheckAt;
+  if(!changed&&!recheck&&now<algoStatsAt+ALGO_STATS_EVERY_MS) return;
+  algoRecheckAt=changed?now+ALGO_STATS_RECHECK_MS:0;
+  algoStatsPending=true;
+  try{
+    const data=await api('/api/stats');
+    if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; algoStatsKey=key; algoStatsAt=now; renderAlgoPanel() }
+  }catch{
+    // Keep the last numbers until the next read.
+  }finally{ algoStatsPending=false }
+}
+whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 function render(){
   renderSelectionLab();
+  renderAlgoPanel();
   const jev=$('jev-metrics');
   jev.hidden=!S?.jev?.classified;
   if(!jev.hidden) jev.textContent='Джеф · есть сигнал подбора у '+S.jev.recognized+' из '+S.jev.classified+' треков';
@@ -1552,7 +1694,7 @@ function altx(){
   beginAltxTransition();
   return nextTrack('early',true);
 }
-function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); refill();
+function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); algoRecheckAt=Date.now(); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
@@ -1755,7 +1897,7 @@ LIVE.handover=()=>{
   return {PID,P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck,guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
-    selectionLabSignature,local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
+    selectionLabSignature,algoStats,local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb};
 };
@@ -1774,6 +1916,7 @@ function liveAdopt(s){
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   selectionLabSignature=null;   // draw the lab again in the new markup
+  algoStats=s.algoStats??null; algoSignature=null;
   if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
   $('startbtn').hidden=!(X?.audio?.paused&&!emergencyPaused);
