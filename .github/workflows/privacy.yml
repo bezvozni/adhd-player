@@ -1,0 +1,23 @@
+# Issue #180: nothing personal reaches GitHub. Fails a PR whose commits carry a personal
+# author email, or whose commit messages or added lines hold a personal email, a Windows
+# user-profile path or a private chat link. Rule: AGENTS.md, "Nothing personal on GitHub".
+name: Privacy
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    name: No personal data
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - run: python .github/scripts/check_privacy.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"

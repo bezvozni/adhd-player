@@ -123,3 +123,12 @@ and deployment are not currently required. Use source-only copies, synthetic
 state/media and separate test ports/profiles. The current audio archive already
 continues while the player is open; only metadata collection yields. Read the
 latest archive runbook before proposing changes to that behavior.
+
+## Nothing personal on GitHub
+
+The owner set this rule on December 8, 2026, before making the repository public: nothing that should not be public goes to GitHub.
+
+- Commit author and committer use a noreply address: `30541791+bezvozni@users.noreply.github.com` for the owner, the harness's own noreply address for an agent. Never a personal email, also not in `Co-authored-by`.
+- Commits, docs, code comments, issues and PRs carry no personal emails or phone numbers, no local user paths (write `C:/Users/<user>`), no names of the owner's streaming or other accounts, no links to private chats (ChatGPT, Claude, Codex chat ids), no details of the owner's other projects, and no listening history, cookies, tokens, databases or media.
+- Describe a wish in your own words. Quote the owner only when the exact words matter for the change, and never a personal remark.
+- The `Privacy` CI check (`.github/scripts/check_privacy.py`, test `test_check_privacy.py`) fails a PR on a non-noreply commit email, and on a personal email, a user-profile path or a private chat link in commit messages or added lines. What it cannot see is on the author and the reviewer.
