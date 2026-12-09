@@ -6,6 +6,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 
 | ID | Status | Decision | Verification |
 |---|---|---|---|
+| [0001](0001-tests-grouped-by-area.md) | Accepted | Every test lives in `tests/<area>/`, paths from `tests/paths.py`, one discover command in CI | `tests/repo/test_layout.py` |
 
 ## Rules
 

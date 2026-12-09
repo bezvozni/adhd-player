@@ -1,0 +1,35 @@
+# Tests
+
+Every test of the player lives here, grouped by area, the same way as in the other repositories of
+the workspace (google-trends, fl-curiosity). The decision is [ADR-0001](../docs/adr/0001-tests-grouped-by-area.md). They run offline: no network, no accounts, no secrets
+and no paths of the owner's PC. Scratch databases and audio go to `cache/` in the checkout, which
+`tests/paths.py` creates; tests never touch the live player's files.
+
+```
+python -B -m unittest discover -s tests -t . -p "test_*.py"
+node tests/page/test_player.cjs
+```
+
+One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
+`python -B -m unittest tests.queue.test_play_queue`.
+
+| Folder | What it checks | Main modules |
+|---|---|---|
+| `core/` | the music database: schema, feedback, listener vs catalog data, restored source contracts | `music.py`, `feedback.py`, `data_scopes.py` |
+| `queue/` | what plays next: FIFO, fairness, selection, skips and misskips, mood, intro, preparation | `play_queue.py`, `player.py`, `misskip.py`, `session_mood.py`, `intro.py` |
+| `sources/` | where tracks come from: source graph, providers, feeds, catalog, recommendation archive | `sources/`, `source_graph.py`, `catalog*.py`, `recommendation_archive.py`, `sc.py` |
+| `audio/` | getting and reading audio: local files, Drive, staging, audio features | `local_audio.py`, `drive_audio.py`, `audio_*.py`, `section_audio.py`, `voice_audio.py` |
+| `desktop/` | the app on the PC: window, keys, volume, exe build, self-update, live page swap | `desktop/`, `server.py`, `updates.py`, `volume_events.py`, `accounts.py` |
+| `page/` | the player page `player.html` in node, without a browser | `player.html` |
+| `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), this layout | `project_board.py`, `dev/fork_check.py`, `.github/scripts/` |
+
+## Adding a test
+
+- Put `test_<what>.py` in the folder of the area it checks. A new area is a new folder with an
+  `__init__.py`; without it `unittest discover` skips the folder silently.
+- Take paths from `tests/paths.py` (`ROOT`, `CACHE`), not from `__file__`: a test file's own folder
+  is not the repository root.
+- `tests/repo/test_layout.py` fails when a `test_*` file is outside `tests/` (the carousel templates in `.github/scripts/` keep their own test beside them), a test folder has no
+  `__init__.py`, or CI stops running a test script.
+- Code that only runs on Windows is tested through mocks. A test that truly needs the owner's PC
+  calls `unittest.skip` with the reason.

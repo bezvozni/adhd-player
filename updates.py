@@ -63,7 +63,7 @@ def needs_restart(files):
     """True when a changed file is code the running worker (or its key process) has loaded."""
     for f in files:
         name = f.rsplit("/", 1)[-1]
-        if name.startswith("test_") or f.startswith(("docs/", "dev/", ".github/", "app/", "experiments/")):
+        if name.startswith("test_") or f.startswith(("tests/", "docs/", "dev/", ".github/", "app/", "experiments/")):
             continue
         if f.endswith((".py", ".json", ".txt")) or f.startswith(("rules/", "sources/", "platforms/", "desktop/")):
             return True

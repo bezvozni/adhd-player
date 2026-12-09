@@ -135,7 +135,7 @@ Do not publish the app automatically. See
 Regression checks:
 
 ```powershell
-python -B -m unittest test_route_gateway test_recommendation_archive test_catalog test_drive_audio test_local_audio test_play_queue test_source_worker
+python -B -m unittest tests.sources.test_route_gateway tests.sources.test_recommendation_archive tests.sources.test_catalog tests.audio.test_drive_audio tests.audio.test_local_audio tests.queue.test_play_queue tests.sources.test_source_worker
 ```
 
 Native receipts prove HTTP/media bytes, not physical speaker output or the quality

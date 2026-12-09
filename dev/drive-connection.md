@@ -68,7 +68,7 @@ listener/browser check; server cache headers are not a disk-forensics proof.
 Focused checks:
 
 ```powershell
-python -B -m unittest test_drive_audio test_local_audio test_play_queue
+python -B -m unittest tests.audio.test_drive_audio tests.audio.test_local_audio tests.queue.test_play_queue
 python -B drive_audio.py verify --manifest cache/drive-pilot/stream-manifest.json
 python -B dev/check_drive_playback.py --manifest cache/drive-pilot/stream-manifest.json
 ```
