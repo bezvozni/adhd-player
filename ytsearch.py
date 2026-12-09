@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""The ONE place that talks to YouTube Music search (The owner 2026-10-24: "поиск — это отдельный модуль, который
-используют модуль поиска по пользовательским плейлистам, модуль современности и всё остальное").
+"""The ONE place that talks to YouTube Music search (2026-10-24: search is a module of its own, used
+by the user-playlist search, the modernity rules and everything else).
 
   songs(query, n)            — songs (official tracks) for a query; also the base of the search_tracks source
   playlists(query, n)        — community (user) playlists for a query            -> sources/user_playlists
-  artist_id(name)            — channel id of an artist by exact name             -> music.artist_id, singer checks
+  artist_id(name)            — channel id of an artist by exact name             -> rules/evidence.artist_id, singer checks
   versions(artist, title, n) — the same title by this artist across albums       -> rules/modernity (earlier releases)
   title_elsewhere(title, n)  — the same title by anyone                          -> rules/modernity (covers)
   resolve(artist, title)     — one song for "artist — title"                      -> seeds, Alt+C like

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The owner 25.10: "если я нажал Alt+X — следующим треком я услышал что-то принципиально другое".
+"""2026-10-25: after a skip (Alt+X) the next track must be something fundamentally different.
 
 Candidates are not listened to (music.AUDIO is False), so a track's "style" is read from text:
   * family  — genre words in title / artist / where it came from (search query, playlist title), grouped into
@@ -150,7 +150,7 @@ def probe_distances(con, tracks, anchor, lock):
 
 
 def pick(con, cands, avoid, n, near=None, lock=None, top=400, rank_w=0.12):
-    """The owner: "тикток/тиндер в мире музыки": swipe (Alt+X) -> something fundamentally different at once;
+    """Swiping, as in short-video and dating apps: swipe (Alt+X) -> something fundamentally different at once;
     heard to the end / 👍 -> more like that one. cands: ranked ready tracks (best first, with 'source');
     avoid: skipped tracks, newest first; near: the track that hooked him (or None)."""
     cands = cands[:top]

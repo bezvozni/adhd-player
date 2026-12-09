@@ -1,7 +1,7 @@
-"""M54 (The owner 2026-12-02): suspected misskip.
+"""M54 (2026-12-02): suspected misskip.
 
-"ещё нужно такое понятие как подозрение на миссскип ... когда алгоритм подозревает, что пропуск был слишком
-преждевременным и пользователь не успел понять что слушает, например тишина в начале трека".
+The player needs a notion of a suspected misskip: the algorithm suspects that a skip came too early and the listener
+had no chance to tell what was playing, for example because the track starts with silence.
 
 A skip is suspected when the listener could not have heard enough sound to judge the track:
     the page reports that no audio range played at all          -> 1.0 (buffering / pre-audio skip)

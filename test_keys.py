@@ -42,7 +42,7 @@ class KeyLogic(unittest.TestCase):
         r = Rig()
         r.press(P)
         self.assertEqual(r.sent, ["altx"])
-        r.press(P, hold=700)                   # "паузу по правой": hold the next-track key
+        r.press(P, hold=700)                   # pause on the right key: hold the next-track key
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
 
     def test_volume_tap_asks_the_player_and_leaves_windows_volume_alone(self):

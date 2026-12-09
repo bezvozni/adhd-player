@@ -1,15 +1,15 @@
 """The player's global keys on Windows, without AutoHotkey (The owner 2026-12-08).
 
 Keys only LISTEN: they are read through Windows Raw Input, which never blocks or swallows a key, so the keys still
-do their usual job in any app while they also control the player. The owner 2026-12-08: left Ctrl = volume, right Ctrl =
-next track ("левый громкость правый следующий"); a key counts only when tapped alone, so Ctrl+C and the like never
+do their usual job in any app while they also control the player. Since 2026-12-08: left Ctrl = volume, right Ctrl =
+next track; a key counts only when tapped alone, so Ctrl+C and the like never
 touch the player. Raw Input has no hook timeout either, so Windows cannot silently drop the keys the way it drops a slow keyboard hook.
 
   volume key (left Ctrl)   tap -> louder by a third of what is left up to the listener's level ("volup"; the player
                            page does it, so the raise flows like one by hand, dev/volume-flow.md); hold 300 ms -> Windows volume goes
                            down 2 points every 75 ms
   skip key (right Ctrl)    tap -> next track at once ("altx"); tap again quickly -> the player restores the previous one
-                           30% on; hold 600 ms -> pause / resume ("pausetoggle", the owner: "паузу по правой")
+                           30% on; hold 600 ms -> pause / resume ("pausetoggle")
   both keys together       the player window shows at once (to look); a countdown with a bar shows when reassigning
                            starts (1.5 s); then press the new volume key and the new next-track key in turn: the window
                            hides again and the new keys work at once (Esc cancels). Only two keys, no separate pause key.

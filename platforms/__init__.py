@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Per-platform facts (The owner 25.10: "на каждую платформу совсем другой модуль может быть нужен, чтобы понять
-достоверно год выпуска и наличие вокала, где-то, может, это напрямую указывается").
+"""Per-platform facts (2026-10-25: each platform may need a module of its own to tell
+the release year and the presence of vocals reliably; some platforms state them directly).
 
 Each module turns one platform's own track record into the same set of facts:
   id           "sp:<id>" / "sc:<id>"  (YouTube keeps the bare videoId)

@@ -10,7 +10,7 @@ from music import _lock
 import ytsearch
 
 # ---------------- taste seeds ----------------
-# The owner 2026-10-24 gave reference tracks (after "треки не назову"): Nitroverts — Lockdown, Future Fate — Dangerous Data,
+# Reference tracks given on 2026-10-24: Nitroverts — Lockdown, Future Fate — Dangerous Data,
 # Adam Port — Planet 9, Parov Stelar — Chambermaid Swing, Uppermost — Uprising. They are not added themselves (some are
 # older than 2022); discovery grows FROM them: the track's YT radio, related artists' releases from 2022 on, and the
 # artist names as playlist queries. Seeds live in table `seeds`; Alt+C 👍 tracks are used as seeds too.
