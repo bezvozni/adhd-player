@@ -1,4 +1,4 @@
-# ADHD Player: functional specification (as of main `bd5bdfb`, 2026-12-08)
+# ADHD Player: functional specification (as of 2026-12-08, carried into the public snapshot)
 
 This document lists what the player does today, module by module, so it can be rebuilt or refactored module by
 module without losing behaviour. Every rule names where it lives: the code (`file`), the test that fails when it
@@ -9,7 +9,7 @@ How to read it:
 
 - **Rule** is behaviour the owner asked for and that must survive any rewrite.
 - **Behaviour** is what the code does today. It may be incidental. A rewrite may change it only on purpose.
-- The recommendation logic is being changed in parallel (draft PRs #143, #146, #150, #152, #154, #179).
+- The recommendation logic is being changed in parallel (draft PRs #40, #41, #43, #44, #45).
   Section 6 describes it **as it is on main** and makes no proposals.
 - The tests are the executable form of this spec: 438 Python tests in `test_*.py` and about 117 browser
   contracts in `test_player.cjs`. A rewrite keeps them green or replaces each one with an equivalent.
@@ -34,12 +34,12 @@ These rules come from the owner and override convenience in any rewrite:
 
 | # | Rule | Where |
 |---|------|-------|
-| H1 | **A track shown in the queue will play.** A skip, a like, a refresh or new scores never remove a shown track. Only the tail grows. Changing already-queued tracks is a far-future feature (#157). | README "Постоянная очередь"; `play_queue.py`; `test_play_queue.py::append_and_smaller_target_preserve_every_existing_entry`, `priority_changes_order_without_losing_occurrences` |
+| H1 | **A track shown in the queue will play.** A skip, a like, a refresh or new scores never remove a shown track. Only the tail grows. Changing already-queued tracks is a far-future feature (#23). | README "Постоянная очередь"; `play_queue.py`; `test_play_queue.py::append_and_smaller_target_preserve_every_existing_entry`, `priority_changes_order_without_losing_occurrences` |
 | H2 | **Only fully downloaded, verified local or RAM audio plays.** No live stream fallback, no other remix or version as a substitute. | README "Файлы и отсутствие сетевых обрывов"; `local_audio.py`; `test_local_audio.py::no_partial_download_in_play_queue`, `cloud_failure_is_unavailable_and_never_plays_local_substitute` |
 | H3 | **Every automatic volume change is inaudible, and nothing is ever louder than the listener wants.** | `dev/volume-flow.md`; `player.html` volume flow; `test_player.cjs` volume block |
 | H4 | **Listening data is exact.** Only audio that actually played counts. Seeks, buffering, pauses, mute and preview time are excluded. | README "Complete listening"; `player.html` `AudibleTime`; `test_intro.py`, `test_unheard.py` |
 | H5 | **The Windows volume bar mirrors the real volume at once.** | `player.html` `watchVolume`; `/api/volume-wait`; `test_volume.py` |
-| H6 | **No scrolling anywhere in the player window.** What does not fit is hidden. | PR #115; `player.html` timeline/list layout; `test_player.cjs` "The timeline never overflows the plot" |
+| H6 | **No scrolling anywhere in the player window.** What does not fit is hidden. | No-scroll layout; `player.html` timeline/list layout; `test_player.cjs` "The timeline never overflows the plot" |
 | H7 | **Personal accounts, listening history and media stay local.** Nothing personal goes to GitHub. | AGENTS.md; `data_scopes.py`; `dev/fork_check.py`; `test_fork_check.py`, `test_data_scopes.py` |
 | H8 | **Keys never swallow input.** Global keys only listen, so they still type in other apps. | `desktop/windows/hotkeys/keys.py`; `test_keys.py` |
 | H9 | **Updates never interrupt a track and never touch the listener's data folders.** | `updates.py`; `test_updates.py` |
@@ -236,7 +236,7 @@ database starts with two tracks (README "Постоянная очередь"; `
 - Acquaintance gives unexplored styles a chance (`acquaintance_gives_unexplored_styles_a_chance`).
 - Exploration scores across the whole library instead of looping the newest playlist, and deduplicates the real
   source under a generic pool source (`exploration_scores_across_library_instead_of_looping_newest_playlist`,
-  `exploration_deduplicates_real_source_under_generic_pool_source`; issue #140).
+  `exploration_deduplicates_real_source_under_generic_pool_source`).
 
 ### 3.5 Pace: cadence, rapid skipping, bursts
 
@@ -363,7 +363,7 @@ database starts with two tracks (README "Постоянная очередь"; `
   distracting vocals, no covers or old reissues, no sleepy background, at most 3 per artist
   (`test_recovery.py::modernity_*`, `vocal_facts_*`, `titles_reject_old_reworks_and_sleepy_background`).
 - **Gap:** owner's goal (2026-12-06) is music fitted to the current task and mood. The only signals are the current
-  track, the last skip and volume raises. Open PRs #154 (source-only selection), #146 (bench), #179 (source priors)
+  track, the last skip and volume raises. Open PRs #40 (source-only selection), #43 (bench), #41 (source priors)
   change this area.
 
 ---
@@ -375,7 +375,7 @@ database starts with two tracks (README "Постоянная очередь"; `
 - Default is **YouTube Music only**. Spotify, SoundCloud and TikTok are shelved, not deleted: their history, likes,
   metadata and code stay, but no background source, account sync, download or feedback contacts them.
   `MUSIC_PLATFORMS=youtube,soundcloud` revives one (`platform_scope.py`; `test_platform_scope.py`).
-- **Gap:** README still describes Spotify, SoundCloud and TikTok as active sources. Issues #148, #151 plan to revive them.
+- **Gap:** README still describes Spotify, SoundCloud and TikTok as active sources. Issues #12, #13 plan to revive them.
 
 ### 7.2 Feeds and channels
 
@@ -481,7 +481,7 @@ no in-page slider. No CSS gradients (a test forbids them).
 `desktop/windows/volume.py`: master endpoint volume through pycaw, as 0–100 and dB, clamped to the device range,
 COM initialised once per thread (`test_windows_volume.py`).
 
-Open: **M60** boost beyond Windows 100 % (#132), **M64** scale design (#161).
+Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 ---
 
@@ -510,7 +510,7 @@ Open: **M60** boost beyond Windows 100 % (#132), **M64** scale design (#161).
 
 ## 11. Interface (player.html)
 
-### 11.1 Two layouts with hysteresis (PR #126)
+### 11.1 Two layouts with hysteresis (Dec 2026)
 
 - **Playlist** when the window is as tall as the screen (within 48 px) but not as wide (docked at the edge).
 - **Timeline** when the window is wider than tall.
@@ -550,7 +550,7 @@ Open: **M60** boost beyond Windows 100 % (#132), **M64** scale design (#161).
   No CSS gradients. Specific animations are agreed with the owner first.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
-### 11.6 Algorithm panel (M73, draft PR #176)
+### 11.6 Algorithm panel (M73, draft PR #42)
 
 - Not on main yet. Planned: a live panel under the timeline showing how the next track is chosen.
 
@@ -574,7 +574,7 @@ Open: **M60** boost beyond Windows 100 % (#132), **M64** scale design (#161).
 - One exe, C# 5 compiled by Windows' own `csc.exe`, WebView2 window. It unpacks once into `player\` beside itself
   (embedded Python 3.11, ffmpeg, rclone). A newer exe unpacks code over `player\`; data folders are never in the
   payload (`test_windows_exe.py`; `desktop/windows/exe/README.md`).
-- **Autonomous (PR #123):** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
+- **Autonomous:** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
   `/api/ping` root and pid) is stopped, and its data is imported once if the exe has none (`Migrate.cs`).
 - Data folder = `<exe folder>\player`. Moving the exe alone separates it from its data.
 - Own title bar (`Frame.cs`): track on the left; dock-right, minimise, maximise, close on the right. Close hides, the
@@ -583,11 +583,11 @@ Open: **M60** boost beyond Windows 100 % (#132), **M64** scale design (#161).
 - Tray menu (all non-web controls live here): show/hide, sign in to GitHub, YouTube Music (WebView2 window, cookies
   to `state/accounts/cookies.json`, which win over Firefox) and Google Drive; updates and auto-update toggles; start
   with Windows; open the player folder; quit. Hover shows the current track.
-- **Self-update (PR #121):** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; between
+- **Self-update:** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; between
   tracks; the new exe starts with `--replace` and waits for the old one.
 - Flags: `--background`, `--root <folder>`, `--extract-only`, `--no-window [--wait N]`, `--replace`.
-- **Gaps:** the exe README still says "If a worker already answers on 8791 … starts nothing" (replaced by #123) and
-  lists exe self-update under "Not yet" (done in #121). The style model (sentence-transformers, about 1 GB) is not
+- **Gaps:** the exe README still says "If a worker already answers on 8791 … starts nothing" (no longer true: the exe runs its own worker) and
+  lists exe self-update under "Not yet" (it is done). The style model (sentence-transformers, about 1 GB) is not
   bundled, so style scoring does not run in the exe. The exe is unsigned.
 
 ---
@@ -682,13 +682,13 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
 4. **Volume key wording.** `keys.py` says "up to 100 %"; the page uses the listener's level (V4).
 5. **Exe README is behind.** Still says the exe defers to a running worker, and that exe self-update is not done.
 6. **Platform scope.** README presents Spotify, SoundCloud and TikTok as active; code defaults to YouTube Music only.
-   Drafts #150, #152 revive them.
+   Drafts #44, #45 revive them.
 7. **Hidden tags and notes.** Track tags and the note box have handlers but no visible controls.
 8. **Dead player-backend code.** The page still carries comments and leftovers of the Spotify SDK, SoundCloud
    widget and YouTube IFrame backends (tests assert their scripts are not loaded); only local audio plays.
-9. **M60 volume boost** above Windows 100 % (#132) and **M64 scale design** (#161) are open.
+9. **M60 volume boost** above Windows 100 % (#25) and **M64 scale design** (#24) are open.
 10. **Explicit task context.** The owner wants music fitted to the current task and mood, but declined explicit
-    task input; selection has only the current track, last skip and volume raises (#145, #153 plan the rework).
+    task input; selection has only the current track, last skip and volume raises (#32, #8 plan the rework).
 11. **Style model not in the exe.** Text-embedding style scoring needs sentence-transformers, which the exe does not
     bundle; behaviour silently differs between a checkout and the exe.
 12. **Key process stability.** A recurring report that the key process disappears several times a day has no known
