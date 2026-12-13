@@ -1,5 +1,8 @@
 # ADHD Player
 
+[![Tests](https://github.com/bezvozni/adhd-player/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bezvozni/adhd-player/actions/workflows/tests.yml)
+[![ADR](https://github.com/bezvozni/adhd-player/actions/workflows/adr.yml/badge.svg?branch=main)](docs/adr/README.md)
+
 *Music That Works* («Музыка для работы») — классический десктопный плеер поверх современных стриминговых сервисов, чтобы изолироваться от шума вокруг и концентрироваться на задаче.
 
 ## Change the player in your own words

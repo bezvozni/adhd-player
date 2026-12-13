@@ -27,6 +27,9 @@ class LocalAudioTests(unittest.TestCase):
         for key, value in {'HERE': str(self.home), 'DB': str(self.home / 'cache/music.sqlite')}.items():
             p = patch.object(music, key, value); p.start(); self.addCleanup(p.stop)
         self.con = music.db(); self.addCleanup(self.con.close)
+        # _work() hands every prepared file to the audio-features thread, which opens its own database
+        # connection; left running it keeps the temporary music.sqlite open (Windows cannot delete it).
+        p = patch.object(local_audio.audio_features, 'submit', return_value=False); p.start(); self.addCleanup(p.stop)
         local_audio.table(self.con)
         self.path = self.home / 'cache/audio/fixture/audio.m4a'
         self.path.parent.mkdir(parents=True)
