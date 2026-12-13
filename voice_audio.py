@@ -3,7 +3,7 @@
 
 2026-10-23: "нужен быстрый способ определения наличия вокала". The tagger reads every 5 s window of the WHOLE track
 (about 3 s to stream the audio as 32 kHz mono through ffmpeg, about 0.5 s to tag), and its answer feeds the vocal and
-calm filters (music.full_check) and the taste embeddings (music.embedding). audio_features.py shares the same model.
+calm filters (rules/evidence.full_check) and the taste embeddings (music.embedding). audio_features.py shares the same model.
 
 Calibration (share of 5 s windows where any voice class > 0.3): Strobe 0, Rival Consoles Persona 0, Anyma Syren 0,
 Bicep Glue 0 (chops are not "singing") vs Adele Hello 0.24, Charlotte de Witte Overdrive 0.09, Boris Brejcha Gravity

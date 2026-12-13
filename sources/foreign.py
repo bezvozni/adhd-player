@@ -18,7 +18,7 @@ import music
 import ytsearch
 import source_graph
 import recording_identity
-from rules import modernity, titles, vocal
+from rules import evidence, modernity, titles, vocal
 
 PLATFORM_VTYPE = {"spotify": "SPOTIFY", "soundcloud": "SOUNDCLOUD"}
 
@@ -67,7 +67,7 @@ def judge(con, f, detail=""):
     # no twin on YouTube: the platform's word and the artist's reputation
     for a in t["artists"][:2]:
         try:
-            if music.singer(con, a):
+            if evidence.singer(con, a):
                 return "vocal", f"{a['name']}: a singer (YouTube artist page)", (m, v)
         except Exception:
             pass
@@ -122,5 +122,7 @@ def to_pool(con, facts_list, source, detail="", source_id=None):
                 con.execute("insert or ignore into pool(videoId,title,artists,added_at,source) values(?,?,?,datetime('now'),?)",
                             (f["id"], f["title"], f["artists"], f"{source}: {detail}"[:200]
                              + (f" [{f['tags']}]"[:80] if f.get("tags") else "")))
+                import recommendation_archive
+                recommendation_archive.queue_foreign(con, f["id"], priority=1)
                 con.commit()
     return {"candidates": len(cand), "passed": len(good), "verdicts": why_out}

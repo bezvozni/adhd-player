@@ -1,13 +1,12 @@
-"""M50 (The owner 2026-12-02, D-133): "мы уходим и забываем пока про другие источники кроме мьюзик".
+"""Active platform scope (M66, the owner 2026-12-08; supersedes M50's YouTube-only default).
 
-The player works with YouTube Music only for now. Spotify, SoundCloud and TikTok are shelved, not deleted:
-their history, likes, metadata and code stay intact, but no background source, account sync, download or
-platform feedback contacts them. To revive one, set MUSIC_PLATFORMS, e.g. MUSIC_PLATFORMS=youtube,soundcloud.
+YouTube Music, Spotify and SoundCloud are active by default; TikTok stays opt-in.
+Override with MUSIC_PLATFORMS, e.g. MUSIC_PLATFORMS=youtube or MUSIC_PLATFORMS=youtube,spotify,soundcloud,tiktok.
 """
 import os
 
 KNOWN = ('youtube', 'spotify', 'soundcloud', 'tiktok')
-DEFAULT = frozenset({'youtube'})
+DEFAULT = frozenset({'youtube', 'spotify', 'soundcloud'})
 
 
 def active_platforms():

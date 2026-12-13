@@ -59,8 +59,15 @@ class GitUpdates(unittest.TestCase):
         updates.check(self.root)
         self.assertTrue(updates.status()["waiting"])
         self.assertEqual((self.root / "music.py").read_text(), "v1")
-        with mock.patch.object(updates.threading, "Thread") as thread:
-            thread.side_effect = lambda target, args=(), daemon=None: mock.Mock(start=lambda: target(*args))
+        real_thread = updates.threading.Thread
+
+        def run_apply_inline(*args, **kwargs):
+            # Only the update thread runs inline. Every other thread stays real: on Windows,
+            # subprocess.run reads git's output with threads of its own.
+            if kwargs.get("target") is updates.apply:
+                return mock.Mock(start=lambda: updates.apply(*kwargs.get("args", ())))
+            return real_thread(*args, **kwargs)
+        with mock.patch.object(updates.threading, "Thread", side_effect=run_apply_inline):
             updates.track_boundary(self.root)
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 

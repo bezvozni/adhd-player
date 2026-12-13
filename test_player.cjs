@@ -944,6 +944,78 @@ async function testCommittedFIFO(){
   assert(failedHead.events().some(e=>e.kind==='unplayable:Local file'&&e.queue_id==='q-b'));
 }
 
+// M73 (The owner 2026-12-08): the normal window (no ?dev) shows how the player picks, from data the backend already returns.
+async function testAlgorithmPanel(){
+  assert(html.includes('id="algo-panel"'),'The panel is part of the player window markup');
+  assert(/#player-shell\[data-layout="list"\] #algo-panel\{display:none\}/.test(html),'The narrow playlist keeps its room');
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var statsReplies=[];
+    api=async(url,body)=>{ calls.push({url,body}); return url==='/api/stats'?statsReplies.shift():[] };
+    cur={queue_id:'q-now',videoId:'sp:now',title:'Midnight City',artists:'M83',platform:'spotify',bet_score:.24,bet_mood:'energy_high',
+      bet_contributions:{experience:.18,game:-.07,similarity:.11,novelty:0},
+      sources:[{platform:'spotify',kind:'playlist',key:'x',title:'Spotify: плейлист Night drive'}]};
+    selection={selection_trust:62,selection_depth:3,single_next:true,exploration:[{},{}],skip_burst:0,
+      selection_metrics:{catalog_size:540,listened_percent:58.3,bet_accuracy_percent:71.2,bet_count:42}};
+    algoStats=null; algoSignature=null; renderAlgoPanel();
+  `);
+  const text=id=>page.dom.get(id).innerHTML;
+  assert.equal(page.dom.get('algo-panel').hidden,false,'Shown without ?dev');
+  const summary=page.dom.get('algo-summary').textContent;
+  assert(summary.includes('Proven picks · 3 planned ahead · trust 62/100 · 2 ready options'),summary);
+  assert(summary.includes('Catalog 540')&&summary.includes('bets 71% accurate (42)'),summary);
+  assert(text('algo-current').includes('Bet 62 of 100'));
+  assert(text('algo-current').includes('mood energy high'));
+  const order=['experience','similarity','game'].map(k=>text('algo-current').indexOf('data-signal="'+k+'"'));
+  assert(order.every(i=>i>=0)&&order[0]<order[1]&&order[1]<order[2],'Signals ordered by strength');
+  assert(!text('algo-current').includes('data-signal="novelty"'),'A zero signal is not listed');
+  assert(text('algo-current').includes('+9.0')&&text('algo-current').includes('−3.5'),'Contributions in points of 100');
+  assert(text('algo-current').includes('Spotify playlist: Night drive'),'Where the track came from');
+  assert(text('algo-recent').includes('Loading'),'Before the first stats read');
+
+  // Stats: read on a track change, once more after the server cache expires, then every 15 s; a bad reply keeps the old.
+  page.run(`var clockNow=1e6; Date.now=()=>clockNow;
+    statsReplies=[{health:{state:'struggling',recent:-.4,before:-.3,fast_skips:.7},counts:{pool:540,liked:3,disliked:1},
+      bet_history:[{title:'Old',bet_score:.8,reward:-.9},{title:'Newest',bet_score:.2,reward:.3}],
+      sources:[{platform:'soundcloud',source:'SoundCloud: похожие на Burial',ready:2,liked:0,skipped:1,played:4},
+               {platform:'youtube',source:'YouTube Music: радио Bonobo',ready:9,liked:2,skipped:0,played:1},
+               {platform:'spotify',source:'Spotify: каталог Idle',ready:0,liked:0,skipped:0,played:0}]}];`);
+  const statsCalls=()=>page.run("calls.filter(c=>c.url==='/api/stats').length");
+  await page.run('refreshAlgoStats()');
+  assert.equal(statsCalls(),1);
+  assert(page.dom.get('algo-summary').textContent.includes('⚠ Skips are not improving picks'));
+  assert.equal(page.dom.get('algo-summary').dataset.health,'struggling');
+  const recent=text('algo-recent');
+  assert(recent.indexOf('Newest')<recent.indexOf('Old'),'Latest bet first');
+  assert(/Old<\/td><td>90<\/td><td class="algo-miss">5<\/td>/.test(recent),recent);
+  assert(/Newest<\/td><td>60<\/td><td class="algo-hit">65<\/td>/.test(recent),recent);
+  const sources=text('algo-sources');
+  assert(sources.indexOf('YouTube Music radio: Bonobo')<sources.indexOf('SoundCloud related to Burial'),'Most ready tracks first');
+  assert(!sources.includes('Idle'),'A source with nothing to offer is left out');
+  await page.run('refreshAlgoStats()');
+  assert.equal(statsCalls(),1,'Same track, too soon: no new read');
+  page.run('clockNow+=6000; statsReplies=[[]]'); await page.run('refreshAlgoStats()');
+  assert.equal(statsCalls(),2,'One more read once the server cache has expired');
+  assert(text('algo-recent').includes('Newest'),'A malformed reply keeps the last numbers');
+  page.run('clockNow+=6000'); await page.run('refreshAlgoStats()');
+  assert.equal(statsCalls(),2);
+  page.run('clockNow+=15000; statsReplies=[{bet_history:[],sources:[]}]'); await page.run('refreshAlgoStats()');
+  assert.equal(statsCalls(),3,'Periodic read');
+  page.run("cur={...cur,queue_id:'q-next',videoId:'next',bet_score:undefined,bet_contributions:undefined,bet_components:undefined}; statsReplies=[{bet_history:[],sources:[]}]");
+  await page.run('refreshAlgoStats()');
+  assert.equal(statsCalls(),4,'A new track reads at once');
+  assert(text('algo-current').includes('No bet: an exploration pick'));
+  page.run('started=true; X.audio.paused=false; like()');
+  assert(page.run('algoRecheckAt')>0,'A like asks for a fresh read');
+  assert.equal(page.run('selection.selection_trust'),62,'The panel only reads: the selection is untouched');
+
+  const guest=gestureHarness('?guest');
+  guest.run('renderAlgoPanel()');
+  assert.equal(guest.dom.get('algo-panel').hidden,true,'Guests do not see the panel');
+  await guest.run('refreshAlgoStats()');
+  assert.equal(guest.run("calls.filter(c=>c.url==='/api/stats').length"),0);
+}
+
 async function testDiagnosticsRequests(){
   const page=gestureHarness(); await page.start();
   page.run(`
@@ -1613,6 +1685,7 @@ return vm.runInContext('pendingRefill',context);
   await testGuestPlayback();
   await testCommittedFIFO();
   await testDiagnosticsRequests();
+  await testAlgorithmPanel();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();
