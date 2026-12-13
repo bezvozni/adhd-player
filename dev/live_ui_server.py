@@ -3,6 +3,7 @@ import json, math, os, struct, sys, time, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 PAGE = sys.argv[1]
+UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui")   # the blocks the page loads
 def make_wav(path, seconds=60, freq=440):
     with wave.open(path, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
@@ -20,6 +21,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p = urlparse(self.path).path
         if p == "/": return self.send(200, open(PAGE, "rb").read(), "text/html; charset=utf-8")
+        if p.startswith("/ui/") and p.endswith(".js") and "/" not in p[4:] and os.path.exists(os.path.join(UI, p[4:])):
+            return self.send(200, open(os.path.join(UI, p[4:]), "rb").read(), "text/javascript; charset=utf-8")
+        if p == "/api/ui-blocks":
+            return self.send(200, json.dumps({n[:-3]: str(os.stat(os.path.join(UI, n)).st_mtime_ns) for n in os.listdir(UI) if n.endswith(".js")}))
         if p.endswith(".wav"): return self.send(200, open("/tmp/live" + p, "rb").read(), "audio/wav")
         if p == "/api/ui-version":
             st = os.stat(PAGE); return self.send(200, json.dumps({"v": f"{st.st_mtime_ns}-{st.st_size}"}))

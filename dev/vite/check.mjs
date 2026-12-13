@@ -1,9 +1,9 @@
 // Browser check of live editing through Vite. It plays generated tones from the mock worker, saves four edits to
-// a copy of player.html and verifies each one shows without a reload while the same audio keeps advancing.
+// a copy of player.html and one to a copy of a UI block and verifies each one shows without a reload while the same audio keeps advancing.
 // Run: node check.mjs [--video out]     (needs playwright; starts the mock worker and the dev server itself)
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
+import { cpSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
@@ -11,10 +11,12 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const PAGE = '/tmp/live/page.html';
 mkdirSync('/tmp/live', { recursive: true });
 copyFileSync(here + '../../player.html', PAGE);
+const UI = '/tmp/live/ui';
+cpSync(here + '../../ui', UI, { recursive: true });
 const video = process.argv.includes('--video') ? process.argv[process.argv.indexOf('--video') + 1] : null;
 const kids = [
   spawn('python3', [here + '../live_ui_server.py', PAGE], { stdio: 'ignore' }),
-  spawn('npx', ['vite'], { cwd: here, stdio: 'ignore', env: { ...process.env, PLAYER_WORKER: 'http://127.0.0.1:8799', PLAYER_PAGE: PAGE } }),
+  spawn('npx', ['vite'], { cwd: here, stdio: 'ignore', env: { ...process.env, PLAYER_WORKER: 'http://127.0.0.1:8799', PLAYER_PAGE: PAGE, PLAYER_UI: UI } }),
 ];
 const stop = () => kids.forEach((k) => k.kill());
 process.on('exit', stop);
@@ -22,7 +24,7 @@ const edit = (from, to) => { const h = readFileSync(PAGE, 'utf8'); assert.ok(h.i
 
 await new Promise((r) => setTimeout(r, 4000));
 const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-const ctx = await browser.newContext({ viewport: { width: 1000, height: 600 }, ...(video ? { recordVideo: { dir: video, size: { width: 1000, height: 600 } } } : {}) });
+const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 }, ...(video ? { recordVideo: { dir: video, size: { width: 1000, height: 900 } } } : {}) });
 const p = await ctx.newPage();
 let loads = 0; p.on('load', () => loads++);
 await p.goto('http://127.0.0.1:5173/');
@@ -52,6 +54,17 @@ edit('body{margin:0;min-width:0;background:#203040}', 'body{margin:0;min-width:0
 await p.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(58, 29, 77)', null, { timeout: 900 });
 await p.waitForTimeout(2500);
 
+// One block alone: the algorithm panel changes, the rest of the page code does not run again.
+const gens = await p.evaluate(() => playerLive.generations);
+const block = UI + '/algo-panel.js';
+assert.ok(readFileSync(block, 'utf8').includes("'<h2>Why this track</h2>'"));
+writeFileSync(block, readFileSync(block, 'utf8').replace("'<h2>Why this track</h2>'", "'<h2 style=\"color:#ffd166;font-size:16px\">Блок заменён отдельно</h2>'"));
+const tb = Date.now();
+await p.waitForFunction(() => document.getElementById('algo-current')?.textContent.includes('Блок заменён отдельно'), null, { timeout: 1500 });
+console.log('block edit visible in', Date.now() - tb, 'ms');
+assert.equal(await p.evaluate(() => playerLive.generations), gens, 'the page code did not run again for a block edit');
+await p.waitForTimeout(2500);
+
 const after = await state();
 await ctx.close(); await browser.close(); stop();
 if (video) renameSync(`${video}/${readdirSync(video).find((n) => n.endsWith('.webm'))}`, `${video}/live-edit.webm`);
@@ -59,4 +72,4 @@ assert.equal(loads, 1, 'the page was loaded once and never reloaded');
 assert.equal(after.same, 'same page'); assert.equal(after.audio, true, 'same audio object');
 assert.equal(after.paused, false); assert.ok(after.time > before.time + 8, 'the music kept advancing');
 assert.equal(after.banner?.includes('на лету'), true); assert.equal(after.err, null);
-console.log(`ok: 4 edits, 1 page load, style edit visible in ${pushed} ms, audio ${before.time.toFixed(1)} s -> ${after.time.toFixed(1)} s`);
+console.log(`ok: 4 page edits + 1 block edit, 1 page load, style edit visible in ${pushed} ms, audio ${before.time.toFixed(1)} s -> ${after.time.toFixed(1)} s`);

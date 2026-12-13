@@ -86,7 +86,7 @@ class GitUpdates(unittest.TestCase):
 
 class Classify(unittest.TestCase):
     def test_restart_needed_only_for_worker_code(self):
-        self.assertFalse(updates.needs_restart(["player.html", "README.md", "test_player.cjs", "app/icon.svg",
+        self.assertFalse(updates.needs_restart(["player.html", "README.md", "test_player.cjs", "app/icon.svg", "ui/algo-panel.js",
                                                 "test_updates.py", "tests/paths.py", "tests/queue/__init__.py", "docs/x.md", ".github/workflows/a.yml"]))
         self.assertTrue(updates.needs_restart(["player.html", "music.py"]))
         self.assertTrue(updates.needs_restart(["desktop/windows/hotkeys/keys.py"]))

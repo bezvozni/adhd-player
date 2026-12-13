@@ -6,6 +6,18 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '..', '..', 'player.html'), 'utf8');
 const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
+// UI blocks (ui/*.js) are ES modules the page imports; here each one is evaluated inside the page's own context.
+const uiDir = path.join(__dirname, '..', '..', 'ui');
+const blockSources = Object.fromEntries(fs.readdirSync(uiDir).filter(n=>n.endsWith('.js'))
+  .map(n=>[n.slice(0,-3), fs.readFileSync(path.join(uiDir,n),'utf8')]));
+function installBlocks(context){
+  vm.runInContext('globalThis.playerBlocks={}', context);
+  for (const [name,source] of Object.entries(blockSources)) {
+    assert(!/^\s*import\s/m.test(source), 'A block imports nothing: '+name);
+    vm.runInContext('playerBlocks['+JSON.stringify(name)+']=(function(){'+source.replace(/^export /gm,'')+'\n;return {mount}})()', context);
+  }
+  return context;
+}
 const htmlEscape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 class Element {
   constructor(tag='div'){this.tag=tag;this.children=[];this.attrs={};this.style={};this.dataset={};this.hidden=false;this.value='';this._text='';this._html='';this.parentNode=null}
@@ -51,6 +63,7 @@ const context = vm.createContext({
   innerWidth:1200, innerHeight:900,
 });
 context.window = context;
+installBlocks(context);
 // Suppress only initial page activation; exercise the original control functions.
 vm.runInContext(script.replace(/\napplyMode\(\);\s*$/, '\n'), context, {timeout:1000});
 vm.runInContext(`
@@ -137,6 +150,7 @@ function gestureHarness(query=''){
     },
   });
   c.window=c;
+  installBlocks(c);
   const run=code=>vm.runInContext(code,c);
   run(script.replace(/\napplyMode\(\);\s*$/, '\n'));
   run(`
@@ -957,7 +971,7 @@ async function testAlgorithmPanel(){
       sources:[{platform:'spotify',kind:'playlist',key:'x',title:'Spotify: плейлист Night drive'}]};
     selection={selection_trust:62,selection_depth:3,single_next:true,exploration:[{},{}],skip_burst:0,
       selection_metrics:{catalog_size:540,listened_percent:58.3,bet_accuracy_percent:71.2,bet_count:42}};
-    algoStats=null; algoSignature=null; renderAlgoPanel();
+    blocks['algo-panel'].reset(); renderAlgoPanel();
   `);
   const text=id=>page.dom.get(id).innerHTML;
   assert.equal(page.dom.get('algo-panel').hidden,false,'Shown without ?dev');
@@ -1006,7 +1020,7 @@ async function testAlgorithmPanel(){
   assert.equal(statsCalls(),4,'A new track reads at once');
   assert(text('algo-current').includes('No bet: an exploration pick'));
   page.run('started=true; X.audio.paused=false; like()');
-  assert(page.run('algoRecheckAt')>0,'A like asks for a fresh read');
+  assert(page.run("blocks['algo-panel'].state().recheckAt")>0,'A like asks for a fresh read');
   assert.equal(page.run('selection.selection_trust'),62,'The panel only reads: the selection is untouched');
 
   const guest=gestureHarness('?guest');
