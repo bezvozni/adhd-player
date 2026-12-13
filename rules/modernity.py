@@ -17,7 +17,7 @@ Pass = score ≥ PASS.
 import re
 
 import music
-from . import Assessment, clamp, titles
+from . import Assessment, clamp, evidence, titles
 
 PASS = 0.5
 REISSUE = re.compile(r"\b(remaster\w*|anniversary|re-?recorded|redux|reissue)\b", re.I)
@@ -60,14 +60,14 @@ def assess(con, t):
     if r and r[0] is not None:
         year, evid = r
     else:
-        year, evid = music.earliest(con, t)
+        year, evid = evidence.earliest(con, t)
         with music._lock:
             con.execute("insert or ignore into tracks(videoId,title,artists) values(?,?,?)", (t["videoId"], title, arts))
             con.execute("update tracks set earliest=?, evidence=? where videoId=?", (year, evid, t["videoId"]))
             con.commit()
     if year is not None and year < music.MODERN_FROM:
         return Assessment(0.0, [f"earlier release {year or 'old'}: {evid}"], hard=True)
-    older = music.cover_check(con, t["videoId"], title, arts)
+    older = evidence.cover_check(con, t["videoId"], title, arts)
     if older:
         return Assessment(0.0, [f"older song with this title: {older}"], hard=True)
     score = 0.0

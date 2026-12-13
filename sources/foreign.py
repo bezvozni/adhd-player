@@ -18,7 +18,7 @@ import music
 import ytsearch
 import source_graph
 import recording_identity
-from rules import modernity, titles, vocal
+from rules import evidence, modernity, titles, vocal
 
 PLATFORM_VTYPE = {"spotify": "SPOTIFY", "soundcloud": "SOUNDCLOUD"}
 
@@ -67,7 +67,7 @@ def judge(con, f, detail=""):
     # no twin on YouTube: the platform's word and the artist's reputation
     for a in t["artists"][:2]:
         try:
-            if music.singer(con, a):
+            if evidence.singer(con, a):
                 return "vocal", f"{a['name']}: a singer (YouTube artist page)", (m, v)
         except Exception:
             pass
