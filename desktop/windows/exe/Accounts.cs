@@ -1,4 +1,4 @@
-// Sign-ins in the tray menu (The owner 2026-12-08: "где авторизация гугл диск и ютуб мьюзик?").
+// Sign-ins in the tray menu (2026-12-08: Google Drive and YouTube Music sign-ins are easy to find).
 //
 // Accounts polls the worker's /api/accounts (Google Drive: rclone token ok / expired / none; YouTube Music: signed in
 // or not) and posts the sign-in requests: /api/drive-login renews or makes the Drive login in the browser.

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""The owner's two main criteria, each its own module (2026-10-24: "современное после 2022 и без отвлекающего вокала должны
-разрабатываться в двух разных модулях определения уровня современности и силы отвлекающего эффекта вокала по самым
-разным косвенным признакам").
+"""The two main criteria, each its own module (2026-10-24): modern (2022+) and without distracting vocals are
+judged by two separate modules, one for how modern a track is and one for how distracting its vocals are, each from
+many indirect signs.
 
   modernity.assess(con, track) -> Assessment(score 0..1 = confidence the track is a 2022+ original, evidence)
   vocal.assess(con, track)     -> Assessment(score 0..1 = strength of distracting vocals, evidence)

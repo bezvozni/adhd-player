@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Source: tracks straight from YouTube Music SEARCH (The owner 2026-10-24: "поиск нужно использовать как источник треков").
+"""Source: tracks straight from YouTube Music SEARCH (2026-10-24: search is a source of tracks too).
 Search ranks official songs by relevance and popularity, so a good query returns real releases, not farms.
 
 Queries live in table st_q and evolve:
@@ -36,7 +36,7 @@ def _tables(con):
 
 def _grow(con):
     """Artists he listened through / 👍'd become queries; so do the NAMES of user playlists people made (table pl) —
-    how people name music is a good search query (The owner 2026-10-24: "по любым запросам")."""
+    how people name music is a good search query (2026-10-24: any query is allowed)."""
     with music._lock:
         if con.execute("select 1 from sqlite_master where name='pl'").fetchone():
             titles = [r[0] for r in con.execute("select title from pl where title not like '(author%' "

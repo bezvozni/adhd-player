@@ -1,4 +1,4 @@
-// "Войти через GitHub" (The owner 2026-12-08: "лучше авторизацию" instead of a hand-made token file).
+// "Войти через GitHub" (2026-12-08: a proper sign-in instead of a hand-made token file).
 //
 // GitHub's device flow for a GitHub App: the exe asks github.com for a short code, shows it (and copies it), opens
 // github.com/login/device, and polls until the owner has typed the code and pressed Authorize. The token it gets can only do

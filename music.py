@@ -154,8 +154,8 @@ def disliked(con, t):
     return (a0, base) in _dis_cache["pairs"]
 
 
-# Switch for listening candidates (whole-track check). History: off/on 2026-10-23; OFF again 2026-10-24 — the owner:
-# "давай проверку звука пока отложим, проверять звук будешь когда будут Alt+C нажатия". So candidates pass by
+# Switch for listening candidates (whole-track check). History: off/on 2026-10-23; OFF again 2026-10-24: listening to
+# candidates is postponed until there are enough Alt+C likes to learn from. So candidates pass by
 # year / lyrics / title / singer / cover / official release / farm rules only; audio is used just to fingerprint the
 # tracks he 👍 (taste). Verdicts made by ear earlier stay remembered (vocal / calm stay out).
 AUDIO = False
@@ -200,17 +200,17 @@ def pool_ready(con):
         if {a.strip().lower() for a in (arts or "").split(",")} & sing:
             continue
         out.append({"videoId": vid, "title": title, "artists": arts})
-    # The owner: "чтобы под это действительно хотелось работать" — the most driving tracks (by sound) go first
+    # Music that makes you want to work: the most driving tracks (by sound) go first
     with _lock:
         en = {v: json.loads(f).get("energy", 0) for v, f in con.execute(
             "select videoId, features from tracks where features like '%\"energy\"%'")}
     out.sort(key=lambda t: -en.get(t["videoId"], 0))
     try:
-        aff = affinity(con)   # listened-through artists / sources first (The owner: "прослушал — большой плюс")
+        aff = affinity(con)   # listened-through artists / sources first (listening to the end is a big plus)
     except Exception:
         aff = {}
     sc = taste_scores(con, [t["videoId"] for t in out])
-    if sc:  # The owner: "особо меня цепляющее" — closest to what he likes first, the least like it left out
+    if sc:  # What hooks the listener: closest to what they like first, the least like it left out
         out.sort(key=lambda t: -sc.get(t["videoId"], -1))
         scored = [t for t in out if t["videoId"] in sc]
         if len(scored) >= 40:
@@ -289,7 +289,7 @@ MAX_PER_ARTIST = 3  # no "12 tracks of one improviser" among the ready tracks
 
 
 # ---------------- what the owner actually listens to ----------------
-# The owner 2026-10-24: "если я прослушал трек — это уже большой плюс ему и подобным, я уже не говорю о Alt+C".
+# 2026-10-24: a track listened to the end is already a big plus for it and for similar tracks, before any Alt+C.
 # A thread of the worker looks every LISTEN_POLL_S at Chrome's Windows media session (title, artist, position,
 # length). When the track changes: listened to the end (>= 80 % or within the last 20 s) -> 'done' (strong plus);
 # changed early without Alt+X -> 'early' (weak minus, never a ban). Table `plays`; per artist and per source the
@@ -322,15 +322,15 @@ def affinity(con):
 
 
 # ---------------- taste: what hooks the owner ----------------
-# The owner 2026-10-24: "плейлист ровный, не гавно, но … нужно чтобы ты научился подбирать что-то особо меня цепляющее".
+# 2026-10-24: the playlist is even and decent, but the player has to learn to pick what really hooks the listener.
 # PANNs gives a 2048-d embedding per 5 s window = a "sound fingerprint" (timbre, rhythm, density, mood). Whole-track
 # mean embeddings of what he LIKES (YT likes, tracks of his own playlists, Alt+C, his 5 references) and of what he
 # THREW AWAY (Alt+X) form two reference sets. A candidate's score = closeness to the liked set − half its closeness to
 # the thrown-away set (mean cosine to the k nearest of each). The playlist is ordered by this score; the weakest part
 # is left out. Taste tracks are only fingerprinted: no verdicts, no singer marks (they may be old or sung).
 TASTE_K, TASTE_CUT = 5, 0.25   # k nearest; drop the lowest-scoring quarter once enough is ready
-# The owner 2026-10-24: a skipped (Alt+X) track never comes back, but its author / genre / similar sound must NOT be cut —
-# "учитывать можно": similarity to skipped tracks only nudges the score down a little.
+# 2026-10-24: a skipped (Alt+X) track never comes back, but its author / genre / similar sound must NOT be cut:
+# similarity to skipped tracks only nudges the score down a little.
 DISLIKE_WEIGHT = 0.2
 OWN_PLAYLISTS_SKIP = ("Работа: современное без вокала", "Episodes for Later")
 

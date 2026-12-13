@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sources: Spotify search and SoundCloud search (The owner 25.10: "добавить спотифай и саундклауд", his own accounts).
+"""Sources: Spotify search and SoundCloud search (2026-10-25: Spotify and SoundCloud, through the listener's own accounts).
 
 Queries are shared with the YouTube search source (st_q: genres + years, artists he listened through / 👍'd,
 names of user playlists); each platform keeps its own record of what each query gave (table fq), so a query

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Source: the YouTube Music recommender, exploited on every channel it exposes (The owner 2026-10-24: "систему рекомендаций
-самого YouTube Music эксплуатировать на полную со всеми возможными фильтрами"). Kept separate from the people's
+"""Source: the YouTube Music recommender, exploited on every channel it exposes (2026-10-24: use YouTube Music's own
+recommender to the full, with every filter it has). Kept separate from the people's
 choice (sources/user_playlists.py). Every candidate goes through all rules (music.verdict).
 
 Channels, one per step in turn (table rec_state):

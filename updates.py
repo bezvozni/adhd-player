@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Updates from GitHub main, shown in the exe's title bar (The owner 2026-12-08: "в шапке должны быть видны обновления и
-возможность обновиться").
+"""Updates from GitHub main, shown in the exe's title bar (2026-12-08: the title bar shows that an update is available and
+offers to install it).
 
 Two kinds of player folder:
-  git    a checkout (The owner's own): `git fetch origin main` every 10 minutes; updating = `git merge --ff-only origin/main`.
-  token  the folder the exe unpacked (no .git): the GitHub API with a read-only token (The owner 2026-12-07: "токен только на
-         чтение", kept locally): github-token.txt beside ADHDPlayer.exe, or state/github-token.txt. The commit the
+  git    a checkout (a developer's): `git fetch origin main` every 10 minutes; updating = `git merge --ff-only origin/main`.
+  token  the folder the exe unpacked (no .git): the GitHub API with a read-only token (2026-12-07: the token
+         is read-only and kept locally): github-token.txt beside ADHDPlayer.exe, or state/github-token.txt. The commit the
          folder holds is in .source-sha (written here after an update) or .payload-id (written by the exe build).
          Updating = download main as a zip and write its files over the folder. The listener's data folders are
          never in the zip, so they are never touched.

@@ -1,6 +1,6 @@
 # IPFS direction (M42) — proposal, not a decision
 
-Status: **proposal for the listener to accept or change**. Captured from "запиши будущий выход плеера в ипфс" (2026-12-02).
+Status: **proposal for the listener to accept or change**. Captured from a request to write down the player's future path to IPFS (2026-12-02).
 Nothing here changes the running player. It records the options so that today's architecture choices keep IPFS possible.
 
 ## What IPFS could carry
@@ -29,5 +29,5 @@ Nothing here changes the running player. It records the options so that today's 
 
 ## Open questions for the listener
 
-- Which of A/B is the "выход в IPFS" you meant: publishing the player, sharing the catalog, or both?
+- Which of A/B is the path to IPFS that was meant: publishing the player, sharing the catalog, or both?
 - Should catalog snapshots be signed by you only, or should others be able to publish and merge?

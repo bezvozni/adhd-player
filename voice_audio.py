@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Listening to a whole track with PANNs CNN14 (pretrained on Google AudioSet, 527 sound classes).
 
-2026-10-23: "нужен быстрый способ определения наличия вокала". The tagger reads every 5 s window of the WHOLE track
+2026-10-23: a fast way to tell whether a track has vocals. The tagger reads every 5 s window of the WHOLE track
 (about 3 s to stream the audio as 32 kHz mono through ffmpeg, about 0.5 s to tag), and its answer feeds the vocal and
 calm filters (rules/evidence.full_check) and the taste embeddings (music.embedding). audio_features.py shares the same model.
 
@@ -32,7 +32,7 @@ MIN_TRACK_S = 10
 FAST_PROB, FAST_SHARE = 0.3, 0.04
 VOICE_CLASSES = ("Speech", "Narration, monologue", "Singing", "Choir", "Yodeling", "Chant", "Male singing",
                  "Female singing", "Child singing", "Synthetic singing", "Rapping", "Humming", "Vocal music", "A capella")
-# 2026-10-23: lofi / chill "кодить под лоу-фай — это для наёмных работников, мне такое не подходит".
+# 2026-10-23: lofi / chill is out: it is background music, and the player is for driving music.
 # AudioSet genre/instrument classes summed over the whole track: driving vs calm.
 ENERGETIC = ("Electronic dance music", "Techno", "House music", "Drum and bass", "Dubstep", "Trance music", "Electro",
              "Electronic music", "Rock music", "Heavy metal", "Punk rock", "Drum", "Drum kit", "Bass drum",

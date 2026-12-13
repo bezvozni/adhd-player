@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""The owner's Spotify account (official Web API + Web Playback SDK; he has Premium since 2026-10-25).
+"""The owner's Spotify account (official Web API + Web Playback SDK; playback needs Premium).
 
   py spotify.py login     one time: opens Spotify's "Allow" page; he clicks Allow; tokens are kept in auth/
   py spotify.py me        who is signed in and the plan (premium / free)
 
-The owner 25.10: "все платформы должны получать информацию что я слушаю" — Spotify counts a play only when Spotify
+2026-10-25: every platform should learn what the listener plays. Spotify counts a play only when Spotify
 itself plays it, so the own player becomes a Spotify device (Web Playback SDK) and plays Spotify tracks there.
 Authorization: PKCE (no client secret). The Client ID (public, not a secret) is in auth/spotify_client_id.txt,
 tokens in auth/spotify_token.json — never printed.

@@ -107,7 +107,7 @@ def lyrics_chars(vid):
 # ---------------- singing artist ----------------
 
 ARTIST_TOP = 5   # popular songs of the artist checked for lyrics
-# The owner 2026-10-20: "хорошо, если автор вообще работает без вокала" -> keep only artists whose popular songs are
+# 2026-10-20: best when the artist works without vocals at all -> keep only artists whose popular songs are
 # (almost) all lyric-free: 2+ of the top 5 with lyrics = a singing artist, all his tracks out
 
 
@@ -176,8 +176,8 @@ def heard(con, t):
 
 
 # ---------------- background worker: whole-track check ----------------
-# The owner 2026-10-23: "надо всю продолжительность скачивать и слушать ... должна работать всегда в фоне, всё равно
-# ресурсы простаивают". The worker listens to EVERY track of the playlist and of the prepared next list in full and
+# 2026-10-23: download and listen to the whole length, always in the background, since the resources sit idle
+# anyway. The worker listens to EVERY track of the playlist and of the prepared next list in full and
 # throws out anything with singing; every few hours it takes new tracks from the search source into the pool.
 # Whole-track calibration (seconds with vocals-stem/mix > 0.4): Strobe 31, Persona 2, Anyma Syren 17, Bicep Glue 10
 # (instrumental / chops) vs Charlotte de Witte Overdrive 66, Kavinsky Nightcall 75, Adele Hello 228 (sung).
@@ -185,7 +185,7 @@ FULL_LEVEL, FULL_SECONDS, FULL_SHARE = "0.4", 10 ** 9, voice_audio.FAST_SHARE  #
 
 
 def cover_check(con, vid, title, artists):
-    """The owner 2026-10-23: "только современные треки". A new instrumental/lofi version of an older song by someone else
+    """2026-10-23: modern tracks only. A new instrumental/lofi version of an older song by someone else
     (Heat Waves 2020, Ordinary People 2004…) passes the album-year test, so: search the TITLE alone; the same title by
     another artist released before music.MODERN_FROM = an older original -> verdict 'cover'. Cached in tracks.cover_of.
     Strict by design: common titles that an older song already used are dropped too."""
