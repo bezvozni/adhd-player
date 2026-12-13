@@ -198,6 +198,56 @@ class FeedTests(unittest.TestCase):
         sc.assert_not_called()
         yt.assert_not_called()
 
+    def test_spotify_top_tracks_rotates_time_ranges_and_paginates(self):
+        calls = []
+        def get(path, **params):
+            calls.append((path, params))
+            return {'items': [{'id': f"top-{params['time_range']}", 'name': 'Top Song'}], 'next': None}
+        with patch.object(feeds.spotify, 'get', side_effect=get):
+            a = self.job('spotify_top_tracks').step(self.con)
+            b = self.job('spotify_top_tracks').step(self.con)
+        self.assertEqual([c[1]['time_range'] for c in calls], ['short_term', 'medium_term'])
+        self.assertEqual((a['feed']['kind'], b['feed']['key']), ('top', 'me:medium_term'))
+        self.assertEqual(source_graph.sources_for(self.con, 'sp:top-short_term')[0]['kind'], 'top')
+
+    def test_spotify_recently_played_advances_and_resets_before_cursor(self):
+        calls = []
+        def get(path, **params):
+            calls.append(params)
+            if 'before' not in params:
+                return {'items': [{'track': {'id': 'rec-1', 'name': 'Recent 1'}}], 'cursors': {'before': '1700000000'}}
+            return {'items': [{'track': {'id': 'rec-2', 'name': 'Recent 2'}}], 'cursors': {}}
+        with patch.object(feeds.spotify, 'get', side_effect=get):
+            a = self.job('spotify_recently_played').step(self.con)
+            b = self.job('spotify_recently_played').step(self.con)
+        self.assertNotIn('before', calls[0])
+        self.assertEqual(calls[1]['before'], '1700000000')
+        self.assertEqual((a['feed']['kind'], b['feed']['candidates']), ('history', 1))
+        self.assertEqual(source_graph.sources_for(self.con, 'sp:rec-2')[0]['kind'], 'history')
+
+    def test_spotify_public_playlists_respects_limit_10_skips_nulls_and_reads_items(self):
+        self.con.execute("insert into liked values('sp:seed','Song','Worakls, Guest','2026-12-08')")
+        self.con.commit()
+        seen = []
+        def get(path, **params):
+            seen.append((path, params))
+            if path == 'search':
+                self.assertLessEqual(params['limit'], 10)
+                self.assertEqual(params['type'], 'playlist')
+                return {'playlists': {'items': [None, {'id': 'pub-pl-1', 'name': 'Worakls Mix'}]}}
+            self.assertEqual(path, 'playlists/pub-pl-1/items')
+            return {'items': [
+                {'item': {'id': 'pub-track-1', 'name': 'Pulse'}},
+                {'is_local': True, 'item': {'id': 'local-1', 'name': 'Local'}},
+                {'item': {'id': 'ep-1', 'type': 'episode'}},
+            ], 'next': None}
+        with patch.object(feeds.spotify, 'get', side_effect=get):
+            res = self.job('spotify_public_playlists').step(self.con)
+        self.assertEqual(seen[0][1]['q'], 'Worakls')
+        self.assertEqual(res['feed']['candidates'], 1)
+        src = source_graph.sources_for(self.con, 'sp:pub-track-1')[0]
+        self.assertEqual((src['platform'], src['kind'], src['key']), ('spotify', 'playlist', 'pub-pl-1'))
+
 
 if __name__ == '__main__':
     unittest.main()
