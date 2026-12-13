@@ -3,275 +3,87 @@
 [![Tests](https://github.com/bezvozni/adhd-player/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bezvozni/adhd-player/actions/workflows/tests.yml)
 [![ADR](https://github.com/bezvozni/adhd-player/actions/workflows/adr.yml/badge.svg?branch=main)](docs/adr/README.md)
 
-*Music That Works* («Музыка для работы») — классический десктопный плеер поверх современных стриминговых сервисов, чтобы изолироваться от шума вокруг и концентрироваться на задаче.
+*Music That Works*: a desktop music player for focused work. It sits on top of streaming services, picks modern
+(2022+) tracks without distracting vocals, plays them from complete local files, and learns from what you listen
+through, like and skip. Two keys control it from any app.
 
-## Change the player in your own words
+This is a personal project that runs on Windows. Other systems can run the worker, the page and the tests, without
+the global keys and system volume. Selection is still being tuned.
 
-New here? [CONTRIBUTING.md](CONTRIBUTING.md) walks from fork and guest start to your own services and a pull request.
+## How it works
 
-Open your fork in a coding agent and say what you want to see or hear. For example, “Small covers look blurry on my big screen.” The agent uses the [project instructions](AGENTS.md) to record your wish, make one change, check it and prepare a pull request. You can add another idea or ask where work stopped at any time.
+- **Sources.** A background worker (`worker.py`) collects candidates from YouTube Music: its recommendations, search,
+  user playlists, new releases and your references (`sources/`). Spotify, SoundCloud and TikTok support is kept but
+  off by default; `MUSIC_PLATFORMS=youtube,soundcloud` turns a platform back on (`platform_scope.py`).
+- **Rules.** Every candidate is judged by `music.verdict()`: official release, no content farm, modern original
+  (`rules/modernity.py`) and no distracting vocals (`rules/vocal.py`), from release years, lyrics, titles and the
+  artist's other songs.
+- **Queue.** Tracks are downloaded whole and checked before they play (`local_audio.py`, `drive_audio.py`), so a
+  slow network never interrupts a track. The page `player.html` plays the queue that `player.py` keeps in SQLite and
+  reports what really happened: start, progress, end, skip.
+- **Learning.** Listening time, likes and skips feed the next picks (`retention.py`, `diversity.py`, `feedback.py`).
+  A track you listen to the end is kept in `library/`.
 
-For the original project, contributors can also open the [ADHD Player Kanban board in Executive Prosthetics](https://github.com/users/bezvozni/projects/3/views/2). The agent maintains the cards. You can read them or change their status directly. The development CLI reads the board on demand, independently of audio playback.
+## Keys (Windows)
 
-To bind a checkout, authenticate GitHub CLI and set `owner`, `number` and `expect_title` in the ignored `cache/project-board.json`. A project-only binding is read-only. Set `repository` to the published repository's exact `owner/name` to manage native issues. A fork that wants project drafts can explicitly set `"drafts": true`. The optional `gh_bin` and `gh_config_dir` settings support portable GitHub CLI installations. From the music directory, run `python -B project_board.py list` to inspect cards and statuses.
+The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
+alone: Ctrl+C never touches the player.
 
-## Принцип плеера
+| Key | Tap | Hold |
+|---|---|---|
+| Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on | 600 ms: pause / resume |
+| Left Ctrl | louder by a third of what is left up to your level; counts as a like | 300 ms: Windows volume down |
+| Both together | show the player window; keep holding to assign new keys | |
 
-**Плеер должен играть мне нужную музыку. Это всё, что мне нужно от плеера.** Подбор, интерфейс и технические улучшения служат этой цели. Момент готовности к выпуску определяет пользователь по тому, насколько его устраивает музыка в обычной работе.
+Your level is set with the Windows volume; the player then quietly brings Windows back to 50% and adjusts its own
+gain ([dev/volume-flow.md](dev/volume-flow.md)).
 
-## Условия будущего выпуска
+## Run it
 
-Когда подбор будет полностью устраивать пользователя, подготовить репозиторий к самостоятельному запуску и доработке.
+Python 3.10+ and, for downloads, ffmpeg.
 
-- Чистый форк запускается по README. Пользователь может подключить свои Spotify, YouTube Music, SoundCloud, TikTok и другие поддерживаемые интеграции. Гостевой запуск сразу даёт музыку из источников, доступных без входа.
-- В форке доступны готовые наработки, правила подбора, настройки и инструкции для кодинг-агента. Аккаунты, ключи и личная история каждого пользователя хранятся в его локальной среде.
-- Собственный форк — обязательное условие использования. Когда персональная доработка доведена до рабочего результата, пользователь открывает pull request из своего форка в основной репозиторий. README, инструкции для кодинг-агента и шаблон PR ведут от запуска и настройки до подачи проверенной доработки. В PR описывают сценарий, изменение и способ его проверки.
-
-Код восстановлен 22.11.2026 из переписки Claude Code за октябрь: полные записи `Write`, замены `Edit` и изменения текстовых файлов из команд. Текущая папка владельца — `<checkout>` (до переноса — `…/music`).
-
-Восстановление исходников завершено. 23.11.2026 подключены Spotify Premium, YouTube Music и SoundCloud; запущены подбор, плеер и AutoHotkey. 24.11.2026 воспроизведение переведено на полностью загруженные локальные файлы: прямые потоки Spotify/SoundCloud больше не используются. Подбор сохраняет обе площадки; YouTube Music помогает найти строго совпадающую запись. Пользователь подтвердил слышимость. Spotify SDK ранее давал реальные обрывы DEMUXER_UNDERFLOW; его счётчик сам по себе не доказывал звук.
-
-## Сохранённое поведение
-
-- При открытии окна плеер сразу запрашивает очередь и запускает первый подготовленный файл. Если браузер требует действия пользователя, кнопка **Play music** запускает тот же трек по Enter или щелчку.
-- Клавиши (`desktop/windows/hotkeys/keys.py`, без AutoHotkey) только слушают: в других программах они продолжают работать как обычно, а плеер реагирует, только когда клавишу нажали отдельно (Ctrl+C плеер не трогает).
-- **Правый Ctrl — следующий трек.** Первое нажатие сразу включает следующий трек, второе в пределах 200 мс возвращает прежний и перематывает вперёд на 30% оставшегося времени. Удержание 600 мс — **пауза** / продолжение: пауза наступает сразу и держится при повторах, ожидающих стартах и ответах очереди; **Resume music** или кнопка Play продолжают тот же трек, не меняя громкость и не ставя оценку.
-- **Левый Ctrl — громкость.** Нажатие добавляет треть оставшегося до твоего уровня (см. ниже) и считается лайком; если трек ещё не начал играть, возобновляет его. Удержание 300 мс убавляет громкость Windows на 2 пункта каждые 75 мс, пока клавиша нажата.
-- Скрытая игра с громкостью (`dev/volume-flow.md`): громкостью Windows ты задаёшь плееру максимум («твой уровень» — то, что слышно, когда ты закончил крутить; прибавка — это лайк). Потом плеер медленно и неслышно возвращает Windows к 50%, подстраивая свою громкость, а свою незаметно убавляет (0,04 дБ за шаг раз в 10 с, реже, если ты часто прибавляешь). Громче твоего уровня не бывает. Клавиша громкости (левый Ctrl) добавляет треть оставшегося до твоего уровня. Внизу окна две шкалы на одной оси: нижняя — Windows, верхняя — громкость плеера внутри неё, светлая метка — твой уровень.
-- Источник подбора по умолчанию — **YouTube Music** (`platform_scope.py`). Spotify, SoundCloud и TikTok отложены: их история, лайки и код сохранены, но фон к ним не обращается; включить снова можно переменной `MUSIC_PLATFORMS`, например `MUSIC_PLATFORMS=youtube,soundcloud`. Играют только готовые локальные файлы. Для SoundCloud и YouTube берётся тот же трек; для Spotify допускается только уже найденный YouTube Music twin с совпадающими полным названием и исполнителем, без удаления признаков версии/ремикса. Если доступной точной копии нет, трек не запускается. Старые поисковые модули YouTube сохранены как история; работают новые home/radio.
-- Фильтры: оригинальный выпуск с 2022 года, без отвлекающего вокала, каверов, старых переизданий и усыпляющего фона.
-- Подбор учится на времени прослушивания, лайках и пропусках. Перемотка не считается прослушанным временем. Продолжения готовятся заранее; браузер предварительно загружает их аудио. Полностью прослушанный без пропусков трек сохраняется в `library/`; решение основано на фактических диапазонах текущего прослушивания, а не на прежнем пороге обучения 80%. Незавершённые и перемотанные треки в постоянную коллекцию не попадают.
-- Интерфейс — одна страница `player.html` со своими стилями, без фреймворка. Управление — двумя клавишами.
-
-### Как сменить горячие клавиши
-
-Нажми обе клавиши плеера вместе: окно плеера сразу появляется, полоса отсчёта идёт 1,5 с. Затем нажми новую клавишу громкости и новую клавишу «следующий трек». Окно снова прячется, новые клавиши работают сразу. Esc или раннее отпускание ничего не меняют.
-
-Клавиши хранятся отдельно для каждого пользователя Windows в `state/hotkeys/<домен>_<пользователь>_two-keys.txt` как коды виртуальных клавиш `громкость,следующий`. Изменение файла применяется за две секунды без перезапуска.
-
-### Complete listening and storage recovery
-
-Listening coverage belongs to one playback occurrence. Reusing a prepared audio element does not inherit its earlier native `played` history. The player records ranges only while its playback and monotonic clocks advance, excluding element pause, mute, buffering and seeking. This observes the media element; it cannot measure whether the person hears a hardware-muted speaker.
-
-A completed listen records a durable move intent before transferring audio to `library/`. Initialization retries unfinished audio/metadata moves and restores the database path. An existing destination recording or metadata is preserved rather than overwritten. Pending full listens stay protected from cache cleanup and later partial events. The journal covers new saves; it does not guess the identity of historical orphan files.
-
-A deliberate skip with explicitly empty measured coverage is recorded as `unheard`, with no reward, forecast correction, Contact evidence or platform listening submission. It still counts toward rapid-skip reserve effort and consumes that occurrence once. The cached file remains reusable; the unstarted track is deferred from selection for 30 minutes without a durable dislike. Any positive coverage remains listening evidence, even if the displayed duration rounds to zero. Older events without coverage are not reinterpreted.
-
-Developer checks: `node test_player.cjs` and `python -X utf8 -B -m unittest test_local_audio`. The optional real-media check requires Playwright and an installed Chromium browser: `python -X utf8 -B dev/check_played_ranges.py --browser <executable>`. It uses silent generated audio in its own headless profile and temporary storage.
-
-### Browser startup checks
-
-`node test_player.cjs` covers opening, a rejected play request and retrying the same track. The optional native check needs Playwright and an installed Chromium browser: `python -X utf8 -B dev/check_player_startup.py --browser <executable>`. It uses silent synthetic media and separate headless profiles, intercepts every request and never contacts personal accounts or controls user windows. It checks both allowed and blocked autoplay while a nonessential image remains pending. The blocked case activates the focused button with Enter in the owned test page and verifies the same track/audio element, one start and no rating. The allowed case also plays a full synthetic track and measures the natural handoff to its already prepared successor while the refill stays pending. The measurement describes media events, not physical speaker latency.
-
-Browser permission may require a gesture on first use. The player requests playback and explains a rejection; these checks do not grant permission in the listener's browser or prove physical sound or hotkey delivery.
-
-Optional timeline acceptance: `python -X utf8 -B dev/check_timeline.py --browser <executable>` requires Playwright and Chromium. It uses separate headless profiles, intercepted requests and silent synthetic audio. Both 100-to-12 and 12-to-100-second natural handoffs run at 1× and 2× density, checking full width, proportional progress, bet height, stale-column removal and visibility without a future track. It does not use personal accounts or user windows.
-
-Optional column layout acceptance: `python -X utf8 -B dev/check_column_layout.py --browser <executable>` checks long labels, narrow/short/final-second columns, recorded-factor priority and 48×32 physical-pixel artwork limits at 1×/2×. It keeps one silent synthetic audio element advancing while layout changes. Columns show verified artwork; automatic video is not admitted because the current audio/artwork contract provides no verified silent video source or intrinsic video dimensions.
-
-## Файлы
-
-- `music.py` — база, правила, фоновый поиск и запуск локального сервера.
-- `player.py`, `player.html` — сервер на `127.0.0.1:8791` и плеер.
-- `desktop/` — десктоп-адаптер: всё, что зависит от операционной системы. Остальной код вызывает только его интерфейс (`desktop/__init__.py`): блокировка единственного воркера, скрытый запуск фона, окно плеера, вход через отдельный профиль Firefox, путь к Chrome, две глобальные клавиши и системная громкость.
-  - `desktop/windows/` — Windows: `hotkeys/keys.py` (клавиши плеера без AutoHotkey: левый Ctrl громкость, правый Ctrl следующий трек, удержание правого — пауза; срабатывают только поодиночке; обе вместе показывают плеер и через 1,5 с включают переназначение), `volume.py` (громкость через pycaw) и `install-startup.ps1` (автозапуск через Планировщик).
-  - `desktop/portable.py` — другие ОС для разработки и проверок: тот же интерфейс без глобальных клавиш и громкости.
-- `app/` — манифест и иконки: плеер устанавливается как PWA и открывается отдельным окном без вкладок.
-- `spotify.py`, `sc.py`, `accounts.py`, `platforms/` — доступ к площадкам и их сведения о треках.
-- `sources/`, `rules/`, `ytsearch.py` — независимые источники и проверки.
-- `retention.py`, `diversity.py` — обучение на удержании и выбор отличающихся треков.
-- `audio_features.py` — признаки звука каждого подготовленного трека (теги PANNs и эмбеддинг CLAP, на видеокарте, в фоне), пока файл ещё есть; `python -X utf8 -B audio_features.py backfill` досчитывает архив Google Drive. Нужны `torch`, `panns_inference`, `transformers`, чекпойнт PANNs и модель CLAP в кеше Hugging Face; без них модуль просто выключается.
-- `local_audio.py` — загрузка целого файла, проверка продолжительности, временный кеш и постоянная коллекция; `/api/audio` поддерживает Range для быстрой перемотки.
-- `RECOVERY.json` — SHA-256 журнала, происхождение файлов, исключённые операции и изменения при восстановлении.
-- `recover_history.py` — повторное извлечение в отдельную папку. Исторические команды оболочки не исполняются; текстовые преобразования работают с виртуальными файлами и ограниченным набором модулей.
-
-Комментарии внутри восстановленных файлов сохраняют историю разработки. Старые упоминания плейлиста, YouTube-плеера и автозапуска описывают прежние этапы; актуальное состояние указано здесь и в координации.
-
-## Что потребуется для воспроизведения
-
-Исходники не содержат прежних cookies, OAuth-токенов, профиля Firefox, базы треков, лайков, дизлайков и обученных предпочтений. При проверке 23.11.2026 Spotify API подтвердил Premium. Прежняя обученная база не найдена; новая база создаётся локально.
-
-Историческое воспроизведение Spotify использовало Web Playback SDK и Premium. Сейчас OAuth PKCE нужен для каталога/аккаунта; SDK-плеер из окна удалён, локальное прослушивание не считается проигрыванием Spotify. Нужен публичный Client ID своего приложения в `auth/spotify_client_id.txt`; callback — `http://127.0.0.1:8792/callback`. Токены создаются только после нового входа.
-
-Для SoundCloud и проверок YouTube Music код читает вход из собственного профиля `browser/firefox-profile`. Он не использует основной профиль браузера. Firefox и Chrome должны быть установлены по путям, заданным в коде.
-
-Основные зависимости перечислены в `requirements.txt` по версиям, обнаруженным при восстановлении. Семантическая модель BAAI/bge-base-en-v1.5 закреплена на revision `a5beb1e3e68b9ab74eb54cfd186867f64f240e1a`. Рабочие 11 файлов находятся в `cache/models/bge-base-en-v1.5-a5beb1e3e68b9ab74eb54cfd186867f64f240e1a`; загрузчик использует только эту локальную копию. При переносе на другой ПК её нужно восстановить отдельно; происхождение, лицензия MIT и SHA256 перечислены в `provenance/records/bge-music-embeddings.json`. На текущем Windows предварительный импорт PyArrow устранил наблюдавшийся нативный сбой при загрузке sentence-transformers; полная причина сбоя DLL не установлена. Модель дала два нормированных вектора размерности 768; worker успешно загрузил её. Для необязательной проверки звука нужны также FFmpeg, PyTorch, librosa, Demucs/PANNs и их веса. Восстановление сторонних моделей и прежней правки установленного PANNs в задачу не входило.
-
-Для повторного запуска из этой папки достаточно `python -X utf8 -B music.py player`. Новые входы нужны лишь при истечении доступа. Отдельные команды:
-
-```powershell
-python -X utf8 -B music.py login
-python -X utf8 -B spotify.py login
-python -X utf8 -B music.py worker
+```
+pip install -r requirements.txt
+python -X utf8 -B music.py login        # sign in to YouTube Music (optional: guests get public sources)
+python -X utf8 -B music.py player       # start the worker if needed and open the player window
 ```
 
-`worker` остаётся работающим процессом. После его старта [ADHD Player](http://127.0.0.1:8791/) доступен на этом ПК. Команда `python -X utf8 -B music.py player` при необходимости запускает фон и открывает страницу плеера в браузере Windows по умолчанию.
+`music.py worker` runs only the background worker; the player is then at <http://127.0.0.1:8791/>.
+`desktop/windows/install-startup.ps1` starts the worker at Windows sign-in. A single Windows executable is described
+in [desktop/windows/exe/README.md](desktop/windows/exe/README.md).
 
-По запросу владельца `.\desktop\windows\install-startup.ps1` регистрирует задачу **ADHD Player** для текущего пользователя (и аккуратно заменяет прежнюю задачу `Music That Works`, если она указывает на этот же скрипт). Укажите `-Python` с путём к обычному Python, если в PATH первым стоит псевдоним. Задача выполняет `ensure-worker` при входе в Windows и каждую минуту. Команда запускает только отсутствующий фоновый процесс.
+Sign-ins, the browser profile, the database, listening history and audio stay on your computer in `auth/`,
+`browser/`, `cache/`, `state/` and `library/`, which git ignores.
 
-## Проверка
+## Tests
 
-From the directory containing `music.py`, prepare the test cache and run the offline checks:
+The tests run offline, with temporary state and mocked services:
 
-```powershell
-python -X utf8 -B -c "from pathlib import Path; Path('cache').mkdir(exist_ok=True)"
-python -X utf8 -B -m unittest discover -s . -p 'test_*.py' -v
+```
+mkdir cache
+python -X utf8 -B -m unittest discover -p "test_*.py"
 node test_player.cjs
 ```
 
-These checks use temporary state and mocked external calls. They require the Python dependencies but do not require personal accounts. The optional TikTok browser feed discovers Chrome or Chromium through PATH or the standard Windows Chrome directories. A missing browser produces an explicit requirement error. The global keys use Windows Raw Input and need no extra program. The launch tests use fixtures and do not start a browser or the keys.
-
-Проверены пустая база, отбор площадок и кандидатов, память пропусков, год и вокал, учёт времени, адресация команд активному окну, первое/второе Alt+X, Alt+C и готовое продолжение очереди. Модель и сетевые вызовы в этих проверках не запускаются. Текущие проверки очереди перечислены ниже; результаты прежнего этапа сохранены в координации. Процесс AutoHotkey запущен. Команды идут напрямую через WinHTTP к локальному API, без запуска Python на каждое нажатие; Python остаётся для открытия закрытого окна по Alt+C. Проверка функции команды: 3.3–4.8 мс после прогрева (первый вызов 16.4 мс), прежний путь через Python — 111–126 мс. События seeked/playing в браузере пришли через 107.8/162.4 мс, включая отдельный запуск AHK-пробы; это отдельные измерения, не гарантия для любой нагрузки. Первый локальный трек прошёл все 234.446 секунды и сохранился; следующий неполный/перемотанный файл удалён из временного кеша.
-
-Приватные и создаваемые файлы находятся в `auth/`, `browser/`, `cache/`, `library/`, `dev/INBOX.md` и исключены из Git. Точка продолжения: `HISTORY.md`.
-
-## Компактное окно — 23.11.2026
-
-По выбору пользователя: заголовок «Музыка для работы», собственная SVG-иконка с зелёной нотой, окно 640×560, до пяти следующих треков. «Подбор и диагностика» раскрывается отдельно. Основные команды остаются Alt+X / Alt+C. Текущему окну размер и свёрнутая диагностика применены без перезагрузки звука; при следующем открытии они берутся из исходников. Это иконка страницы/окна Chrome; отдельный установленный ярлык Windows не создавался.
-
-## Окно приложения (PWA) — 04.12.2026
-
-Плеер открывается отдельным окном без вкладок и адресной строки. `music.py player` запускает Chrome в режиме приложения (`--app`) со своим профилем `browser/chrome-player`; звук стартует без щелчка. Без Chrome страница открывается в браузере по умолчанию. Страница устанавливается как PWA (`app/manifest.webmanifest`): в обычном Chrome откройте http://127.0.0.1:8791/ и нажмите значок установки в адресной строке. Service worker нет, ответы не кешируются: правка `player.html` видна после перезагрузки окна (Ctrl+R).
-
-## Файлы и отсутствие сетевых обрывов
-
-Сначала yt-dlp скачивает аудио целиком, затем FFprobe сверяет продолжительность с источником. Превью и загрузки с потерянными фрагментами отклоняются. Играет исходный кодек без повторного кодирования; HTTP-сервер читает файл с диска и поддерживает byte Range. Во время самого трека внешняя сеть не нужна. Постоянная очередь хранится в SQLite и пополняется двумя загрузчиками независимо от окна. Ручной переход допускает два новых трека; первый автопереход — ни одного, второй и последующие подряд — по одному. Переход забирает один трек из очереди; ручной сбрасывает серию автопереходов. Фиксированного потолка 24 больше нет. При подготовке первыми идут YouTube Music, Spotify и TikTok. SoundCloud включается для разнообразия после трёх готовых треков основных каталогов или когда других готовых файлов нет. Если новых файлов нет, плеер берёт ранее сохранённый трек без дизлайка. Когда нет и сохранённых файлов, окно показывает загрузку; к незагруженному потоку не переключается.
-
-`cache/audio/` — временные файлы; `library/<исполнитель — трек [id]>/audio.*` — постоянная коллекция, рядом источник и SHA256 в source.json. Это отдельные аудиофайлы, не запись системного микшера; уведомления и микрофон не записываются. После аварийного закрытия часть временного кеша может остаться; это не постоянная коллекция. Старый кеш уже обслуженных треков не блокирует подготовку нового запаса.
-
-Источники и сохранённые инструменты: `provenance/records/yt-dlp-music-local-cache.json`, `provenance/records/ffmpeg-music-local-cache.json`, `provenance/records/autohotkey-music.json`. Качество вокальных правил отдельно не переоценивалось; восстановленный необязательный PANNs checkpoint отсутствует и его прежний путь отмечен в журнале worker.
-
-Поздний ответ очереди сравнивается с текущими и уже игравшими треками после получения ответа. Дубли и уже пропущенные ID не возвращаются в очередь при быстрых переключениях.
-
-
-## Alt+X, источники и обратная связь — 24.11.2026
-
-Одно Alt+X сразу включает следующий готовый файл. Второе в пределах 200 мс возвращает прежний файл и ставит позицию `p + 0.3 * (duration - p)`, где p — позиция первого нажатия. Прежний Audio остаётся в памяти на время жеста. Отменённый переход не записывает пропуск и не отправляет платформам старт краткого превью. Alt+C сохраняет прежнее назначение. Проверка на настоящем аудио: первая смена 5,4 мс, второе нажатие через 80 мс вернуло позицию 110,321798 с при ожидаемых 110,3217986 с; ложных событий plays не было. Это измерение одного перехода, не гарантия максимальной задержки.
-
-Девять каналов поиска: Spotify и SoundCloud search; SoundCloud related и playlists; Spotify saved, playlists и artist catalog; YouTube Music home и radio. Шаг берёт до восьми кандидатов из конкретного источника. Планировщик пробует каналы, затем учитывает лайки, дослушивания и пропуски; временно недоступные каналы ждут окончания cooldown. У каждого трека могут быть несколько источников в `track_sources`; `liked.videoId` связывает лайк с треком. Старые метки сохранены отдельными historical-источниками, старые лайки/plays не переписаны.
-
-Каталог, прошедшие правила кандидаты и скачанные файлы считаются отдельно. Пять следующих файлов и текущие загрузки видны в окне. Локальный API запускается до прогрева модели; интерактивное ранжирование читает только готовые отпечатки. Отсутствующие необязательные веса PANNs больше не запрашиваются при выключенном AUDIO.
-
-Локальное Spotify-прослушивание не создаёт историю Spotify, длительность и системная громкость ему не передаются. Лайки отправляются через актуальный `me/library`; два прежних лайка восстановлены и подтверждены чтением аккаунта. YouTube Music получает add_history_item при старте и rate_song при оценке; успешность конкретного запроса видна в worker.log. SoundCloud получает попытку history/like, но текущий API отклонял лайки DataDome 403; чтение рекомендаций работало. Успешное чтение не доказывает принятие истории или влияние на алгоритм рекомендаций. Плеер не обходит проверку аккаунта.
-
-
-## Постоянная очередь и точные правила пополнения — 24.11.2026
-
-Показанный список — обязательная FIFO-очередь `play_queue`, а не меняющиеся рекомендации. Обновление окна, лайк, пропуск и новые оценки не переставляют и не убирают её элементы. Алгоритм использует источники трёх платформ только для выбора нового хвоста. Все элементы имеют постоянный `queue_id`; подтверждённый старт снимает ровно этот элемент, повторное подтверждение ничего не снимает. Если файл действительно не проигрывается, окно явно показывает трек и ошибку.
-
-Пополнение по уточнённым правилам пользователя:
-
-| Переход | Добавить в хвост | Изменение длины после выхода одного трека в эфир |
-| --- | ---: | ---: |
-| Ручной | 2 | +1 |
-| Первый автоматический подряд | 0 | -1 |
-| Второй и дальнейшие автоматические подряд | 1 | 0 |
-
-Ручной переход обнуляет серию автоматических. Отменённый двойным Alt+X переход ничего не добавляет. Лайк и закрытие страницы тоже не создают пополнение. Счётчики и квитанции переходов сохраняются в базе; повторная доставка не добавляет второй раз. Таймера уменьшения и верхнего порога 24 нет. При пустой новой базе начальный план — два следующих трека; существующая видимая очередь при переходе сохранена целиком.
-
-При долгом удержании алгоритм сравнивает до 400 кандидатов и уменьшает случайность выбора; при быстрых пропусках использует более быстрый просмотр до 80 кандидатов. Это касается только ещё не добавленных треков. Первые пять видны сразу, весь оставшийся хвост раскрывается отдельно; в памяти предварительно загружаются текущий файл и пять следующих. Черновой кеш не является очередью: при нехватке места для нового отбора можно освободить только неигравшие, несохранённые, необязательные файлы вне текущих кандидатов. Текущий файл, библиотека и вся очередь защищены.
-
-Проверка текущей реализации: 66 Python-тестов и 31 JS-контракт. На настоящем воспроизведении первый автопереход взял голову очереди, оставил тот же хвост и не добавил треков.
-
-
-## Источник звука и обратная связь платформам — 24.11.2026
-
-Каталог и звук независимы. Spotify, YouTube Music и SoundCloud продолжают поставлять рекомендации; для новых файлов приоритет у точной YouTube Music-копии, запасной источник — SoundCloud. Версия и исполнитель проверяются строго. Ошибка основного источника включает поиск/загрузку точного запасного, без переключения на другой ремикс. В окне отдельно указаны источник звука и каталог, где нашли трек. Уже готовая очередь сохраняет порядок.
-
-После услышанного интервала от секунды история передаётся известным точным копиям на YouTube Music/SoundCloud. В диагностике видны подтверждение чтением истории, отправка без подтверждения, ошибка или отсутствие поддерживаемого writer. Явные лайки/оценки зеркалируются проверенным копиям; само прослушивание не создаёт лайк. Spotify получает такие оценки, но история локального файла ему не отправляется. Это не синхронный статус «сейчас играет» во всех приложениях и не гарантия влияния на закрытый алгоритм рекомендаций.
-
-Проверены настоящие данные: Spotify-каталог дал полный YouTube-аудиофайл на 156.001 с; один ранее поставленный лайк появился в YouTube Music. SoundCloud историю после успешного POST не подтвердил чтением — плеер показывает это как «отправка без подтверждения». Все новые правила проверены 92 Python-тестами и 38 браузерными контрактами. Исправлены удаление ещё обязательного файла при pagehide, повторная загрузка упавшего preload и retry неудачного начального refill.
-
-
-## Ставки, интерфейс и TikTok — 24.11.2026
-
-Новый выбор пользователя заменяет FIFO-порядок выше: все принятые элементы остаются, но ожидающая очередь сортируется по числовой ставке. Пересчёт после новых plays/оценок не меняет звучащий файл. Отсортированный график показывает ставки, а отдельная история — ставку при выходе в эфир и фактическую награду. Это сырые значения алгоритма, не проценты уверенности или контакта. Ручное пополнение2, первое автоматическое0, последующие1 сохраняются. Низкая ставка может ждать дольше при появлении более высоких.
-
-Интерфейс плеера получил собственные CSS и SVG-анимации по явному разрешению пользователя. Web Monitors остаются отдельным проектом. Анимация не задерживает управление; reduced motion отключает движение. Пять следующих файлов предзагружаются, весь список раскрывается отдельно.
-
-После трёх подтверждённых ручных пропусков до8с за45с следующие треки начинаются с трети длительности. Удержание30с или истечение45с отключает это поведение. Перемотка не добавляет фактически услышанное время и не позволяет сохранить трек как полностью прослушанный. Двойное Alt+X сохраняет отдельное назначение: возврат и30% оставшегося времени.
-
-TikTok — нативный web-источник, не поисковая метка YouTube. Берутся библиотечные звуки с music_id, названием, автором и отдельным аудио music.playUrl. Original/неопознанные звуки отсеиваются. Аудио TikTok может быть фрагментом; интерфейс обозначает его. Для прежних правил2022+/вокал нужна строгая проверенная запись метаданных; неподтверждённые кандидаты не допускаются. Доступная сессия выделенного Firefox читается в памяти. Её наличие не доказывает персонализацию ленты. Если серверная страница не отдаёт ленту, источник читает ответ ForYou в отдельном Chrome без окна, с временным профилем и собственным локальным портом. Этот процесс закрывается после проверки. Медиа и запросы записи блокируются до загрузки. Рабочий клиент проверен на настоящей сессии: получил6роликов; музыкальные записи проходят отдельный строгий фильтр. История и лайки TikTok через плеер не отправляются; статус feedback — «не поддерживается». Реальные результаты доступа и проверки находятся в координации, происхождение — sources/records/tiktok-native-music.json.
-
-
-## Минимальный интерфейс по уточнениям пользователя
-
-Конкретную анимацию нужно обсуждать заранее. Плеер использует чёрно-серую палитру и столбчатую диаграмму. Максимальная видимая ставка задаёт верх шкалы, минимальная задаёт низ. При одной известной ставке или равных ставках столбики доходят до верха. Текущий трек стоит справа, следующие идут влево. Нижняя полоса показывает длительность. По мере прослушивания уменьшается видимая ширина полосы и столбика текущего трека.
-
-Данные распределяются по ширине и высоте столбика. На широком участке блоки располагаются рядом, на узком складываются в одну колонку. В свободном месте видно до трёх разных изображений релиза, записи и исполнителя из каталога. Сведения об ожидающем треке на тесном участке открываются из компактной подписи.
-
-При сужении текущего столбика сначала уходит галерея, затем подробности. Название и факторы выбора переходят в одну горизонтальную строку. При дальнейшем сужении остаётся число ставки. Оно скрывается, когда для него уже нет места. Стрелки показывают, повысил или снизил фактор ставку. Глубина видимой очереди зависит от режима подбора.
-
-Платформу и тип каждого известного источника показывают маленькие монохромные значки. Подсказки раскрывают полное происхождение и реальный источник звука; историческая запись не выдаётся за персональную рекомендацию. API освежает происхождение и у ранее принятых элементов.
-
-Ставка отображается в0–100баллах: raw0 означает50, raw0.2 —60. Исходные модельные значения, ранжирование и учёт прослушиваний сохраняются. Это шкала внутренней оценки, не откалиброванный процент успеха. Диагностика и прошлые результаты находятся под details.
-
-Worker пополняет и проверяет базу независимо от переключений и готовой очереди. Наблюдение24.11.2026: за105секунд появились12записей треков,3элемента пула и3текстовых отпечатка, выполнено7шагов источников. Это не аудиоанализ всех треков и не заменяет пользовательские оценки.
-
-## Джеф в подборе музыки
-
-Фоновый процесс разметки использует `jev-1.14.0`, если есть `TYPESAFE_API_KEY` и локальный файл `auth/jev.enabled`. Создавать этот файл следует после согласия владельца на отправку полей треков в TypeSafe. В запрос входят название, артисты, жанр, теги и числовые характеристики начала и заметных переходов, когда их уже измерил плеер. История, оценки слушателя и аудиофайлы хранятся локально.
-
-Джеф отдельно оценивает характер музыки и акустическую активность. Допустим ответ «неизвестно». Подбор берёт уверенные ответы из SQLite. Недавние пропуски и удержания меняют вклад похожего звучания в ставку. Сеть работает в фоне и не участвует в обработке Alt+X. Вклад отмечается как «Джеф» в причинах выбора, а диагностика показывает число треков с сигналом. Отправка с неизвестным исходом сохраняет метку `pending` и автоматически не повторяется.
-
-Обычная партия до 40 кандидатов. Четыре подтверждённых пропуска за минуту увеличивают её до 72. Приоритет у недавних треков и готовых файлов. Плеер возвращается к треку после появления акустических данных, если в прошлый раз у него были только метаданные. [Опубликованные цены и форматы TypeSafe](https://docs.typesafe.ai/models)
-
-### Подготовка других заданий
-
-Codex формулирует задачу, пишет критерии и проверяет несколько эталонных примеров. При необходимости консольная LLM готовит черновик вопросов для этой проверки. Модуль ниже подходит для отдельных экспериментов и проверок новых рубрик.
-
-Модуль `jev_tasks.py` читает локальную SQLite-базу и выводит готовые запросы в JSONL. Первый набор `jev_recording_v1.json` спрашивает о типе и явно указанной версии записи. Состояние записи содержит `track_id`, `title` и `artists`. Для неполных метаданных есть ответ `unknown`.
-
-```powershell
-python -X utf8 -B music/jev_tasks.py --limit 40 > music/cache/jev-pilot.jsonl
-python -X utf8 -B music/jev_tasks.py --format plan
-python -X utf8 -B music/jev_tasks.py --format llm-brief > music/cache/jev-brief.json
-python -X utf8 -B music/jev_tasks.py --task path/to/task.json --track-id TRACK_ID
-```
-
-Файл задания содержит `model` и `questions` с именованными вопросами `choice`, `score` или `noul`. По умолчанию выборка чередует свежие записи разных платформ. Для ручного эталона можно повторять `--track-id`. Модуль готовит запросы локально. Отправка разметки и проверка качества ответов остаются отдельным шагом через общий Jev с учётом расхода. Контракт и подтверждение доступа описаны в `sources/records/typesafe-jev-music-tasks.json`.
-
-Подтверждённые ручные пропуски за последние 60 секунд расширяют пакет Джефа, выборку примеров для постановки задач и число новых метаданных, которые локальная модель успевает закодировать за проход. `--format llm-brief` добавляет недавние дослушивания, лайки и подтверждённые пропуски для поиска проверяемых гипотез. При четырёх пропусках объёмы растут с 40 до 72 запросов, с 6 до 14 примеров каталога и с 32 до 96 новых текстовых отпечатков. Бриф для консольной LLM остаётся отдельной задачей подготовки новых рубрик.
-
-## Знакомство и доверие
-
-В «Знакомстве» и «Доверии» плеер показывает один запланированный следующий трек. Плеер держит несколько готовых файлов. Как только `Up next` начинает играть, освободившуюся позицию сразу занимает кандидат из резерва. Фоновое обновление уточняет запас. Уже показанный готовый трек сохраняет своё место, пока остаётся доступен.
-
-Доверие растёт на основе доли фактического прослушивания, ошибки прошлых ставок и объёма базы. Недавние прослушивания весят больше. До 50 баллов включительно следующий выбирается по отличию от текущего среди готовых вариантов. Выше 50 сохраняются прежние обязательства и используется оценка удержания. Пустой резерв может потребовать ожидания готового файла.
-
-Каждый трек начинает с полной ширины таймлайна, даже если намного короче предыдущего. Столбик убывает пропорционально прослушанному, а следующий занимает освободившееся место. Когда для столбика следующего трека ещё мало места, его название доступно в компактной подписи.
-
-## Звучание первых секунд
-
-Плеер сохраняет миллисекунды непрерывного прослушивания от начала или от выбранного сильного момента. Перемотка, закрытие страницы и фрагменты TikTok в этот сигнал не входят.
-
-Готовые файлы получают акустические сигнатуры на отрезках 120, 250 и 500 мс, а также 1, 2, 4 и 8 секунд. В базе хранятся тембр, динамика и пульсация вступления и до трёх выраженных переходов. Выраженность измеряется по устойчивым изменениям уровня, тембра и пульсации. При обычном подборе сравниваются вступления. В серии быстрых пропусков следующий трек может начаться с одного из найденных переходов. Если решение в пользу перехода не набралось, он начнётся с начала. При выборе из резерва подтверждённый пропуск после слышимого отрезка от 120 мс даёт небольшой положительный сигнал о звучании этого отрезка. Отметка об общем прослушивании остаётся самостоятельным сигналом. Поля `Opening` и `Excerpt` показывают вклад акустического сходства в ставку.
-
-Версия сигнатур готовых файлов обновляется в фоне при запуске. Повторную индексацию можно запустить командой `python -X utf8 -B music/intro.py` из корня проекта. Новые загруженные файлы анализируются фоновым декодером.
-
-## Ресурсы плеера
-
-Диагностика показывает суммарную нагрузку ЦП процессов плеера, её пик за минуту и сумму рабочих наборов памяти. Рядом видны ручные пропуски за минуту и лимит вычисления текстовых отпечатков за фоновый проход. ЦП нормирован на все логические ядра. Память может включать общие страницы несколько раз. Короткие процессы, успевшие закончиться между замерами, могут не попасть в выборку.
-
-## Каталог метаданных
-
-В `cache/music.sqlite` таблица `catalog_entity` хранит стабильные идентификаторы в рамках каждой платформы. `catalog_observation` хранит версии доступных музыкальных полей с источником и временем наблюдения. `catalog_relation` связывает треки с исполнителями, релизами, плейлистами, источниками, записями истории и звуками TikTok с их роликами. Общий ISRC связывает платформенные записи с одним кодом. Сами платформенные идентификаторы сохраняются.
-
-`catalog_latest` возвращает последнюю версию по объекту и источнику. Порядок, повторы и время добавления или прослушивания хранятся в связях, если их вернула платформа. Для источника поиска или ленты каждая версия сохраняет конкретную выборку. Фоновый worker сохраняет данные до фильтра допуска к плееру. Личные библиотеки проверяются в фоне, а `catalog_refresh` хранит результаты чтения и срок повтора после ограничения API.
-
-Подбор читает свежую успешную версию каждой личной коллекции. Пока такой версии нет, он использует доступный импорт. Повторы одной записи дают один сигнал, а получение пустого списка обновляет прежний состав этой коллекции. Лайки и сохранения весят больше плейлистов и истории.
-
-```powershell
-python -X utf8 -B music/catalog_sync.py --local-only
-python -X utf8 -B music/catalog_sync.py
-```
-
-Первая команда переносит доступные локальные данные. Вторая также читает подключённые библиотеки и историю, доступные текущим подключениям. Снимки истории аккаунтов, реальные события плеера и результаты внешнего поиска имеют разные источники. Каталог остаётся в приватном кеше. Из сохраняемых ответов исключаются секреты и временные ссылки на аудио.
-
-### Recommendation preparation draft
-
-The local source-collection, recording-identity and automatic idle-preparation changes are documented in [the preparation runbook](dev/recommendation-preparation.md), including verification and the deployment boundary. A prepared local draft is not proof that the running worker or a platform feed has been updated.
-
-## Continuous recommendation audio archive
-
-New recommendation metadata stays in local SQLite; audio uses Request Gateway's public route HTTP API without account cookies or provider source imports, is verified in the private Google Drive folder and plays from RAM. The existing Windows worker task owns continuous collection and yields preparation when a player page opens. See [setup, evidence and limits](dev/recommendation-archive.md) and [Drive OAuth](dev/drive-connection.md). Old audio migration was superseded by fresh recommendation collection.
+The `Tests` workflow runs them on every pull request.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `music.py` | the shared core: database, candidate pool, `verdict()`, taste; the command line |
+| `worker.py`, `server.py` | the background loop and the local HTTP API on 127.0.0.1:8791 |
+| `player.py`, `player.html`, `page_bus.py` | the queue, the page and the page's command channel |
+| `ytsearch.py`, `spotify.py`, `sc.py`, `platforms/` | access to the platforms |
+| `sources/`, `rules/` | where candidates come from and how they are judged |
+| `local_audio.py`, `drive_audio.py`, `voice_audio.py`, `audio_features.py` | audio files, the Drive archive and listening models |
+| `retention.py`, `diversity.py`, `feedback.py`, `misskip.py` | learning from listening |
+| `desktop/` | everything OS-specific: keys, volume, window, autostart, the Windows exe |
+| `dev/`, `docs/`, `experiments/` | specs, optional checks, decisions and experiments |
+
+[docs/notes-2026.md](docs/notes-2026.md) keeps the dated working notes (in Russian) that explain earlier decisions.
+
+## Contributing
+
+Fork it, change it in your own words with a coding agent, and send one tested change back:
+[CONTRIBUTING.md](CONTRIBUTING.md). Agents follow [AGENTS.md](AGENTS.md).
