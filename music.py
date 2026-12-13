@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""music — the owner's work playlist: modern (2022+) tracks without vocals from user playlists found by YT Music search.
+"""music: the shared core of the background worker and the command line.
 
-How it works (2026-10-23):
-  * background `worker` (autostart, hidden) — every 3 h takes all tracks of user playlists
-    found by YT Music search (QUERIES), keeps tracks first released 2022+ without lyrics/feat./known singers/mid-clip
-    singing and puts them into the growing `pool`; all the time it listens to every pool track IN FULL (Demucs):
-    a clean one is appended to the playlist right away, one with singing is dropped (and removed from the playlist);
-    solo artists heard singing are remembered;
-  * `update` ("обнови плейлист") — instant: the playlist becomes the whole ready pool (heard in full and clean,
-    never skipped with Alt+X), newest first;
-  * Alt+X / Alt+C hotkeys -> dislike.py (skip + remove + 👎 + remember / 👍).
-Other commands: `run` (one-shot: collect → check → replace playlist), `run --dry`, `prepare` (= one pool refresh),
-`read`, `whoami`, `login` (open the dedicated Firefox profile so the owner can sign in once).
-Account: cookies of browser/firefox-profile read in memory; nothing secret is written or printed.
-Check results are cached in cache/music.sqlite, so later runs only check new tracks.
+What stays here:
+  * the music database (cache/music.sqlite): db() creates and upgrades its tables; _lock guards every write;
+  * the pool of candidate tracks and its filter: pool_add(), pool_ready(), disliked();
+  * verdict(): every rule for one track (official release, content farm, rules/modernity, rules/vocal);
+  * what the listener plays and likes: plays_table(), affinity(), taste_*() and embedding();
+  * preparation_allowed(): bulk work yields while a player page is open;
+  * main(): the command line (`player` (default), `worker`, `ensure-worker`, `login`, `whoami`, `names`, `sources`).
+
+Other parts live in their own modules: worker.py (the background loop), server.py (the local HTTP API on
+127.0.0.1:8791), ytm.py (YouTube Music clients), rules/ (title rules, modernity, vocals and the evidence they
+read), voice_audio.py (listening with PANNs) and sources/ (where candidates come from).
+Most modules still reach these through `music` (music.db, music.api, music._lock, ...), and the tests patch them
+there, so moved names are re-exported here.
 """
 import argparse, json, os, re, sqlite3, sys, threading, time, warnings
 
