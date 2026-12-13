@@ -26,8 +26,10 @@ jobs:
       # sentence-transformers pulls in torch (gigabytes); the tests do not import it.
       - run: grep -v '^sentence-transformers' requirements.txt > "$RUNNER_TEMP/requirements-ci.txt"
       - run: pip install -r "$RUNNER_TEMP/requirements-ci.txt"
-      - run: mkdir -p cache
-      - run: python -B -m unittest discover -p "test_*.py"
+      # Every test lives in tests/<area>/ (tests/README.md); tests/paths.py creates the scratch cache/ folder.
+      - run: python -B -m unittest discover -s tests -t . -p "test_*.py"
+      # The carousel CI templates in .github/scripts carry their own test (kept byte-identical to the source).
+      - run: python -B -m unittest discover -s .github/scripts -p "test_*.py"
 
   browser:
     name: Player page contracts (node)
@@ -38,4 +40,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node test_player.cjs
+      - run: node tests/page/test_player.cjs

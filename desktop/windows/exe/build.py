@@ -39,8 +39,8 @@ RCLONE_URL = f"https://github.com/rclone/rclone/releases/download/v{RCLONE}/rclo
 WEBVIEW = "1.0.2792.45"
 WEBVIEW_URL = f"https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/{WEBVIEW}"
 
-# Never in the payload: CI, this build, the Electron prototype (#68) and anything private (those are git-ignored anyway).
-SKIP_PREFIXES = (".github/", "desktop/windows/exe/", "desktop/main.js", "desktop/backend.js", "desktop/test-backend.js",
+# Never in the payload: CI, the tests, this build, the Electron prototype (#68) and anything private (those are git-ignored anyway).
+SKIP_PREFIXES = (".github/", "tests/", "desktop/windows/exe/", "desktop/main.js", "desktop/backend.js", "desktop/test-backend.js",
                  "desktop/package.json")
 
 

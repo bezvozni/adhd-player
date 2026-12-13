@@ -32,12 +32,12 @@ makes one change, checks it and prepares a pull request.
 Checks before a pull request:
 
 ```
-python -B -m unittest discover -p "test_*.py"
-node test_player.cjs
+python -B -m unittest discover -s tests -t . -p "test_*.py"
+node tests/page/test_player.cjs
 python -B dev/fork_check.py
 ```
 
-The player keys (`desktop/windows/hotkeys/keys.py`) only run on Windows; their logic is tested anywhere by `test_keys.py`. Say in the pull request if you could not run them on Windows.
+The player keys (`desktop/windows/hotkeys/keys.py`) only run on Windows; their logic is tested anywhere by `tests/desktop/test_keys.py`. Where tests go: [tests/README.md](tests/README.md). Say in the pull request if you could not run them on Windows.
 
 ## 4. Send it back
 

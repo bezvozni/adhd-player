@@ -12,14 +12,13 @@ How to read it:
 - The recommendation logic is being changed in parallel (draft PRs #40, #41, #43, #44, #45).
   Section 6 describes it **as it is on main** and makes no proposals.
 - The tests are the executable form of this spec: 438 Python tests in `test_*.py` and about 117 browser
-  contracts in `test_player.cjs`. A rewrite keeps them green or replaces each one with an equivalent.
+  contracts in `tests/page/test_player.cjs` (tests are grouped by area in `tests/`, see `tests/README.md`). A rewrite keeps them green or replaces each one with an equivalent.
 
 Run the offline checks from the repository root:
 
 ```
-python -X utf8 -B -c "from pathlib import Path; Path('cache').mkdir(exist_ok=True)"
-python -X utf8 -B -m unittest discover -s . -p 'test_*.py'
-node test_player.cjs
+python -X utf8 -B -m unittest discover -s tests -t . -p "test_*.py"
+node tests/page/test_player.cjs
 ```
 
 ---
@@ -641,7 +640,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
   synthetic audio; `dev/*_trial.py`: local model trials.
 - `recover_history.py`, `RECOVERY.json`, `provenance/`: how the source was recovered in November 2026
   (`test_recovery.py::all_python_sources_parse`).
-- CI: `tests.yml` (unit tests and `node test_player.cjs`), `agent-rules.yml`, `windows-exe.yml` (build, smoke test,
+- CI: `tests.yml` (unit tests and `node tests/page/test_player.cjs`), `agent-rules.yml`, `windows-exe.yml` (build, smoke test,
   release).
 
 ---

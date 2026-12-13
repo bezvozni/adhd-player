@@ -57,12 +57,12 @@ Sign-ins, the browser profile, the database, listening history and audio stay on
 
 ## Tests
 
-The tests run offline, with temporary state and mocked services:
+The tests run offline, with temporary state and mocked services. They are grouped by area in
+[tests/](tests/README.md):
 
 ```
-mkdir cache
-python -X utf8 -B -m unittest discover -p "test_*.py"
-node test_player.cjs
+python -X utf8 -B -m unittest discover -s tests -t . -p "test_*.py"
+node tests/page/test_player.cjs
 ```
 
 The `Tests` workflow runs them on every pull request.
