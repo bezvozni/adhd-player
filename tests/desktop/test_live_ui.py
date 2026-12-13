@@ -28,6 +28,14 @@ class LiveUi(unittest.TestCase):
         self.assertIn("LIVE.handover=", html)
         self.assertIn("/api/ui-version", html)
 
+    def test_vite_dev_server_can_still_patch_the_host(self):
+        """dev/vite pushes changes through two small edits of the live host; they must still find their place."""
+        html = (HERE / "player.html").read_text(encoding="utf-8")
+        plugin = (HERE / "dev" / "vite" / "live-player.mjs").read_text(encoding="utf-8")
+        for anchor in ("async function check(){", "    nativeTimeout(check,1000);\n  }"):
+            self.assertIn(repr(anchor)[1:-1], plugin)
+            self.assertEqual(html.count(anchor), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
