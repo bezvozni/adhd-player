@@ -100,14 +100,76 @@ def _sp_saved(con, job):
 
 
 def _sp_playlists(con, job):
-    lists = _page(con, job.NAME + ':lists', lambda off: spotify.get('me/playlists', limit=1, offset=off), limit=1)
+    lists = [p for p in _page(con, job.NAME + ':lists', lambda off: spotify.get('me/playlists', limit=1, offset=off), limit=1) if p]
     if not lists:
         return {'skipped': 'Spotify: нет плейлистов на этой странице'}
     p = lists[0]
     rows = _page(con, job.NAME + ':' + p['id'], lambda off: spotify.get(
         'playlists/' + p['id'] + '/items', limit=LIMIT, offset=off))
     # Current Web API responses use item; older envelopes use track.
-    tracks = [x.get('item') or x.get('track') for x in rows if not x.get('is_local')]
+    tracks = [x.get('item') or x.get('track') for x in rows if isinstance(x, dict) and not x.get('is_local')]
+    return _deliver(con, job, p['id'], 'Spotify: плейлист ' + (p.get('name') or p['id']), tracks)
+
+
+def _sp_top_tracks(con, job):
+    ranges = ('short_term', 'medium_term', 'long_term')
+    time_range = ranges[_turn(con, job.NAME + ':range') % len(ranges)]
+    rows = _page(con, f'{job.NAME}:{time_range}',
+                 lambda off: spotify.get('me/top/tracks', limit=LIMIT, offset=off, time_range=time_range))
+    if not rows:
+        return {'skipped': f'Spotify: нет топ-треков ({time_range})'}
+    return _deliver(con, job, f'me:{time_range}', f'Spotify: топ треки ({time_range})', rows)
+
+
+def _sp_recent(con, job):
+    before = _get(con, job.NAME + ':before', '')
+    params = {'limit': LIMIT, **({'before': before} if before else {})}
+    data = spotify.get('me/player/recently-played', **params)
+    rows = data.get('items') or []
+    nxt = ((data.get('cursors') or {}).get('before') or '') if rows else ''
+    _put(con, job.NAME + ':before', nxt if nxt and nxt != before else '')
+    tracks = [x.get('track') or x.get('item') for x in rows if isinstance(x, dict)]
+    if not tracks:
+        return {'skipped': 'Spotify: история прослушиваний пуста'}
+    return _deliver(con, job, 'me', 'Spotify: недавние треки', tracks)
+
+
+def _sp_playlist_queries(con):
+    from .search_tracks import START
+    queries = []
+    with music._lock:
+        for sql in (
+            "select distinct artists from liked where artists is not null and artists<>'' order by at desc limit 15",
+            "select distinct artists from plays where outcome='done' and artists is not null and artists<>'' order by id desc limit 15",
+        ):
+            try:
+                for (artists,) in con.execute(sql).fetchall():
+                    first = artists.split(',')[0].strip()
+                    if first and first not in queries:
+                        queries.append(first)
+            except Exception:
+                pass
+    for q in START:
+        clean = re.sub(r'\b20\d\d\b', '', q).strip()
+        if clean and clean not in queries:
+            queries.append(clean)
+    return queries or ['electronic instrumental', 'drum and bass', 'techno']
+
+
+def _sp_public_playlists(con, job):
+    """Discover tracks from public Spotify playlists via search (dev-mode limit<=10) + /items (M68)."""
+    queries = _sp_playlist_queries(con)
+    query = queries[_turn(con, job.NAME + ':query') % len(queries)]
+    data = spotify.get('search', q=query, type='playlist', limit=10)
+    playlists = [p for p in ((data.get('playlists') or {}).get('items') or []) if isinstance(p, dict) and p.get('id')]
+    if not playlists:
+        return {'skipped': f'Spotify: публичные плейлисты не найдены ({query})'}
+    p = playlists[_turn(con, job.NAME + ':pick:' + query) % len(playlists)]
+    rows = _page(con, job.NAME + ':' + p['id'],
+                 lambda off: spotify.get('playlists/' + p['id'] + '/items', limit=LIMIT, offset=off))
+    tracks = [x.get('item') or x.get('track') for x in rows if isinstance(x, dict) and not x.get('is_local')]
+    if not tracks:
+        return {'skipped': 'Spotify: пустой публичный плейлист'}
     return _deliver(con, job, p['id'], 'Spotify: плейлист ' + (p.get('name') or p['id']), tracks)
 
 
@@ -240,7 +302,10 @@ JOBS = [Job('soundcloud_related', 'soundcloud', 'related', _sc_related),
         Job('soundcloud_playlists', 'soundcloud', 'playlist', _sc_playlists),
         Job('spotify_recommendations', 'spotify', 'recommendations', _sp_recommendations),
         Job('spotify_saved', 'spotify', 'saved', _sp_saved),
+        Job('spotify_top_tracks', 'spotify', 'top', _sp_top_tracks),
+        Job('spotify_recently_played', 'spotify', 'history', _sp_recent),
         Job('spotify_playlists', 'spotify', 'playlist', _sp_playlists),
+        Job('spotify_public_playlists', 'spotify', 'playlist', _sp_public_playlists),
         Job('spotify_artist_catalog', 'spotify', 'artist', _sp_artists),
         Job('youtube_home', 'youtube', 'home', _yt_home),
         Job('youtube_radio', 'youtube', 'radio', _yt_radio)]

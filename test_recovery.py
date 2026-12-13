@@ -90,7 +90,8 @@ class MusicRecoveryTests(unittest.TestCase):
         self.assertEqual({s.NAME for s in sources.ALL}, {
             "spotify_search", "soundcloud_search", "soundcloud_related", "soundcloud_playlists",
             "spotify_saved", "spotify_playlists", "spotify_artist_catalog", "spotify_recommendations",
-            "youtube_home", "youtube_radio", "tiktok_foryou", "youtube_public"})
+            "youtube_home", "youtube_radio", "tiktok_foryou", "youtube_public",
+            "spotify_top_tracks", "spotify_recently_played", "spotify_public_playlists"})
         for module in sources.YOUTUBE + sources.ALL:
             self.assertTrue(callable(module.step))
         for module in ("accounts", "spotify", "sc", "ytsearch", "sources.foreign", "platforms.spotify", "platforms.soundcloud"):
