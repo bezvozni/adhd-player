@@ -164,10 +164,10 @@ _GENERIC_SOURCES = {"", "youtube_recommendations"}
 
 
 def _source_history(con):
-    """Aggregate play reward history by non-historical source_id, pool.source, and primary artist."""
+    """Aggregate play reward history by source_id, (platform, kind), parent shelf, pool.source, and primary artist."""
     source_graph.ensure(con)
     if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
-        return 0.0, {}, {}, {}
+        return 0.0, {}, {}, {}, {}, {}
     cols = {r[1] for r in con.execute("pragma table_info(plays)")}
     outcome_ok = "and coalesce(p.outcome, '') != 'unheard'" if "outcome" in cols else ""
     row = con.execute(f"select count(*), coalesce(sum(p.reward), 0.0) from plays p "
@@ -176,15 +176,35 @@ def _source_history(con):
     prior = global_sum / global_n if global_n else 0.0
 
     by_source = {}
-    for sid, kind, title, n, total in con.execute(f"""
-        select ts.source_id, s.kind, coalesce(s.title, s.key, ''), count(*), sum(p.reward)
+    by_kind = {}
+    for sid, platform, kind, title, n, total in con.execute(f"""
+        select ts.source_id, coalesce(s.platform, ''), coalesce(s.kind, ''), coalesce(s.title, s.key, ''),
+               count(*), sum(p.reward)
         from plays p
         join track_sources ts on ts.videoId = p.videoId
         join sources s on s.source_id = ts.source_id
         where p.reward is not null {outcome_ok} and s.kind != 'historical'
         group by ts.source_id
     """):
-        by_source[sid] = (int(n), float(total), kind or "", title or sid[:12])
+        cnt, tot = int(n), float(total)
+        by_source[sid] = (cnt, tot, kind, title or sid[:12])
+        if kind:
+            k = (platform, kind)
+            prev = by_kind.get(k)
+            by_kind[k] = (prev[0] + cnt, prev[1] + tot) if prev else (cnt, tot)
+
+    by_parent = {}
+    if con.execute("select 1 from sqlite_master where type='table' and name='recommendation_source_edges'").fetchone():
+        for pid, ptitle, n, total in con.execute(f"""
+            select e.parent_id, coalesce(ps.title, ps.key, ''), count(*), sum(p.reward)
+            from plays p
+            join track_sources ts on ts.videoId = p.videoId
+            join recommendation_source_edges e on e.child_id = ts.source_id
+            left join sources ps on ps.source_id = e.parent_id
+            where p.reward is not null {outcome_ok}
+            group by e.parent_id
+        """):
+            by_parent[pid] = (int(n), float(total), ptitle or pid[:12])
 
     by_artist = {}
     for artists, n, total in con.execute(f"""
@@ -210,11 +230,11 @@ def _source_history(con):
             group by pl.source
         """):
             by_pool[src] = (int(n), float(total))
-    return prior, by_source, by_artist, by_pool
+    return prior, by_source, by_kind, by_parent, by_artist, by_pool
 
 
 def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=False, **_):
-    """M69: rank candidates purely by track provenance (sources/track_sources + primary artist).
+    """M69 / M70: rank candidates purely by track provenance with hierarchical (platform, kind) and parent-shelf priors.
 
     Other scoring signals (jev_mood, temb/embeddings, intro, session_mood, bet_forecast) are
     deliberately disabled here so selection reflects where each platform guesses right vs wrong.
@@ -223,39 +243,80 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
     if not cands:
         return []
     prior_strength = 3.0
+    kind_prior_strength = 5.0
+    parent_prior_strength = 4.0
     ids = [c["videoId"] for c in cands if c.get("videoId")]
     with (lock or _lock):
-        prior, by_source, by_artist, by_pool = _source_history(con)
+        prior, by_source, by_kind, by_parent, by_artist, by_pool = _source_history(con)
         cand_sources = {}
+        parent_by_child = {}
         if ids:
-            for vid, sid, kind, title in con.execute("""
-                select ts.videoId, s.source_id, s.kind, coalesce(s.title, s.key, '')
+            all_sids = set()
+            for vid, sid, platform, kind, title in con.execute("""
+                select ts.videoId, s.source_id, coalesce(s.platform, ''), coalesce(s.kind, ''), coalesce(s.title, s.key, '')
                 from track_sources ts
                 join sources s on s.source_id = ts.source_id
                 where ts.videoId in (select value from json_each(?))
                   and s.kind != 'historical'
             """, (json.dumps(ids),)):
-                cand_sources.setdefault(vid, []).append((sid, kind or "", title or sid[:12]))
+                cand_sources.setdefault(vid, []).append((sid, platform, kind, title or sid[:12]))
+                all_sids.add(sid)
+            if all_sids and by_parent:
+                for child_id, parent_id in con.execute("""
+                    select child_id, parent_id
+                    from recommendation_source_edges
+                    where child_id in (select value from json_each(?))
+                """, (json.dumps(list(all_sids)),)):
+                    if parent_id in by_parent:
+                        parent_by_child.setdefault(child_id, []).append(parent_id)
 
     scored = []
     for rank, c in enumerate(cands):
         vid = c["videoId"]
         weighted, total_w, obs_n = 0.0, 0.0, 0
         best_reason = None
+        best_prior_reason = None
         any_label = None
-        for sid, kind, title in cand_sources.get(vid, ()):
+        for sid, platform, kind, title in cand_sources.get(vid, ()):
             any_label = any_label or title
-            w = 2.0 if kind in ("playlist", "mix", "radio", "search", "shelf", "home", "top") else 1.2
+            w = 2.0 if kind in ("playlist", "mix", "radio", "search", "shelf", "home", "recommendations", "top") else 1.2
+            kind_entry = by_kind.get((platform, kind))
+            if kind_entry:
+                kn, kt = kind_entry
+                kind_est = (kt + kind_prior_strength * prior) / (kn + kind_prior_strength)
+            else:
+                kn, kt, kind_est = 0, 0.0, prior
+
+            parent_ids = parent_by_child.get(sid, ())
+            if parent_ids:
+                pn = sum(by_parent[pid][0] for pid in parent_ids)
+                pt = sum(by_parent[pid][1] for pid in parent_ids)
+                top_pid = max(parent_ids, key=lambda pid: by_parent[pid][0])
+                parent_label = by_parent[top_pid][2]
+                local_prior = (pt + parent_prior_strength * kind_est) / (pn + parent_prior_strength)
+            else:
+                pn, pt, parent_label, local_prior = 0, 0.0, "", kind_est
+
             entry = by_source.get(sid)
             if entry:
                 cnt, total, _, label = entry
                 obs_n += cnt
-                est = (total + prior_strength * prior) / (cnt + prior_strength)
+                est = (total + prior_strength * local_prior) / (cnt + prior_strength)
                 conf = w * (cnt / (cnt + prior_strength))
                 weighted += conf * est
                 total_w += conf
                 if best_reason is None or conf > best_reason[0]:
                     best_reason = (conf, label, total / cnt, cnt)
+            elif pn >= 2 or kn >= 2:
+                group_n = pn if pn >= 2 else kn
+                group_mean = (pt / pn) if pn >= 2 else (kt / kn)
+                group_label = parent_label if pn >= 2 else f"{platform}/{kind}".strip("/")
+                conf = w * 0.35 * (group_n / (group_n + kind_prior_strength))
+                weighted += conf * local_prior
+                total_w += conf
+                if best_prior_reason is None or conf > best_prior_reason[0]:
+                    best_prior_reason = (conf, title, group_label, group_mean, group_n, local_prior)
+
         pool_src = (c.get("source") or "").strip()
         if pool_src and pool_src not in _GENERIC_SOURCES:
             any_label = any_label or pool_src
@@ -290,19 +351,25 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         elif obs_n == 0:
             bonus = 0.08 * exploration
         score = base + bonus
-        scored.append((score, rank, c, base, obs_n, best_reason, any_label))
+        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
     out = []
-    for score, _, c, base, obs_n, best_reason, any_label in scored[:n]:
+    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label in scored[:n]:
         c["bet_score"] = round(score, 6)
-        c["bet_components"] = {"source": round(base, 6), "source_n": obs_n}
+        comps = {"source": round(base, 6), "source_n": obs_n}
+        if best_prior_reason:
+            comps["source_prior"] = round(best_prior_reason[5], 6)
+        c["bet_components"] = comps
         c["bet_contributions"] = {"source": round(score, 6)}
         for disabled in ("session_mood", "bet_mood", "bet_intro", "start_moment"):
             c.pop(disabled, None)
         if best_reason:
             _, label, mean, cnt = best_reason
             c["why_pick"] = f"по источникам {score:+.2f}: {label} ({mean:+.2f}, n={cnt})"
+        elif best_prior_reason:
+            _, title, group_label, group_mean, group_n, _ = best_prior_reason
+            c["why_pick"] = f"по источникам {score:+.2f}: новый · {title} (приор {group_label} {group_mean:+.2f}, n={group_n})"
         elif any_label:
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник · {any_label}"
         else:

@@ -364,6 +364,56 @@ class RecommendationArchiveTests(unittest.TestCase):
                 archive.archive_one(self.con)
             download.assert_not_called()
 
+    def test_artist_and_album_crawl_does_not_fan_out_recursively_into_more_albums_or_artists(self):
+        self.con.execute('update recommendation_frontier set next_fetch=9999999999')
+        archive.frontier(self.con, 'artist', 'UCseed0001', dict(title='Seed Artist'))
+        self.con.commit()
+        api = Mock()
+        api.get_artist.return_value = dict(
+            title='Seed Artist',
+            songs=dict(results=[dict(videoId='SongTrack01', title='Song')]),
+            videos=dict(results=[dict(videoId='VideoTrk001', title='Video')]),
+            albums=dict(results=[dict(browseId='MPREchild01', title='Child Album')]),
+            singles=dict(results=[dict(browseId='MPREsingle1', title='Child Single')]),
+            related=dict(results=[dict(browseId='UCrelated01', title='Related Artist')]),
+        )
+        with patch.object(archive.music, 'api', return_value=api):
+            self.assertTrue(archive.collect(self.con))
+        keys = {row[0] for row in self.con.execute('select source_key from recommendation_frontier')}
+        self.assertIn('UCseed0001', keys)
+        self.assertNotIn('MPREchild01', keys)
+        self.assertNotIn('MPREsingle1', keys)
+        self.assertNotIn('UCrelated01', keys)
+        # Also verify direct ingest() from an album/playlist does not enqueue deep album/artist frontier nodes.
+        album_sid = archive.frontier(self.con, 'album', 'MPREdirect1', dict(title='Direct Album'))
+        archive.ingest(self.con, album_sid, 'album', 'MPREdirect1', 'Direct Album',
+                       [dict(browseId='MPREnested1', title='Nested'), dict(browseId='UCnested001', title='Nested Art')], {})
+        keys = {row[0] for row in self.con.execute('select source_key from recommendation_frontier')}
+        self.assertNotIn('MPREnested1', keys)
+        self.assertNotIn('UCnested001', keys)
+
+    def test_archive_one_skips_deep_album_and_artist_audio_unless_promoted_by_surface(self):
+        album_sid = archive.frontier(self.con, 'album', 'MPREdeep001', dict(title='Deep Album'))
+        archive.ingest(self.con, album_sid, 'album', 'MPREdeep001', 'Deep Album',
+                       [dict(videoId='DeepAlbum01', title='Deep Track')], {})
+        self.con.commit()
+        self.assertEqual(self.con.execute("select priority from recommendation_audio where videoId='DeepAlbum01'").fetchone()[0], 4)
+
+        hub = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'client', return_value=hub), \
+                 patch.object(archive.local_audio, 'download_bytes') as download:
+                self.assertIsNone(archive.archive_one(self.con))
+                download.assert_not_called()
+
+        # Once the same track appears on a recommendation surface (mix), its priority promotes and archive_one picks it up.
+        mix_sid = archive.frontier(self.con, 'mix', 'RDgood00001', dict(title='Good Mix'))
+        archive.ingest(self.con, mix_sid, 'mix', 'RDgood00001', 'Good Mix',
+                       [dict(videoId='DeepAlbum01', title='Deep Track')], {})
+        self.con.commit()
+        self.assertEqual(self.con.execute("select priority from recommendation_audio where videoId='DeepAlbum01'").fetchone()[0], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

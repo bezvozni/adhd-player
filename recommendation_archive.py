@@ -402,20 +402,23 @@ def ensure(con):
     return root
 
 
-# M47: fresh personal recommendations go first, both when fetching sources and when archiving audio.
-# Lower number = sooner. Deep album/artist backfill only runs when nothing fresher is due.
+# M47 / M70: fresh personal recommendations go first, both when fetching sources and when archiving audio.
+# Lower number = sooner. Deep album/artist nodes are bounded to priority 4 so they do not bloat Drive audio.
 SOURCE_PRIORITY = {'home': 0, 'recommendations': 0, 'mix': 1, 'explore': 1, 'charts': 1, 'moods': 2,
-                   'playlist': 2, 'album': 3, 'artist': 3}
+                   'playlist': 2, 'album': 4, 'artist': 4}
+SURFACE_ROOT_KINDS = frozenset({'home', 'recommendations', 'explore', 'charts', 'moods'})
+MAX_AUDIO_PRIORITY = 3
 # Additional YouTube Music recommendation surfaces next to Home, and how often each is refreshed.
 SURFACES = (('explore', 'YouTube Music Explore'), ('charts', 'YouTube Music Charts'),
             ('moods', 'YouTube Music Moods & genres'))
-REFRESH_SECONDS = {'home': 900, 'mix': 6 * 3600, 'explore': 6 * 3600, 'charts': 12 * 3600, 'moods': 24 * 3600}
+REFRESH_SECONDS = {'home': 900, 'mix': 6 * 3600, 'explore': 6 * 3600, 'charts': 12 * 3600, 'moods': 24 * 3600,
+                   'playlist': 24 * 3600, 'artist': 14 * 86400, 'album': 30 * 86400}
 MOOD_PLAYLIST_CATEGORIES = 12   # bounded fan-out per moods refresh
 
 
 def _order_sql():
     cases = ' '.join(f"when '{kind}' then {rank}" for kind, rank in SOURCE_PRIORITY.items())
-    return f'case kind {cases} else 3 end'
+    return f'case kind {cases} else 4 end'
 
 
 def _backfill_priority(con):
@@ -463,9 +466,9 @@ def ingest(con, sid, kind, key, title, rows, metadata):
         browse = row.get('browseId')
         if pid:
             frontier(con, 'mix' if pid.startswith('RD') else 'playlist', pid, row, sid)
-        elif isinstance(browse, str) and browse.startswith('MPRE'):
+        elif kind in SURFACE_ROOT_KINDS and isinstance(browse, str) and browse.startswith('MPRE'):
             frontier(con, 'album', browse, row, sid)
-        elif isinstance(browse, str) and browse.startswith('UC'):
+        elif kind in SURFACE_ROOT_KINDS and isinstance(browse, str) and browse.startswith('UC'):
             frontier(con, 'artist', browse, row, sid)
 
 
@@ -501,7 +504,7 @@ def collect(con):
                     y.get_album(key) if kind == 'album' else y.get_artist(key))
             rows = list(data.get('tracks') or [])
             if kind == 'artist':
-                for section in ('songs', 'videos', 'albums', 'singles', 'related'):
+                for section in ('songs', 'videos'):
                     rows.extend((data.get(section) or {}).get('results') or [])
             with music._lock:
                 ingest(con, sid, kind, key, data.get('title') or json.loads(payload).get('title') or key, rows, data)
@@ -557,9 +560,11 @@ def _collect_surface(con, y, sid, kind, now):
 def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
     drive_audio._check_rate_limit()
     hub = client()  # Missing routing is a failure, never permission for direct download.
+    max_priority = 4 if settings().get('archive_deep_sources') else MAX_AUDIO_PRIORITY
     with music._lock:
         row = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
-                          'and next_attempt<=? order by priority,updated,videoId limit 1', (time.time(),)).fetchone()
+                          'and priority<=? and next_attempt<=? order by priority,updated,videoId limit 1',
+                          (max_priority, time.time())).fetchone()
         if not row:
             return None
         vid, request_id = row
