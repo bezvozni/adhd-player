@@ -501,10 +501,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
   their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
-- **Gaps:** `keys.py` docstring says the volume tap adds "a third of what is left up to 100 %"; the page uses
-  the listener's level (V4). README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
-  Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind. `desktop/__init__.py` still names AutoHotkey.
-  A settings file with a third value (an older pause key) is read for two keys only.
+- **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
+  Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
 
 ---
 
@@ -586,8 +584,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - **Self-update:** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; between
   tracks; the new exe starts with `--replace` and waits for the old one.
 - Flags: `--background`, `--root <folder>`, `--extract-only`, `--no-window [--wait N]`, `--replace`.
-- **Gaps:** the exe README still says "If a worker already answers on 8791 … starts nothing" (no longer true: the exe runs its own worker) and
-  lists exe self-update under "Not yet" (it is done). The style model (sentence-transformers, about 1 GB) is not
+- **Gaps:** the style model (sentence-transformers, about 1 GB) is not
   bundled, so style scoring does not run in the exe. The exe is unsigned.
 
 ---
@@ -677,10 +674,9 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
    the README says a shown ready track keeps its place "while it stays available". Decide whether the shown
    up-next must always play.
 3. **Stale key docs.** README "Сохранённое поведение" and "Как сменить горячие клавиши" describe Alt+X / Alt+C /
-   Alt+V and AutoHotkey; the code uses left/right Ctrl, two keys and Raw Input. `desktop/__init__.py` still
-   mentions AutoHotkey.
-4. **Volume key wording.** `keys.py` says "up to 100 %"; the page uses the listener's level (V4).
-5. **Exe README is behind.** Still says the exe defers to a running worker, and that exe self-update is not done.
+   Alt+V and AutoHotkey; the code uses left/right Ctrl, two keys and Raw Input (PR #51 rewrites the README).
+4. *(fixed in the public snapshot: `keys.py` wording of the volume key)*
+5. *(fixed in the public snapshot: exe README on its own worker and self-update)*
 6. **Platform scope.** README presents Spotify, SoundCloud and TikTok as active; code defaults to YouTube Music only.
    Drafts #44, #45 revive them.
 7. **Hidden tags and notes.** Track tags and the note box have handlers but no visible controls.
