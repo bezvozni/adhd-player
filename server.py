@@ -93,11 +93,13 @@ _accounts_cache = {"at": 0.0, "youtube": None}
 
 
 def account_states():
-    """Sign-ins the tray menu shows: Google Drive (rclone token), YouTube Music (music Firefox profile cookies)."""
-    if not drive_audio.CONFIG.exists():
-        drive = "none"
-    elif drive_audio.AUTH.get("reconnecting"):
+    """Sign-ins the tray menu shows: Google Drive (the saved login), YouTube Music (music Firefox profile cookies)."""
+    if drive_audio.AUTH.get("reconnecting"):
         drive = "reconnecting"
+    elif drive_audio.AUTH.get("client_required"):
+        drive = "needs-client"   # the last sign-in found no OAuth client to sign in with (dev/drive-connection.md)
+    elif not drive_audio.CONFIG.exists():
+        drive = "none"
     else:
         drive = drive_audio.auth_state()
     import accounts
@@ -127,11 +129,15 @@ def account_states():
 
 
 def drive_login():
-    """Renew the Drive login, or make the first one when this folder has no rclone token yet."""
+    """Renew the Drive login, or make the first one when this folder has no login yet."""
     if drive_audio.CONFIG.exists():
         return drive_audio.reconnect()
+    try:
+        drive_audio.STATUS.unlink()   # a consent URL left by an earlier attempt must not be opened
+    except OSError:
+        pass
     threading.Thread(target=drive_audio.connect, daemon=True).start()
-    for _ in range(60):   # rclone prints its local consent URL; open it in the browser
+    for _ in range(60):   # the sign-in writes Google's consent URL to its status file; open it in the browser
         time.sleep(0.5)
         try:
             state = json.loads(drive_audio.STATUS.read_text(encoding="utf-8"))
@@ -140,7 +146,7 @@ def drive_login():
         if state.get("url"):
             webbrowser.open(state["url"])
             return True
-        if state.get("state") in ("authorization_failed", "configured"):
+        if state.get("state") in ("authorization_failed", "configured", "client_required"):
             break
     return False
 
@@ -223,7 +229,8 @@ def get_jev_usage(h, qs):
             drive = drive_audio.archive_rate(con)
             usage['drive_tracks'] = drive['tracks']
             usage['drive_archive'] = dict(drive, auth=drive_audio.auth_state(),
-                                          reconnecting=bool(drive_audio.AUTH.get('reconnecting')))
+                                          reconnecting=bool(drive_audio.AUTH.get('reconnecting')),
+                                          needs_client=bool(drive_audio.AUTH.get('client_required')))
             usage['ffmpeg'] = ffmpeg_tool.status()
     except sqlite3.Error:
         return h._send(503, '{"error":"usage unavailable"}')

@@ -6,11 +6,11 @@ Needs only Windows (the .NET Framework csc.exe that ships with it) and a Python 
 downloaded into desktop/windows/exe/vendor/ (git-ignored) at pinned versions:
 
   - embedded Python 3.11 + the worker's packages (runtime-requirements.txt)
-  - rclone (the Google Drive sign-in)
   - the WebView2 SDK (the window; the WebView2 runtime itself is part of Windows 10/11)
 
 The payload is every tracked file of the checkout except CI and this build folder, plus those runtimes.
-ffmpeg is not in it (docs/adr/0002): the worker uses the system one or installs one itself (ffmpeg_tool.py).
+No other program is in it. ffmpeg (docs/adr/0002): the worker uses the system one or installs one itself
+(ffmpeg_tool.py). rclone (docs/adr/0003): the Google Drive sign-in is the player's own code (drive_audio.py).
 """
 import argparse
 import hashlib
@@ -33,8 +33,6 @@ CSC = Path(os.environ.get("WINDIR", r"C:\Windows"), "Microsoft.NET", "Framework6
 
 PYTHON = "3.11.9"   # last 3.11 release with a Windows embeddable zip; the checkout's runtime is 3.11 too
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON}/python-{PYTHON}-embed-amd64.zip"
-RCLONE = "1.71.1"   # Google Drive audio (drive_audio.py); the checkout used tools\rclone\rclone.exe beside it
-RCLONE_URL = f"https://github.com/rclone/rclone/releases/download/v{RCLONE}/rclone-v{RCLONE}-windows-amd64.zip"
 WEBVIEW = "1.0.2792.45"
 WEBVIEW_URL = f"https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/{WEBVIEW}"
 
@@ -81,17 +79,6 @@ def python_runtime():
     return target
 
 
-def rclone():
-    target = VENDOR / f"rclone-{RCLONE}"
-    if not (target / "rclone.exe").exists():
-        target.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(fetch(RCLONE_URL, f"rclone-{RCLONE}.zip")) as archive:
-            for name in archive.namelist():
-                if name.endswith("/rclone.exe"):
-                    (target / "rclone.exe").write_bytes(archive.read(name))
-    return target / "rclone.exe"
-
-
 def webview():
     target = VENDOR / f"webview2-{WEBVIEW}"
     if not (target / "build").exists():
@@ -113,14 +100,12 @@ def add_tree(archive, folder, prefix):
             archive.write(path, prefix + path.relative_to(folder).as_posix())
 
 
-def payload(dest, python, loader, rclone_exe=None):
+def payload(dest, python, loader):
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for name in tracked_files():
             archive.write(ROOT / name, name)
         add_tree(archive, python, "runtime/python/")
         archive.write(loader, "runtime/webview2/WebView2Loader.dll")
-        if rclone_exe:
-            archive.write(rclone_exe, "runtime/tools/rclone/rclone.exe")
 
 
 def icon(dest):
@@ -144,8 +129,7 @@ def payload_id():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--no-rclone", action="store_true", help="leave rclone out (smaller exe, no Google Drive sign-in)")
-    args = parser.parse_args()
+    parser.parse_args()
     if sys.platform != "win32" or not CSC.exists():
         sys.exit(f"build on Windows: {CSC} is required")
     started = time.time()
@@ -155,7 +139,7 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     packed = work / "payload.zip"
-    payload(packed, python, loader, None if args.no_rclone else rclone())
+    payload(packed, python, loader)
     ident = work / "payload-id.txt"
     ident.write_text(payload_id())
     built = work / "build-time.txt"   # SelfUpdate.cs: only a release published after this build is newer

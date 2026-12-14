@@ -3,40 +3,50 @@
 Audio remains on Drive. Playback reads verified RAM buffers; since 2026-12-08 (queued files are cached to disk
 slowly while they wait, the nearest first) every queued recording is also
 copied, slowly and nearest first, into cache/drive-audio/ so the queue plays without waiting for Drive. That folder is
-the player's own bounded cache (DISK_BUDGET, oldest unqueued files go first), never an rclone VFS cache.
+the player's own bounded cache (DISK_BUDGET, oldest unqueued files go first).
+
+The Google sign-in is the player's own code (ADR-0003): consent in the browser answered on a one-time local address,
+and the token renewed at Google's token endpoint. The login stays in state/drive/rclone.conf, in the format rclone
+wrote, so a player that signed in through rclone keeps its login; rclone itself is no longer used.
 """
 import argparse
+import base64
 from collections import OrderedDict
 from contextlib import nullcontext
 import configparser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import ssl
-import subprocess
 import tempfile
 import threading
 import time
 import uuid
+import webbrowser
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 import catalog
 
 HERE = Path(__file__).resolve().parent
 PRIVATE = HERE / 'state' / 'drive'
-CONFIG = PRIVATE / 'rclone.conf'
+CONFIG = PRIVATE / 'rclone.conf'        # the login: client and token, in the format rclone wrote (the name stays)
 STATUS = PRIVATE / 'connection.json'
 SETTINGS = PRIVATE / 'settings.json'
-# MUSIC_TOOLS: the exe's bundled tools (runtime/tools/rclone); a checkout keeps rclone in the workspace's tools folder.
-RCLONE = Path(os.environ.get('MUSIC_TOOLS') or HERE.parents[1] / 'tools', 'rclone', 'rclone.exe')
+CLIENT_FILE = PRIVATE / 'oauth-client.json'   # the Desktop app OAuth client of a first sign-in (dev/drive-connection.md)
 REMOTE = 'music-drive'
+OAUTH_CONSENT = 'https://accounts.google.com/o/oauth2/v2/auth'
+OAUTH_TOKEN = 'https://oauth2.googleapis.com/token'
+OAUTH_SCOPE = 'https://www.googleapis.com/auth/drive'
 MAX_TRACK_BYTES = 32 * 1024 * 1024
 RAM_BUDGET = 128 * 1024 * 1024
 DISK = HERE / 'cache' / 'drive-audio'
@@ -61,7 +71,7 @@ class DriveError(OSError):
 
 # 2026-12-08: the Google login expired after 7 days (OAuth app in "Testing") and the queue went empty with no sign.
 # The player shows "Drive: login expired" while the last authenticated request failed for that reason.
-AUTH = {'expired_at': 0.0}
+AUTH = {'expired_at': 0.0, 'client_required': False}
 
 
 def _mark_auth_failed():
@@ -166,49 +176,105 @@ def _keepalive_request(method, path, headers, body, limit, timeout):
     return raw
 
 
-def run(*arguments, timeout=45):
-    _check_rate_limit()
-    result = subprocess.run(command(*arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    if result.returncode and any(s in result.stderr for s in
-                                (b'rateLimitExceeded', b'RATE_LIMIT_EXCEEDED', b'Quota exceeded')):
-        _mark_rate_limited()
-    if result.returncode:
-        diagnostic = result.stderr.decode('utf-8', 'replace')
-        reason = ('rate_limited' if any(s in diagnostic for s in ('rateLimitExceeded', 'RATE_LIMIT_EXCEEDED', 'Quota exceeded'))
-                  else 'authorization_required' if any(s in diagnostic for s in ('invalid_grant', "couldn't fetch token",
-                                                                                 'Invalid Credentials', '401'))
-                  else 'not_found' if any(s in diagnostic for s in ('not found', 'notFound', '404'))
-                  else 'request_failed')
-        raise DriveError(reason)
-    return result.stdout
+def _read_login():
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(CONFIG, encoding='utf-8')
+    return config
 
 
-def command(*arguments):
-    # NOTICE, not ERROR: rclone reports an expired login ("couldn't fetch token: invalid_grant") at NOTICE level,
-    # and ERROR left stderr empty, so the expired login looked like an ordinary failed request (2026-12-08).
-    return [str(RCLONE), '--config', str(CONFIG), '--log-level', 'NOTICE',
-            '--retries', '1', '--low-level-retries', '1',
-            '--contimeout', '10s', '--timeout', '30s', *arguments]
+def _write_login(config):
+    """Replace the login file in one step, so a crash never leaves half a token."""
+    PRIVATE.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=PRIVATE, prefix='oauth-', suffix='.pending',
+                                     delete=False) as target:
+        temporary = Path(target.name)
+        config.write(target)
+    try:
+        os.replace(temporary, CONFIG)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _expires_at(token):
+    """Unix time the access token ends at; 0 when the login does not say. rclone wrote up to 9 fraction digits."""
+    try:
+        text = re.sub(r'(\.\d{6})\d+', r'\1', str(token['expiry']).replace('Z', '+00:00'))
+        return datetime.fromisoformat(text).timestamp()
+    except (KeyError, ValueError):
+        return 0.0
+
+
+def _token_from(answer, previous=None):
+    """The token as it is kept in the login file, from Google's answer; a refresh keeps the old refresh token."""
+    access = answer.get('access_token') if isinstance(answer, dict) else None
+    refresh = (answer.get('refresh_token') if isinstance(answer, dict) else None) or (previous or {}).get('refresh_token')
+    if not isinstance(access, str) or not access or not refresh:
+        return None
+    try:
+        lifetime = max(0, int(answer.get('expires_in') or 0))
+    except (TypeError, ValueError):
+        lifetime = 0
+    expiry = datetime.now(timezone.utc) + timedelta(seconds=lifetime)
+    return dict(access_token=access, token_type=answer.get('token_type') or 'Bearer', refresh_token=refresh,
+                expiry=expiry.isoformat())
+
+
+def _oauth_request(fields):
+    """One POST to Google's token endpoint. Neither the request nor Google's answer reaches a log or an exception."""
+    request = Request(OAUTH_TOKEN, data=urlencode(fields).encode('ascii'), method='POST',
+                      headers={'Content-Type': 'application/x-www-form-urlencoded'})
+    try:
+        with urlopen(request, timeout=30) as response:
+            return json.loads(response.read(65536))
+    except HTTPError as error:
+        try:
+            reason = json.loads(error.read(16384)).get('error')
+        except (OSError, ValueError, AttributeError):
+            reason = None
+        finally:
+            error.close()
+        # invalid_grant: the login expired or was revoked. The client errors: the OAuth app no longer accepts it.
+        # Either way only a new sign-in helps, and the player says "login expired".
+        if reason in ('invalid_grant', 'invalid_client', 'unauthorized_client', 'deleted_client'):
+            raise DriveError('authorization_required') from None
+        raise DriveError('request_failed') from None
+    except (URLError, OSError):
+        raise DriveError('connection_failed') from None
+    except ValueError:
+        raise DriveError('request_failed') from None
+
+
+def _saved_client(config):
+    """The OAuth client of the saved login, or None for a login that was made with rclone's own shared client."""
+    try:
+        client = {key: config[REMOTE][key] for key in ('client_id', 'client_secret')}
+    except KeyError:
+        return None
+    return client if all(client.values()) else None
 
 
 def access_token():
-    """Use this application's OAuth only. Rclone owns token renewal and persistence."""
+    """This application's own OAuth token, renewed here shortly before it ends."""
     with _credentials:
-        def read():
-            config = configparser.ConfigParser(interpolation=None)
-            config.read(CONFIG, encoding='utf-8')
-            try:
-                return json.loads(config[REMOTE]['token'])
-            except (KeyError, ValueError):
-                raise DriveError('authorization_required') from None
-        token = read()
-        expiry = datetime.fromisoformat(token['expiry'].replace('Z', '+00:00'))
-        if expiry.timestamp() < time.time() + 60:
-            # A normal authenticated rclone operation renews an expired token.
-            # Do not duplicate its OAuth client secret or refresh implementation.
-            run('about', REMOTE + ':', '--json')
-            token = read()
+        config = _read_login()
+        try:
+            token = json.loads(config[REMOTE]['token'])
+        except (KeyError, ValueError):
+            raise DriveError('authorization_required') from None
+        if not isinstance(token, dict) or not token.get('access_token'):
+            raise DriveError('authorization_required')
+        if _expires_at(token) < time.time() + 60:
+            client = _saved_client(config)
+            if not client or not token.get('refresh_token'):
+                # Made with rclone's shared client, whose secret is not ours to use: sign in again.
+                raise DriveError('authorization_required')
+            renewed = _token_from(_oauth_request(dict(client, refresh_token=token['refresh_token'],
+                                                      grant_type='refresh_token')), token)
+            if not renewed:
+                raise DriveError('request_failed')
+            token = renewed
+            config[REMOTE]['token'] = json.dumps(token)
+            _write_login(config)
         return token['access_token']
 
 
@@ -436,6 +502,13 @@ class AudioRAM:
                         pass
             return self._keep(key, data)
 
+    def put(self, facts, data):
+        """Keep bytes the caller already holds (a recording it has just uploaded), checked like a download."""
+        if (len(data) != facts['size'] or not 0 < len(data) <= min(MAX_TRACK_BYTES, self.budget)
+                or hashlib.sha256(data).hexdigest() != facts['sha256']):
+            raise ValueError('Unverified audio buffer')
+        return self._keep((facts['file_id'], facts['sha256'], facts['size']), data)
+
     def _keep(self, key, data):
         with self.lock:
             if key in self.entries:
@@ -478,7 +551,7 @@ def _prefetch_worker():
         key = facts['file_id']
         try:
             RAM.get(facts['name'], key, facts['size'], facts['sha256'])
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        except (OSError, ValueError) as error:
             with _prefetch_lock:
                 _failed_until[key] = time.monotonic() + 60
             _log_failure(error)
@@ -554,7 +627,7 @@ def fill_once(queued, *, loader=None, sleep=time.sleep):
         try:
             write_disk(facts, loader(facts['name'], facts['file_id'], facts['size'], facts['sha256']))
             done += 1
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        except (OSError, ValueError) as error:
             _log_failure(error)
             break               # Drive is unhappy (rate limit, sign-in): try again on the next round
     return done
@@ -707,9 +780,10 @@ def archive_bytes(con, vid, data, ext, duration, *, sha256=None, lock=None):
 
 
 def archive(con, vid, path, duration):
-    """Upload one complete recording, verify remote bytes, then register it.
+    """Upload one complete recording file and register it (archive_bytes: the server's SHA256 verifies the bytes).
 
-    Content-addressed names make retries safe. No local source is deleted here.
+    The listener waits for this track, so its bytes stay in RAM and in the disk cache: it plays without a download
+    from Drive. No local source is deleted here.
     """
     path = Path(path)
     if path.suffix.lower() not in ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac'):
@@ -717,31 +791,14 @@ def archive(con, vid, path, duration):
     size = path.stat().st_size
     if not 0 < size <= MAX_TRACK_BYTES or not 0 < float(duration) < float('inf'):
         raise ValueError('Invalid audio size or duration')
-    digest = hashlib.sha256()
-    with path.open('rb') as source:
-        for chunk in iter(lambda: source.read(65536), b''):
-            digest.update(chunk)
-    sha = digest.hexdigest()
-    previous = lookup(con, vid)
-    if previous and previous['sha256'] == sha and previous['size'] == size:
-        RAM.get(previous['name'], previous['file_id'], size, sha)
-        return rename(con, vid)
-    # Identical bytes from another platform share a recording, regardless of name.
-    if con.execute("select 1 from sqlite_master where name='drive_audio'").fetchone():
-        existing = con.execute('select videoId from drive_audio where sha256=? and size=? limit 1', (sha, size)).fetchone()
-        if existing:
-            facts = lookup(con, existing[0])
-            register(con, vid, facts)
-            return facts
-    name = sha + path.suffix.lower()
-    destination = REMOTE + ':' + name
-    run('copyto', str(path), destination, '--checksum', '--transfers', '1', '--checkers', '1', timeout=180)
-    metadata = json.loads(run('lsjson', destination, '--stat'))
-    if metadata.get('Size') != size or not metadata.get('ID') or metadata.get('IsDir'):
-        raise ValueError('Uploaded audio metadata differs')
-    facts = dict(name=name, file_id=metadata['ID'], size=size, sha256=sha, duration=float(duration))
-    register(con, vid, facts)
-    return rename(con, vid)
+    data = path.read_bytes()
+    facts = archive_bytes(con, vid, data, path.suffix, duration)
+    RAM.put(facts, data)
+    try:
+        write_disk(facts, data)
+    except (OSError, ValueError):
+        pass    # the disk cache is a convenience: the queue fill copies the track later
+    return facts
 
 
 def rename(con, vid):
@@ -836,7 +893,7 @@ def client_credentials(path):
 
 
 def save_token(output, client=None, replace=False):
-    """Consume authorize output internally. Do not retain the raw transcript."""
+    """Write the login file from text that holds a complete token. The text itself is not kept."""
     decoder = json.JSONDecoder()
     for match in re.finditer(r'\{', output):
         try:
@@ -870,67 +927,117 @@ def save_token(output, client=None, replace=False):
     return False
 
 
+CONSENT_DONE = ('<!doctype html><meta charset="utf-8"><title>ADHD Player</title>'
+                '<body style="font:16px system-ui;background:#111;color:#ddd;padding:2em">'
+                'Готово: вход в Google Drive сохранён. Эту вкладку можно закрыть.')
+CONSENT_FAILED = ('<!doctype html><meta charset="utf-8"><title>ADHD Player</title>'
+                  '<body style="font:16px system-ui;background:#111;color:#ddd;padding:2em">'
+                  'Вход в Google Drive не выполнен. Вернись в плеер и попробуй ещё раз.')
+
+
+def authorize(client, timeout, show):
+    """Google's consent in the browser, answered on a one-time address of this PC (the flow of an installed app,
+    with PKCE). show(url) presents the consent page; returns the token for the login file, or None."""
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).rstrip(b'=').decode('ascii')
+    state = secrets.token_urlsafe(24)
+    answer = {}
+
+    class Callback(BaseHTTPRequestHandler):
+        timeout = 10    # a connection that sends nothing is dropped
+
+        def log_message(self, *arguments):
+            pass
+
+        def do_GET(self):
+            query = parse_qs(urlparse(self.path).query)
+            if not secrets.compare_digest((query.get('state') or [''])[0].encode('utf-8'), state.encode('ascii')):
+                self.send_error(404)    # not Google's redirect for this sign-in (a favicon, another program)
+                return
+            answer['code'] = (query.get('code') or [''])[0]
+            body = (CONSENT_DONE if answer['code'] else CONSENT_FAILED).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True   # a browser's spare connection that sends nothing must not hold Google's answer back
+
+    server = Server(('127.0.0.1', 0), Callback)
+    redirect = 'http://127.0.0.1:%d/' % server.server_address[1]
+    try:
+        show(OAUTH_CONSENT + '?' + urlencode(dict(
+            client_id=client['client_id'], redirect_uri=redirect, response_type='code', scope=OAUTH_SCOPE,
+            access_type='offline', prompt='consent', state=state, code_challenge=challenge,
+            code_challenge_method='S256')))
+        deadline = time.monotonic() + timeout
+        while 'code' not in answer and time.monotonic() < deadline:
+            server.timeout = max(0.05, min(0.25, deadline - time.monotonic()))
+            server.handle_request()
+    finally:
+        server.server_close()
+    if not answer.get('code'):
+        return None
+    return _token_from(_oauth_request(dict(client, code=answer['code'], redirect_uri=redirect,
+                                           grant_type='authorization_code', code_verifier=verifier)))
+
+
 def reconnect(timeout=600):
-    """Renew an expired login: rclone opens the browser for Google consent and rewrites the token in CONFIG."""
+    """Renew an expired login: the browser opens Google's consent and the new token replaces the old one."""
     if AUTH.get('reconnecting'):
         return False
     AUTH['reconnecting'] = True
     write_status(state='reconnecting')
+    state = 'authorization_failed'
     try:
-        result = subprocess.run([str(RCLONE), '--config', str(CONFIG), 'config', 'reconnect', REMOTE + ':', '--auto-confirm'],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        ok = result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        ok = False
+        # A login made with rclone's shared client has no client of its own: take the one beside it.
+        client = _saved_client(_read_login()) or (client_credentials(CLIENT_FILE) if CLIENT_FILE.exists() else None)
+        if not client:
+            state = 'client_required'
+        else:
+            token = authorize(client, timeout, webbrowser.open)
+            if token:
+                with _credentials:
+                    config = _read_login()
+                    config[REMOTE].update(client, token=json.dumps(token))
+                    _write_login(config)
+                state = 'configured'
+    except (OSError, KeyError, ValueError):   # DriveError is an OSError
+        pass
     finally:
         AUTH['reconnecting'] = False
-    write_status(state='configured' if ok else 'authorization_failed')
-    if ok:
+    AUTH['client_required'] = state == 'client_required'
+    write_status(state=state)
+    if state == 'configured':
         AUTH['expired_at'] = 0.0
-    return ok
+    return state == 'configured'
 
 
 def connect(timeout=600, client_file=None):
+    """The first sign-in, or a new one with another OAuth client. The consent URL goes to STATUS for the caller to
+    open; nothing is opened from here."""
     if CONFIG.exists() and not client_file:
         write_status(state='configured')
         return
     folder_id()  # Fail before consent if the target folder has not been configured.
     PRIVATE.mkdir(parents=True, exist_ok=True)
-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    client = client_credentials(client_file) if client_file else None
-    environment = os.environ.copy()
-    if client:
-        # Backend environment options are supported by rclone authorize's config map.
-        # Keep credentials out of the command line and the auth transcript.
-        environment['RCLONE_DRIVE_CLIENT_ID'] = client['client_id']
-        environment['RCLONE_DRIVE_CLIENT_SECRET'] = client['client_secret']
-    child = subprocess.Popen([str(RCLONE), 'authorize', 'drive', '--auth-no-open-browser'],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, encoding='utf-8', errors='replace', creationflags=flags,
-                             env=environment)
-    timer = threading.Timer(timeout, child.kill)
-    timer.daemon = True
-    timer.start()
-    transcript = []
+    source = client_file or (CLIENT_FILE if CLIENT_FILE.exists() else None)
+    AUTH['client_required'] = not source
+    if not source:
+        write_status(state='client_required')   # dev/drive-connection.md: put the Desktop app client JSON there
+        return
+    client = client_credentials(source)
     write_status(state='starting')
     try:
-        for line in child.stdout:
-            transcript.append(line)
-            match = re.search(r'http://(?:127\.0\.0\.1|localhost):[0-9]+/auth\?[^\s]+', line)
-            if match:
-                write_status(state='awaiting_authorization', url=match.group(0))
-        code = child.wait()
-        if code == 0 and save_token(''.join(transcript), client=client, replace=bool(client)):
-            write_status(state='configured')
-        else:
-            write_status(state='authorization_failed', exit_code=code)
-    finally:
-        timer.cancel()
-        if child.poll() is None:
-            child.kill()
-            child.wait()
-        child.stdout.close()
+        token = authorize(client, timeout, lambda url: write_status(state='awaiting_authorization', url=url))
+    except OSError:
+        token = None
+    if token and save_token(json.dumps(token), client=client, replace=bool(client_file)):
+        write_status(state='configured')
+    else:
+        write_status(state='authorization_failed')
 
 
 if __name__ == '__main__':

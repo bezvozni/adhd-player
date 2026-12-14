@@ -1,6 +1,6 @@
 // Sign-ins in the tray menu (2026-12-08: Google Drive and YouTube Music sign-ins are easy to find).
 //
-// Accounts polls the worker's /api/accounts (Google Drive: rclone token ok / expired / none; YouTube Music: signed in
+// Accounts polls the worker's /api/accounts (Google Drive: login ok / expired / none; YouTube Music: signed in
 // or not; which ffmpeg the player uses) and posts the requests: /api/drive-login renews or makes the Drive login in
 // the browser, /api/ffmpeg installs or updates ffmpeg (ffmpeg_tool.py; the exe does not carry it).
 //

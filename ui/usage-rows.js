@@ -66,9 +66,13 @@ export function mount(host, saved){
     // 2026-12-08: an expired Google login emptied the queue silently. Say so, and renew it with one click.
     if(archive?.auth==='expired'){
       row.dataset.state='expired';
-      row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…':'Drive · вход истёк — войти заново';
-      row.title='Google Drive login expired, so no track can be fetched. Click: the browser opens Google consent; '+
-        'the queue refills by itself afterwards.';
+      row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…'
+        :archive.needs_client?'Drive · для входа нужен файл клиента OAuth':'Drive · вход истёк — войти заново';
+      row.title=archive.needs_client&&!archive.reconnecting
+        ?'This login was made with a client the player cannot use. Put the Desktop app OAuth client JSON at '+
+          'player\\state\\drive\\oauth-client.json (dev/drive-connection.md), then click to sign in.'
+        :'Google Drive login expired, so no track can be fetched. Click: the browser opens Google consent; '+
+          'the queue refills by itself afterwards.';
       row.onclick=archive.reconnecting?null:()=>{ fetch('/api/drive-login',{method:'POST',body:'{}'}).catch(()=>{}); row.textContent='Drive · вход: подтверди в браузере…' };
       return;
     }

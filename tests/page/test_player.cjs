@@ -476,6 +476,22 @@ async function testJevUsageRefresh(){
   await player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:0}); refreshJevUsage()');
   assert.equal(label.get('drive-tracks').hidden,false);
   assert.equal(label.get('drive-tracks').textContent,'Drive · 0 tracks');
+  // An expired Google login is a red row that signs in again on click. A login the player has no OAuth client for
+  // (rclone made it with its shared client) says what is missing instead of opening a consent that cannot start.
+  const driveRow=archive=>player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:3,drive_archive:'+JSON.stringify(archive)+'}); refreshJevUsage()');
+  await driveRow({tracks:3,auth:'expired'});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново');
+  assert.equal(label.get('drive-tracks').dataset.state,'expired');
+  assert.equal(typeof label.get('drive-tracks').onclick,'function');
+  await driveRow({tracks:3,auth:'expired',needs_client:true});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · для входа нужен файл клиента OAuth');
+  assert.match(label.get('drive-tracks').title,/oauth-client\.json/);
+  assert.equal(typeof label.get('drive-tracks').onclick,'function','Clicking tries again once the file is there');
+  await driveRow({tracks:3,auth:'expired',needs_client:true,reconnecting:true});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход: подтверди в браузере…');
+  await driveRow({tracks:3,auth:'ok'});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 3 tracks');
+  assert.equal(label.get('drive-tracks').dataset.state,undefined);
   player.run(`
     renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
       quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
