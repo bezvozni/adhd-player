@@ -18,7 +18,6 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -312,41 +311,25 @@ namespace AdhdPlayer
 
     static class Unpack
     {
-        // Unpack the embedded player once. A marker holds the payload id; the same exe never unpacks again, so
-        // edits to the unpacked files survive restarts. A different exe (new build) unpacks over them.
+        // Unpack the embedded player. A marker holds the payload id; the same exe never unpacks again, so edits to
+        // the unpacked files survive restarts. What a different exe writes is decided in Payload.cs: always its
+        // runtimes, and the player's own files only when an update from main has not already brought newer ones.
         public static void IfNeeded(string player)
         {
-            string marker = Path.Combine(player, ".payload-id");
-            string id = Id();
-            if (File.Exists(marker) && File.ReadAllText(marker).Trim() == id) return;
-            Program.Log("unpacking payload " + id + " into " + player);
-            var watch = Stopwatch.StartNew();
-            string full = Path.GetFullPath(player) + Path.DirectorySeparatorChar;
-            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer.payload.zip"))
-            using (var zip = new ZipArchive(raw, ZipArchiveMode.Read))
-            {
-                foreach (ZipArchiveEntry entry in zip.Entries)
-                {
-                    string dest = Path.GetFullPath(Path.Combine(player, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!dest.StartsWith(full, StringComparison.OrdinalIgnoreCase)) continue;   // no escaping the folder
-                    if (entry.FullName.EndsWith("/", StringComparison.Ordinal)) { Directory.CreateDirectory(dest); continue; }
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    try { entry.ExtractToFile(dest, true); }
-                    catch (IOException ex) { Program.Log("kept " + dest + " (in use: " + ex.Message + ")"); }
-                }
-            }
-            File.WriteAllText(marker, id);
-            // The files are now this build's: a commit recorded by an earlier update from main no longer applies.
-            string source = Path.Combine(player, ".source-sha");
-            if (File.Exists(source)) File.Delete(source);
-            Program.Log("unpacked in " + watch.ElapsedMilliseconds + " ms");
+            Payload.Apply(delegate { return Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer.payload.zip"); },
+                          player, Id(), Payload.ParseTime(Text("AdhdPlayer.build-time.txt")), Program.Log);
         }
 
-        public static string Id()
+        public static string Id() { return Text("AdhdPlayer.payload-id.txt"); }
+
+        static string Text(string resource)
         {
-            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream("AdhdPlayer.payload-id.txt"))
-            using (var reader = new StreamReader(raw))
-                return reader.ReadToEnd().Trim();
+            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
+            {
+                if (raw == null) return "";
+                using (var reader = new StreamReader(raw))
+                    return reader.ReadToEnd().Trim();
+            }
         }
     }
 

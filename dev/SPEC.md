@@ -600,6 +600,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (GitHub API with a read-only token from "Войти через GitHub", main as a zip written over the folder).
 - `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
   written (`test_updates.py::data_folders_are_never_written`).
+- The other writer of that folder is a new exe. It always writes `runtime/`, and the player's own files only when
+  it is newer than what the folder holds: a folder updated after the exe was built keeps its files and `.source-sha`;
+  an exe older than the one that last unpacked there writes nothing (`desktop/windows/exe/Payload.cs`,
+  `test_exe_unpack.py`).
 - Settings in `state/update-settings.json`:
   - `auto_web` (on by default): commits that change only the page, app files, docs or tests apply at once; the open
     page swaps itself (2.6).
