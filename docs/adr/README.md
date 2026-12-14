@@ -9,6 +9,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [0001](0001-tests-grouped-by-area.md) | Accepted | Every test lives in `tests/<area>/`, paths from `tests/paths.py`, one discover command in CI | `tests/repo/test_layout.py` |
 | [0002](0002-exe-carries-no-ffmpeg.md) | Accepted | The exe carries no ffmpeg: the player uses the system one, installs the latest stable one when there is none, and asks before touching one that does not fit | `tests/desktop/test_ffmpeg_tool.py` |
 | [0003](0003-drive-sign-in-without-rclone.md) | Accepted | The Google Drive sign-in is the player's own code (local address, PKCE, token renewed at Google); the exe carries no rclone and the player never borrows rclone's shared client | `tests/audio/test_drive_audio.py` |
+| [0005](0005-exe-carries-no-python.md) | Accepted | The exe carries no Python: the first start downloads the official embeddable Python and the locked wheels into the player's folder, each checked by SHA-256; a system Python is never used | `tests/desktop/test_runtime_packages.py` |
 
 ## Rules
 

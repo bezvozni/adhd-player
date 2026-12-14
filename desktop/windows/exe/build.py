@@ -1,25 +1,30 @@
 """Build ADHDPlayer.exe (M58) on Windows: one executable that unpacks the player beside itself on first launch.
 
     python desktop/windows/exe/build.py            # -> desktop/windows/exe/dist/ADHDPlayer.exe
+    python desktop/windows/exe/build.py --lock     # rewrite desktop/windows/runtime-lock.json (any OS, needs pip)
 
-Needs only Windows (the .NET Framework csc.exe that ships with it) and a Python 3.11 x64 to run pip. Everything else is
-downloaded into desktop/windows/exe/vendor/ (git-ignored) at pinned versions:
+Needs only Windows (the .NET Framework csc.exe that ships with it) and any Python to run this file. The WebView2 SDK
+(the window; the WebView2 runtime itself is part of Windows 10/11) is downloaded into desktop/windows/exe/vendor/
+(git-ignored) at a pinned version.
 
-  - embedded Python 3.11 + the worker's packages (runtime-requirements.txt)
-  - the WebView2 SDK (the window; the WebView2 runtime itself is part of Windows 10/11)
-
-The payload is every tracked file of the checkout except CI and this build folder, plus those runtimes.
-No other program is in it. ffmpeg (docs/adr/0002): the worker uses the system one or installs one itself
-(ffmpeg_tool.py). rclone (docs/adr/0003): the Google Drive sign-in is the player's own code (drive_audio.py).
+The payload is every tracked file of the checkout except CI and this build folder, plus the WebView2 loader.
+No program is in it:
+  - Python and its packages (docs/adr/0005): the shell downloads the official embeddable Python and the packages on
+    the first start (Runtime.cs, desktop/windows/runtime_packages.py). What exactly, with SHA-256, is in
+    desktop/windows/runtime-lock.json, which --lock writes from runtime-requirements.txt.
+  - ffmpeg (docs/adr/0002): the worker uses the system one or installs one itself (ffmpeg_tool.py).
+  - rclone (docs/adr/0003): the Google Drive sign-in is the player's own code (drive_audio.py).
 """
 import argparse
 import hashlib
 import io
+import json
 import os
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import zipfile
@@ -31,8 +36,14 @@ VENDOR = HERE / "vendor"
 DIST = HERE / "dist"
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
 
+LOCK = HERE.parent / "runtime-lock.json"   # in the payload: the shell and runtime_packages.py read it
+REQUIREMENTS = HERE / "runtime-requirements.txt"
+
 PYTHON = "3.11.9"   # last 3.11 release with a Windows embeddable zip; the checkout's runtime is 3.11 too
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON}/python-{PYTHON}-embed-amd64.zip"
+# Seen identical from python.org on the CI runner and on an independent mirror's listing (2026-12-14).
+PYTHON_SHA256 = "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"
+PYTHON_SIZE = 11249023
 WEBVIEW = "1.0.2792.45"
 WEBVIEW_URL = f"https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/{WEBVIEW}"
 
@@ -54,29 +65,33 @@ def fetch(url, name):
     return dest
 
 
-def python_runtime():
-    """Embedded Python with site-packages and the player folder (..\\..) on sys.path."""
-    target = VENDOR / f"python-{PYTHON}"
-    marker = target / ".packages-ok"
-    requirements = HERE / "runtime-requirements.txt"
-    if marker.exists() and marker.read_text() == requirements.read_text():
-        return target
-    shutil.rmtree(target, ignore_errors=True)
-    with zipfile.ZipFile(fetch(PYTHON_URL, f"python-{PYTHON}-embed-amd64.zip")) as archive:
-        archive.extractall(target)
-    pth = next(target.glob("python3*._pth"))
-    zipname = pth.stem + ".zip"
-    # The embedded interpreter only sees what this file lists; ..\..\ is the unpacked player folder, so
-    # `import music` works from any script and from `python -c`.
-    pth.write_text(f"{zipname}\n.\nLib\\site-packages\n..\\..\nimport site\n")
-    site = target / "Lib" / "site-packages"
-    subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
-                    "--only-binary=:all:", "--platform", "win_amd64", "--python-version", "3.11",
-                    "--implementation", "cp", "--target", str(site), "-r", str(requirements)], check=True)
-    for cache in site.rglob("__pycache__"):
-        shutil.rmtree(cache, ignore_errors=True)
-    marker.write_text(requirements.read_text())
-    return target
+def lock():
+    """Rewrite runtime-lock.json: the embeddable Python and every wheel the pinned packages need on 64-bit Windows
+    (their own requirements included), each with its PyPI address, size and SHA-256. pip only resolves here;
+    nothing is installed."""
+    with tempfile.TemporaryDirectory() as folder:
+        report = Path(folder, "report.json")
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--dry-run",
+                        "--ignore-installed", "--only-binary=:all:", "--platform", "win_amd64",
+                        "--python-version", PYTHON.rsplit(".", 1)[0], "--implementation", "cp",
+                        "--target", str(Path(folder, "site")), "--report", str(report), "-r", str(REQUIREMENTS)],
+                       check=True)
+        resolved = json.loads(report.read_text(encoding="utf-8"))["install"]
+    packages = []
+    for item in resolved:
+        name, version = item["metadata"]["name"], item["metadata"]["version"]
+        url, sha = item["download_info"]["url"], item["download_info"]["archive_info"]["hashes"]["sha256"]
+        with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60) as response:
+            files = json.load(response)["urls"]
+        size = next(entry["size"] for entry in files if entry["digests"]["sha256"] == sha)
+        packages.append(dict(name=name, version=version, url=url, sha256=sha, size=size))
+    packages.sort(key=lambda package: package["name"].lower())
+    content = dict(python=dict(version=PYTHON, url=PYTHON_URL, sha256=PYTHON_SHA256, size=PYTHON_SIZE),
+                   packages=packages)
+    LOCK.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+    total = sum(package["size"] for package in packages)
+    print(f"{LOCK}: Python {PYTHON} and {len(packages)} packages, {(PYTHON_SIZE + total) / 2**20:.1f} MB to download")
+    return LOCK
 
 
 def webview():
@@ -94,17 +109,10 @@ def tracked_files():
     return [n for n in names if n and not n.startswith(SKIP_PREFIXES) and (ROOT / n).is_file()]
 
 
-def add_tree(archive, folder, prefix):
-    for path in sorted(folder.rglob("*")):
-        if path.is_file() and path.name != ".packages-ok":
-            archive.write(path, prefix + path.relative_to(folder).as_posix())
-
-
-def payload(dest, python, loader):
+def payload(dest, loader):
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for name in tracked_files():
             archive.write(ROOT / name, name)
-        add_tree(archive, python, "runtime/python/")
         archive.write(loader, "runtime/webview2/WebView2Loader.dll")
 
 
@@ -129,17 +137,19 @@ def payload_id():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.parse_args()
+    parser.add_argument("--lock", action="store_true",
+                        help="rewrite desktop/windows/runtime-lock.json from runtime-requirements.txt and stop")
+    if parser.parse_args().lock:
+        return lock()
     if sys.platform != "win32" or not CSC.exists():
         sys.exit(f"build on Windows: {CSC} is required")
     started = time.time()
-    python = python_runtime()
     core, winforms, loader = webview()
     work = HERE / "build"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     packed = work / "payload.zip"
-    payload(packed, python, loader)
+    payload(packed, loader)
     ident = work / "payload-id.txt"
     ident.write_text(payload_id())
     built = work / "build-time.txt"   # SelfUpdate.cs: only a release published after this build is newer
@@ -152,6 +162,7 @@ def main():
                     "/reference:System.Windows.Forms.dll", "/reference:System.Web.Extensions.dll", "/reference:System.IO.Compression.dll",
                     "/reference:System.IO.Compression.FileSystem.dll",
                     f"/reference:{core}", f"/reference:{winforms}",
+                    str(HERE / "Runtime.cs"),   # the other sources are at the end of this list
                     f"/resource:{packed},AdhdPlayer.payload.zip",
                     f"/resource:{ident},AdhdPlayer.payload-id.txt",
                     f"/resource:{built},AdhdPlayer.build-time.txt",

@@ -1,5 +1,5 @@
 """Updates from main shown in the exe's title bar: git checkout mode, settings, auto-apply rules, zipball writing."""
-import io, subprocess, tempfile, unittest, zipfile
+import io, json, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -122,6 +122,66 @@ class Zipball(unittest.TestCase):
             self.assertEqual(updates.mode(root), "token")
             (root / ".payload-id").write_text("eb9c15643a24-dirty-2026")
             self.assertEqual(updates.source_sha(root), "eb9c15643a24")
+
+
+class Packages(unittest.TestCase):
+    """ADR-0005: the exe carries no packages, so an update that changes the lock installs them at the restart."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "player"
+        self.python = self.root / "runtime" / "python"
+        (self.root / "desktop" / "windows").mkdir(parents=True)
+        self.python.mkdir(parents=True)
+        self.lock = self.root / "desktop" / "windows" / "runtime-lock.json"
+        self.lock.write_text(json.dumps(dict(packages=["new"])))
+        # A stand-in for desktop/windows/runtime_packages.py that records how it was called.
+        (self.root / "desktop" / "windows" / "runtime_packages.py").write_text(
+            "import json\n"
+            "from pathlib import Path\n"
+            "def lock_id(path): return 'id-of-' + Path(path).read_text()\n"
+            "def sync(lock, site, marker):\n"
+            "    calls = Path(lock).with_name('calls.json')\n"
+            "    if Path(lock).with_name('offline').exists(): raise OSError('offline')\n"
+            "    calls.write_text(json.dumps([str(lock), str(site), str(marker)]))\n"
+            "    Path(marker).write_text(lock_id(lock))\n"
+            "    return [dict(name='new', version='1.0')]\n")
+        self.calls = self.root / "desktop" / "windows" / "calls.json"
+        quiet = mock.patch.object(updates, "_log")
+        self.log = quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def sync(self, python=None):
+        return updates.sync_packages(python or self.python / "pythonw.exe", self.root)
+
+    def test_a_changed_lock_is_installed_into_the_exes_own_python(self):
+        self.assertEqual(self.sync(), 1)
+        self.assertEqual(json.loads(self.calls.read_text()),
+                         [str(self.lock), str(self.python / "Lib" / "site-packages"), str(self.python / ".runtime-lock")])
+        self.assertIn("new 1.0", self.log.call_args.args[0])
+        self.calls.unlink()
+        self.assertEqual(self.sync(), 0, "the same lock again: nothing to do")
+        self.assertFalse(self.calls.exists())
+
+    def test_a_developers_python_is_never_touched(self):
+        elsewhere = Path(self.tmp.name) / "Python311"
+        elsewhere.mkdir()
+        self.assertEqual(self.sync(elsewhere / "python.exe"), 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_a_failed_installation_does_not_stop_the_restart(self):
+        (self.root / "desktop" / "windows" / "offline").write_text("")
+        self.assertEqual(self.sync(), 0)
+        self.assertIn("packages not updated: OSError: offline", self.log.call_args.args[0])
+
+    def test_the_restart_helper_installs_before_the_worker_starts(self):
+        order = []
+        with mock.patch.object(updates, "sync_packages", side_effect=lambda: order.append("packages")), \
+             mock.patch.object(updates.subprocess, "Popen", side_effect=lambda *a, **k: order.append("worker")), \
+             mock.patch("desktop.is_locked", side_effect=lambda path: order.append("lock free") or False):
+            updates._restart_main("1")
+        self.assertEqual(order, ["lock free", "packages", "worker"])
 
 
 if __name__ == "__main__":
