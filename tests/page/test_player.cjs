@@ -303,6 +303,74 @@ async function testEmergencyPause(){
   assert.equal(late.run('X.audio.paused'),true);
   assert.equal(late.events().length,0,'A rejected start cancelled by pause cannot become an unplayable skip');
 }
+async function testWaitingForATrack(){
+  // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits.
+  const silentWorker=`
+    q=[]; exploration=null;
+    var answer;
+    refill=()=>new Promise(resolve=>{ answer=next=>{ q=[...next]; resolve() } });
+    var waitingPlay=nextTrack('end');
+  `;
+  const text=(page,id)=>page.dom.get(id).textContent;
+
+  const page=gestureHarness(); await page.start();
+  page.run(silentWorker);
+  page.tick(1400);
+  assert.equal(text(page,'title'),'Song a','A short wait changes nothing in the window');
+  assert.equal(page.run('shownTrack()===cur'),true);
+  page.tick(200);
+  assert.equal(text(page,'title'),'Picking the next track…','After a second and a half the track that ended is no longer shown');
+  assert.equal(text(page,'artist'),'');
+  assert.equal(text(page,'status'),'Waiting for a track…');
+  assert.equal(text(page,'elapsed'),'0:00');
+  assert.equal(page.run('shownTrack()'),null,'The queue view and the algorithm panel draw no current track');
+  assert.equal(page.run('cur.videoId'),'a','Only the display changes: the page still knows which track it left');
+  page.tick(9000);
+  assert.equal(text(page,'status'),'Waiting for a track · 10 s','From ten seconds on the status line says for how long');
+  page.tick(200000);
+  assert.equal(text(page,'status'),'Waiting for a track · 3 min');
+  page.run('answer([tracks[1]])'); await page.run('waitingPlay');
+  assert.equal(page.run('cur.videoId'),'b');
+  assert.equal(text(page,'title'),'Song b');
+  assert.equal(text(page,'status'),'');
+  assert.equal(page.run('trackWait'),null);
+  page.tick(5000);
+  assert.equal(text(page,'title'),'Song b','The wait leaves no timer behind');
+  assert.equal(text(page,'status'),'');
+
+  const quick=gestureHarness(); await quick.start();
+  quick.run(silentWorker);
+  quick.tick(1000);
+  quick.run('answer([tracks[1]])'); await quick.run('waitingPlay');
+  quick.tick(5000);
+  assert.equal(text(quick,'title'),'Song b','A worker that answers within a second shows no waiting text');
+  assert.equal(text(quick,'status'),'');
+
+  const paused=gestureHarness(); await paused.start();
+  paused.run(silentWorker);
+  paused.tick(2000);
+  assert.equal(text(paused,'title'),'Picking the next track…');
+  paused.run('emergencyPause()'); paused.tick(300);
+  assert.equal(text(paused,'title'),'Song a','A pause takes over: the window names its track again');
+  assert.equal(text(paused,'status'),'Emergency pause · Resume when ready');
+  assert.equal(paused.run('trackWait'),null);
+  assert.equal(paused.run('shownTrack()===cur'),true);
+
+  const down=gestureHarness(); await down.start();
+  down.run("q=[]; exploration=null; refill=()=>Promise.reject(new Error('down')); nextTrack('end')");
+  await settle();
+  assert.equal(text(down,'status'),'Could not load the queue · Retrying…');
+  assert.equal(text(down,'title'),'Song a');
+  for(let second=0;second<3;second++){ down.tick(1000); await settle() }
+  assert.equal(text(down,'title'),'Picking the next track…','Retries are one wait: the window stops showing the track that ended');
+  assert.equal(text(down,'status'),'Could not load the queue…');
+  for(let second=0;second<9;second++){ down.tick(1000); await settle() }
+  assert.equal(text(down,'status'),'Could not load the queue · 12 s');
+  down.run("refill=async()=>{ q=[tracks[2]] }"); down.tick(1000); await settle();
+  assert.equal(down.run('cur.videoId'),'c','The first answer ends the wait');
+  assert.equal(text(down,'title'),'Song c');
+  assert.equal(down.run('trackWait'),null);
+}
 async function testQueueHttpFailurePreservesReadyPlayback(){
   const page=gestureHarness(); await page.start();
   await page.run('refillPending');
@@ -1724,6 +1792,7 @@ return vm.runInContext('pendingRefill',context);
   await testPlayedRangesBelongToOneOccurrence();
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
+  await testWaitingForATrack();
   testAdaptiveVolumeDrain();
   await testVolumeFlow();
   await testJevUsageRefresh();

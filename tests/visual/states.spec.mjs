@@ -5,7 +5,6 @@
 import { test, expect } from './support/player.mjs';
 
 // Claims that do not hold today, by issue.
-const WAITING = 76;   // nothing says that the page waits for the worker
 const REPLACED = 79;  // a page replaced in place loses the playing mark and the pause status
 
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
@@ -73,7 +72,19 @@ test.describe('silence', () => {
     await player.open();
     await player.untilDrawn();
     await player.untilSilentFor(2);
-    await player.check('first-track-waiting', { known: { 'silence has a reason in the window': WAITING } });
+    await player.check('first-track-waiting');
+  });
+
+  test('the worker has been silent for minutes', async ({ player, standin, page }) => {
+    standin.holdNext();
+    await page.clock.install();
+    await player.open();
+    await player.untilShown('status', 'Waiting for a track…');
+    await page.clock.fastForward('03:30');
+    await player.untilShown('status', 'Waiting for a track · 3 min');
+    await player.untilDrawn();
+    await player.untilSilentFor(1);
+    await player.check('first-track-waiting-minutes');
   });
 
   test('the worker has nothing ready: the queue is empty', async ({ player, standin }) => {
@@ -107,8 +118,18 @@ test.describe('silence', () => {
     await player.holdAt(7);
     await standin.press('altx');
     await player.untilSilentFor(2);
-    await player.check('skips-nothing-prepared', {
-      known: { 'silence has a reason in the window': WAITING, 'a silent window does not show a track the listener left': WAITING } });
+    await player.check('skips-nothing-prepared');
+  });
+
+  test('a track ends, nothing is prepared, and the worker does not answer', async ({ player, standin, page }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    standin.holdNext();
+    await page.evaluate(() => window.__ear.jump(182.5));
+    await player.untilSilentFor(2);
+    await player.check('track-ends-nothing-prepared');
   });
 
   test('the listener pauses', async ({ player, standin }) => {
