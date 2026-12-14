@@ -325,6 +325,9 @@ async function testWaitingForATrack(){
   assert.equal(text(page,'elapsed'),'0:00');
   assert.equal(page.run('shownTrack()'),null,'The queue view and the algorithm panel draw no current track');
   assert.equal(page.run('cur.videoId'),'a','Only the display changes: the page still knows which track it left');
+  page.run('like()'); await settle();
+  assert.equal(page.run('X.audio.paused'),true,'The Like key does not start the track that ended again');
+  assert.equal(page.events().some(e=>e.kind==='like'),false,'and rates nothing while no track is on show');
   page.tick(9000);
   assert.equal(text(page,'status'),'Waiting for a track · 10 s','From ten seconds on the status line says for how long');
   page.tick(200000);

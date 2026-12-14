@@ -1181,7 +1181,9 @@ function altx(){
   beginAltxTransition();
   return nextTrack('early',true);
 }
-function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
+function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
+  if(trackWait) return;   // waiting for the worker to name a track: the one that was left is not started again
+  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();

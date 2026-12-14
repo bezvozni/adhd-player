@@ -132,6 +132,19 @@ test.describe('silence', () => {
     await player.check('track-ends-nothing-prepared');
   });
 
+  test('the listener presses Like while the page waits for a track', async ({ player, standin, page }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    standin.holdNext();
+    await standin.press('altx');
+    await player.untilShown('status', 'Waiting for a track…');
+    await standin.press('altc');
+    await page.waitForTimeout(2000);   // long enough for a track to start, if the key started one
+    await player.check('like-while-waiting');
+  });
+
   test('the listener pauses', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');
