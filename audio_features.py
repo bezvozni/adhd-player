@@ -16,7 +16,6 @@ never delays a track becoming ready: when the models are missing or the queue is
 simply left without features. `python audio_features.py backfill` measures archived recordings.
 """
 import queue
-import shutil
 import subprocess
 import sys
 import threading
@@ -25,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+import ffmpeg_tool
 import music
 import voice_audio
 
@@ -128,16 +128,8 @@ def load(con, video_ids, columns=COLUMNS):
     return out
 
 
-def _ffmpeg():
-    bundled = Path(music.TOOLS, 'ffmpeg', 'bin', 'ffmpeg.exe')
-    return str(bundled) if bundled.exists() else shutil.which('ffmpeg')
-
-
 def decode(data, rate):
-    ffmpeg = _ffmpeg()
-    if not ffmpeg:
-        raise FileNotFoundError('ffmpeg')
-    result = subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-i', 'pipe:0', '-vn', '-t', str(MAX_S),
+    result = subprocess.run([str(ffmpeg_tool.ffmpeg()), '-nostdin', '-v', 'error', '-i', 'pipe:0', '-vn', '-t', str(MAX_S),
                              '-ac', '1', '-ar', str(rate), '-f', 'f32le', 'pipe:1'], input=data,
                             capture_output=True, timeout=60, check=True,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

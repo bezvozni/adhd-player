@@ -59,9 +59,23 @@ jobs:
           if ($k.HasExited) { throw "keys.py exited with $($k.ExitCode)" }
           if (!(Select-String -Quiet 'keys started' (Join-Path $dir 'player\cache\keys.log'))) { throw 'keys did not start' }
           Stop-Process $k
-          & (Join-Path $dir 'player\runtime\tools\ffmpeg\bin\ffmpeg.exe') -version | Select-Object -First 1
           & (Join-Path $dir 'player\runtime\tools\rclone\rclone.exe') version | Select-Object -First 1
           if ($LASTEXITCODE -ne 0) { throw 'rclone missing' }
+          # The exe carries no ffmpeg (docs/adr/0002): the worker uses the system one or installs one (ffmpeg_tool.py).
+          if (Test-Path (Join-Path $dir 'player\runtime\tools\ffmpeg')) { throw 'ffmpeg is inside the exe again' }
+          $env:MUSIC_TOOLS = Join-Path $dir 'player\runtime\tools'
+          $changed = git diff --name-only HEAD~1 HEAD -- ffmpeg_tool.py desktop/windows/__init__.py .github/workflows/windows-exe.yml
+          if ($changed -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # The real thing, only when that code changed (it downloads about 100 MB): a PC without ffmpeg gets one
+            # without a question, and the separate copy in the player's folder comes from the official release build.
+            & $py -X utf8 -B -c "import json, ffmpeg_tool; s = ffmpeg_tool.ensure(); print('no ffmpeg on this PC ->', json.dumps(s)); assert s['state'] == 'ok', s"
+            if ($LASTEXITCODE -ne 0) { Get-Content (Join-Path $dir 'player\cache\worker.log') -Tail 20; throw 'ffmpeg was not installed' }
+            & $py -X utf8 -B -c "import json, ffmpeg_tool; s = ffmpeg_tool.choose('folder'); print('separate copy ->', json.dumps(s)); assert s['state'] == 'ok' and s['source'] == 'folder', s"
+            if ($LASTEXITCODE -ne 0) { Get-Content (Join-Path $dir 'player\cache\worker.log') -Tail 20; throw 'the separate copy was not installed' }
+            & (Join-Path $dir 'player\runtime\tools\ffmpeg\bin\ffmpeg.exe') -version | Select-Object -First 1
+            & (Join-Path $dir 'player\runtime\tools\ffmpeg\bin\ffprobe.exe') -version | Select-Object -First 1
+          } else { 'ffmpeg install code unchanged: the install check is skipped' }
+          $env:MUSIC_NO_INSTALL = '1'   # the worker below must not start an installation on the runner
           # not -Wait: it also waits for the worker the exe leaves running
           $p = Start-Process $exe -ArgumentList '--no-window','--wait','120' -PassThru
           $p.WaitForExit()
@@ -71,9 +85,12 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "worker did not start (exit $($p.ExitCode))" }
           (Invoke-WebRequest http://127.0.0.1:8791/api/ping -UseBasicParsing).Content
           (Invoke-WebRequest http://127.0.0.1:8791/api/update -UseBasicParsing).Content
+          (Invoke-WebRequest http://127.0.0.1:8791/api/ffmpeg -UseBasicParsing).Content
           (Invoke-WebRequest http://127.0.0.1:8791/ -UseBasicParsing).StatusCode
           Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
           "exe size: $([math]::Round((Get-Item $exe).Length / 1MB, 1)) MB"
+          # The size is a requirement (docs/adr/0002): a classic desktop player is 40-50 MB.
+          if ((Get-Item $exe).Length -gt 55MB) { throw 'the exe is over its 55 MB budget' }
       - name: Window check (own title bar, first launch docked right)
         shell: pwsh
         timeout-minutes: 4

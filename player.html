@@ -218,6 +218,9 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #queue-status{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;margin:0 0 3px;font-size:10px;color:#aaa}
 #buffer{margin:0}#drive-tracks,#jev-spend,#codex-spend{font-variant-numeric:tabular-nums}
 #drive-tracks[data-state=expired]{color:#ff5a6e;cursor:pointer;text-decoration:underline}
+#ffmpeg-row[data-state=question],#ffmpeg-row[data-state=missing]{color:#ff5a6e}
+#ffmpeg-row span{margin-right:8px}
+#ffmpeg-row button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0 8px 0 0;cursor:pointer;text-decoration:underline}
 .queue-plot{position:relative;min-width:0;margin-right:calc(-1 * var(--player-padding))}
 /* The owner 2026-12-07: in a narrow window the queue becomes a vertical list (current track on top) that scrolls */
 #player-shell[data-layout="list"] :is(#bet-chart,#timeline-zoom){display:none!important}
@@ -285,7 +288,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <div id="volume-meter" role="meter" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div id="volume-track"><div id="volume-ruler"></div><div class="volume-scale ours" id="volume-ours"><div id="volume-heard"></div></div><div class="volume-scale windows" id="volume-windows-scale"><div id="volume-windows"></div></div><div id="volume-mine" hidden></div></div></div>
 <main id="player-shell">
 <section id="queue-panel" aria-label="Track bets">
-<div id="queue-status"><p id="buffer"></p><button type="button" id="startbtn" hidden>Play music</button><span id="drive-tracks" hidden></span><span id="jev-spend" hidden></span><span id="codex-spend" hidden></span><span id="timeline-zoom" hidden><button type="button" id="zoom-out" aria-label="Show more of the queue">−</button><output id="zoom-level" aria-live="polite">1×</output><button type="button" id="zoom-in" aria-label="Zoom in on the current track">+</button></span></div>
+<div id="queue-status"><p id="buffer"></p><button type="button" id="startbtn" hidden>Play music</button><span id="drive-tracks" hidden></span><span id="ffmpeg-row" hidden></span><span id="jev-spend" hidden></span><span id="codex-spend" hidden></span><span id="timeline-zoom" hidden><button type="button" id="zoom-out" aria-label="Show more of the queue">−</button><output id="zoom-level" aria-live="polite">1×</output><button type="button" id="zoom-in" aria-label="Zoom in on the current track">+</button></span></div>
 <div class="queue-plot" id="queue-plot"><svg id="bet-chart" viewBox="0 0 620 300" preserveAspectRatio="none" role="img" aria-label="Bar heights show bets relative to the visible range. The current track is on the right, upcoming tracks on the left. The bottom strip shows duration.">
 <defs id="platform-paints">
 <linearGradient id="soundcloud-bar"><stop stop-color="#73381e"/><stop offset="1" stop-color="#65451e"/></linearGradient>
@@ -682,6 +685,7 @@ function refreshResources(){ return blocks['usage-rows']?.refreshResources() }
 function renderCodexUsage(data){ return blocks['usage-rows']?.renderCodexUsage(data) }
 function renderJevUsage(data){ return blocks['usage-rows']?.renderJevUsage(data) }
 function renderDriveTracks(count,archive){ return blocks['usage-rows']?.renderDriveTracks(count,archive) }
+function renderFfmpeg(tool){ return blocks['usage-rows']?.renderFfmpeg(tool) }
 function refreshJevUsage(){ return blocks['usage-rows']?.refreshJevUsage() }
 function renderSelectionLab(){ blocks['selection-lab']?.render() }
 /* ---- UI blocks (ui/*.js): parts of the page that are replaced on their own. When a block's file changes, the page

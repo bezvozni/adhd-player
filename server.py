@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlparse
 import codex_planner
 import desktop
 import drive_audio
+import ffmpeg_tool
 import guest_catalog
 import jev_mood
 import local_audio
@@ -118,7 +119,9 @@ def account_states():
 
     def whole(value):
         return round(value) if isinstance(value, (int, float)) else None
+    tool = ffmpeg_tool.status()
     return {"drive": drive, "youtube": _accounts_cache["youtube"], "firefox": bool(desktop.firefox_path()),
+            "ffmpeg": tool["state"], "ffmpeg_version": tool.get("version") or "", "ffmpeg_source": tool.get("source") or "",
             "cpu": whole(load.get("cpu_percent")), "cpu_peak": whole(load.get("cpu_peak")),
             "ram_mib": whole(load.get("ram_mib"))}
 
@@ -221,6 +224,7 @@ def get_jev_usage(h, qs):
             usage['drive_tracks'] = drive['tracks']
             usage['drive_archive'] = dict(drive, auth=drive_audio.auth_state(),
                                           reconnecting=bool(drive_audio.AUTH.get('reconnecting')))
+            usage['ffmpeg'] = ffmpeg_tool.status()
     except sqlite3.Error:
         return h._send(503, '{"error":"usage unavailable"}')
     return h._json(usage)
@@ -236,6 +240,7 @@ GET_ROUTES = {
     "/api/ping": get_ping,
     "/api/update": lambda h, qs: h._json(updates.status()),
     "/api/accounts": lambda h, qs: h._json(account_states()),
+    "/api/ffmpeg": lambda h, qs: h._json(ffmpeg_tool.status()),
     "/api/ui-version": lambda h, qs: h._json({"v": ui_version()}),
     "/api/ui-blocks": lambda h, qs: h._json(ui_blocks()),
     "/api/guest": lambda h, qs: h._json({'tracks': guest_catalog.tracks()}),
@@ -282,6 +287,17 @@ def post_drive_login(h, body):
     if not _local_origin(h.headers.get("Origin")):
         return h._send(403, '{"error":"player origin required"}')
     threading.Thread(target=drive_login, daemon=True).start()
+
+
+def post_ffmpeg(h, body):
+    """The listener's answer about ffmpeg (the page's status row, the tray menu): update the system one, put a
+    separate copy into the player's folder, or keep what is there. The work runs in the background."""
+    if not _local_origin(h.headers.get("Origin")):
+        return h._send(403, '{"error":"player origin required"}')
+    action = body.get("action") if isinstance(body, dict) else None
+    if action not in ffmpeg_tool.ACTIONS:
+        return h._send(400, '{"error":"unknown action"}')
+    threading.Thread(target=ffmpeg_tool.choose, args=(action,), daemon=True).start()
 
 
 def post_youtube_login(h, body):
@@ -333,6 +349,7 @@ POST_ROUTES = {
     "/api/guest-active": post_guest_active,
     "/api/update": post_update,
     "/api/drive-login": post_drive_login,
+    "/api/ffmpeg": post_ffmpeg,
     "/api/youtube-login": post_youtube_login,
     "/api/bye": post_bye,
     "/api/event": post_event,

@@ -25,8 +25,8 @@ import desktop  # noqa: E402  everything OS-specific: keys, volume, window, auto
 import voice_audio  # noqa: E402  listening to a whole track (PANNs)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# MUSIC_TOOLS: the Windows .exe points this at the tools it unpacked (ffmpeg); a checkout keeps the
-# shared tools folder next to the workspace.
+# MUSIC_TOOLS: the Windows .exe points this at its tools folder (rclone, and a separate copy of ffmpeg when there is
+# one: ffmpeg_tool.py); a checkout keeps the shared tools folder next to the workspace.
 TOOLS = os.environ.get("MUSIC_TOOLS") or os.path.abspath(os.path.join(HERE, "..", "..", "tools"))
 DB = os.path.join(HERE, "cache", "music.sqlite")
 

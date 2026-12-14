@@ -559,7 +559,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 - Interface: `NO_WINDOW`, `hide_child_consoles`, `single_instance`, `is_locked`, `lock_handle`/`unlock_handle`,
   `spawn_detached`, `open_player`, `ensure_hotkeys`, `system_volume`, `set_system_volume`, `system_volume_db`,
-  `set_system_volume_db`, `chrome_path`, `firefox_path`, `open_signin`. Every backend offers all of them. OS-specific
+  `set_system_volume_db`, `chrome_path`, `firefox_path`, `open_signin`, `system_programs`, `system_install`. Every backend offers all of them. OS-specific
   code lives only in the adapter. The portable backend has no global keys or volume (`test_desktop.py`).
 - Autostart: `desktop/windows/install-startup.ps1` registers the Task Scheduler task "ADHD Player"
   (`ensure-worker` at sign-in and every minute).
@@ -569,8 +569,14 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 12.2 Exe shell (desktop/windows/exe, M58)
 
 - One exe, C# 5 compiled by Windows' own `csc.exe`, WebView2 window. It unpacks once into `player\` beside itself
-  (embedded Python 3.11, ffmpeg, rclone). A newer exe unpacks code over `player\`; data folders are never in the
+  (embedded Python 3.11, rclone). A newer exe unpacks code over `player\`; data folders are never in the
   payload (`test_windows_exe.py`; `desktop/windows/exe/README.md`).
+- **No ffmpeg inside** (ADR-0002, `ffmpeg_tool.py`, `test_ffmpeg_tool.py`). The worker uses the copy in
+  `player\runtime\tools\ffmpeg` when there is one, otherwise the system ffmpeg (5.0 or newer, with ffprobe and
+  https). With none at all it installs the latest stable one without a question: through winget, or as a separate
+  copy in the player's folder when winget is missing or fails. A system ffmpeg that does not fit keeps being used
+  while the page's status row and the tray menu ask: update the system one, put a separate copy into the player's
+  folder, or leave it. The exe stays under 55 MB (CI).
 - **Autonomous:** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
   `/api/ping` root and pid) is stopped, and its data is imported once if the exe has none (`Migrate.cs`).
 - Data folder = `<exe folder>\player`. Moving the exe alone separates it from its data.

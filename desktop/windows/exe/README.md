@@ -11,7 +11,7 @@ A thin C# WinForms + WebView2 shell, compiled by the `csc.exe` that ships with W
   PyInstaller/Nuitka one-file builds unpack into a temp folder on every start.
 - **No new toolchain**: no Node, Rust or .NET SDK. Local build and CI build take about a minute after the first download.
 - **Small shell**: the window is the WebView2 runtime already in Windows 10/11; the exe's size is the payload
-  (embedded Python, packages, ffmpeg).
+  (embedded Python, packages, rclone). ffmpeg is not in it: see "ffmpeg" below.
 - **Least rewrite**: the worker, `desktop/` adapter, pycaw volume and the player keys (`hotkeys/keys.py`, Python,
   Raw Input; AutoHotkey was dropped on 2026-12-08) run unchanged on the bundled Python.
 
@@ -22,7 +22,7 @@ Alternatives stay available: the Electron shell (#68, `desktop/main.js`) and the
 On Windows with Python 3.11 x64:
 
     python desktop/windows/exe/build.py          # -> desktop/windows/exe/dist/ADHDPlayer.exe
-    python desktop/windows/exe/build.py --no-ffmpeg
+    python desktop/windows/exe/build.py --no-rclone
 
 CI (`.github/workflows/windows-exe.yml`) builds it on every PR that touches the player, smoke-tests it and keeps the exe
 as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release.
@@ -32,12 +32,31 @@ as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHu
     ADHDPlayer.exe
     player\                   the player source; your data (cache, auth, state, library) is created here
     player\runtime\python     embedded Python 3.11 with runtime-requirements.txt
-    player\runtime\tools      ffmpeg (MUSIC_TOOLS)
+    player\runtime\tools      rclone, and a separate copy of ffmpeg when there is one (MUSIC_TOOLS)
     player\webview            the window's own browser profile (autoplay allowed)
     player\window.txt         where the window was left (x,y,width,height,maximized)
     player\shell.log          what the shell did
 
 A newer exe unpacks its code over `player\`; data folders are never in the payload and are never touched.
+
+## ffmpeg
+
+The exe carries no ffmpeg ([ADR-0002](../../../docs/adr/0002-exe-carries-no-ffmpeg.md)): two static programs were
+60 MB of a 111 MB exe. The worker settles on one when it starts (`ffmpeg_tool.py`):
+
+1. a copy in `player\runtime\tools\ffmpeg\bin`, which an older exe unpacked or the listener asked for, is used first
+   and never questioned;
+2. otherwise the system ffmpeg, when it is 5.0 or newer and has ffprobe and https;
+3. with no ffmpeg at all the player installs the latest stable one without a question: `winget install
+   Gyan.FFmpeg.Essentials` for this Windows user, or, when winget is missing or fails, a separate copy downloaded
+   into the player's folder from the release builds of gyan.dev (the Windows builds ffmpeg.org links to; the download
+   is checked against its published SHA-256);
+4. a system ffmpeg that does not fit keeps being used, and the page's status row and the tray menu ask: update the
+   system one, put a separate copy into the player's folder, or leave it. The listener's own installation is never
+   changed without that answer.
+
+The tray menu shows which ffmpeg is in use and offers the separate copy at any time. `MUSIC_NO_INSTALL=1` in the
+environment stops the player from installing anything by itself.
 
 ## The window frame
 

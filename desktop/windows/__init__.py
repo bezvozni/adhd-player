@@ -6,6 +6,7 @@ Master volume is read and set through pycaw (volume.py). Autostart is the Task S
 install-startup.ps1.
 """
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -177,6 +178,71 @@ def chrome_path():
                   for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if os.environ.get(k)]
     candidates.append(Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"))
     return str(next((p for p in candidates if p.is_file()), candidates[-1]))
+
+
+def registry_path():
+    """The folders of PATH as the registry has them now (machine, then user). A process keeps the PATH it started
+    with, so a program installed since then is found only here."""
+    import winreg
+    folders = []
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                      (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(root, key) as opened:
+                value = winreg.QueryValueEx(opened, "Path")[0]
+        except OSError:
+            continue
+        folders += [os.path.expandvars(part.strip().strip('"')) for part in str(value).split(";") if part.strip()]
+    return folders
+
+
+def system_programs(name):
+    """Every copy of a command-line program the system offers, first choice first: the one our own PATH runs, the
+    registry's PATH, then winget's folders (its links and the packages it unpacked for this user)."""
+    exe = name + ".exe"
+    found = []
+
+    def add(path):
+        if path and os.path.isfile(path):
+            path = os.path.abspath(path)
+            if os.path.normcase(path) not in [os.path.normcase(p) for p in found]:
+                found.append(path)
+    add(shutil.which(name))
+    try:
+        for folder in registry_path():
+            add(os.path.join(folder, exe))
+    except Exception:
+        pass
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        winget = Path(local, "Microsoft", "WinGet")
+        add(str(winget / "Links" / exe))
+        for pattern in ("*/" + exe, "*/bin/" + exe, "*/*/" + exe, "*/*/bin/" + exe):
+            for path in sorted((winget / "Packages").glob(pattern), reverse=True):
+                add(str(path))
+    return found
+
+
+def system_install(package, log=print, timeout=1800):
+    """Install a winget package for this user, or bring it up to date, with no window and no question.
+    False when winget is not on this PC or did not finish; the caller looks at what is there afterwards."""
+    winget = shutil.which("winget")
+    if not winget:
+        log("winget is not on this PC")
+        return False
+    try:
+        done = subprocess.run([winget, "install", "--id", package, "--exact", "--source", "winget", "--silent",
+                               "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
+                              capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as error:
+        log(f"winget install {package}: {type(error).__name__}")
+        return False
+    # 0x8A15002B: already installed and nothing newer.
+    ok = done.returncode in (0, 0x8A15002B, 0x8A15002B - (1 << 32))
+    if not ok:
+        tail = done.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        log(f"winget install {package}: exit {done.returncode & 0xFFFFFFFF:#x} {tail[0][:120]}")
+    return ok
 
 
 def firefox_path():

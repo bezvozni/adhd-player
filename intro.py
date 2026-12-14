@@ -2,10 +2,11 @@
 
 import json
 import math
-from pathlib import Path
 import subprocess
 
 import numpy as np
+
+import ffmpeg_tool
 
 
 PREFIXES = (.12, .25, .5, 1., 2., 4., 8.)
@@ -350,8 +351,7 @@ def index_ready():
     with closing(music.db()) as db:
         files = [(vid, local_audio._safe_path(path)) for vid, path in
                  db.execute("select videoId,path from local_audio where state='ready' and path is not null")]
-        ffmpeg_path = Path(music.TOOLS, "ffmpeg", "bin", "ffmpeg.exe")
-        return {"indexed": seed(db, files, ffmpeg_path), "files": len(files)}
+        return {"indexed": seed(db, files, ffmpeg_tool.ffmpeg()), "files": len(files)}
 
 
 def maintain():
