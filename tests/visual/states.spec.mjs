@@ -6,7 +6,6 @@ import { test, expect } from './support/player.mjs';
 
 // Claims that do not hold today, by issue.
 const WAITING = 76;   // nothing says that the page waits for the worker
-const NO_TRACK = 77;  // with no track the title is cut off and the status line is hidden
 const REPLACED = 79;  // a page replaced in place loses the playing mark and the pause status
 
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
@@ -74,7 +73,7 @@ test.describe('silence', () => {
     await player.open();
     await player.untilDrawn();
     await player.untilSilentFor(2);
-    await player.check('first-track-waiting', { known: { 'silence has a reason in the window': WAITING, 'what the window says can be read': NO_TRACK } });
+    await player.check('first-track-waiting', { known: { 'silence has a reason in the window': WAITING } });
   });
 
   test('the worker has nothing ready: the queue is empty', async ({ player, standin }) => {
@@ -83,7 +82,7 @@ test.describe('silence', () => {
     await player.untilShown('title', 'No track ready');
     await player.untilDrawn();
     await player.untilSilentFor(2);
-    await player.check('queue-empty', { known: { 'silence has a reason in the window': NO_TRACK, 'what the window says can be read': NO_TRACK } });
+    await player.check('queue-empty');
   });
 
   test('a track is chosen and its audio has not arrived', async ({ player, standin }) => {

@@ -1659,6 +1659,7 @@ async function testBetGraphWithAnEmptyQueue(){
   assert.equal(empty.dom.get('bet-bars').children.length,0);
   assert.equal(empty.dom.get('bet-segments').children.length,0);
   assert.equal(empty.dom.get('track-current').dataset.key,'');
+  assert.equal(empty.dom.get('track-current').style.height,'64px','With no track the card keeps room for its title and its status line');
 }
 
 async function testShortSuccessorStartsAtFullWidth(firstDuration=100,nextDuration=12){
