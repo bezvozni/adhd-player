@@ -605,10 +605,18 @@ function choiceReasons(track){
   return known.map(([key,label])=>label+' '+(contributions[key]>0?'↑':'↓')).join(' · ');
 }
 const chartNodes=new Map();
-const TRACK_COLORS=['#8cbed2','#d6ab82','#abc48e','#baa8dc','#d99fa8','#d1c886','#8fccc0','#a4b0de'];
-const trackTheme=platform=>['youtube','spotify','soundcloud','tiktok'].includes(platform)?platform:'';
+/* The queue view (timeline chart, track cards, vertical list) is the block ui/queue-view.js. Its state stays here,
+   so a new version of the block carries on from it; the functions the rest of the page calls keep a wrapper. */
 let chartTimeline=null;
 let trackDetailId=0;
+let listMode=false, listState=null, timelineZoom=1;
+const TIMELINE_PX_PER_SECOND=1.5;   // the fixed scale of the timeline
+const queueViewState={
+  get chartTimeline(){ return chartTimeline }, set chartTimeline(v){ chartTimeline=v },
+  get trackDetailId(){ return trackDetailId }, set trackDetailId(v){ trackDetailId=v },
+  get listMode(){ return listMode }, set listMode(v){ listMode=v },
+  get listState(){ return listState }, set listState(v){ listState=v },
+  get timelineZoom(){ return timelineZoom }, set timelineZoom(v){ timelineZoom=v }};
 function sourceDisplayTitle(title){
   return title.replace(/^(Spotify|SoundCloud): плейлист /,'$1 playlist: ')
     .replace(/^Spotify: сохранённые треки$/,'Spotify saved tracks')
@@ -634,438 +642,18 @@ function provenanceEntries(t){
   });
 }
 function provenanceText(t){return provenanceEntries(t).map(s=>s.label).join('\n')}
-function renderTrackMarks(box,groups){
-  const key=JSON.stringify(groups);
-  if(box.dataset.marks===key&&box.children.length) return;
-  box.dataset.marks=key;
-  box.textContent='';
-  const paths={youtube:'M2 4h12v8H2z M7 6l3 2-3 2z',spotify:'M2 5q6-3 12 1 M3 8q5-2 10 1 M4 11q4-2 8 1',
-    soundcloud:'M1 10v2 M3 8v4 M5 6v6 M7 4a4 4 0 0 1 6 3 2.5 2.5 0 0 1 0 5H7z',
-    tiktok:'M8 3v8a2.5 2.5 0 1 1-2.5-2.5 M8 3q1 4 5 4', audio:'M2 10V8a6 6 0 0 1 12 0v2 M2 9h3v5H2z M11 9h3v5h-3z',
-    search:'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M10 10l4 4',playlist:'M2 4h12 M2 8h9 M2 12h6',
-    recommendations:'M8 1l1.5 4.5L14 7l-4.5 1.5L8 13l-1.5-4.5L2 7l4.5-1.5z',
-    other:'M4 8h.1 M8 8h.1 M12 8h.1'};
-  for(const [icons,label] of groups){
-    const mark=document.createElement('span');mark.className='track-mark';
-    mark.setAttribute('role','img');mark.setAttribute('aria-label',label);mark.setAttribute('title',label);
-    for(const name of icons){
-      const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
-      icon.setAttribute('viewBox','0 0 16 16');icon.setAttribute('aria-hidden','true');icon.setAttribute('data-mark',name||'other');
-      const path=document.createElementNS('http://www.w3.org/2000/svg','path');
-      path.setAttribute('d',paths[name]||paths.other);path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');
-      path.setAttribute('stroke-width','1.4');path.setAttribute('stroke-linejoin','round');path.setAttribute('stroke-linecap','round');
-      icon.appendChild(path);mark.appendChild(icon);
-    }
-    box.appendChild(mark);
-  }
-}
-function trackOriginMarks(track){
-  const groups=new Map();
-  for(const entry of provenanceEntries(track)){
-    const kind=['home','radio','foryou','related','recommendations'].includes(entry.kind)?'recommendations':
-      ['search','playlist'].includes(entry.kind)?entry.kind:'other';
-    const icons=[entry.platform,kind], key=icons.join('/');
-    const group=groups.get(key);
-    if(group) group[1]+='\n'+entry.label;
-    else groups.set(key,[icons,entry.label]);
-  }
-  return [...groups.values()];
-}
-function chartEntries(){
-  const current=cur?'q:'+String(queueKey(cur)):null, entries=[];
-  if(cur) entries.push({...cur,key:current,phase:'current'});
-  visibleQueue().forEach(t=>entries.push({...t,key:'q:'+String(queueKey(t)),phase:'queue'}));
-  return entries;
-}
-function nextTrackColor(used){
-  for(let i=0;;i++){
-    const color=TRACK_COLORS[i]??'hsl('+(i*137.508).toFixed(3)+' 47% 67%)';
-    if(!used.has(color)){ used.add(color); return color }
-  }
-}
 function formatClock(seconds){
   return Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 }
-function trackArtwork(track){
-  const values=track.artwork_urls||globalThis.playerArtwork?.[track.videoId];
-  if(!Array.isArray(values)) return [];
-  const hosts=['i.ytimg.com','yt3.googleusercontent.com','lh3.googleusercontent.com','yt3.ggpht.com','i.scdn.co','i1.sndcdn.com'];
-  return [...new Set(values.flatMap(value=>{
-    try{
-      const url=new URL(value);
-      return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&hosts.includes(url.host)?[url.href]:[];
-    }catch{return []}
-  }))];
-}
-function showTrackArtwork(gallery,urls,width,height){
-  const count=width<156||height<220?0:Math.min(3,Math.floor(width/144));
-  const density=Math.max(1,window.devicePixelRatio||1);
-  const visible=urls.slice(0,count), signature=density+' '+visible.join(' ');
-  if(gallery.dataset.artwork===signature) return;
-  gallery.dataset.artwork=signature;
-  gallery.hidden=!visible.length;
-  gallery.textContent='';
-  for(const url of visible){
-    const image=document.createElement('img');
-    image.setAttribute('alt','');image.setAttribute('decoding','async');
-    image.setAttribute('loading','lazy');image.setAttribute('referrerpolicy','no-referrer');
-    image.onerror=()=>{
-      image.hidden=true;
-      gallery.hidden=[...gallery.children].every(child=>child.hidden);
-    };
-    image.onload=()=>{
-      image.style.maxInlineSize=image.naturalWidth/density+'px';
-      image.style.maxBlockSize=image.naturalHeight/density+'px';
-    };
-    image.setAttribute('src',url);
-    gallery.appendChild(image);
-  }
-}
-// One track card for every track (The owner 2026-12-08: the same blocks in the playlist and on the timeline). The current
-// track's card is the markup in #track-current; buildTrackCard() makes the same structure for the others, inside a
-// button + popover pair so a card that does not fit can still be opened. fillTrackCard() fills either one; the
-// layouts (timeline, playlist) only place and size the cards.
-function buildTrackCard(key){
-  const make=(tag,name)=>{const element=document.createElement(tag);element.className=name;return element};
-  const row=make('li','track-row'), line=make('div','track-line'), name=make('strong','track-title'),
-        artist=make('span','track-artist'), meta=make('div','track-meta'), stake=make('div','track-stake'),
-        reasons=make('div','track-reasons'), components=make('div','track-components'), source=make('div','track-origins'),
-        details=make('div','track-details'), button=make('button','track-detail-button'),
-        info=make('div','track-info'), identity=make('div','track-identity'), secondary=make('div','track-secondary'),
-        time=make('div','position'), platforms=make('div','track-media'), gallery=make('div','track-artwork');
-  details.id='track-details-'+(++trackDetailId);
-  button.type='button';
-  button.setAttribute('popovertarget',details.id);
-  line.appendChild(name); line.appendChild(artist);
-  identity.appendChild(line); identity.appendChild(time);
-  gallery.hidden=true;
-  meta.appendChild(stake); meta.appendChild(reasons); meta.appendChild(components);
-  info.appendChild(identity); info.appendChild(gallery);
-  secondary.appendChild(meta); secondary.appendChild(platforms); secondary.appendChild(source);
-  info.appendChild(secondary);
-  details.appendChild(info);
-  row.appendChild(button); row.appendChild(details);
-  row.dataset.key=key;
-  return {row,name,artist,time,meta,stake,reasons,components,platforms,source,details,button,gallery};
-}
-function currentTrackCard(){
-  return {row:$('track-current'),stake:$('track-current-stake'),reasons:$('track-current-reasons'),
-          components:$('track-current-components'),platforms:$('track-current-media'),source:$('track-current-origins')};
-}
-function fillTrackCard(card,track,border){
-  const mediaMarks=[[['audio',track.audio_platform],track.mediaNote]], originMarks=trackOriginMarks(track);
-  if(track.platform!==track.audio_platform) mediaMarks.push([[track.platform],'Catalog: '+platformName(track.platform)]);
-  card.row.dataset.key=track.key;
-  card.row.setAttribute('data-platform',trackTheme(track.platform));
-  card.row.style.borderLeftColor=border;
-  if(card.details) card.details.style.borderLeftColor=border;
-  card.stake.textContent='Bet '+stakeText(track.bet_score);
-  card.reasons.textContent=choiceReasons(track);
-  card.components.textContent=trackComponents(track);
-  renderTrackMarks(card.platforms,mediaMarks);
-  renderTrackMarks(card.source,originMarks);
-}
-function renderTrackRow(track,node,duration,media,index){
-  const list=$('track-list'), border='var(--platform-accent, '+node.color+')';
-  const filled={...track,mediaNote:media};
-  if(track.phase==='current'){
-    node.row?.remove();
-    fillTrackCard(currentTrackCard(),filled,border);
-    return;
-  }
-  if(!node.row) Object.assign(node,buildTrackCard(track.key));
-  fillTrackCard(node,filled,border);
-  node.name.textContent=track.title||'';
-  node.artist.textContent=track.artists||'';
-  node.time.textContent=duration==null?'Duration unavailable':formatClock(duration);
-  node.button.textContent=stakeText(track.bet_score)+' · '+(track.title||'Track');
-  if(list.children[index]!==node.row) list.insertBefore(node.row,list.children[index]||null);
-}
-function chartDuration(track){
-  const audio=track.phase==='current'?X?.dur():B.local.files.get(track.videoId)?.duration;
-  return [audio,track.duration_s].find(seconds=>Number.isFinite(seconds)&&seconds>0);
-}
-function chartPosition(track){
-  return track?.phase==='current'&&cur&&track.key==='q:'+String(queueKey(cur))
-    ? Math.max(0,Math.min(track.seconds,X?.pos()||0)) : 0;
-}
-// M53: one pure rule for the shape a track card can take at a given size (tested on its own).
-//   full      the regular card with all adaptive tiers
-//   row       short and wide: one line, title · artist
-//   vertical  narrow and tall: sideways title · artist
-//   none      too small for readable text: the overflow chip takes over
-function trackCardShape(width,height,{fullWidth=126,fullHeight=92}={}){
-  if(width>=fullWidth&&height>=fullHeight) return 'full';
-  if(width>=fullWidth&&height>=24) return 'row';
-  if(width>=16&&width<fullWidth&&height>=120) return 'vertical';
-  return 'none';
-}
-function orientCard(row,shape){
-  if(shape==='row'||shape==='vertical') row.dataset.orient=shape; else delete row.dataset.orient;
-}
-function positionTrackInfo(item, py, right, width, baseline, remainingFraction){
-  const {n,phase}=item;
-  if(phase==='current'){
-    const room=Math.max(0,baseline-py);
-    const row=$('track-current'), compact=width<140||room<42;
-    const sliver=width<76&&trackCardShape(width,room,{fullWidth:76})==='vertical';
-    orientCard(row,sliver?'vertical':null);
-    const top=Math.max(0,py);
-    row.hidden=(width<76&&!sliver)||room<26;
-    row.dataset.compact=String(compact);
-    row.style.top=top+'px';
-    row.style.width=width+'px';
-    row.style.height=room+'px';
-    showTrackArtwork($('track-current-artwork'),n.artwork,width,baseline-py);
-    row.dataset.hide=width>=420||remainingFraction>=.65?''
-      :width>=310||remainingFraction>=.4?'origins'
-      :width>=200||remainingFraction>=.18?'origins media'
-      :'origins media components';
-    return !row.hidden&&!sliver;   // a sideways sliver leaves the bet label above the bar
-  }
-  const {row,details,button}=n;
-  const room=baseline-py;
-  // Waiting slivers keep their chip below the chart (it opens the full details); only the short-wide row shape is new here.
-  const shape=trackCardShape(width,room);
-  const inside=shape==='full'||shape==='row';
-  orientCard(row,shape);
-  showTrackArtwork(n.gallery,n.artwork,inside?width:0,room);
-  if(n.inside!==inside){
-    n.inside=inside;
-    button.hidden=inside;
-    if(inside){ row.setAttribute('data-inside',''); details.removeAttribute('popover') }
-    else { row.removeAttribute('data-inside'); details.setAttribute('popover','auto') }
-  }
-  if(inside){
-    row.style.left=(right-width)+'px';
-    row.style.top=py+'px';
-    row.style.width=width+'px';
-    row.style.height=room+'px';
-  }else{
-    row.style.width='';
-    row.style.height='';
-  }
-  return inside;
-}
-// Playlist mode: no chart, every track as a full card in one column, the current one first.
-// The owner 2026-12-08, two switches with memory in between:
-//   to the playlist  when the window is as tall as the screen but not as wide (docked at the edge);
-//   to the timeline  when the window is wider than it is tall (full screen, maximized, a strip along the edge);
-//   any other size keeps the mode it has. The page is a little shorter than the window (the exe's title bar,
-//   borders), hence the slack.
-const TIMELINE_PX_PER_SECOND=1.5, LIST_CARD_PX=84, LIST_GAP_PX=6, SCREEN_SLACK_PX=48;
-let listMode=false;
-function listLayout(){
-  const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
-  const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
-  if(tall&&!wide) listMode=true;
-  else if(w>h) listMode=false;
-  return listMode;
-}
-// Every card keeps one height; a shorter window shows fewer cards (the last ones go). Only when a single card is
-// left and even it does not fit does it shrink, and its container queries simplify it (The owner 2026-12-08).
-function listRoom(){
-  const list=$('track-list'), top=list.getBoundingClientRect?.().top||0;
-  const below=[...document.querySelectorAll('#player-shell > details')].reduce((h,d)=>h+(d.getBoundingClientRect?.().height||0)+7,0);
-  return Math.max(24,(document.documentElement.clientHeight||innerHeight)-top-below-12);
-}
-// The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
-// time left, as if it moved up behind the top edge, its content adapts (container queries), and the cards below
-// move up into the room it frees.
-let listState=null;
-function layoutList(items){
-  $('player-shell').dataset.layout='list';
-  listState={items};
-  items.forEach(({n,phase})=>{
-    const row=phase==='current'?$('track-current'):n.row;
-    if(phase==='current'){ row.dataset.compact='false'; row.dataset.hide=''; orientCard(row,null) }
-    else{
-      orientCard(row,'full');
-      if(n.inside!==true){ n.inside=true; n.button.hidden=true; row.setAttribute('data-inside',''); n.details.removeAttribute('popover') }
-    }
-  });
-  updateListProgress(true);
-}
-function listCurrentHeight(item){
-  if(!item||item.phase!=='current'||!(item.seconds>0)) return 0;
-  return Math.max(0,Math.round(LIST_CARD_PX*(1-chartPosition(item)/item.seconds)));
-}
-function updateListProgress(artwork=false){
-  if(!listState||$('player-shell').dataset.layout!=='list') return;
-  const {items}=listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
-  const currentHeight=current?Math.min(room,listCurrentHeight(current)):0;
-  const rest=room-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
-  const others=items.length-(current?1:0);
-  let fits=Math.max(0,Math.floor((rest+LIST_GAP_PX)/(LIST_CARD_PX+LIST_GAP_PX)));
-  // Nothing else fits: one card still shows, smaller (only when the current one has slid out or there is none).
-  const squeezed=!fits&&others&&currentHeight===0;
-  if(squeezed) fits=1;
-  let shownOthers=0;
-  items.forEach((item)=>{
-    const {n,phase}=item, row=phase==='current'?$('track-current'):n.row;
-    let height, shown;
-    if(phase==='current'){ height=currentHeight; shown=height>0 }
-    else{ shown=shownOthers<fits; if(shown) shownOthers++; height=squeezed?Math.min(LIST_CARD_PX,rest):LIST_CARD_PX }
-    const revealed=shown&&row.hidden;
-    row.hidden=!shown;
-    const px=height+'px';
-    if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
-    if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
-  });
-}
-function drawStakeAxis(left,right,baseline,low,high){
-  const digits=high>low?Math.max(1,Math.min(5,Math.ceil(-Math.log10(high-low)))):1;
-  for(const [line,id,y,value] of [['bet-high','bet-max',0,high],['bet-low','bet-min',baseline,low===high?null:low]]){
-    const label=$(id), grid=$(line);
-    label.textContent=value===null?'':String(Number(value.toFixed(digits)));
-    label.setAttribute('x',2);label.setAttribute('y',y===0?12:y-3);
-    for(const [key,coordinate] of Object.entries({x1:left,x2:right,y1:y,y2:y})) grid.setAttribute(key,coordinate);
-  }
-}
-function updateChartProgress(){
-  if(!chartTimeline) return;
-  const {left,right,baseline,scale,items}=chartTimeline;
-  if(items[0]?.phase==='current'&&(!cur||items[0].key!=='q:'+String(queueKey(cur)))) return;
-  const played=chartPosition(items[0]);
-  const finished=items[0]?.phase==='current'&&played>=items[0].seconds;
-  const visible=finished?items.slice(1):items;
-  const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-  const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;
-  drawStakeAxis(left,right,baseline,low,high);
-  const current=items[0]?.phase==='current'?items[0]:null;
-  // M46: zoom stretches the time axis; the far end of the queue is clipped at the left edge.
-  const zoom=chartTimeline.zoom||1, zoomed=scale*zoom;
-  // The owner 2026-12-08: a resize never stretches or squeezes the timeline; tracks that do not fit are hidden at the
-  // left edge. Only a current track longer than the whole width scales down (renderChart picks that scale).
-  const currentWidth=current?Math.min(right-left,(current.seconds-played)*zoomed):0;
-  chartTimeline.queuedScale=scale;
-  // Single-next (one track waits): it takes the room the current track frees, as before.
-  const waitingSeconds=items.slice(current?1:0).reduce((sum,item)=>sum+item.seconds,0);
-  const queuedScale=chartTimeline.single&&waitingSeconds?(right-left-currentWidth)/waitingSeconds:zoomed;
-  let edge=right;
-  let lastLabel=Infinity;
-  for(const item of items){
-    const {n,seconds,stake,phase}=item;
-    const width=phase==='current'?currentWidth:seconds*queuedScale;
-    const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
-    const remaining=finished&&phase==='current'?0:Math.max(0,visibleRight-visibleLeft), x=visibleLeft+remaining/2;
-    edge=start;
-    n.segment.setAttribute('x',Math.min(right,visibleLeft).toFixed(3));
-    n.segment.setAttribute('width',remaining.toFixed(3));
-    n.g.setAttribute('visibility',remaining>0?'visible':'hidden');
-    if(phase!=='current'&&n.row) n.row.hidden=remaining<=0;   // no chip below the chart for a track off the left edge
-    const columnWidth=remaining-Math.min(4,remaining*.2);
-    const py=stake===null||!remaining?baseline:low===high?0:Math.min(baseline-2,baseline*(high-stake)/(high-low));
-    const remainingFraction=phase==='current'?1-played/seconds:1;
-    const detailsVisible=positionTrackInfo(item,py,visibleRight,columnWidth,baseline,remainingFraction);
-    n.bar.setAttribute('height',baseline-py);
-    if(remaining<=0) continue;
-    n.bar.setAttribute('width',columnWidth.toFixed(3));
-    n.bar.setAttribute('x',(remaining/2-columnWidth).toFixed(3));
-    const labelX=Math.min(right-11,Math.max(left+11,x));
-    const showLabel=!detailsVisible&&lastLabel-labelX>=24&&(phase!=='current'||columnWidth>=22);
-    n.value.setAttribute('visibility',showLabel?'visible':'hidden');
-    n.value.setAttribute('x',(labelX-x).toFixed(2));
-    n.value.setAttribute('y',py<16?12:-7);
-    if(showLabel) lastLabel=labelX;
-    const position='translate('+x.toFixed(2)+'px,'+py.toFixed(2)+'px)';
-    if(n.g.style.transform!==position) n.g.style.transform=position;
-  }
-}
-function renderChart(){
-  const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();
-  const list=$('track-list'), currentRow=$('track-current');
-  if(list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
-  if(!cur){
-    currentRow.dataset.key='';
-    currentRow.dataset.hide='';
-    currentRow.dataset.compact='false';
-    currentRow.hidden=false;
-    currentRow.removeAttribute('data-platform');
-    currentRow.style.borderLeftColor='';
-    currentRow.style.width='';
-    currentRow.style.top='';
-    currentRow.style.height='';
-    $('track-current-stake').textContent='';
-    $('track-current-reasons').textContent='';
-    $('track-current-components').textContent='';
-    showTrackArtwork($('track-current-artwork'),[],0,0);
-    $('track-current-media').textContent='';
-    $('track-current-origins').textContent='';
-  }
-  const bounds=$('queue-plot').getBoundingClientRect?.()||{}, width=Math.max(32,bounds.width||620);
-  const chart=$('bet-chart'), height=chart.getBoundingClientRect?.().height||300;
-  const left=25, right=width, baseline=height-14;
-  const make=tag=>document.createElementNS('http://www.w3.org/2000/svg',tag);
-  chart.setAttribute('viewBox','0 0 '+width+' '+height);
-  const durations=entries.map(chartDuration), placeholder=durations.find(Boolean)??1;
-  const usedColors=new Set(entries.map(t=>chartNodes.get(t.key)?.color).filter(Boolean));
-  const items=entries.map((t,i)=>{
-    keep.add(t.key); let n=chartNodes.get(t.key);
-    if(!n){
-      const g=make('g'), segment=make('rect'), bar=make('rect'), value=make('text'), title=make('title'), color=nextTrackColor(usedColors);
-      g.setAttribute('class','bet-bar');bar.setAttribute('class','bet-column');bar.setAttribute('fill',color);
-      value.setAttribute('class','bet-value');value.setAttribute('fill',color);
-      segment.setAttribute('class','bet-segment');segment.setAttribute('height',6);
-      segment.setAttribute('fill',color);segment.setAttribute('stroke',color);
-      g.appendChild(bar);g.appendChild(value);g.appendChild(title);
-      n={g,segment,bar,value,title,color};chartNodes.set(t.key,n);
-      bands.appendChild(segment);
-    }
-    const stake=stakePoints(t.bet_score), known=stake!==null;
-    const theme=trackTheme(t.platform);
-    n.artwork=trackArtwork(t);
-    const full=[t.artists,t.title].filter(Boolean).join(' — '), origins=provenanceText(t);
-    n.g.setAttribute('data-key',t.key);n.g.setAttribute('data-phase',t.phase);n.g.setAttribute('data-unknown',String(!known));
-    n.segment.setAttribute('data-phase',t.phase);
-    n.g.setAttribute('data-platform',theme);n.segment.setAttribute('data-platform',theme);
-    n.segment.setAttribute('y',baseline+5);
-    n.segment.setAttribute('data-duration',durations[i]==null?'unknown':'known');
-    n.value.textContent=stakeText(t.bet_score);
-    const audio='Audio: '+(t.audio_platform?platformName(t.audio_platform):'Local file')+(t.excerpt?' · Excerpt':'');
-    const catalog='Catalog: '+platformName(t.platform);
-    const tooltip=full+' · Bet '+(known?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
-      +(durations[i]==null?'\nDuration unavailable':'');
-    if(n.title.textContent!==tooltip)n.title.textContent=tooltip;
-    n.g.setAttribute('aria-label',n.title.textContent);
-    renderTrackRow(t,n,durations[i],audio,i+(cur?0:1));
-    if(root.children[i]!==n.g)root.insertBefore(n.g,root.children[i]||null);
-    return {n,key:t.key,phase:t.phase,seconds:durations[i]??placeholder,stake};
-  });
-  for(const [key,n]of chartNodes){if(!keep.has(key)){n.g.remove();n.segment.remove();n.row?.remove();chartNodes.delete(key)}}
-  if(listLayout()){ layoutList(items); chartTimeline=null; return }
-  delete $('player-shell').dataset.layout; listState=null;
-  const total=items.reduce((sum,item)=>sum+item.seconds,0);
-  const previous=chartTimeline?.items||[];
-  // Fixed seconds-to-pixels, so resizing only shows or hides tracks; scaling starts when one track no longer fits.
-  // One track on the timeline (single-next) fills the width: that is where scaling and adaptation start.
-  const single=items.length===1||(selection?.single_next&&items[0]?.phase==='current');
-  const fitted=(right-left)/(items[0]?.seconds||1);
-  const scale=single?fitted:Math.min(TIMELINE_PX_PER_SECOND,fitted);
-  const queued=items.filter(item=>item.phase!=='current').length;
-  const zoomable=queued>1;   // M46: only once more than one track waits
-  $('timeline-zoom').hidden=!zoomable;
-  $('zoom-level').textContent=(zoomable?timelineZoom:1)+'×';
-  $('zoom-out').disabled=!zoomable||timelineZoom<=ZOOM_STEPS[0];
-  $('zoom-in').disabled=!zoomable||timelineZoom>=ZOOM_STEPS.at(-1);
-  chartTimeline={left,right,baseline,scale,items,single,zoom:zoomable?timelineZoom:1};
-  updateChartProgress();
-}
-const ZOOM_STEPS=[1,1.5,2,3,4,6,8];
-let timelineZoom=1;
-function zoomTimeline(direction){
-  const index=ZOOM_STEPS.indexOf(timelineZoom)+direction;
-  const next=ZOOM_STEPS[Math.max(0,Math.min(ZOOM_STEPS.length-1,index))];
-  if(next===timelineZoom||$('timeline-zoom').hidden) return;
-  timelineZoom=next; fit();
-}
-$('zoom-in').onclick=()=>zoomTimeline(1);
-$('zoom-out').onclick=()=>zoomTimeline(-1);
-$('zoom-level').ondblclick=()=>{ timelineZoom=1; fit() };
-$('queue-plot').onwheel=event=>{
-  if(!event.ctrlKey||$('timeline-zoom').hidden) return;
-  event.preventDefault(); zoomTimeline(event.deltaY<0?1:-1);
-};
+function renderChart(...a){ return blocks['queue-view']?.renderChart(...a) }
+function updateChartProgress(...a){ return blocks['queue-view']?.updateChartProgress(...a) }
+function updateListProgress(...a){ return blocks['queue-view']?.updateListProgress(...a) }
+function zoomTimeline(...a){ return blocks['queue-view']?.zoomTimeline(...a) }
+function listLayout(...a){ return blocks['queue-view']?.listLayout(...a) }
+function listCurrentHeight(...a){ return blocks['queue-view']?.listCurrentHeight(...a) }
+function orientCard(...a){ return blocks['queue-view']?.orientCard(...a) }
+function showTrackArtwork(...a){ return blocks['queue-view']?.showTrackArtwork(...a) }
+function trackCardShape(...a){ return blocks['queue-view']?.trackCardShape(...a) }
 let devRefreshPending=false, downloadState=null;
 async function refreshDev(){
   if(GUEST || $('dev').hidden || devRefreshPending) return;
@@ -1105,6 +693,10 @@ const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
     cur:()=>cur, selection:()=>selection}),
+  'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>cur, X:()=>X, selection:()=>selection,
+    choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
+    queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),
+    visibleQueue:()=>visibleQueue(), listLayout:()=>listLayout()}),
   'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
@@ -1113,8 +705,10 @@ const blocks={}, blockVersions={};
 function mountBlock(name,module){
   const old=blocks[name], handed=LIVE.prev?.blocks?.[name]??(name==='algo-panel'&&LIVE.prev?.algoStats?{stats:LIVE.prev.algoStats}:undefined);
   try{
-    const next=module.mount(BLOCK_HOSTS[name](),old?old.state?.():handed);
-    blocks[name]=next; next.render?.();
+    const saved=old?old.state?.():handed;
+    old?.dispose?.();
+    const next=module.mount(BLOCK_HOSTS[name](),saved);
+    blocks[name]=next; next.render?.(); if(old) next.remounted?.();
   }catch(error){ console.error('UI block '+name+' failed to mount',error) }   // the previous version stays
 }
 const blockLoading=new Set();
@@ -1122,7 +716,7 @@ async function loadBlock(name,version){
   blockLoading.add(name);
   try{
     const module=await import('/ui/'+name+'.js?v='+encodeURIComponent(version));
-    if(LIVE.alive()){ mountBlock(name,module); blocks[name]?.refresh?.() }   // fill it now, not on the next timer
+    if(LIVE.alive()){ mountBlock(name,module); blocks[name]?.refresh?.(); showQueue() }   // fill it now, not on the next timer
   }catch(error){ console.error('UI block '+name+' failed to load',error) }
   finally{ blockLoading.delete(name) }
 }

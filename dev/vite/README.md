@@ -26,6 +26,6 @@ under 0.9 s and the block edit did not re-run the page code.
 ## Limits
 
 - A UI block (`ui/<name>.js`) is replaced on its own: the page loads the new file and mounts it with the old one's
-  state, and the rest of the page code does not run again. So far one block exists, the algorithm panel. Everything
+  state, and the rest of the page code does not run again. `ui/README.md` lists the blocks. Everything
   still inside `player.html` is replaced as a whole: a code edit there re-runs the page code and hands the state over.
 - An edit to the live host itself reloads the page, as in the shipped player.

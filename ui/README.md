@@ -15,6 +15,11 @@ code does not run again and the music carries on. This works in the shipped play
 - `render()` draws the block; the page calls it after mounting and whenever its own data changes.
 - `refresh()`, when a block has one, reads the block's data from the worker; the page calls it after loading the block.
 - A block owns no timers or listeners: the page calls into it.
+- `dispose()`, when a block has one, runs before a new version is mounted: the block removes what it built.
+  `remounted()` then runs on the new version, to draw again.
+- State that tests or other parts of the page read can stay in the page and come in through `host` (the queue view
+  does this with `host.view` and `host.chartNodes`); values of the page that change are read through functions
+  (`host.cur()`), never copied at mount.
 
 ## Blocks
 
@@ -23,6 +28,7 @@ code does not run again and the music carries on. This works in the shipped play
 | `algo-panel.js` | How the player picks: the panel under the timeline |
 | `usage-rows.js` | Status rows in the diagnostics header: resources, Jev and Codex usage, the Drive archive |
 | `selection-lab.js` | The selection lab in the diagnostics (`?dev`) |
+| `queue-view.js` | The queue: the timeline chart with its track cards, and the vertical list of the same queue |
 
 ## Moving the next part out
 
