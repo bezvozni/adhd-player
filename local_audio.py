@@ -16,6 +16,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import audio_features
 import audio_staging
+import ffmpeg_tool
 import intro
 import music
 import catalog
@@ -359,13 +360,13 @@ def download(url, folder, progress=None, *, proxy=None, max_bytes=None):
     """Keep the source codec. No transcoding, media decoding or model in memory."""
     import yt_dlp
     folder.mkdir(parents=True, exist_ok=True)
-    ffmpeg = Path(music.TOOLS, 'ffmpeg', 'bin', 'ffmpeg.exe')
     options = {'quiet': True, 'no_warnings': True, 'logger': _Quiet(), 'noplaylist': True,
                'format': 'bestaudio[format_id!*=preview]', 'outtmpl': str(folder / 'audio.%(ext)s'),
                'socket_timeout': 15, 'retries': 1, 'fragment_retries': 1,
                'extractor_retries': 0, 'concurrent_fragment_downloads': 4,
-               'skip_unavailable_fragments': False,
-               'ffmpeg_location': str(ffmpeg), 'overwrites': False}
+               'skip_unavailable_fragments': False, 'overwrites': False}
+    if ffmpeg_tool.location():   # None: ffmpeg and ffprobe sit in different folders, yt-dlp finds them on PATH
+        options['ffmpeg_location'] = ffmpeg_tool.location()
     if proxy is not None:
         if not isinstance(proxy, str) or not proxy.startswith(('http://', 'https://', 'socks5://', 'socks5h://')):
             raise ValueError('A valid routed proxy is required')
@@ -390,7 +391,7 @@ def download(url, folder, progress=None, *, proxy=None, max_bytes=None):
         raise ValueError('complete audio file missing')
     if max_bytes is not None and files[0].stat().st_size > max_bytes:
         raise ValueError('Complete audio exceeds byte budget')
-    probe = subprocess.run([str(ffmpeg.with_name('ffprobe.exe')), '-v', 'error', '-show_entries',
+    probe = subprocess.run([str(ffmpeg_tool.ffprobe()), '-v', 'error', '-show_entries',
                             'format=duration', '-of', 'json', str(files[0])], capture_output=True,
                            timeout=15, check=True, creationflags=music.NO_WINDOW)
     measured = float(json.loads(probe.stdout)['format']['duration'])
@@ -481,9 +482,9 @@ def _fetch_stream_bytes(stream_url, headers=None, *, proxy=None, max_bytes=None,
     return bytes(buf)
 
 
-def _probe_duration_bytes(data, ffmpeg):
+def _probe_duration_bytes(data):
     try:
-        probe = subprocess.run([str(ffmpeg.with_name('ffprobe.exe')), '-v', 'error', '-show_entries',
+        probe = subprocess.run([str(ffmpeg_tool.ffprobe()), '-v', 'error', '-show_entries',
                                 'format=duration', '-of', 'json', 'pipe:0'], input=data, capture_output=True,
                                timeout=15, check=True, creationflags=music.NO_WINDOW)
         measured = float(json.loads(probe.stdout)['format']['duration'])
@@ -495,7 +496,6 @@ def _probe_duration_bytes(data, ffmpeg):
 def download_bytes(url, *, proxy=None, max_bytes=None, probe=True, on_size=None):
     """Download complete audio directly into RAM without local disk staging when streamable."""
     import yt_dlp
-    ffmpeg = Path(music.TOOLS, 'ffmpeg', 'bin', 'ffmpeg.exe')
     options = {'quiet': True, 'no_warnings': True, 'logger': _Quiet(), 'noplaylist': True,
                'format': 'bestaudio[format_id!*=preview]',
                'socket_timeout': 15, 'retries': 1, 'extractor_retries': 0}
@@ -529,13 +529,13 @@ def download_bytes(url, *, proxy=None, max_bytes=None, probe=True, on_size=None)
         data = _fetch_stream_bytes(stream_url, info.get('http_headers'), proxy=proxy,
                                    max_bytes=max_bytes, expected_size=filesize)
         if probe:
-            measured = _probe_duration_bytes(data, ffmpeg)
+            measured = _probe_duration_bytes(data)
             if measured is None:
                 # Containers with trailing metadata (e.g. non-faststart MP4) need a seekable probe.
                 with audio_staging.directory(music.HERE) as folder:
                     temp_path = folder / ('probe' + ext)
                     temp_path.write_bytes(data)
-                    probe_res = subprocess.run([str(ffmpeg.with_name('ffprobe.exe')), '-v', 'error', '-show_entries',
+                    probe_res = subprocess.run([str(ffmpeg_tool.ffprobe()), '-v', 'error', '-show_entries',
                                                 'format=duration', '-of', 'json', str(temp_path)], capture_output=True,
                                                timeout=15, check=True, creationflags=music.NO_WINDOW)
                     measured = float(json.loads(probe_res.stdout)['format']['duration'])
@@ -584,7 +584,7 @@ def _work():
             facts.update(videoId=vid, title=t['title'], artists=t['artists'],
                          source_url=url, audio_platform=_audio_platform(url))
             (path.parent / 'source.json').write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding='utf-8')
-            opening, highlights, onset = intro.analyze_full(path, Path(music.TOOLS, 'ffmpeg', 'bin', 'ffmpeg.exe')) if not vid.startswith('tt:') else (None, [], None)
+            opening, highlights, onset = intro.analyze_full(path, ffmpeg_tool.ffmpeg()) if not vid.startswith('tt:') else (None, [], None)
             # Sound features are measured for every prepared track (skipped ones too) before the staging copy
             # goes away; the analysis runs on its own thread and never delays readiness.
             try:

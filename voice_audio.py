@@ -18,6 +18,7 @@ import threading
 import time
 
 import desktop
+import ffmpeg_tool
 
 # music.py imports this module at load time, so it must not import music back here (when music.py runs as the
 # script, that would load a second copy of it); paths come from this file's folder, the log from music at call time.
@@ -80,7 +81,7 @@ def audio32(vid):
         if (info.get("duration") or 0) > MAX_TRACK_S:
             return None
         hdr = "".join(f"{k}: {v}\r\n" for k, v in (info.get("http_headers") or {}).items())
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-headers", hdr, "-i", info["url"], "-vn", "-ac", "1",
+        raw = subprocess.run([str(ffmpeg_tool.ffmpeg()), "-v", "error", "-headers", hdr, "-i", info["url"], "-vn", "-ac", "1",
                               "-ar", str(RATE), "-f", "f32le", "-"],
                              capture_output=True, timeout=300, check=True, creationflags=desktop.NO_WINDOW).stdout
         a = np.frombuffer(raw, dtype=np.float32)

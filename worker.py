@@ -66,12 +66,14 @@ def _start_background_jobs():
     """The server first (24.11: serve cached files and commands before the model warms up), then the jobs."""
     import catalog_sync
     import codex_planner
+    import ffmpeg_tool
     import jev_mood
     import local_audio
     import recommendation_archive
     import server
     import sources
     _thread(server.serve, args=(server.open_server(),))
+    _thread(ffmpeg_tool.maintain, 'music-ffmpeg')   # the exe carries no ffmpeg: find the system one or install one
     _thread(codex_planner.monitor_quota, 'music-codex-quota')
     _thread(local_audio.maintain, 'music-audio-reserve')
     _thread(catalog_sync.maintain, 'music-catalog')

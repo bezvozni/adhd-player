@@ -20,6 +20,9 @@ Interface (every backend provides the same names):
   firefox_path()             Firefox executable or None (YouTube Music sign-in profile)
   open_signin(url, profile)  open a sign-in page in the player's own Firefox profile; without Firefox open it in
                              the default browser unless fallback=False. Returns False when nothing was opened
+  system_programs(name)      every copy of a command-line program the system offers (ffmpeg), first choice first
+  system_install(package)    install or update a package with the system's package manager, silently (winget);
+                             False when there is none or it failed
 
 Backends: `desktop/windows` (Raw Input two-key listener desktop/windows/hotkeys/keys.py, pycaw master volume, Task Scheduler autostart via
 desktop/windows/install-startup.ps1) and `desktop/portable.py` (any other OS: same calls, no global keys or volume).
@@ -43,11 +46,13 @@ def app_window_args(chrome, url, profile):
 if sys.platform == "win32":
     from .windows import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
                           lock_handle, open_player, set_system_volume, set_system_volume_db, single_instance,
-                          spawn_detached, system_volume, system_volume_db, unlock_handle, wait_volume_event)
+                          spawn_detached, system_install, system_programs, system_volume, system_volume_db,
+                          unlock_handle, wait_volume_event)
 else:
     from .portable import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
                            lock_handle, open_player, set_system_volume, set_system_volume_db, single_instance,
-                           spawn_detached, system_volume, system_volume_db, unlock_handle, wait_volume_event)
+                           spawn_detached, system_install, system_programs, system_volume, system_volume_db,
+                           unlock_handle, wait_volume_event)
 
 
 def open_signin(url, profile, fallback=True, separate=True):
@@ -68,4 +73,4 @@ def open_signin(url, profile, fallback=True, separate=True):
 
 __all__ = ["PLAYER_URL", "NO_WINDOW", "chrome_path", "ensure_hotkeys", "firefox_path", "hide_child_consoles",
            "is_locked", "open_player", "open_signin", "set_system_volume", "set_system_volume_db", "single_instance", "spawn_detached",
-           "system_volume", "system_volume_db", "lock_handle", "unlock_handle", "wait_volume_event"]
+           "system_install", "system_programs", "system_volume", "system_volume_db", "lock_handle", "unlock_handle", "wait_volume_event"]

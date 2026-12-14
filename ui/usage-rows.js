@@ -1,5 +1,5 @@
-// UI block: the status rows in the diagnostics header — player resources, Jev and Codex usage, the Drive archive.
-// They only show what /api/resources and /api/jev-usage return. The page calls refreshResources and
+// UI block: the status rows in the diagnostics header — player resources, Jev and Codex usage, the Drive archive,
+// and ffmpeg when it needs the listener. They only show what /api/resources and /api/jev-usage return. The page calls refreshResources and
 // refreshJevUsage on its timers. See ui/README.md for what a block is.
 const JEV_USD_PER_MILLION_INPUT_TOKENS=.042;
 
@@ -81,19 +81,71 @@ export function mount(host, saved){
     row.title='Verified audio tracks archived on Google Drive'+
       (archive?.window_seconds?' (rolling '+archive.window_seconds+'s upload speed)':'');
   }
+  // The exe carries no ffmpeg (ffmpeg_tool.py). While one works nothing is shown. An installation shows that it runs.
+  // A system ffmpeg that does not fit keeps being used, and the row asks what to do with it: the listener's own
+  // installation is never changed without their answer.
+  let ffmpegShown='';
+  function renderFfmpeg(tool){
+    const row=$('ffmpeg-row');
+    if(!row) return;   // a page that is older than this block
+    const state=tool?.state;
+    const shown=state==='installing'||state==='question'||state==='missing';
+    const key=shown?JSON.stringify([state,tool.version,tool.reason,tool.installing,tool.progress,tool.error]):'';
+    if(key===ffmpegShown&&row.hidden===!shown) return;   // unchanged: keep the buttons under the pointer
+    ffmpegShown=key;
+    row.hidden=!shown;
+    row.textContent='';
+    row.title='';
+    delete row.dataset.state;
+    if(!shown) return;
+    row.dataset.state=state;
+    const say=text=>{ const part=document.createElement('span'); part.textContent=text; row.appendChild(part) };
+    const offer=(text,action,title)=>{
+      const button=document.createElement('button');
+      button.type='button'; button.textContent=text; button.title=title;
+      button.onclick=()=>{ ffmpegShown=''; row.textContent='ffmpeg · …'; host.api('/api/ffmpeg',{action}).catch(()=>{}) };
+      row.appendChild(button);
+    };
+    const system=()=>offer(state==='missing'?'поставить в систему':'обновить системный','system',
+      'Installs the latest stable ffmpeg for this Windows user with winget. Other programs on this PC get it too.');
+    const folder=()=>offer('копия в папку плеера','folder',
+      'Downloads the latest stable release build (gyan.dev, linked from ffmpeg.org) into the player\'s own folder. '+
+      'Nothing else on this PC changes.');
+    if(state==='installing'){
+      say(tool.installing==='folder'
+        ?'ffmpeg · качаю копию в папку плеера…'+(Number.isFinite(tool.progress)?' '+tool.progress+'%':'')
+        :'ffmpeg · ставлю последнюю версию…');
+      return;
+    }
+    // The player installs ffmpeg itself only on Windows; elsewhere the listener's own package manager does.
+    const can=tool.installable!==false;
+    const failed=!can?' Поставь новый своим пакетным менеджером.'
+      :tool.error?' Не получилось'+(tool.error==='download_failed'?' скачать':' поставить')+'.':'';
+    if(state==='missing'){
+      say('ffmpeg не найден, новые треки не скачать.'+failed);
+      if(can){ system(); folder() }
+      return;
+    }
+    say({old:'ffmpeg '+tool.version+' устарел (нужен '+tool.needs+'+).',
+         no_ffprobe:'рядом с ffmpeg '+tool.version+' нет ffprobe.',
+         no_https:'ffmpeg '+tool.version+' собран без https.'}[tool.reason]+failed);
+    row.title=tool.path||'';
+    if(can){ system(); folder() }
+    offer('оставить','keep','Keeps using this ffmpeg and does not ask again until its version changes.');
+  }
   async function refreshJevUsage(){
     if(GUEST||PREVIEW||jevUsagePending) return;
     jevUsagePending=true;
-    try{ const data=await host.api('/api/jev-usage'); last.usage=data; renderDriveTracks(data?.drive_tracks,data?.drive_archive); renderJevUsage(data); renderCodexUsage(data?.codex) }
+    try{ const data=await host.api('/api/jev-usage'); last.usage=data; renderDriveTracks(data?.drive_tracks,data?.drive_archive); renderJevUsage(data); renderCodexUsage(data?.codex); renderFfmpeg(data?.ffmpeg) }
     catch{ renderDriveTracks(null,null); renderJevUsage(null); renderCodexUsage(null) }
     finally{ jevUsagePending=false }
   }
   // After a remount: draw what the previous version last showed, until the next read.
   function render(){
     if(last.resources!==undefined) renderResources(last.resources);
-    if(last.usage!==undefined){ renderDriveTracks(last.usage?.drive_tracks,last.usage?.drive_archive); renderJevUsage(last.usage); renderCodexUsage(last.usage?.codex) }
+    if(last.usage!==undefined){ renderDriveTracks(last.usage?.drive_tracks,last.usage?.drive_archive); renderJevUsage(last.usage); renderCodexUsage(last.usage?.codex); renderFfmpeg(last.usage?.ffmpeg) }
   }
   function refresh(){ refreshJevUsage(); refreshResources() }
-  return {render, refresh, renderResources, refreshResources, renderCodexUsage, renderJevUsage, renderDriveTracks, refreshJevUsage,
+  return {render, refresh, renderResources, refreshResources, renderCodexUsage, renderJevUsage, renderDriveTracks, renderFfmpeg, refreshJevUsage,
     state:()=>({...last})};
 }

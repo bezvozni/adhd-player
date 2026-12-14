@@ -6,10 +6,11 @@ Needs only Windows (the .NET Framework csc.exe that ships with it) and a Python 
 downloaded into desktop/windows/exe/vendor/ (git-ignored) at pinned versions:
 
   - embedded Python 3.11 + the worker's packages (runtime-requirements.txt)
-  - ffmpeg + ffprobe (downloads and audio analysis)
+  - rclone (the Google Drive sign-in)
   - the WebView2 SDK (the window; the WebView2 runtime itself is part of Windows 10/11)
 
 The payload is every tracked file of the checkout except CI and this build folder, plus those runtimes.
+ffmpeg is not in it (docs/adr/0002): the worker uses the system one or installs one itself (ffmpeg_tool.py).
 """
 import argparse
 import hashlib
@@ -32,8 +33,6 @@ CSC = Path(os.environ.get("WINDIR", r"C:\Windows"), "Microsoft.NET", "Framework6
 
 PYTHON = "3.11.9"   # last 3.11 release with a Windows embeddable zip; the checkout's runtime is 3.11 too
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON}/python-{PYTHON}-embed-amd64.zip"
-FFMPEG = "7.1.1"
-FFMPEG_URL = f"https://github.com/GyanD/codexffmpeg/releases/download/{FFMPEG}/ffmpeg-{FFMPEG}-essentials_build.zip"
 RCLONE = "1.71.1"   # Google Drive audio (drive_audio.py); the checkout used tools\rclone\rclone.exe beside it
 RCLONE_URL = f"https://github.com/rclone/rclone/releases/download/v{RCLONE}/rclone-v{RCLONE}-windows-amd64.zip"
 WEBVIEW = "1.0.2792.45"
@@ -82,17 +81,6 @@ def python_runtime():
     return target
 
 
-def ffmpeg():
-    target = VENDOR / f"ffmpeg-{FFMPEG}"
-    if not (target / "ffmpeg.exe").exists():
-        target.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(fetch(FFMPEG_URL, f"ffmpeg-{FFMPEG}.zip")) as archive:
-            for name in archive.namelist():
-                if name.endswith(("/bin/ffmpeg.exe", "/bin/ffprobe.exe", "/LICENSE")):
-                    (target / Path(name).name).write_bytes(archive.read(name))
-    return target
-
-
 def rclone():
     target = VENDOR / f"rclone-{RCLONE}"
     if not (target / "rclone.exe").exists():
@@ -125,15 +113,11 @@ def add_tree(archive, folder, prefix):
             archive.write(path, prefix + path.relative_to(folder).as_posix())
 
 
-def payload(dest, python, ffmpeg_dir, loader, with_ffmpeg, rclone_exe=None):
+def payload(dest, python, loader, rclone_exe=None):
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for name in tracked_files():
             archive.write(ROOT / name, name)
         add_tree(archive, python, "runtime/python/")
-        if with_ffmpeg:
-            for name in ("ffmpeg.exe", "ffprobe.exe", "LICENSE"):
-                if (ffmpeg_dir / name).exists():
-                    archive.write(ffmpeg_dir / name, "runtime/tools/ffmpeg/bin/" + name)
         archive.write(loader, "runtime/webview2/WebView2Loader.dll")
         if rclone_exe:
             archive.write(rclone_exe, "runtime/tools/rclone/rclone.exe")
@@ -160,19 +144,18 @@ def payload_id():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--no-ffmpeg", action="store_true", help="leave ffmpeg and rclone out (smaller exe, no downloads)")
+    parser.add_argument("--no-rclone", action="store_true", help="leave rclone out (smaller exe, no Google Drive sign-in)")
     args = parser.parse_args()
     if sys.platform != "win32" or not CSC.exists():
         sys.exit(f"build on Windows: {CSC} is required")
     started = time.time()
     python = python_runtime()
-    ffmpeg_dir = None if args.no_ffmpeg else ffmpeg()
     core, winforms, loader = webview()
     work = HERE / "build"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     packed = work / "payload.zip"
-    payload(packed, python, ffmpeg_dir, loader, not args.no_ffmpeg, None if args.no_ffmpeg else rclone())
+    payload(packed, python, loader, None if args.no_rclone else rclone())
     ident = work / "payload-id.txt"
     ident.write_text(payload_id())
     built = work / "build-time.txt"   # SelfUpdate.cs: only a release published after this build is newer

@@ -101,3 +101,14 @@ def chrome_path():
 
 def firefox_path():
     return shutil.which("firefox")
+
+
+def system_programs(name):
+    """Every copy of a command-line program the system offers: here just the one on PATH."""
+    path = shutil.which(name)
+    return [path] if path else []
+
+
+def system_install(package, log=print, timeout=1800):
+    """Nothing is installed off Windows: the listener uses their own package manager."""
+    return False

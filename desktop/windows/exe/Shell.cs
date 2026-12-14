@@ -8,7 +8,8 @@
 //   ADHDPlayer.exe
 //   player\                 the player source (music.py, player.html, desktop\, sources\ ...)
 //   player\runtime\python   embedded Python 3.11 with the worker's packages
-//   player\runtime\tools    ffmpeg\bin\ffmpeg.exe + ffprobe.exe (MUSIC_TOOLS)
+//   player\runtime\tools    MUSIC_TOOLS: rclone; ffmpeg only as the separate copy the listener asked for, or what
+//                           an older exe unpacked (the exe carries no ffmpeg: ffmpeg_tool.py finds or installs one)
 //   player\runtime\webview2 WebView2Loader.dll
 //   player\webview          the window's own browser profile (autoplay allowed)
 //
@@ -409,6 +410,28 @@ namespace AdhdPlayer
             if (Accounts.Text("firefox") == "True")
                 menu.Items.Add("YouTube Music: войти через Firefox").Click += delegate { Accounts.Post("api/youtube-login"); };
 
+            // ffmpeg is not inside the exe (ffmpeg_tool.py): which one the player uses, and how to change it.
+            string ffmpeg = Accounts.Text("ffmpeg");
+            if (ffmpeg == "ok" || ffmpeg == "installing" || ffmpeg == "question" || ffmpeg == "missing")
+            {
+                string version = Accounts.Text("ffmpeg_version");
+                bool own = Accounts.Text("ffmpeg_source") == "folder";
+                var tool = new ToolStripMenuItem(ffmpeg == "ok" ? "ffmpeg " + version + (own ? " · в папке плеера" : " · системный")
+                                               : ffmpeg == "installing" ? "ffmpeg: ставлю…"
+                                               : ffmpeg == "question" ? "ffmpeg " + version + " не подходит · что делать?"
+                                               : "ffmpeg не найден · поставить");
+                menu.Items.Add(tool);
+                if (ffmpeg == "question" || ffmpeg == "missing") tool.Font = new Font(tool.Font, FontStyle.Bold);
+                tool.Enabled = ffmpeg != "installing";
+                if (!own)
+                    tool.DropDownItems.Add(ffmpeg == "missing" ? "Поставить в систему (winget)" : "Обновить системный (winget)").Click +=
+                        delegate { Accounts.Post("api/ffmpeg", "{\"action\":\"system\"}"); };
+                tool.DropDownItems.Add(own ? "Обновить копию в папке плеера" : "Отдельная копия в папке плеера").Click +=
+                    delegate { Accounts.Post("api/ffmpeg", "{\"action\":\"folder\"}"); };
+                if (ffmpeg == "question")
+                    tool.DropDownItems.Add("Оставить как есть").Click += delegate { Accounts.Post("api/ffmpeg", "{\"action\":\"keep\"}"); };
+            }
+
             if (GitHubLogin.SignedIn())
                 menu.Items.Add("GitHub: вход выполнен · выйти").Click += delegate { GitHubLogin.SignOut(); Updates.CheckNow(); };
             else if (Updates.Feed.Text("mode") != "git")
@@ -450,6 +473,7 @@ namespace AdhdPlayer
             string drive = Accounts.Text("drive");
             if (drive == "expired" || drive == "none") text += "\nGoogle Drive: нужен вход";
             if (Accounts.Text("youtube") == "False") text += "\nYouTube Music: нужен вход";
+            if (Accounts.Text("ffmpeg") == "question" || Accounts.Text("ffmpeg") == "missing") text += "\nffmpeg: нужен ответ";
             if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
             else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || SelfUpdate.Available)) text += "\nЕсть обновление";
             // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).

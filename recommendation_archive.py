@@ -21,6 +21,7 @@ except ImportError:
 import catalog
 import audio_staging
 import drive_audio
+import ffmpeg_tool
 import intro
 import local_audio
 import music
@@ -650,20 +651,20 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
                 selector.release(picked_provider)
         if controller is not None and _slot is not None:
             controller.update_bytes(_slot, len(data))
-        ffmpeg = Path(music.TOOLS, 'ffmpeg/bin/ffmpeg.exe')
+        ffmpeg = ffmpeg_tool.ffmpeg()
         with _DECODE_SEM:
             vector, highlights, decoded_duration = intro.analyze_bytes_with_duration(data, ffmpeg)
             if not facts.get('duration_verified', True):
                 expected = float(facts.get('expected_duration') or facts.get('duration') or 0)
                 measured = decoded_duration if (decoded_duration and expected < 590) else None
                 if measured is None:
-                    measured = local_audio._probe_duration_bytes(data, ffmpeg)
+                    measured = local_audio._probe_duration_bytes(data)
                 if measured is None:
                     with audio_staging.directory(music.HERE) as folder:
                         temp_path = folder / ('probe' + ext)
                         temp_path.write_bytes(data)
                         import subprocess
-                        probe_res = subprocess.run([str(ffmpeg.with_name('ffprobe.exe')), '-v', 'error',
+                        probe_res = subprocess.run([str(ffmpeg_tool.ffprobe()), '-v', 'error',
                                                     '-show_entries', 'format=duration', '-of', 'json',
                                                     str(temp_path)], capture_output=True, timeout=15, check=True,
                                                    creationflags=music.NO_WINDOW)
