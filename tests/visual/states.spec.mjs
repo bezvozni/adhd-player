@@ -7,7 +7,6 @@ import { test, expect } from './support/player.mjs';
 // Claims that do not hold today, by issue.
 const WAITING = 76;   // nothing says that the page waits for the worker
 const NO_TRACK = 77;  // with no track the title is cut off and the status line is hidden
-const NO_AUDIO = 78;  // a chosen track without audio says nothing for six seconds
 const REPLACED = 79;  // a page replaced in place loses the playing mark and the pause status
 
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
@@ -93,7 +92,7 @@ test.describe('silence', () => {
     await player.untilShown('title', 'Amber Lines');
     await player.untilDrawn();
     await player.untilSilentFor(2);
-    await player.check('track-chosen-no-audio', { known: { 'silence has a reason in the window': NO_AUDIO } });
+    await player.check('track-chosen-no-audio');
   });
 
   test('skips until nothing is prepared, and the worker does not answer', async ({ player, standin }) => {
