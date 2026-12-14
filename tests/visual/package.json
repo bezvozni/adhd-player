@@ -1,0 +1,15 @@
+{
+  "name": "adhd-player-visual-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "update": "playwright test --update-snapshots",
+    "report": "playwright show-report report"
+  },
+  "devDependencies": {
+    "@fontsource/dejavu-sans": "5.3.1",
+    "@fontsource/selawik": "5.2.1",
+    "@playwright/test": "1.63.0"
+  }
+}
