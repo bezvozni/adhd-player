@@ -407,6 +407,46 @@ async function testVolumeFlow(){
   assert.equal(context.document.getElementById('volume-mine').style.left,'50.0%','The mark: their own level');
   run("B.local.files.delete('probe'); api=prevApi; gainDb=0; lastDb=null; ceilingDb=null; handStartDb=null");
 }
+// The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
+// to do with a system ffmpeg that does not fit; the answer goes to the worker.
+async function testFfmpegRow(){
+  const player=gestureHarness();
+  const row=()=>player.dom.get('ffmpeg-row');
+  player.run("renderFfmpeg({state:'ok',source:'system',version:'9.1',needs:'5.0'})");
+  assert.equal(row().hidden,true,'A working ffmpeg is not mentioned');
+  player.run("renderFfmpeg({state:'installing',installing:'system',needs:'5.0'})");
+  assert.equal(row().hidden,false);
+  assert.equal(row().textContent,'ffmpeg · ставлю последнюю версию…');
+  player.run("renderFfmpeg({state:'installing',installing:'folder',progress:45,needs:'5.0'})");
+  assert.equal(row().textContent,'ffmpeg · качаю копию в папку плеера… 45%');
+  player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
+  assert.equal(row().dataset.state,'question');
+  assert.equal(row().children[0].textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+).');
+  assert.deepEqual(row().children.slice(1).map(b=>b.textContent),['обновить системный','копия в папку плеера','оставить']);
+  const asked=row().children[2];
+  player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
+  assert.equal(row().children[2],asked,'The same question is not redrawn under the pointer');
+  player.run('calls=[]');
+  asked.onclick();
+  assert.deepEqual(JSON.parse(player.run('JSON.stringify(calls)')),[{url:'/api/ffmpeg',body:{action:'folder'}}]);
+  player.run("renderFfmpeg({state:'question',source:'system',version:'6.0',reason:'no_ffprobe',needs:'5.0',error:'system_install_failed'})");
+  assert.equal(row().children[0].textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить.');
+  player.run("renderFfmpeg({state:'missing',needs:'5.0',error:'download_failed'})");
+  assert.equal(row().children[0].textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать.');
+  assert.deepEqual(row().children.slice(1).map(b=>b.textContent),['поставить в систему','копия в папку плеера']);
+  player.run('calls=[]');
+  row().children[1].onclick();
+  assert.equal(player.run('calls[0].body.action'),'system');
+  player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',installable:false})");
+  assert.deepEqual(row().children.map(b=>b.textContent),
+    ['ffmpeg 4.2.7 устарел (нужен 5.0+). Поставь новый своим пакетным менеджером.','оставить'],'Off Windows nothing is installed for them');
+  player.run("renderFfmpeg({state:'ok',source:'folder',version:'9.1',needs:'5.0'})");
+  assert.equal(row().hidden,true);
+  assert.equal(row().textContent,'');
+  // It arrives with the other status rows.
+  await player.run("api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:1,ffmpeg:{state:'installing',installing:'system'}}); refreshJevUsage()");
+  assert.equal(row().hidden,false);
+}
 async function testJevUsageRefresh(){
   const player=gestureHarness();
   const label=player.dom;
@@ -1686,6 +1726,7 @@ return vm.runInContext('pendingRefill',context);
   testAdaptiveVolumeDrain();
   await testVolumeFlow();
   await testJevUsageRefresh();
+  await testFfmpegRow();
   await testAltXChartTransition();
   await testListSlideRunsVertically();
   await testTrackCardShape();

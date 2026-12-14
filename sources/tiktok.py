@@ -20,6 +20,7 @@ import urllib.request
 from contextlib import ExitStack, contextmanager
 
 import catalog
+import ffmpeg_tool
 import music
 import source_graph
 from . import common
@@ -516,7 +517,7 @@ def download_audio(con, track, folder, progress=None):
                 rec = _refresh(con, rec)
                 continue
             raise RuntimeError('TikTok audio HTTP ' + str(status)) from None
-    probe = Path(music.TOOLS, 'ffmpeg', 'bin', 'ffprobe.exe')
+    probe = ffmpeg_tool.ffprobe()
     checked = subprocess.run([str(probe),'-v','error','-show_entries','format=duration,format_name:stream=codec_type',
                               '-of','json',str(path)],capture_output=True,timeout=15,check=True,creationflags=music.NO_WINDOW)
     info = json.loads(checked.stdout)

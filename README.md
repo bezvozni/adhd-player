@@ -40,7 +40,9 @@ gain ([dev/volume-flow.md](dev/volume-flow.md)).
 
 ## Run it
 
-Python 3.10+ and, for downloads, ffmpeg.
+Python 3.10+ and, for downloads, ffmpeg 5.0 or newer with ffprobe. On Windows the player finds the system one and
+installs the latest stable release itself when there is none (`ffmpeg_tool.py`); elsewhere install it with your
+package manager.
 
 ```
 pip install -r requirements.txt

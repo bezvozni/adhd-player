@@ -1,6 +1,7 @@
 """M58: the pieces of the Windows .exe build that can be checked on any OS (the build itself runs in CI on Windows)."""
 import importlib.util
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -41,6 +42,18 @@ class ExeBuild(unittest.TestCase):
             if name in checkout:
                 self.assertEqual(version, checkout[name], name)
         self.assertNotIn("sentence-transformers", bundled)   # torch would make the exe ~1 GB
+
+    def test_the_exe_carries_no_ffmpeg_and_ci_holds_its_size(self):
+        """ADR-0002: ffmpeg was 60 MB of a 111 MB exe; the worker finds or installs one (ffmpeg_tool.py)."""
+        source = (HERE / "desktop/windows/exe/build.py").read_text(encoding="utf-8")
+        self.assertNotIn("ffmpeg.exe", source)
+        self.assertNotIn("codexffmpeg", source)
+        self.assertFalse(hasattr(build, "ffmpeg"))
+        workflow = (HERE / ".github/workflows/windows-exe.yml").read_text(encoding="utf-8")
+        self.assertIn("ffmpeg is inside the exe again", workflow)
+        budget = re.search(r"\.Length -gt (\d+)MB\) \{ throw 'the exe is over its", workflow)
+        self.assertIsNotNone(budget, "CI must fail an exe that is over its size budget")
+        self.assertLessEqual(int(budget.group(1)), 55)
 
     def test_tools_folder_follows_music_tools(self):
         env = dict(os.environ, MUSIC_TOOLS=str(HERE / "some-tools"))

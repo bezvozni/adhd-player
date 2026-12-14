@@ -1,7 +1,8 @@
 // Sign-ins in the tray menu (2026-12-08: Google Drive and YouTube Music sign-ins are easy to find).
 //
 // Accounts polls the worker's /api/accounts (Google Drive: rclone token ok / expired / none; YouTube Music: signed in
-// or not) and posts the sign-in requests: /api/drive-login renews or makes the Drive login in the browser.
+// or not; which ffmpeg the player uses) and posts the requests: /api/drive-login renews or makes the Drive login in
+// the browser, /api/ffmpeg installs or updates ffmpeg (ffmpeg_tool.py; the exe does not carry it).
 //
 // YouTubeLoginForm signs in to YouTube Music inside the exe itself, so a PC needs no Firefox: music.youtube.com opens
 // in a WebView2 window with its own profile (player\webview-signin); once the site has its signed-in cookie (SAPISID),
@@ -64,7 +65,9 @@ namespace AdhdPlayer
             return state != null && state.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : "";
         }
 
-        public static void Post(string path)
+        public static void Post(string path) { Post(path, "{}"); }
+
+        public static void Post(string path, string body)
         {
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -73,7 +76,7 @@ namespace AdhdPlayer
                     using (var web = new WebClient())
                     {
                         web.Headers[HttpRequestHeader.ContentType] = "application/json";
-                        web.UploadString(Program.PlayerUrl + path, "{}");
+                        web.UploadString(Program.PlayerUrl + path, body);
                     }
                 }
                 catch (Exception ex) { Program.Log(path + " " + ex.Message); }

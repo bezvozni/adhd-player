@@ -7,6 +7,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | ID | Status | Decision | Verification |
 |---|---|---|---|
 | [0001](0001-tests-grouped-by-area.md) | Accepted | Every test lives in `tests/<area>/`, paths from `tests/paths.py`, one discover command in CI | `tests/repo/test_layout.py` |
+| [0002](0002-exe-carries-no-ffmpeg.md) | Accepted | The exe carries no ffmpeg: the player uses the system one, installs the latest stable one when there is none, and asks before touching one that does not fit | `tests/desktop/test_ffmpeg_tool.py` |
 
 ## Rules
 
