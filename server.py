@@ -15,6 +15,7 @@ page_bus: commands to the page, volume_events: Windows volume, updates, accounts
 """
 import json
 import mimetypes
+import re
 import sqlite3
 import subprocess
 import threading
@@ -57,6 +58,21 @@ def ui_version():
         return f"{st.st_mtime_ns:x}-{st.st_size:x}"
     except OSError:
         return ""
+
+
+# UI blocks: parts of the page kept in their own files (ui/<name>.js). The page loads each one and loads it again
+# when its version here changes, so one block is replaced without re-running the rest of the page code.
+UI_DIR = Path(music.HERE, "ui")
+UI_BLOCK = re.compile(r"^/ui/([a-z0-9-]+)\.js$")
+
+
+def ui_blocks():
+    """Name -> version of every block file; a version changes when the file does."""
+    found = {}
+    for path in sorted(Path(UI_DIR).glob("*.js")):
+        st = path.stat()
+        found[path.stem] = f"{st.st_mtime_ns:x}-{st.st_size:x}"
+    return found
 
 
 def _local_origin(origin):
@@ -221,6 +237,7 @@ GET_ROUTES = {
     "/api/update": lambda h, qs: h._json(updates.status()),
     "/api/accounts": lambda h, qs: h._json(account_states()),
     "/api/ui-version": lambda h, qs: h._json({"v": ui_version()}),
+    "/api/ui-blocks": lambda h, qs: h._json(ui_blocks()),
     "/api/guest": lambda h, qs: h._json({'tracks': guest_catalog.tracks()}),
     "/api/audio": get_audio,
     "/api/next": get_next,
@@ -348,6 +365,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
             return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+        block = UI_BLOCK.match(u.path)
+        if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
+            return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
         route = GET_ROUTES.get(u.path)
         if route is None:
             return self._send(404, '{"error":"not found"}')

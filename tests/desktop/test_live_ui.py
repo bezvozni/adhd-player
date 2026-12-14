@@ -36,6 +36,38 @@ class LiveUi(unittest.TestCase):
             self.assertIn(repr(anchor)[1:-1], plugin)
             self.assertEqual(html.count(anchor), 1)
 
+    def test_blocks_are_listed_and_served(self):
+        """ui/<name>.js is a block: the page asks for the versions, loads each file and loads it again on a change."""
+        import io
+        versions = server.ui_blocks()
+        self.assertIn("algo-panel", versions)
+        tmp = HERE / "cache" / "ui-blocks-test"
+        tmp.mkdir(parents=True, exist_ok=True)
+        (tmp / "one.js").write_text("export function mount(){ return {} }")
+        with mock.patch.object(server, "UI_DIR", tmp):
+            first = server.ui_blocks()
+            self.assertEqual(list(first), ["one"])
+            time.sleep(0.01)
+            (tmp / "one.js").write_text("export function mount(){ return {render(){}} }")
+            self.assertNotEqual(first, server.ui_blocks())
+            sent = []
+            handler = mock.Mock(path="/ui/one.js")
+            handler._send = lambda code, body, ctype="application/json": sent.append((code, ctype, body))
+            server.Handler.do_GET(handler)
+            self.assertEqual(sent[0][:2], (200, "text/javascript"))
+            for outside in ("/ui/../server.py", "/ui/missing.js", "/ui/One.JS"):
+                sent.clear(); handler.path = outside
+                server.Handler.do_GET(handler)
+                self.assertEqual(sent[0][0], 404, outside)
+        (tmp / "one.js").unlink(); tmp.rmdir()
+
+    def test_page_mounts_blocks_and_hands_their_state_over(self):
+        html = (HERE / "player.html").read_text(encoding="utf-8")
+        self.assertIn("'/ui/'+name+'.js?v='", html)
+        self.assertIn("blocks:Object.fromEntries", html)
+        self.assertNotIn("function algoContributions", html)   # the panel's code lives in ui/algo-panel.js
+        self.assertIn("export function mount(host, saved)", (HERE / "ui" / "algo-panel.js").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

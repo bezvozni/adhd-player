@@ -33,7 +33,7 @@ _state = {"mode": "", "current": "", "latest": "", "behind": 0, "subjects": [], 
           "error": "", "checked": 0, "busy": "", "waiting": False, "boundary_at": 0.0}
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
-#   auto_web   pull and apply at once when the new commits change only the page (player.html, app/, docs, tests):
+#   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
 #              no restart, the open page swaps itself in place.
 #   auto_core  also apply commits that change the worker's Python; the worker restarts between tracks
 #              (right after a track ends or is skipped), never in the middle of one.

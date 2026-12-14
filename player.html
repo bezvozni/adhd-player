@@ -1199,112 +1199,50 @@ function renderSelectionLab(){
     (rows?'<table><caption>Recorded contributions · bet points on the 0–100 scale</caption><thead><tr><th>Evidence</th><th>Effect</th></tr></thead><tbody>'+rows+'</tbody></table>':'<p>Contributions: Not recorded.</p>')+
     '<p>Missing contributions are not evidence of zero effect. These are recorded score components, not model thoughts or proof of a good recommendation.</p>';
 }
-/* ---- M73: how the player picks (the panel under the timeline). It reads what /api/next (selection, cur) and
-   /api/stats already return and only describes them: nothing here changes the queue. ---- */
-const ALGO_LABELS={experience:'Long-term listening',game:'This session',similarity:'Similar tracks',account:'Your library',
-  intro:'Heard sound',session_mood:'Session mood',jev:'Jev labels',novelty:'Exploration',prior:'Initial rank',
-  calibration:'Bet calibration'};
-const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;  // the server keeps /api/stats for 5 s
-let algoStats=null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
-function algoContributions(t){
-  if(t?.bet_contributions&&typeof t.bet_contributions==='object') return t.bet_contributions;
-  const saved=t?.bet_components||{};
-  return {experience:saved.experience,game:saved.game,similarity:saved.similarity,
-    prior:Number.isFinite(t?.bet_prior)?-t.bet_prior:undefined,account:Number.isFinite(saved.account)?saved.account+1:undefined};
-}
-const algoPoints=v=>{ const n=v*50; return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(1) };
-function algoMode(sel){
-  const trust=sel?.selection_trust;
-  if(!Number.isFinite(trust)) return 'Mode: waiting for the first pick';
-  const mode=trust>50?'Proven picks · '+(sel.selection_depth??1)+' planned ahead':'Exploring · picks among ready tracks';
-  const options=Array.isArray(sel.exploration)?' · '+sel.exploration.length+' ready options':'';
-  return mode+' · trust '+Math.round(trust)+'/100'+options+(sel.skip_burst?' · fast skips: searching wider':'');
-}
-function algoHealth(h){
-  if(!h?.state) return '';
-  if(h.state==='learning') return 'Learning ('+(h.moves??0)+' rated plays so far)';
-  const signed=v=>Number.isFinite(v)?(v>0?'+':'')+v.toFixed(2):'—';
-  return (h.state==='struggling'?'⚠ Skips are not improving picks':'Picks are holding')+': last '+signed(h.recent)+
-    ' vs before '+signed(h.before)+(Number.isFinite(h.fast_skips)?' · fast skips '+Math.round(h.fast_skips*100)+'%':'');
-}
-function renderAlgoPanel(){
-  const panel=$('algo-panel');
-  panel.hidden=GUEST;
-  if(GUEST) return;
-  const stats=algoStats, sel=selection, track=cur;
-  const signature=JSON.stringify([track&&queueKey(track),track?.title,track?.artists,track?.bet_score,track?.bet_mood,
-    track?.bet_contributions,track?.bet_components,track?.sources,sel?.selection_trust,sel?.selection_depth,
-    sel?.selection_metrics,sel?.skip_burst,sel?.exploration?.length,stats?.bet_history,stats?.health,stats?.sources,
-    stats?.counts,stats?.selection_metrics]);
-  if(signature===algoSignature) return;
-  algoSignature=signature;
-  const percent=v=>Number.isFinite(v)?Math.round(v)+'%':'—';
-  const metrics=sel?.selection_metrics??stats?.selection_metrics;
-  const summary=[algoMode(sel)];
-  if(metrics) summary.push('Catalog '+(metrics.catalog_size??'—')+' · heard '+percent(metrics.listened_percent)+
-    ' of each track · bets '+percent(metrics.bet_accuracy_percent)+' accurate'+(metrics.bet_count?' ('+metrics.bet_count+')':''));
-  const health=algoHealth(stats?.health);
-  if(health) summary.push(health);
-  $('algo-summary').textContent=summary.join(' · ');
-  $('algo-summary').dataset.health=stats?.health?.state||'';
-  $('algo-summary').title=summary.join('\n');
-
-  let now='<h2>Why this track</h2>';
-  if(!track) now+='<p class="algo-line">Waiting for a track.</p>';
-  else{
-    const name=[track.artists,track.title].filter(Boolean).join(' — ')||'Track';
-    now+='<p class="algo-line" title="'+attr(name)+'"><strong>'+esc(name)+'</strong></p>';
-    now+='<p class="algo-line">'+(Number.isFinite(track.bet_score)?'Bet '+esc(stakeText(track.bet_score))+' of 100':
-      'No bet: an exploration pick')+(typeof track.bet_mood==='string'?' · mood '+esc(track.bet_mood.replaceAll('_',' ')):'')+'</p>';
-    const parts=algoContributions(track);
-    const shown=Object.entries(ALGO_LABELS).filter(([key])=>Number.isFinite(parts[key])&&parts[key]!==0)
-      .sort(([a],[b])=>Math.abs(parts[b])-Math.abs(parts[a])).slice(0,6);
-    const largest=Math.max(...shown.map(([key])=>Math.abs(parts[key])),0);   // bars are relative to the strongest signal
-    const rows=shown.map(([key,label])=>{
-        const v=parts[key], width=50*Math.abs(v)/largest;
-        return '<tr data-signal="'+key+'"><td>'+esc(label)+'</td><td class="algo-bar-cell"><span class="algo-bar"><i data-sign="'+(v<0?'-':'+')+
-          '" style="'+(v<0?'right:50%':'left:50%')+';width:'+width.toFixed(1)+'%"></i></span></td><td>'+algoPoints(v)+'</td></tr>';
-      }).join('');
-    now+=rows?'<table class="algo-table" aria-label="What moved the bet, in points of 100">'+rows+'</table>':
-      '<p class="algo-line">No signal breakdown recorded for this track.</p>';
-    now+=provenanceEntries({...track,phase:'current'}).slice(0,3)
-      .map(s=>'<p class="algo-line" title="'+attr(s.label)+'">From '+esc(s.label)+'</p>').join('');
-  }
-  $('algo-current').innerHTML=now;
-
-  const history=(stats?.bet_history||[]).slice(-8).reverse();
-  $('algo-recent').innerHTML='<h2>Recent bets → what happened</h2>'+(history.length?
-    '<table class="algo-table"><tr><td></td><td>Bet</td><td>Heard</td></tr>'+history.map(t=>{
-      const bet=stakePoints(t.bet_score), got=stakePoints(t.reward), close=bet!==null&&got!==null&&Math.abs(bet-got)<=25;
-      return '<tr><td title="'+attr(t.title||t.videoId||'')+'">'+esc(t.title||t.videoId||'Track')+'</td><td>'+stakeText(t.bet_score)+
-        '</td><td class="'+(close?'algo-hit':'algo-miss')+'">'+stakeText(t.reward)+'</td></tr>';
-    }).join('')+'</table>':'<p class="algo-line">'+(stats?'No rated plays yet.':'Loading…')+'</p>');
-
-  const sources=[...(stats?.sources||[])].filter(r=>r.ready||r.liked||r.skipped||r.played)
-    .sort((a,b)=>(b.ready||0)-(a.ready||0)||(b.played||0)-(a.played||0)).slice(0,8);
-  $('algo-sources').innerHTML='<h2>Sources feeding the picks</h2>'+(sources.length?
-    '<table class="algo-table"><tr><td></td><td title="Tracks ready to play">Ready</td><td>👍</td><td>👎</td></tr>'+sources.map(r=>{
-      const title=sourceDisplayTitle(String(r.source||r.title||r.key||'Source')), platform=platformName(r.platform);
-      const name=title.startsWith(platform.split(' ')[0])?title:platform+' · '+title;
-      return '<tr><td title="'+attr(name)+'">'+esc(name)+'</td><td>'+(r.ready??0)+'</td><td>'+(r.liked??0)+'</td><td>'+(r.skipped??0)+'</td></tr>';
-    }).join('')+'</table>'+(stats?.counts?'<p class="algo-line">Pool '+stats.counts.pool+' · 👍 '+stats.counts.liked+' · 👎 '+stats.counts.disliked+'</p>':''):
-    '<p class="algo-line">'+(stats?'No source has ready tracks.':'Loading…')+'</p>');
-}
-// Read the stats when the track changes (twice: the server keeps them for 5 s), after a like, and every 15 s.
-async function refreshAlgoStats(){
-  if(GUEST||PREVIEW||algoStatsPending||!LIVE.alive()) return;
-  const key=cur?queueKey(cur):'', now=Date.now();
-  const changed=key!==algoStatsKey, recheck=algoRecheckAt&&now>=algoRecheckAt;
-  if(!changed&&!recheck&&now<algoStatsAt+ALGO_STATS_EVERY_MS) return;
-  algoRecheckAt=changed?now+ALGO_STATS_RECHECK_MS:0;
-  algoStatsPending=true;
+/* ---- UI blocks (ui/*.js): parts of the page that are replaced on their own. When a block's file changes, the page
+   loads the new version and mounts it with the state of the old one; the rest of the page code does not run again.
+   BLOCK_HOSTS says what each block gets from the page. A block that fails to load leaves its part empty and the
+   player playing. First block: the algorithm panel (M73). ---- */
+const BLOCK_HOSTS={
+  'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
+    guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
+    cur:()=>cur, selection:()=>selection}),
+};
+const blocks={}, blockVersions={};
+function mountBlock(name,module){
+  const old=blocks[name], handed=LIVE.prev?.blocks?.[name]??(name==='algo-panel'&&LIVE.prev?.algoStats?{stats:LIVE.prev.algoStats}:undefined);
   try{
-    const data=await api('/api/stats');
-    if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; algoStatsKey=key; algoStatsAt=now; renderAlgoPanel() }
-  }catch{
-    // Keep the last numbers until the next read.
-  }finally{ algoStatsPending=false }
+    const next=module.mount(BLOCK_HOSTS[name](),old?old.state?.():handed);
+    blocks[name]=next; next.render?.();
+  }catch(error){ console.error('UI block '+name+' failed to mount',error) }   // the previous version stays
 }
+const blockLoading=new Set();
+async function loadBlock(name,version){
+  blockLoading.add(name);
+  try{
+    const module=await import('/ui/'+name+'.js?v='+encodeURIComponent(version));
+    if(LIVE.alive()) mountBlock(name,module);
+  }catch(error){ console.error('UI block '+name+' failed to load',error) }
+  finally{ blockLoading.delete(name) }
+}
+// Load what is missing or changed. The worker says which version of each block it has (/api/ui-blocks).
+async function checkBlocks(){
+  if(!LIVE.alive()) return;
+  let versions=null;
+  try{ const r=await fetch('/api/ui-blocks',{cache:'no-store'}); if(r.ok) versions=await r.json() }catch{}
+  if(!LIVE.alive()) return;
+  for(const name of Object.keys(BLOCK_HOSTS)){
+    if(blockLoading.has(name)) continue;
+    const version=String(versions?.[name]??blockVersions[name]??'');
+    if(blocks[name]&&version===blockVersions[name]) continue;
+    blockVersions[name]=version; loadBlock(name,version);
+  }
+}
+if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(playerBlocks[name]) mountBlock(name,playerBlocks[name]) }   // tests hand the modules in
+else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
+if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
+function renderAlgoPanel(){ blocks['algo-panel']?.render() }
+function refreshAlgoStats(){ return blocks['algo-panel']?.refresh() }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 function render(){
   renderSelectionLab();
@@ -1693,7 +1631,7 @@ function altx(){
   beginAltxTransition();
   return nextTrack('early',true);
 }
-function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); algoRecheckAt=Date.now(); refill();
+function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
@@ -1896,7 +1834,8 @@ LIVE.handover=()=>{
   return {PID,P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck,guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
-    selectionLabSignature,algoStats,local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
+    selectionLabSignature,algoStats:blocks['algo-panel']?.state?.().stats??null,
+    blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb};
 };
@@ -1915,7 +1854,6 @@ function liveAdopt(s){
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   selectionLabSignature=null;   // draw the lab again in the new markup
-  algoStats=s.algoStats??null; algoSignature=null;
   if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
   $('startbtn').hidden=!(X?.audio?.paused&&!emergencyPaused);
