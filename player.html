@@ -1089,124 +1089,25 @@ async function refreshDev(){
     // Keep the last displayed information until the next diagnostics refresh.
   }finally{ devRefreshPending=false }
 }
-function renderResources(data){
-  const row=$('player-resources');
-  row.hidden=!data;
-  if(!data) return;
-  const percent=value=>Number.isFinite(value)?value.toLocaleString('ru-RU')+'%':'—';
-  row.textContent='ЦП '+percent(data.cpu_percent)+' · пик за минуту '+percent(data.cpu_peak)+
-    ' · память '+data.ram_mib+' МиБ · пропуски '+data.manual_switches_per_minute+'/мин';
-  // Local sound fingerprints are off in the exe (no pyarrow/torch): not shown until they run (issue #136).
-  row.title='Сумма по процессам плеера. ЦП в процентах от мощности компьютера. Память по рабочим наборам процессов.';
-}
-async function refreshResources(){
-  if(GUEST||PREVIEW||!$('dev').open) return;
-  try{ renderResources(await api('/api/resources')) }catch{ renderResources(null) }
-}
-whenLoaded(()=>{setInterval(refreshResources,5000)});
-const JEV_USD_PER_MILLION_INPUT_TOKENS=.042;
-function renderCodexUsage(data){
-  const row=$('codex-spend');
-  row.hidden=!data;
-  if(!data) return;
-  const number=value=>value.toLocaleString('en-US');
-  const windowName=minutes=>minutes===10080?'weekly':minutes===300?'5h':
-    minutes==null?'':minutes+' min';
-  const windows=data.quota?.windows||[];
-  const quota=windows.map(w=>number(w.remaining_percent)+'% '+windowName(w.window_minutes)).join(' / ');
-  row.textContent='Codex · '+(quota?quota+' left':'quota unavailable')+' · '+
-    number(data.input_tokens+data.output_tokens)+' player tokens';
-  row.title='Player requests reported: '+number(data.runs)+' · input: '+number(data.input_tokens)+
-    ' · cached input: '+number(data.cached_input_tokens)+' · output: '+number(data.output_tokens)+
-    ' · requests with unknown usage: '+number(data.usage_unknown)+
-    (data.quota?.credit_balance!=null?' · account credits: '+data.quota.credit_balance:'')+
-    windows.filter(w=>w.resets_at).map(w=>' · resets '+new Date(w.resets_at*1000).toLocaleString()).join('');
-}
-function renderJevUsage(data){
-  const row=$('jev-spend');
-  row.hidden=false;
-  const {input_tokens:tokens,last_minute_input_tokens:recent,pending_requests:pending}=data??{};
-  if(![tokens,recent,pending].every(value=>Number.isSafeInteger(value)&&value>=0)){
-    row.textContent='Jev · usage unavailable';
-    row.title='';
-    return;
-  }
-  const dollars=tokens*JEV_USD_PER_MILLION_INPUT_TOKENS/1_000_000;
-  const cost=dollars>0&&dollars<.000001?'<$0.000001':'≈$'+dollars.toFixed(6);
-  const number=value=>value.toLocaleString('en-US');
-  // M07: the cost is our estimate from player tokens, never an account balance; the balance is marked unavailable.
-  row.textContent='Jev '+cost+' · '+number(tokens)+' tokens'+(recent?' · '+number(recent)+' last min':'')+' · balance n/a';
-  row.title='Player input tokens · last 60 seconds: '+number(recent)+
-    ' · estimated at $'+JEV_USD_PER_MILLION_INPUT_TOKENS+' per million input tokens · pending reports: '+number(pending)+
-    ' · account balance: unavailable (TypeSafe publishes no balance API; see the typesafe.ai dashboard)';
-}
-function renderDriveTracks(count,archive){
-  const row=$('drive-tracks');
-  const total=Number.isSafeInteger(archive?.tracks)&&archive.tracks>=0?archive.tracks:count;
-  const ok=Number.isSafeInteger(total)&&total>=0;
-  row.hidden=!ok;
-  if(!ok) return;
-  // 2026-12-08: an expired Google login emptied the queue silently. Say so, and renew it with one click.
-  if(archive?.auth==='expired'){
-    row.dataset.state='expired';
-    row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…':'Drive · вход истёк — войти заново';
-    row.title='Google Drive login expired, so no track can be fetched. Click: the browser opens Google consent; '+
-      'the queue refills by itself afterwards.';
-    row.onclick=archive.reconnecting?null:()=>{ fetch('/api/drive-login',{method:'POST',body:'{}'}).catch(()=>{}); row.textContent='Drive · вход: подтверди в браузере…' };
-    return;
-  }
-  delete row.dataset.state;
-  row.onclick=null;
-  const mbps=archive&&Number.isFinite(archive.mbps)&&archive.mbps>=0?archive.mbps:null;
-  const tps=archive&&Number.isFinite(archive.tracks_per_second)&&archive.tracks_per_second>=0?archive.tracks_per_second:null;
-  const speed=mbps!==null&&tps!==null?' · '+mbps.toFixed(1)+' Mbps · '+tps.toFixed(2)+' tr/s':'';
-  row.textContent='Drive · '+total.toLocaleString('en-US')+(total===1?' track':' tracks')+speed;
-  row.title='Verified audio tracks archived on Google Drive'+
-    (archive?.window_seconds?' (rolling '+archive.window_seconds+'s upload speed)':'');
-}
-let jevUsagePending=false;
-async function refreshJevUsage(){
-  if(GUEST||PREVIEW||jevUsagePending) return;
-  jevUsagePending=true;
-  try{ const data=await api('/api/jev-usage'); renderDriveTracks(data?.drive_tracks,data?.drive_archive); renderJevUsage(data); renderCodexUsage(data?.codex) }
-  catch{ renderDriveTracks(null,null); renderJevUsage(null); renderCodexUsage(null) }
-  finally{ jevUsagePending=false }
-}
-whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshJevUsage(); setInterval(refreshJevUsage,3000) } });
-let selectionLabSignature=null;
-function renderSelectionLab(){
-  const guest=new URL(location.search,'http://localhost/').searchParams.has('guest');
-  $('selection-lab').hidden=guest||!DEV_PANELS;
-  if(guest||!DEV_PANELS) return;
-  const panel=$('selection-work');
-  if(!cur){ panel.textContent='Waiting for a track.'; selectionLabSignature=null; return }
-  const parts=cur.bet_contributions??{};
-  const labels={experience:'Long-term listening',game:'Recent session',similarity:'Similar tracks',
-    account:'Connected library',intro:'Heard sound',session_mood:'Current session mood',
-    jev:'Jev track labels × local reactions',novelty:'Exploration',prior:'Prior',calibration:'Bet calibration'};
-  const signature=JSON.stringify([queueKey(cur),cur.title,cur.artists,cur.bet_score,cur.bet_mood,parts]);
-  if(signature===selectionLabSignature) return;
-  selectionLabSignature=signature;
-  const points=value=>{const n=value*50;return (n>0?'+':'')+n.toFixed(1)};
-  const rows=Object.entries(labels).filter(([key])=>Number.isFinite(parts[key]))
-    .map(([key,label])=>'<tr><td>'+esc(label)+'</td><td>'+points(parts[key])+'</td></tr>').join('');
-  const signal=typeof cur.bet_mood==='string'?cur.bet_mood.replaceAll('_',' '):'Not recorded';
-  panel.innerHTML='<p><strong>'+esc([cur.title,cur.artists].filter(Boolean).join(' — '))+'</strong></p>'+
-    '<p>Task: classify the track’s character and energy using public metadata and measured sound summaries. Personal reactions stay local.</p>'+
-    '<p>Taste is longer-term preference. Current mood is temporary session evidence; neither is the same as a track’s Jev label.</p>'+
-    '<p>Bet: '+(Number.isFinite(cur.bet_score)?esc(stakeText(cur.bet_score)):'Not recorded')+
-    ' · Strongest contributing Jev label: '+esc(signal)+'</p>'+
-    (rows?'<table><caption>Recorded contributions · bet points on the 0–100 scale</caption><thead><tr><th>Evidence</th><th>Effect</th></tr></thead><tbody>'+rows+'</tbody></table>':'<p>Contributions: Not recorded.</p>')+
-    '<p>Missing contributions are not evidence of zero effect. These are recorded score components, not model thoughts or proof of a good recommendation.</p>';
-}
+function renderResources(data){ return blocks['usage-rows']?.renderResources(data) }
+function refreshResources(){ return blocks['usage-rows']?.refreshResources() }
+function renderCodexUsage(data){ return blocks['usage-rows']?.renderCodexUsage(data) }
+function renderJevUsage(data){ return blocks['usage-rows']?.renderJevUsage(data) }
+function renderDriveTracks(count,archive){ return blocks['usage-rows']?.renderDriveTracks(count,archive) }
+function refreshJevUsage(){ return blocks['usage-rows']?.refreshJevUsage() }
+function renderSelectionLab(){ blocks['selection-lab']?.render() }
 /* ---- UI blocks (ui/*.js): parts of the page that are replaced on their own. When a block's file changes, the page
    loads the new version and mounts it with the state of the old one; the rest of the page code does not run again.
    BLOCK_HOSTS says what each block gets from the page. A block that fails to load leaves its part empty and the
-   player playing. First block: the algorithm panel (M73). ---- */
+   player playing. ui/README.md lists the blocks. The functions that moved into a block keep a thin wrapper here
+   under their old name. ---- */
 const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
     cur:()=>cur, selection:()=>selection}),
+  'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
+  'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
+    guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
 };
 const blocks={}, blockVersions={};
 function mountBlock(name,module){
@@ -1221,7 +1122,7 @@ async function loadBlock(name,version){
   blockLoading.add(name);
   try{
     const module=await import('/ui/'+name+'.js?v='+encodeURIComponent(version));
-    if(LIVE.alive()) mountBlock(name,module);
+    if(LIVE.alive()){ mountBlock(name,module); blocks[name]?.refresh?.() }   // fill it now, not on the next timer
   }catch(error){ console.error('UI block '+name+' failed to load',error) }
   finally{ blockLoading.delete(name) }
 }
@@ -1244,6 +1145,8 @@ if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev serv
 function renderAlgoPanel(){ blocks['algo-panel']?.render() }
 function refreshAlgoStats(){ return blocks['algo-panel']?.refresh() }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
+whenLoaded(()=>{setInterval(refreshResources,5000)});
+whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshJevUsage(); setInterval(refreshJevUsage,3000) } });
 function render(){
   renderSelectionLab();
   renderAlgoPanel();
@@ -1834,7 +1737,7 @@ LIVE.handover=()=>{
   return {PID,P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck,guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
-    selectionLabSignature,algoStats:blocks['algo-panel']?.state?.().stats??null,
+    selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb};
@@ -1842,7 +1745,7 @@ LIVE.handover=()=>{
 function liveAdopt(s){
   ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
-    selectionLabSignature,emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
+    emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;
@@ -1853,7 +1756,6 @@ function liveAdopt(s){
   for(const [id,a] of B.local.files) B.local.wire(a,id);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
-  selectionLabSignature=null;   // draw the lab again in the new markup
   if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
   $('startbtn').hidden=!(X?.audio?.paused&&!emergencyPaused);
