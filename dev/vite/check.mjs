@@ -66,10 +66,12 @@ assert.equal(await p.evaluate(() => playerLive.generations), gens, 'the page cod
 await p.waitForTimeout(2500);
 
 const after = await state();
+const rows = await p.evaluate(() => document.getElementById('jev-spend')?.textContent);   // drawn by the usage-rows block
 await ctx.close(); await browser.close(); stop();
 if (video) renameSync(`${video}/${readdirSync(video).find((n) => n.endsWith('.webm'))}`, `${video}/live-edit.webm`);
 assert.equal(loads, 1, 'the page was loaded once and never reloaded');
 assert.equal(after.same, 'same page'); assert.equal(after.audio, true, 'same audio object');
 assert.equal(after.paused, false); assert.ok(after.time > before.time + 8, 'the music kept advancing');
 assert.equal(after.banner?.includes('на лету'), true); assert.equal(after.err, null);
+assert.ok(rows?.startsWith('Jev'), 'the usage rows block is mounted and drawn');
 console.log(`ok: 4 page edits + 1 block edit, 1 page load, style edit visible in ${pushed} ms, audio ${before.time.toFixed(1)} s -> ${after.time.toFixed(1)} s`);

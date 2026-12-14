@@ -1,0 +1,99 @@
+// UI block: the status rows in the diagnostics header — player resources, Jev and Codex usage, the Drive archive.
+// They only show what /api/resources and /api/jev-usage return. The page calls refreshResources and
+// refreshJevUsage on its timers. See ui/README.md for what a block is.
+const JEV_USD_PER_MILLION_INPUT_TOKENS=.042;
+
+export function mount(host, saved){
+  const {$, guest:GUEST, preview:PREVIEW}=host;
+  const last={resources:saved?.resources, usage:saved?.usage};
+  let jevUsagePending=false;
+  function renderResources(data){
+    last.resources=data;
+    const row=$('player-resources');
+    row.hidden=!data;
+    if(!data) return;
+    const percent=value=>Number.isFinite(value)?value.toLocaleString('ru-RU')+'%':'—';
+    row.textContent='ЦП '+percent(data.cpu_percent)+' · пик за минуту '+percent(data.cpu_peak)+
+      ' · память '+data.ram_mib+' МиБ · пропуски '+data.manual_switches_per_minute+'/мин';
+    // Local sound fingerprints are off in the exe (no pyarrow/torch): not shown until they run (issue #136).
+    row.title='Сумма по процессам плеера. ЦП в процентах от мощности компьютера. Память по рабочим наборам процессов.';
+  }
+  async function refreshResources(){
+    if(GUEST||PREVIEW||!$('dev').open) return;
+    try{ renderResources(await host.api('/api/resources')) }catch{ renderResources(null) }
+  }
+  function renderCodexUsage(data){
+    const row=$('codex-spend');
+    row.hidden=!data;
+    if(!data) return;
+    const number=value=>value.toLocaleString('en-US');
+    const windowName=minutes=>minutes===10080?'weekly':minutes===300?'5h':
+      minutes==null?'':minutes+' min';
+    const windows=data.quota?.windows||[];
+    const quota=windows.map(w=>number(w.remaining_percent)+'% '+windowName(w.window_minutes)).join(' / ');
+    row.textContent='Codex · '+(quota?quota+' left':'quota unavailable')+' · '+
+      number(data.input_tokens+data.output_tokens)+' player tokens';
+    row.title='Player requests reported: '+number(data.runs)+' · input: '+number(data.input_tokens)+
+      ' · cached input: '+number(data.cached_input_tokens)+' · output: '+number(data.output_tokens)+
+      ' · requests with unknown usage: '+number(data.usage_unknown)+
+      (data.quota?.credit_balance!=null?' · account credits: '+data.quota.credit_balance:'')+
+      windows.filter(w=>w.resets_at).map(w=>' · resets '+new Date(w.resets_at*1000).toLocaleString()).join('');
+  }
+  function renderJevUsage(data){
+    const row=$('jev-spend');
+    row.hidden=false;
+    const {input_tokens:tokens,last_minute_input_tokens:recent,pending_requests:pending}=data??{};
+    if(![tokens,recent,pending].every(value=>Number.isSafeInteger(value)&&value>=0)){
+      row.textContent='Jev · usage unavailable';
+      row.title='';
+      return;
+    }
+    const dollars=tokens*JEV_USD_PER_MILLION_INPUT_TOKENS/1_000_000;
+    const cost=dollars>0&&dollars<.000001?'<$0.000001':'≈$'+dollars.toFixed(6);
+    const number=value=>value.toLocaleString('en-US');
+    // M07: the cost is our estimate from player tokens, never an account balance; the balance is marked unavailable.
+    row.textContent='Jev '+cost+' · '+number(tokens)+' tokens'+(recent?' · '+number(recent)+' last min':'')+' · balance n/a';
+    row.title='Player input tokens · last 60 seconds: '+number(recent)+
+      ' · estimated at $'+JEV_USD_PER_MILLION_INPUT_TOKENS+' per million input tokens · pending reports: '+number(pending)+
+      ' · account balance: unavailable (TypeSafe publishes no balance API; see the typesafe.ai dashboard)';
+  }
+  function renderDriveTracks(count,archive){
+    const row=$('drive-tracks');
+    const total=Number.isSafeInteger(archive?.tracks)&&archive.tracks>=0?archive.tracks:count;
+    const ok=Number.isSafeInteger(total)&&total>=0;
+    row.hidden=!ok;
+    if(!ok) return;
+    // 2026-12-08: an expired Google login emptied the queue silently. Say so, and renew it with one click.
+    if(archive?.auth==='expired'){
+      row.dataset.state='expired';
+      row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…':'Drive · вход истёк — войти заново';
+      row.title='Google Drive login expired, so no track can be fetched. Click: the browser opens Google consent; '+
+        'the queue refills by itself afterwards.';
+      row.onclick=archive.reconnecting?null:()=>{ fetch('/api/drive-login',{method:'POST',body:'{}'}).catch(()=>{}); row.textContent='Drive · вход: подтверди в браузере…' };
+      return;
+    }
+    delete row.dataset.state;
+    row.onclick=null;
+    const mbps=archive&&Number.isFinite(archive.mbps)&&archive.mbps>=0?archive.mbps:null;
+    const tps=archive&&Number.isFinite(archive.tracks_per_second)&&archive.tracks_per_second>=0?archive.tracks_per_second:null;
+    const speed=mbps!==null&&tps!==null?' · '+mbps.toFixed(1)+' Mbps · '+tps.toFixed(2)+' tr/s':'';
+    row.textContent='Drive · '+total.toLocaleString('en-US')+(total===1?' track':' tracks')+speed;
+    row.title='Verified audio tracks archived on Google Drive'+
+      (archive?.window_seconds?' (rolling '+archive.window_seconds+'s upload speed)':'');
+  }
+  async function refreshJevUsage(){
+    if(GUEST||PREVIEW||jevUsagePending) return;
+    jevUsagePending=true;
+    try{ const data=await host.api('/api/jev-usage'); last.usage=data; renderDriveTracks(data?.drive_tracks,data?.drive_archive); renderJevUsage(data); renderCodexUsage(data?.codex) }
+    catch{ renderDriveTracks(null,null); renderJevUsage(null); renderCodexUsage(null) }
+    finally{ jevUsagePending=false }
+  }
+  // After a remount: draw what the previous version last showed, until the next read.
+  function render(){
+    if(last.resources!==undefined) renderResources(last.resources);
+    if(last.usage!==undefined){ renderDriveTracks(last.usage?.drive_tracks,last.usage?.drive_archive); renderJevUsage(last.usage); renderCodexUsage(last.usage?.codex) }
+  }
+  function refresh(){ refreshJevUsage(); refreshResources() }
+  return {render, refresh, renderResources, refreshResources, renderCodexUsage, renderJevUsage, renderDriveTracks, refreshJevUsage,
+    state:()=>({...last})};
+}

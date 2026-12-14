@@ -66,7 +66,11 @@ class LiveUi(unittest.TestCase):
         self.assertIn("'/ui/'+name+'.js?v='", html)
         self.assertIn("blocks:Object.fromEntries", html)
         self.assertNotIn("function algoContributions", html)   # the panel's code lives in ui/algo-panel.js
-        self.assertIn("export function mount(host, saved)", (HERE / "ui" / "algo-panel.js").read_text(encoding="utf-8"))
+        hosts = html[html.index("const BLOCK_HOSTS={"):html.index("const blocks={}")]
+        for path in sorted((HERE / "ui").glob("*.js")):   # every block file is mounted by the page, and the reverse
+            self.assertIn("export function mount(host", path.read_text(encoding="utf-8"), path.name)
+            self.assertIn(f"'{path.stem}':()=>", hosts)
+        self.assertEqual(hosts.count("':()=>"), len(list((HERE / "ui").glob("*.js"))))
 
 
 if __name__ == "__main__":

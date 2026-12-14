@@ -13,6 +13,7 @@ code does not run again and the music carries on. This works in the shipped play
   reaches the page only through `host`, and imports nothing (the page tests evaluate the file as plain code).
 - `saved` is what the previous version's `state()` returned, or nothing on the first mount.
 - `render()` draws the block; the page calls it after mounting and whenever its own data changes.
+- `refresh()`, when a block has one, reads the block's data from the worker; the page calls it after loading the block.
 - A block owns no timers or listeners: the page calls into it.
 
 ## Blocks
@@ -20,6 +21,8 @@ code does not run again and the music carries on. This works in the shipped play
 | File | Part of the page |
 |---|---|
 | `algo-panel.js` | How the player picks: the panel under the timeline |
+| `usage-rows.js` | Status rows in the diagnostics header: resources, Jev and Codex usage, the Drive archive |
+| `selection-lab.js` | The selection lab in the diagnostics (`?dev`) |
 
 ## Moving the next part out
 
