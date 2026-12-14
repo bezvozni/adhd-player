@@ -1,4 +1,7 @@
-"""Read a private GitHub user Project. Bind a repository or opt into drafts to write music tasks."""
+"""Read a private GitHub user Project. Bind a private repository or opt into drafts to write music tasks.
+
+A public repository is only read: `list` works, every write is refused.
+"""
 
 import argparse
 from contextlib import closing, contextmanager, nullcontext
@@ -103,6 +106,19 @@ READ_ONLY = (
     "This project binding is read-only. Set repository to OWNER/NAME for native issue cards, "
     "or explicitly select drafts: true (or --drafts) for a draft-only project."
 )
+PUBLIC_READ_ONLY = (
+    "The bound repository is public, so this helper only reads its board. "
+    "Open and edit the issues on GitHub itself; the project's own workflows move the cards."
+)
+
+
+def reading_only(api):
+    """Pass queries through and refuse every mutation."""
+    def guarded(query, **variables):
+        if query.lstrip().startswith("mutation"):
+            raise BoardError(PUBLIC_READ_ONLY)
+        return api(query, **variables)
+    return guarded
 
 
 def validate_write_mode(repository, drafts):
@@ -169,7 +185,7 @@ class RepositoryIssues:
 
     def __init__(self, api, full_name):
         if not isinstance(full_name, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", full_name, re.ASCII):
-            raise BoardError("Use OWNER/NAME for the private GitHub repository.")
+            raise BoardError("Use OWNER/NAME for the GitHub repository.")
         self.api, self.full_name = api, full_name
         self.issues = {}
         self.collisions = set()
@@ -178,13 +194,15 @@ class RepositoryIssues:
         after = None
         seen = set()
         self.repo_id = None
+        self.public = False
         while True:
             repo = api(REPO_PAGE, owner=owner, name=name, after=after)["repository"]
             if (not repo or repo["nameWithOwner"].casefold() != full_name.casefold()
-                    or repo["isPrivate"] is not True or repo["isArchived"]
+                    or type(repo["isPrivate"]) is not bool or repo["isArchived"]
                     or not repo["hasIssuesEnabled"] or self.repo_id not in (None, repo["id"])):
-                raise BoardError("Expected the configured private, unarchived repository with Issues enabled.")
+                raise BoardError("Expected the configured unarchived repository with Issues enabled.")
             self.repo_id = repo["id"]
+            self.public = self.public or not repo["isPrivate"]
             for issue in repo["issues"]["nodes"]:
                 self.index(issue)
             page = repo["issues"]["pageInfo"]
@@ -194,6 +212,10 @@ class RepositoryIssues:
             if not after or after in seen:
                 raise BoardError("GitHub returned an incomplete repository issue page.")
             seen.add(after)
+        # A public repository is only read: whatever is written there is public, and anyone
+        # can open an issue there that carries a card's marker or title.
+        if self.public:
+            self.api = reading_only(api)
 
     def check_scope(self, issue):
         if (not issue or issue.get("__typename") != "Issue"
@@ -331,6 +353,10 @@ class Board:
                 raise BoardError("GitHub returned an incomplete project page.")
             seen.add(after)
         self.issues = RepositoryIssues(api, repository) if repository else None
+        # The board of a public repository is only read as well: its cards are that repository's issues.
+        self.read_only = bool(self.issues and self.issues.public)
+        if self.read_only:
+            self.api = reading_only(api)
 
     def index(self, item):
         content = item.get("content") or {}
@@ -602,7 +628,7 @@ class Board:
             self.edit(card, title=final_title)
 
     def listing(self):
-        mode = "issues" if self.repository else "drafts" if self.drafts else "read_only"
+        mode = "issues" if self.repository and not self.read_only else "drafts" if self.drafts else "read_only"
         return dict(
             project=dict(owner=self.owner, number=self.number, title=self.expected_title, url=self.url,
                          repository=self.repository, write_mode=mode),
@@ -617,7 +643,8 @@ def main(argv=None):
     parser.add_argument("--owner", help="GitHub user owning the private project")
     parser.add_argument("--number", type=int, help="number of that user's project")
     parser.add_argument("--expect-title", help="exact project title")
-    parser.add_argument("--repository", help="owner/name of a private repository for native issue cards")
+    parser.add_argument("--repository", help="owner/name of a private repository for native issue cards; "
+                                             "a public one is only read")
     parser.add_argument("--drafts", action="store_true", help="explicitly enable draft-only writes for this project")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list managed music cards and native statuses")
@@ -665,6 +692,8 @@ def main(argv=None):
         api = partial(graphql, gh_bin=config.get("gh_bin"), gh_config_dir=config.get("gh_config_dir"))
         with nullcontext() if args.command == "list" else writer_lock():
             board = Board(owner, number, title, api, repository, drafts=drafts)
+            if args.command != "list" and board.read_only is True:
+                raise BoardError(PUBLIC_READ_ONLY)
             if args.command == "list":
                 result = board.listing()
             elif args.command == "adopt":

@@ -634,8 +634,8 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 ## 15. Development tooling (not player behaviour)
 
 - `project_board.py`: GitHub Projects board CLI (list, add, note, move, adopt, link-pr) with strict identity,
-  idempotency and read-only bindings (`test_project_board.py`). Cloud agents use `wip:` labels and draft PRs instead
-  (AGENTS.md).
+  idempotency and read-only bindings; a public repository is only read (`test_project_board.py`). Cloud agents use
+  `wip:` labels and draft PRs instead (AGENTS.md).
 - `experiments/`: lab and variants archive; `dev/check_*.py`: optional Playwright acceptance checks with silent
   synthetic audio; `dev/*_trial.py`: local model trials.
 - `recover_history.py`, `RECOVERY.json`, `provenance/`: how the source was recovered in November 2026
