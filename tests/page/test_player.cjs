@@ -374,6 +374,21 @@ async function testWaitingForATrack(){
   assert.equal(text(down,'title'),'Song c');
   assert.equal(down.run('trackWait'),null);
 }
+async function testQueueLineFollowsPlayback(){
+  // With nothing waiting in the queue the line in the corner speaks about the one track there is.
+  const page=gestureHarness(); await page.start();
+  const line=()=>page.dom.get('buffer').textContent;
+  page.run('q=[]; exploration=null; showQueueLine()');
+  assert.equal(line(),'Now playing');
+  page.run('emergencyPause()');
+  assert.equal(line(),'Paused','A pause is not called playing, at the moment of the pause');
+  page.run('var heard=X.audio.listeners.playing; X.audio.listeners.playing=null; resumePlayback()');
+  assert.equal(line(),'Not playing','A resume ends "Paused" at once, and nothing is heard yet');
+  page.run('X.audio.listeners.playing=heard; heard()'); await settle();
+  assert.equal(line(),'Now playing','and playing is named again as soon as the sound is back');
+  page.run('q=[tracks[1]]; showQueueLine()');
+  assert.notEqual(line(),'Now playing','A waiting track is what the line names first');
+}
 async function testQueueHttpFailurePreservesReadyPlayback(){
   const page=gestureHarness(); await page.start();
   await page.run('refillPending');
@@ -1796,6 +1811,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
   await testWaitingForATrack();
+  await testQueueLineFollowsPlayback();
   testAdaptiveVolumeDrain();
   await testVolumeFlow();
   await testJevUsageRefresh();

@@ -36,6 +36,7 @@ export const CLAIMS = {
     if (shows.playing !== 'true') return 'a track is heard, yet the window is not marked as playing';
     if (shows.start.seen !== 'no') return `a track is heard, yet the window offers "${shows.start.text}"`;
     if (NOT_PLAYING.test(shows.status.text)) return `a track is heard, yet the status says "${shows.status.text}"`;
+    if (/not playing|paused|queue empty/i.test(shows.buffer.text)) return `a track is heard, yet the queue line says "${shows.buffer.text}"`;
   },
   'the position follows the sound': ({ sound, shows, track }) => {
     if (!sound.audible || !track) return;
