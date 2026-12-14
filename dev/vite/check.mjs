@@ -65,6 +65,17 @@ console.log('block edit visible in', Date.now() - tb, 'ms');
 assert.equal(await p.evaluate(() => playerLive.generations), gens, 'the page code did not run again for a block edit');
 await p.waitForTimeout(2500);
 
+// The largest block, the queue view: its cards are rebuilt by the new code, the audio and the queue carry on.
+const view = UI + '/queue-view.js';
+assert.ok(readFileSync(view, 'utf8').includes("card.stake.textContent='Bet '+"));
+const cards = await p.evaluate(() => document.querySelectorAll('#bet-bars .bet-bar').length);
+assert.ok(cards > 0, 'the timeline is drawn by the queue-view block');
+writeFileSync(view, readFileSync(view, 'utf8').replace("card.stake.textContent='Bet '+", "card.stake.textContent='Ставка '+"));
+await p.waitForFunction(() => [...document.querySelectorAll('.track-stake')].some((n) => n.textContent.startsWith('Ставка')), null, { timeout: 1500 });
+assert.equal(await p.evaluate(() => document.querySelectorAll('#bet-bars .bet-bar').length), cards, 'the same tracks are drawn again');
+assert.equal(await p.evaluate(() => playerLive.generations), gens, 'the page code did not run again for the queue view');
+await p.waitForTimeout(1500);
+
 const after = await state();
 const rows = await p.evaluate(() => document.getElementById('jev-spend')?.textContent);   // drawn by the usage-rows block
 await ctx.close(); await browser.close(); stop();
@@ -74,4 +85,4 @@ assert.equal(after.same, 'same page'); assert.equal(after.audio, true, 'same aud
 assert.equal(after.paused, false); assert.ok(after.time > before.time + 8, 'the music kept advancing');
 assert.equal(after.banner?.includes('на лету'), true); assert.equal(after.err, null);
 assert.ok(rows?.startsWith('Jev'), 'the usage rows block is mounted and drawn');
-console.log(`ok: 4 page edits + 1 block edit, 1 page load, style edit visible in ${pushed} ms, audio ${before.time.toFixed(1)} s -> ${after.time.toFixed(1)} s`);
+console.log(`ok: 4 page edits + 2 block edits, 1 page load, style edit visible in ${pushed} ms, audio ${before.time.toFixed(1)} s -> ${after.time.toFixed(1)} s`);
