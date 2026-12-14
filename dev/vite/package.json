@@ -1,0 +1,12 @@
+{
+  "name": "adhd-player-live-edit",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}
