@@ -471,6 +471,11 @@ class AudioRAM:
         with self.lock:
             return (facts['file_id'], facts['sha256'], facts['size']) in self.entries
 
+    def keys(self):
+        """A copy of what is buffered now, as (file_id, sha256, size), for readers that check many recordings."""
+        with self.lock:
+            return set(self.entries)
+
     def get(self, name, file_id, size, sha256):
         key = (file_id, sha256, size)
         with self.lock:
@@ -585,6 +590,47 @@ def available(facts):
     return RAM.contains(facts) or on_disk(facts)
 
 
+_CACHED_NAME = re.compile(r'([0-9a-f]{64})\.[a-z0-9]{1,5}')
+
+
+def local_copies():
+    """Everything held locally right now, read in one go: the disk cache's file sizes by name (one directory
+    listing, where asking available() about every registered recording costs one stat() each) and the RAM keys."""
+    sizes = {}
+    try:
+        with os.scandir(DISK) as entries:
+            for entry in entries:
+                try:
+                    sizes[entry.name] = entry.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return sizes, RAM.keys()
+
+
+def cached_recordings(con, copies=None):
+    """The registered recordings that available() accepts, by videoId. They are found from local_copies() by
+    content hash in one statement, so only the rows of what is held locally are loaded, not the whole registry."""
+    if not con.execute("select 1 from sqlite_master where name='drive_audio'").fetchone():
+        return {}
+    sizes, buffered = local_copies() if copies is None else copies
+    hashes = {match.group(1) for match in map(_CACHED_NAME.fullmatch, sizes) if match}
+    hashes.update(key[1] for key in buffered if isinstance(key[1], str))
+    found = {}
+    for row in con.execute('select videoId,name,file_id,size,sha256,duration from drive_audio '
+                           'where sha256 in (select value from json_each(?))', (json.dumps(list(hashes)),)):
+        facts = dict(zip(('name', 'file_id', 'size', 'sha256', 'duration'), row[1:]))
+        try:
+            held = ((facts['file_id'], facts['sha256'], facts['size']) in buffered
+                    or sizes.get(_disk_path(facts).name) == facts['size'])
+        except ValueError:
+            held = False
+        if held:
+            found[row[0]] = facts
+    return found
+
+
 # ---- the queue goes to disk while it waits (The owner 2026-12-08) ----
 FILL_EVERY_S = 15          # look at the queue again this often
 FILL_NEAR = 3              # the nearest tracks download back to back
@@ -686,11 +732,14 @@ def archive_rate(con, window_seconds=60.0):
     return dict(tracks=total, tracks_per_second=tps, mbps=mbps, window_seconds=int(round(window)))
 
 
-def recordings(con):
+def recordings(con, ids=None):
+    """Registered recordings by videoId: all of them, or only the ids asked about (one keyed statement)."""
     if not con.execute("select 1 from sqlite_master where name='drive_audio'").fetchone():
         return {}
-    return {row[0]: dict(zip(('name', 'file_id', 'size', 'sha256', 'duration'), row[1:]))
-            for row in con.execute('select videoId,name,file_id,size,sha256,duration from drive_audio')}
+    sql = 'select videoId,name,file_id,size,sha256,duration from drive_audio'
+    rows = con.execute(sql) if ids is None else con.execute(
+        sql + ' where videoId in (select value from json_each(?))', (json.dumps(list(ids)),))
+    return {row[0]: dict(zip(('name', 'file_id', 'size', 'sha256', 'duration'), row[1:])) for row in rows}
 
 
 def primary(con):

@@ -1,6 +1,7 @@
 """Queued Drive recordings are copied to disk, nearest first (The owner 2026-12-08); the disk copy is checked when read."""
 import hashlib
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +76,41 @@ class DiskCache(unittest.TestCase):
         self.assertFalse(D.available(f))
         D.write_disk(f, data)
         self.assertTrue(D.available(f))
+
+    def test_one_listing_finds_the_same_recordings_as_asking_about_each(self):
+        """Issue 72: what is cached is read from one directory listing plus the RAM keys, not one stat() each."""
+        con = sqlite3.connect(':memory:')
+        self.addCleanup(con.close)
+        D.table(con)
+        self.assertEqual(D.cached_recordings(con), {})            # no cache folder yet
+        held = {}
+        for n, vid in enumerate(('disk', 'ram', 'wrong-size', 'half-written', 'nowhere', 'no-extension')):
+            f, data = facts(n)
+            held[vid] = dict(f, duration=100.0 + n), data
+        held['no-extension'][0]['name'] = 'recording'
+        held['same-bytes'] = dict(held['disk'][0], duration=7.0), held['disk'][1]
+        for vid, (f, _) in held.items():
+            D.register_verified(con, vid, f)
+        ram = D.AudioRAM(loader=lambda name, file_id, size, sha: held['ram'][1])
+        with patch.object(D, 'RAM', ram):
+            D.write_disk(*held['disk'])
+            D.write_disk(*held['no-extension'])
+            ram.get(*(held['ram'][0][key] for key in ('name', 'file_id', 'size', 'sha256')))
+            wrong, part = held['wrong-size'][0], held['half-written'][0]
+            D._disk_path(wrong).write_bytes(b'x' * (wrong['size'] + 1))
+            D._disk_path(part).with_name(D._disk_path(part).name + '.part').write_bytes(held['half-written'][1])
+            stray, stray_data = facts(40)
+            D.write_disk(stray, stray_data)                       # a cached file no registration points to
+            (D.DISK / 'notes.txt').write_text('not a recording', encoding='utf-8')
+            every = D.recordings(con)
+            expected = {vid: f for vid, f in every.items() if D.available(f)}
+            self.assertEqual(set(expected), {'disk', 'ram', 'no-extension', 'same-bytes'})
+            self.assertEqual(D.cached_recordings(con), expected)
+            with patch.object(Path, 'stat', side_effect=AssertionError('one stat() per recording')):
+                self.assertEqual(D.cached_recordings(con), expected)
+        self.assertEqual(D.recordings(con, ['ram', 'nowhere', 'unknown']),
+                         {vid: every[vid] for vid in ('ram', 'nowhere')})
+        self.assertEqual(D.recordings(con, []), {})
 
 
 if __name__ == '__main__':
