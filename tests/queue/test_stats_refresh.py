@@ -26,6 +26,10 @@ class StatsCase(unittest.TestCase):
     def setUp(self):
         snapshot = patch.object(player, '_stats_snapshot', None)
         snapshot.start(); self.addCleanup(snapshot.stop)
+        answered = threading.Event()
+        answered.set()   # the worker's first pick is over (FirstPickTests covers the time before)
+        first_pick = patch.object(player, '_first_pick', answered)
+        first_pick.start(); self.addCleanup(first_pick.stop)
         self.requests = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.addCleanup(self.requests.shutdown)
         # Runs first on the way out: no collection may outlive the test's patches or its scratch database.
@@ -129,6 +133,45 @@ class StatsRefreshTests(StatsCase):
             wait_for_refresh()
             self.assertEqual(self.at_once(), {"ready": 3})
             self.assertEqual(scan.call_count, 2)
+
+
+class FirstPickTests(StatsCase):
+    """While the worker picks its first track nothing is collected: the page asks from its first second (issue #135)."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (('_first_pick', threading.Event()), ('_worker_started', time.monotonic())):
+            patcher = patch.object(player, name, value)
+            patcher.start(); self.addCleanup(patcher.stop)
+
+    def test_no_collection_before_the_first_pick_has_answered(self):
+        with patch.object(player, "_collect_stats", return_value={"ready": 1}) as scan:
+            self.assertIsNone(self.at_once())
+            self.assertIsNone(self.at_once(fresh=True), 'not even for a fresh request')
+            self.assertFalse(player._stats_refresh.locked())
+            scan.assert_not_called()
+
+    def test_the_first_answer_to_next_lets_it_collect(self):
+        import server
+        handler = Mock()
+        handler._json.side_effect = lambda body: body
+        with patch.object(player, "next_tracks", return_value=[]) as pick, \
+                patch.object(player, "_collect_stats", return_value={"ready": 0}) as scan:
+            self.assertIsNone(self.at_once())
+            self.assertEqual(server.get_next(handler, {}), [], 'an empty queue is an answer too')
+            pick.assert_called_once()
+            self.assertIsNone(self.at_once(), 'this call starts the collection')
+            wait_for_refresh()
+            self.assertEqual(self.at_once(), {"ready": 0})
+            scan.assert_called_once_with()
+
+    def test_after_90_s_without_an_answer_it_collects_anyway(self):
+        with patch.object(player, "_worker_started", time.monotonic() - 91), \
+                patch.object(player, "_collect_stats", return_value={"ready": 2}) as scan:
+            self.assertIsNone(self.at_once())
+            wait_for_refresh()
+            self.assertEqual(self.at_once(), {"ready": 2})
+            scan.assert_called_once_with()
 
 
 class StatsCollectionTests(StatsCase):
