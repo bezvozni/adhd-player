@@ -184,6 +184,43 @@ function gestureHarness(query=''){
   };
 }
 async function settle(){ for(let i=0;i<6;i++) await Promise.resolve() }
+// The page code is replaced in place (#live-host): the next generation gets LIVE.handover() and fresh markup.
+// Issue #79: it shows what the old page showed, the playing mark while a track is heard and the pause with its button.
+async function testReplacedPageKeepsWhatTheWindowShowed(){
+  const replace=page=>page.run(`
+    var handed=LIVE.handover();
+    poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
+    for(const id of ['player-shell','status','startbtn']) document.getElementById(id).dataset={};
+    $('status').textContent=''; $('startbtn').textContent='Play music'; $('startbtn').hidden=true;
+    liveAdopt(handed);
+  `);
+  const shown=page=>JSON.parse(page.run(`JSON.stringify({playing:$('player-shell').dataset.playing??null,
+    status:$('status').textContent, button:$('startbtn').hidden?null:$('startbtn').textContent})`));
+
+  const playing=gestureHarness(); await playing.start();
+  assert.equal(shown(playing).playing,'true');
+  replace(playing);
+  assert.deepEqual(shown(playing),{playing:'true',status:'',button:null},'A track that is heard stays marked as playing');
+
+  const paused=gestureHarness(); await paused.start();
+  paused.run('togglePause()');
+  assert.deepEqual(shown(paused),{playing:'false',status:'Emergency pause · Resume when ready',button:'Resume music'});
+  replace(paused);
+  assert.deepEqual(shown(paused),{playing:'false',status:'Emergency pause · Resume when ready',button:'Resume music'},
+    'A pause keeps its status and its button');
+  await paused.run('resumePlayback()'); await settle();
+  assert.deepEqual(shown(paused),{playing:'true',status:'',button:null},'The button of the new page resumes the track');
+
+  // A track that is chosen and whose audio has not come yet: the window says so before and after.
+  const loading=gestureHarness(); await loading.start();
+  loading.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' event
+  await loading.run("nextTrack('early')"); await settle(); loading.tick(2000);
+  assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null});
+  replace(loading);
+  assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null},'The status line says why it is silent');
+  loading.run("X.audio.listeners.playing()");
+  assert.deepEqual(shown(loading),{playing:'true',status:'',button:null},'and clears when the audio comes');
+}
 async function testSkipBeforeSoundReportsNavigationEvidence(){
   const page=gestureHarness();
   page.run('Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }');
@@ -1925,6 +1962,7 @@ return vm.runInContext('pendingRefill',context);
   await testDiagnosticsRequests();
   await testAlgorithmPanel();
   await testAlgorithmPanelStatsCadence();
+  await testReplacedPageKeepsWhatTheWindowShowed();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();

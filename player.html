@@ -1397,7 +1397,7 @@ LIVE.handover=()=>{
     selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
-    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb};
+    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent};
 };
 function liveAdopt(s){
   ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
@@ -1415,7 +1415,16 @@ function liveAdopt(s){
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
-  $('startbtn').hidden=!(X?.audio?.paused&&!emergencyPaused);
+  // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, the
+  // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
+  // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the
+  // Resume button. Those are what say why nothing is heard.
+  $('player-shell').dataset.playing=started&&X?.audio&&!X.audio.paused&&!X.audio.ended?'true':'false';
+  if(typeof s.status==='string'&&s.status) status(s.status);
+  if(emergencyPaused){
+    $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
+    status('Emergency pause · Resume when ready');
+  }else $('startbtn').hidden=!X?.audio?.paused;
   startClocks();
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);
