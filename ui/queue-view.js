@@ -49,7 +49,7 @@ export function mount(host){
   }
   function chartEntries(){
     const current=host.cur()?'q:'+String(queueKey(host.cur())):null, entries=[];
-    if(host.cur()) entries.push({...cur,key:current,phase:'current'});
+    if(host.cur()) entries.push({...host.cur(),key:current,phase:'current'});
     visibleQueue().forEach(t=>entries.push({...t,key:'q:'+String(queueKey(t)),phase:'queue'}));
     return entries;
   }

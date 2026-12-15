@@ -14,7 +14,8 @@ function installBlocks(context){
   vm.runInContext('globalThis.playerBlocks={}', context);
   for (const [name,source] of Object.entries(blockSources)) {
     assert(!/^\s*import\s/m.test(source), 'A block imports nothing: '+name);
-    vm.runInContext('playerBlocks['+JSON.stringify(name)+']=(function(){'+source.replace(/^export /gm,'')+'\n;return {mount}})()', context);
+    // Strict, as the browser runs a module: a block that assigns a name it does not declare fails here too.
+    vm.runInContext('playerBlocks['+JSON.stringify(name)+']=(function(){\'use strict\';'+source.replace(/^export /gm,'')+'\n;return {mount}})()', context);
   }
   return context;
 }
@@ -1851,6 +1852,40 @@ async function testBetGraphRescalesOnQueueGrowth(){
   assert.equal(graph.run("chartNodes.get('q:q-b').row.getAttribute('data-inside')"),'','Next track keeps its info card inside the column');
 }
 
+// Issue #141: a block reads the page only through its host. After an in-place update the newer page code runs inside
+// new Function(), so its state no longer has global names, and a block that names page state reads the state of the
+// first page code that ran in the window. Here every block is mounted in a world with the page's browser objects and
+// none of its names, as the newer page's blocks effectively are.
+async function testBlocksReadThePageThroughTheirHost(){
+  const page=gestureHarness('?dev'); await page.start();   // ?dev: the selection lab draws too
+  page.run("cur.bet_score=-.4; selection={selection_trust:20,selection_depth:1}");
+  const window=page.run('globalThis'), browser=['console','URL','performance','location','navigator','document',
+    'addEventListener','setInterval','requestAnimationFrame','setTimeout','clearTimeout','Audio','fetch',
+    'innerWidth','innerHeight','screen','devicePixelRatio'];
+  const blocks=page.run('blocks');
+  for(const [name,source] of Object.entries(blockSources)){
+    const bare=vm.createContext(Object.fromEntries(browser.map(key=>[key,window[key]]))); bare.window=bare;
+    const module=vm.runInContext('(function(){\'use strict\';'+source.replace(/^export /gm,'')+'\n;return {mount}})()',bare);
+    const saved=blocks[name]?.state?.(); blocks[name]?.dispose?.();
+    blocks[name]=module.mount(page.run(`BLOCK_HOSTS[${JSON.stringify(name)}]()`),saved);
+  }
+  page.run('showQueue=savedQueueView');
+  // Every way the page draws a block: the queue view on the timeline, zoomed, as a list and with no track; the usage
+  // rows' render functions themselves (their refresh swallows errors); the algorithm panel's refresh.
+  const draws=['showQueue()','fit()','updateTransport()','renderChart()','zoomTimeline(1)','zoomTimeline(-1)',
+    'document.documentElement.clientWidth=600; listMode=true; fit(); updateTransport(); document.documentElement.clientWidth=1200; fit()',
+    '(()=>{ const playing=cur; cur=null; fit(); updateTransport(); cur=playing; fit() })()',
+    "renderResources({cpu_percent:1,cpu_peak:2,ram_mib:3,manual_switches_per_minute:0})",
+    "renderJevUsage({input_tokens:1,last_minute_input_tokens:0,pending_requests:0})",
+    "renderCodexUsage({input_tokens:1,output_tokens:1,runs:1,cached_input_tokens:0,usage_unknown:0})",
+    "renderDriveTracks(3,null); renderFfmpeg({state:'missing'}); blocks['usage-rows'].render()"];
+  for(const draw of draws){
+    assert.doesNotThrow(()=>{ page.run(draw); page.flushFrames() },'The blocks draw from their host alone: '+draw);
+  }
+  await assert.doesNotReject(()=>page.run("blocks['algo-panel'].refresh()"),'The algorithm panel refreshes from its host alone');
+  assert(page.dom.get('track-current-stake').textContent.includes('Bet 30'),'The card of the current track describes it');
+  assert(page.dom.get('selection-work').innerHTML.includes('Bet:'),'The selection lab drew the current track');
+}
 async function testBetGraphWithAnEmptyQueue(){
   const empty=gestureHarness(); await empty.start();
   empty.run('q=[]; cur.bet_score=-.4; selection={selection_trust:20,selection_depth:1}; fit(); updateTransport()');
@@ -1974,6 +2009,7 @@ return vm.runInContext('pendingRefill',context);
   await testDurationTimelineAndNaturalHandoff();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
+  await testBlocksReadThePageThroughTheirHost();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
