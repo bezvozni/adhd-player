@@ -318,10 +318,15 @@ namespace AdhdPlayer
         static double seenBoundary;           // the worker's last track boundary already seen
         static string cancelledTag = "";      // the release whose download the listener cancelled: not again by itself
 
+        // The cancelled release is kept across restarts: the autostart at the next login must not download it again.
+        static string CancelledFile { get { return Path.Combine(Path.Combine(Program.Root, "state"), "exe-cancelled.txt"); } }
+
         public static void Start(Control owner, Action quitForUpdate)
         {
             ui = owner;
             quit = quitForUpdate;
+            try { if (File.Exists(CancelledFile)) cancelledTag = File.ReadAllText(CancelledFile).Trim(); }
+            catch (Exception) { }
             Feed = new UpdateFeed(owner);
             Feed.Changed += delegate { AutoExe(); Raise(); };
             // The exe itself: ask GitHub Releases at start and every 30 minutes.
@@ -366,7 +371,13 @@ namespace AdhdPlayer
         static void CancelExe()
         {
             cancelledTag = SelfUpdate.LatestTag;
-            Download.Cancel();
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(CancelledFile));
+                File.WriteAllText(CancelledFile, cancelledTag);
+            }
+            catch (Exception) { }
+            SelfUpdate.Cancel();
             Raise();
         }
 
@@ -409,7 +420,8 @@ namespace AdhdPlayer
             else info("Обновлений нет", false);
             if (Feed.Text("error") != "") info(Feed.Text("error"), false);
             info("exe: " + SelfUpdate.Current + (SelfUpdate.LatestTag != "" ? "   ·   последний: " + SelfUpdate.LatestTag : ""), false);
-            if (SelfUpdate.Busy)
+            if (SelfUpdate.Busy && Download.Cancelled) info("Отменяю обновление exe…", false);
+            else if (SelfUpdate.Busy)
             {
                 string got = Download.Megabytes();
                 info("Скачиваю exe" + (got != "" ? ": " + got : "…"), false);
@@ -487,6 +499,7 @@ namespace AdhdPlayer
             if (busy == "apply" || busy == "restart") return "Обновляю…";
             if (SelfUpdate.Busy)
             {
+                if (Download.Cancelled) return "Отменяю обновление exe…";
                 string got = Download.Megabytes();
                 return got == "" ? "Обновляю exe…" : "Обновляю exe · " + got;
             }

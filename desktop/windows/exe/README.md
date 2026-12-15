@@ -112,8 +112,10 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
   deleted and the running exe stays), swaps itself between tracks and the new one starts with `--replace`
   (`SelfUpdate.cs`). A start removes what an interrupted download left, also the `ADHDPlayer.new.exe` that older
   versions kept beside the exe. While it downloads, the pill reads "Обновляю exe · 46 / 116 МБ" (repainted once a
-  second) and the menu has "Отменить обновление exe"; a cancelled release is not downloaded again by the automatic
-  update, only by "Обновить exe сейчас" or when a newer one comes out. Quitting the player cancels the download too.
+  second) and the menu has "Отменить обновление exe". A cancel stops the download at once (also one that waits for
+  the server) and wins until the moment of the swap. A cancelled release is not downloaded again by the automatic
+  update, also after a restart (`state/exe-cancelled.txt`), only by "Обновить exe сейчас" or when a newer one comes
+  out. Quitting the player cancels the download too, so no new window opens after "Выход".
 
 ## Flags
 

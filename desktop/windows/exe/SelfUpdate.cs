@@ -34,6 +34,7 @@ namespace AdhdPlayer
         static string assetDigest = "";           // its "sha256:<hex>", "" when the release has none
         public static string Error = "";
         public static volatile bool Busy;
+        static volatile HttpWebRequest pending;   // the request Apply waits on, for Cancel to abort
 
         public static string Current { get { return "exe-" + Unpack.Id().Split('-')[0]; } }
 
@@ -123,6 +124,7 @@ namespace AdhdPlayer
         {
             if (Busy || !Available) return false;
             Busy = true;
+            Error = "";                  // the menu shows this download, not why the last one ended
             Download.Begin(assetSize);   // the progress the title bar shows, and no cancel left from an earlier update
             string exe = Program.Exe;
             string part = Download.PartPath(Program.Root);
@@ -133,6 +135,8 @@ namespace AdhdPlayer
                 // The asset URL answers with a redirect to a signed download link that must not get the token.
                 var first = Request(assetUrl, token, "application/octet-stream");
                 first.AllowAutoRedirect = false;
+                pending = first;
+                if (Download.Cancelled) throw new IOException("загрузка отменена");
                 string location;
                 using (var response = (HttpWebResponse)first.GetResponse())
                     location = response.Headers["Location"];
@@ -140,11 +144,16 @@ namespace AdhdPlayer
                 var second = Request(location, null, "application/octet-stream");
                 second.Timeout = 300000;
                 second.ReadWriteTimeout = 60000;   // a download that stalls fails in a minute (five by default)
+                pending = second;
+                if (Download.Cancelled) throw new IOException("загрузка отменена");
                 // Nothing is swapped unless the file is exactly the release asset (a download can end early without an
                 // error): Receive deletes anything else and throws.
                 using (var response = second.GetResponse())
                 using (var body = response.GetResponseStream())
                     Download.Receive(body, part, assetSize, assetDigest);
+                pending = null;
+                // The last moment a cancel can stop it: after this the exe is swapped and the new one starts.
+                if (Download.Cancelled) throw new IOException("загрузка отменена");
                 if (File.Exists(old)) File.Delete(old);
                 File.Move(exe, old);
                 try { File.Move(part, exe); }
@@ -163,12 +172,25 @@ namespace AdhdPlayer
             }
             catch (Exception ex)
             {
-                Error = "обновление exe: " + ex.Message;
+                Error = Download.Cancelled ? "обновление exe отменено" : "обновление exe: " + ex.Message;
                 Program.Log("self-update failed: " + ex);
                 try { if (File.Exists(part)) File.Delete(part); } catch (IOException) { }
                 return false;
             }
-            finally { Busy = false; }
+            finally { pending = null; Busy = false; }
+        }
+
+        // From the update menu and when the player quits: the download stops now, also while a request waits for an
+        // answer or for the next bytes (abort makes it throw at once). Apply's catch deletes the part file.
+        public static void Cancel()
+        {
+            Download.Cancel();
+            var request = pending;
+            if (request != null)
+            {
+                try { request.Abort(); }
+                catch (Exception) { }
+            }
         }
 
         // At start, in the instance that owns the shell's mutex. An interrupted download leaves a partial file: remove it

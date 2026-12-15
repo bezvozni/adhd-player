@@ -34,6 +34,12 @@ DIGEST = "sha256:" + hashlib.sha256(BODY).hexdigest()
 #   get.exe get <url> <root> <size> <digest> <read timeout ms> <cancel at bytes, 0 = never>
 #       Download.Begin, then the body of <url> goes through Download.Receive to the part file of the player folder
 #       <root>, as SelfUpdate.Apply does it. Every 20 ms it prints "progress <done> <total> <megabytes>".
+#   get.exe again <url> <root> <size> <digest>
+#       In one process: an update cancelled after its first 64 KiB, then a new one from <url>, as a listener who
+#       cancels and then clicks "Обновить exe сейчас". Prints "after cancel ..." and "new update ..." before the second.
+#   get.exe endcancel <body file> <root> <size>
+#       The bytes of <body file> arrive as the body, and the cancel comes in the read that finds its end: the moment
+#       when only the check and the swap are left.
 #   get.exe mb <size> <bytes>
 #       Download.Begin(size), then <bytes> zero bytes through Receive (the check refuses them), then the megabytes.
 HARNESS = r"""
@@ -43,11 +49,54 @@ using System.Net;
 using System.Threading;
 namespace AdhdPlayer
 {
+    // A body that calls Download.Cancel in the read that finds its end, or after its first chunk.
+    class Cancelling : MemoryStream
+    {
+        readonly bool atEnd;
+        public Cancelling(byte[] sent, bool atEnd) : base(sent) { this.atEnd = atEnd; }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = base.Read(buffer, offset, Math.Min(count, 65536));
+            if (atEnd ? read == 0 : read > 0) Download.Cancel();
+            return read;
+        }
+    }
+
     static class Harness
     {
-        static void Show()
+        static string State() { return Download.Done + " " + Download.Total + " " + Download.Megabytes(); }
+        static void Show() { Console.WriteLine("progress " + State()); }
+
+        static void Get(string url, string root, long size, string digest, int timeout, long cancelAt)
         {
-            Console.WriteLine("progress " + Download.Done + " " + Download.Total + " " + Download.Megabytes());
+            Download.Begin(size);
+            bool running = true;
+            var watcher = new Thread(delegate()
+            {
+                while (running)
+                {
+                    Show();
+                    if (cancelAt > 0 && Download.Done >= cancelAt) Download.Cancel();
+                    Thread.Sleep(20);
+                }
+            });
+            watcher.IsBackground = true;
+            watcher.Start();
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create(url);
+                request.Timeout = 30000;
+                request.ReadWriteTimeout = timeout;
+                using (var response = request.GetResponse())
+                using (var body = response.GetResponseStream())
+                    Download.Receive(body, Download.PartPath(root), size, digest);
+            }
+            finally
+            {
+                running = false;
+                watcher.Join();
+                Show();
+            }
         }
 
         static int Main(string[] args)
@@ -67,36 +116,31 @@ namespace AdhdPlayer
                 }
                 if (args[0] == "get")
                 {
+                    Get(args[1], args[2], long.Parse(args[3]), args[4], int.Parse(args[5]), long.Parse(args[6]));
+                    return 0;
+                }
+                if (args[0] == "again")
+                {
                     long size = long.Parse(args[3]);
-                    long cancelAt = long.Parse(args[6]);
                     Download.Begin(size);
-                    bool running = true;
-                    var watcher = new Thread(delegate()
-                    {
-                        while (running)
-                        {
-                            Show();
-                            if (cancelAt > 0 && Download.Done >= cancelAt) Download.Cancel();
-                            Thread.Sleep(20);
-                        }
-                    });
-                    watcher.IsBackground = true;
-                    watcher.Start();
                     try
                     {
-                        var request = (HttpWebRequest)WebRequest.Create(args[1]);
-                        request.Timeout = 30000;
-                        request.ReadWriteTimeout = int.Parse(args[5]);
-                        using (var response = request.GetResponse())
-                        using (var body = response.GetResponseStream())
-                            Download.Receive(body, Download.PartPath(args[2]), size, args[4]);
+                        Download.Receive(new Cancelling(new byte[size], false), Download.PartPath(args[2]), size, "");
+                        Console.WriteLine("the first update was not cancelled");
+                        return 1;
                     }
-                    finally
-                    {
-                        running = false;
-                        watcher.Join();
-                        Show();
-                    }
+                    catch (IOException) { }
+                    Console.WriteLine("after cancel " + State() + " " + Download.Cancelled);
+                    Download.Begin(size);
+                    Console.WriteLine("new update " + State() + " " + Download.Cancelled);
+                    Get(args[1], args[2], size, args[4], 60000, 0);
+                    return 0;
+                }
+                if (args[0] == "endcancel")
+                {
+                    long size = long.Parse(args[3]);
+                    Download.Begin(size);
+                    Download.Receive(new Cancelling(File.ReadAllBytes(args[1]), true), Download.PartPath(args[2]), size, "");
                     return 0;
                 }
                 return 2;
@@ -140,9 +184,11 @@ class Body(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         try:
             if self.path == "/slow":
+                self.server.sent = 0
                 for start in range(0, len(BODY), 64 * 1024):
                     self.wfile.write(BODY[start:start + 64 * 1024])
                     self.wfile.flush()
+                    self.server.sent = start + 64 * 1024
                     time.sleep(0.025)
             elif self.path == "/silent":
                 self.wfile.write(BODY[:MiB])
@@ -166,17 +212,34 @@ class ShellSource(unittest.TestCase):
         self.assertIn("if (stop) throw new IOException(", copy)
         self.assertIn("Interlocked.Add(ref done, read);", copy)
 
-    def test_each_update_starts_from_zero_without_an_old_cancel(self):
+    def test_each_update_starts_from_zero_without_an_old_cancel_or_error(self):
         apply = method(self.update, "public static bool Apply(")
         begin = apply.index("Download.Begin(assetSize);")
         self.assertLess(begin, apply.index("Request(assetUrl"))
         self.assertLess(apply.index("Busy = true;"), begin)
-        self.assertIn("stop = false;", method(self.download, "public static void Begin("))
+        self.assertIn('Error = "";', apply[apply.index("Busy = true;"):begin])   # not "отменено" from the last one
+        # DownloadProgress.test_a_new_update_after_a_cancel_starts_from_zero runs Begin itself.
+
+    def test_a_cancel_stops_the_swap_and_aborts_the_waiting_request(self):
+        apply = method(self.update, "public static bool Apply(")
+        swap = apply.index("File.Move(exe, old)")
+        last = apply.rindex("if (Download.Cancelled) throw new IOException(", 0, swap)
+        self.assertLess(apply.index("Download.Receive(body, part, assetSize, assetDigest);"), last)
+        self.assertNotIn("Download.", apply[last:swap].split("\n", 1)[1])   # nothing between the last check and the swap
+        for request in ("first", "second"):
+            set_at = apply.index(f"pending = {request};")
+            self.assertLess(set_at, apply.index(f"{request}.GetResponse()"))
+            self.assertIn("if (Download.Cancelled) throw", apply[set_at:apply.index(f"{request}.GetResponse()")])
+        cancel = method(self.update, "public static void Cancel(")
+        self.assertLess(cancel.index("Download.Cancel();"), cancel.index("request.Abort();"))
+        self.assertIn("finally { pending = null; Busy = false; }", apply)
+        self.assertIn('Download.Cancelled ? "обновление exe отменено"', apply)
 
     def test_the_pill_shows_the_megabytes_while_the_exe_downloads(self):
         pill = method(self.frame, "string PillText(")
-        busy = pill.index("if (SelfUpdate.Busy)")
-        self.assertIn("Download.Megabytes()", pill[busy:pill.index("return", pill.index("return", busy) + 1)])
+        busy = pill[pill.index("if (SelfUpdate.Busy)"):]
+        busy = busy[:busy.index("}")]
+        self.assertLess(busy.index('if (Download.Cancelled) return "Отменяю обновление exe…";'), busy.index("Download.Megabytes()"))
         # Repainted once a second while it runs, and the timer ends with the update.
         apply = method(self.frame, "public static void ApplyExe(")
         self.assertIn("new System.Threading.Timer(delegate { Later(Raise); }, null, 1000, 1000)", apply)
@@ -184,21 +247,30 @@ class ShellSource(unittest.TestCase):
 
     def test_the_menu_shows_the_megabytes_and_cancels(self):
         fill = method(self.frame, "public static void Fill(")
-        busy = fill.index("if (SelfUpdate.Busy)")
+        cancelling = fill.index('if (SelfUpdate.Busy && Download.Cancelled) info("Отменяю обновление exe…", false);')
+        busy = fill.index("else if (SelfUpdate.Busy)")
         offer = fill.index("else if (SelfUpdate.Available)")
-        self.assertLess(busy, offer)   # while it downloads, no second "Обновить exe сейчас"
+        self.assertLess(cancelling, busy)   # a cancel that was taken shows so, and offers no second cancel
+        self.assertLess(busy, offer)        # while it downloads, no second "Обновить exe сейчас"
         self.assertIn("Download.Megabytes()", fill[busy:offer])
         self.assertIn('items.Add("Отменить обновление exe").Click += delegate { CancelExe(); };', fill[busy:offer])
-        self.assertIn("Download.Cancel();", method(self.frame, "static void CancelExe("))
+        self.assertIn("SelfUpdate.Cancel();", method(self.frame, "static void CancelExe("))
 
     def test_a_cancelled_release_is_not_downloaded_again_by_itself(self):
-        self.assertIn("cancelledTag = SelfUpdate.LatestTag;", method(self.frame, "static void CancelExe("))
+        cancel = method(self.frame, "static void CancelExe(")
+        self.assertLess(cancel.index("cancelledTag = SelfUpdate.LatestTag;"), cancel.index("File.WriteAllText(CancelledFile, cancelledTag);"))
         auto = method(self.frame, "static void AutoExe(")
-        self.assertIn("SelfUpdate.LatestTag != cancelledTag", auto[auto.index("if (fresh"):])
+        condition = auto[auto.index("if (fresh"):auto.index("ApplyExe();", auto.index("if (fresh"))]
+        self.assertEqual(" ".join(condition.split()),
+                         'if (fresh && Feed.Setting("auto_exe") && SelfUpdate.Available && !SelfUpdate.Busy && '
+                         "SelfUpdate.LatestTag != cancelledTag)")
+        # Also after a restart (the autostart at the next login): Start reads the tag back.
+        self.assertIn("cancelledTag = File.ReadAllText(CancelledFile).Trim();", method(self.frame, "public static void Start("))
+        self.assertIn('"exe-cancelled.txt"', self.frame)
 
     def test_quitting_cancels_the_download_and_waits_a_moment(self):
         quit = method(self.shell, "void Quit(")
-        cancel = quit.index("Download.Cancel();")
+        cancel = quit.index("SelfUpdate.Cancel();")
         self.assertLess(quit.index("if (SelfUpdate.Busy)"), cancel)
         self.assertLess(cancel, quit.index("window.Close()"))
         wait = re.search(r"for \(int waited = 0; waited < (\d+) && SelfUpdate\.Busy; waited\+\+\) Thread\.Sleep\((\d+)\);", quit)
@@ -274,6 +346,31 @@ class DownloadProgress(unittest.TestCase):
         self.assertLess(last, len(BODY))                                  # it stopped before the end
         self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(self.files(root), [])
+        time.sleep(0.3)
+        self.assertLess(self.server.sent, 2 * MiB, 'the transfer itself stopped, the rest was not read and dropped')
+
+    def test_a_cancel_when_the_body_has_all_arrived_leaves_no_file(self):
+        # The moment before the check and the swap: the cancel must still win (a listener who quit then would
+        # otherwise see the new exe open its window).
+        root = self.player()
+        body = self.dir / "body.bin"
+        body.write_bytes(BODY[:MiB])
+        ok, lines = self.run_harness("endcancel", body, root, MiB)
+        self.assertFalse(ok)
+        self.assertIn("загрузка отменена", lines[-1])
+        self.assertEqual(self.files(root), [])
+
+    def test_a_new_update_after_a_cancel_starts_from_zero(self):
+        root = self.player()
+        ok, lines = self.run_harness("again", self.url + "/slow", root, len(BODY), DIGEST)
+        self.assertTrue(ok, lines)
+        after = next(line for line in lines if line.startswith("after cancel "))
+        done, total = map(int, after.split()[2:4])
+        self.assertGreater(done, 0)
+        self.assertTrue(after.endswith(" True"), after)
+        self.assertEqual(lines[lines.index(after) + 1], f"new update 0 {len(BODY)} 0 / 3 МБ False")
+        self.assertEqual(self.progress(lines)[-1][0], len(BODY))
+        self.assertEqual((root / "cache" / "exe-update.part").read_bytes(), BODY)
 
     def test_a_server_that_goes_silent_fails_at_the_read_timeout(self):
         # SelfUpdate.Apply sets ReadWriteTimeout = 60000 (test_exe_download checks that); 2 s here keeps the test short.
@@ -288,8 +385,9 @@ class DownloadProgress(unittest.TestCase):
         self.assertEqual(self.files(root), [])
 
     def test_the_megabytes_read_as_in_the_title_bar(self):
-        self.assertEqual(self.run_harness("mb", 116 * MiB, 46 * MiB + 5)[1], ["46 / 116 МБ"])
-        self.assertEqual(self.run_harness("mb", 116 * MiB - 100, 0)[1], ["0 / 116 МБ"])
+        self.assertEqual(self.run_harness("mb", 116 * MiB, int(46.9 * MiB))[1], ["46 / 116 МБ"])   # down, not to 47
+        self.assertEqual(self.run_harness("mb", int(115.1 * MiB), 0)[1], ["0 / 116 МБ"])          # the size up
+        self.assertEqual(self.run_harness("mb", 116 * MiB, 116 * MiB - 1)[1], ["115 / 116 МБ"])   # not "done" early
         self.assertEqual(self.run_harness("mb", 0, 10)[1], [""])           # no size known: nothing to show
 
 

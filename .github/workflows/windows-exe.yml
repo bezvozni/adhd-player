@@ -4,7 +4,8 @@ name: Windows exe
 
 on:
   pull_request:
-    paths: ["desktop/**", "*.py", "player.html", "app/**", "sources/**", "platforms/**", "rules/**", ".github/workflows/windows-exe.yml"]
+    paths: ["desktop/**", "*.py", "player.html", "app/**", "sources/**", "platforms/**", "rules/**", ".github/workflows/windows-exe.yml",
+            "tests/desktop/test_exe_*.py"]
   push:
     branches: [main]
     tags: ["exe-v*"]

@@ -41,6 +41,7 @@ namespace AdhdPlayer
 
         public static long Done { get { return Interlocked.Read(ref done); } }
         public static long Total { get { return Interlocked.Read(ref total); } }
+        public static bool Cancelled { get { return stop; } }
 
         // At the start of an update, before its first request: a cancel from an earlier update does not carry over.
         public static void Begin(long size)
@@ -50,8 +51,9 @@ namespace AdhdPlayer
             Interlocked.Exchange(ref total, Math.Max(size, 0));
         }
 
-        // From the update menu or when the player quits. A download in progress stops at its next chunk (a stalled one
-        // at the read timeout) and leaves no file; a request that has not reached the body yet stops when it does.
+        // From the update menu or when the player quits (through SelfUpdate.Cancel, which also aborts the request that
+        // waits). A download in progress stops at its next chunk and leaves no file; one whose body has all arrived is
+        // refused after its check, and SelfUpdate.Apply asks again right before the swap.
         public static void Cancel() { stop = true; }
 
         // "46 / 116 МБ": for the title bar and the update menu. Empty before the first byte is counted.
@@ -73,6 +75,7 @@ namespace AdhdPlayer
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 using (var file = File.Create(path)) Copy(body, file);
                 wrong = Mismatch(path, size, digest);
+                if (wrong == null && stop) wrong = "загрузка отменена";   // cancelled while the file was checked
             }
             catch (Exception) { Drop(path); throw; }
             if (wrong != null) { Drop(path); throw new IOException(wrong); }
