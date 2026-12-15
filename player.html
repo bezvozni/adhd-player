@@ -1229,7 +1229,7 @@ if(!LIVE.prev) addEventListener('DOMContentLoaded', startUp, {once:true});
 let yielding=0;   // yields not decided yet: a newer page takes them over (LIVE.handover)
 async function yieldToActivePage(){
   yielding++;
-  try{ await yieldIfAnotherPlays() }finally{ yielding-- }
+  try{ return await yieldIfAnotherPlays() }finally{ yielding-- }   // true: this window gave way
 }
 async function yieldIfAnotherPlays(){
   // A queued yield may arrive after this window has started playing again.
@@ -1244,6 +1244,7 @@ async function yieldIfAnotherPlays(){
   X?.pause();
   $('startbtn').hidden=!X?.audio;
   status('Playing in another window · This window is paused');
+  return true;
 }
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
@@ -1446,21 +1447,24 @@ function liveAdopt(s){
   // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
   // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the
   // Resume button. Those are what say why nothing is heard.
+  // The old page was waiting for the worker to name a track: its first one, the next one after a skip, a failed file
+  // or the end of a track, or one more try after "No track ready". Its requests and retry stop with the old code
+  // (issue #93), so this page takes the wait over and asks again (issue #92). A page from before this change does
+  // not say whether it waited; then no track in progress stands for it, unless the window gave way to another one.
+  const waiting=!emergencyPaused&&!PREVIEW&&('retrying' in s?!!(s.trackWait||s.retrying)
+    :(!cur||!X?.audio||X.audio.ended)&&!/another window/.test(s.status??''));
   $('player-shell').dataset.playing=started&&X?.audio&&!X.audio.paused&&!X.audio.ended?'true':'false';
   if(typeof s.status==='string'&&s.status) status(s.status);
   if(emergencyPaused){
     $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
     status('Emergency pause · Resume when ready');
-  }else $('startbtn').hidden=!X?.audio?.paused;
+  }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
-  if(s.yielding) yieldToActivePage().catch(()=>{});   // another window took over while the old page asked (#93)
-  // The old page was waiting for the worker to name a track: its first one, the next one after a skip, a failed file
-  // or the end of a track, or one more try after "No track ready". Its requests and retry stop with the old code
-  // (issue #93), so this page takes the wait over and asks again (issue #92). A page from before this change does
-  // not say whether it waited; then no track in progress stands for it.
-  const waiting='retrying' in s?!!(s.trackWait||s.retrying):!cur||!X?.audio||X.audio.ended;
   if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }
-  if(waiting&&!emergencyPaused&&!PREVIEW) play();
+  const resume=()=>{ if(waiting) play() };
+  // Another window took over while the old page asked (#93): ask again, and wait for the track only if it did not.
+  if(s.yielding) yieldToActivePage().then(gaveWay=>{ if(!gaveWay) resume() },resume);
+  else resume();
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);
 applyMode();

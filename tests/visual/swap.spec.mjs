@@ -150,6 +150,11 @@ test.describe('the page replaced while it waits for a track', () => {
       await until('the page waits for the worker', () => standin.held.next.length >= 1);
       standin.editPage(nextVersion);
       await untilVersion(page, 2);
+      // While the worker still says nothing, the newer page shows the wait and offers nothing to press.
+      await player.untilShown('title', 'Picking the next track…');
+      const facts = await player.facts();
+      expect(facts.shows.start.seen, 'no button: the music comes by itself').toBe('no');
+      expect(judge(facts).filter((v) => !v.ok).map((v) => `${v.claim}: ${v.why}`), 'the window tells the truth while it waits').toEqual([]);
       standin.ready(2);
       await standin.releaseNext();
       await player.untilHeard('basalt');
