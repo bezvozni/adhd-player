@@ -43,19 +43,23 @@ class WindowsVolume(unittest.TestCase):
         self.assertEqual(len(levels), 4)
         self.assertNotIn(None, levels)
 
-    def test_a_change_made_elsewhere_wakes_the_wait_at_once(self):
+    def wait_for_a_change(self, read_first):
+        """Start a process that waits for a volume change (after reading the volume first, as the worker does, or
+        not), change the volume from here, and check that the wait woke at once."""
         live.set_volume(40)
-        # The first wait starts a thread that registers with Windows; on a cold start (imports without .pyc files)
-        # that takes a moment, and a change made before it is not reported. So wait for the registration first.
+        # The first wait starts a thread that registers with Windows. Wait for that registration before changing
+        # the volume, since a change made before it is not reported.
         waiter = subprocess.Popen(
             [str(live.PYTHON), "-X", "utf8", "-B", "-c",
              "import sys, time; sys.path.insert(0, %r)\n"
              "from desktop.windows import volume\n"
+             "%s\n"
              "t = time.monotonic(); volume.wait_volume_event(0.01)\n"
              "while volume._watch['callback'] is None and time.monotonic() - t < 15: time.sleep(0.05)\n"
              "print('ready', round(time.monotonic() - t, 2), volume._watch['callback'] is not None, flush=True)\n"
              "t = time.monotonic(); volume.wait_volume_event(10)\n"
-             "print(round(time.monotonic() - t, 2), volume.system_volume(), flush=True)" % str(live.PLAYER)],
+             "print(round(time.monotonic() - t, 2), volume.system_volume(), flush=True)"
+             % (str(live.PLAYER), "volume.system_volume()" if read_first else "")],
             cwd=str(live.PLAYER), stdout=subprocess.PIPE, text=True)
         try:
             ready, took, registered = waiter.stdout.readline().split()
@@ -71,6 +75,15 @@ class WindowsVolume(unittest.TestCase):
         self.assertLess(float(waited), 3.0, f"the wait did not wake on Windows' change event (the watch registered "
                                             f"after {took} s). volume_probe.py says:\n" + self.probe())
         self.assertEqual(int(level), 55)
+
+    def test_a_change_made_elsewhere_wakes_the_wait_at_once(self):
+        self.wait_for_a_change(read_first=True)
+
+    # Known finding #130: when the watch thread is the first to import comtypes, its registration fails. The fix
+    # removes this mark; the test fails as soon as the registration works, so the mark cannot outlive the fix.
+    @unittest.expectedFailure
+    def test_a_first_wait_before_any_volume_read_also_wakes(self):
+        self.wait_for_a_change(read_first=False)
 
     @staticmethod
     def probe():
