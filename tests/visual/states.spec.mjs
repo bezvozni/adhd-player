@@ -5,8 +5,6 @@
 import { test, expect } from './support/player.mjs';
 
 // Claims that do not hold today, by issue.
-const WAITING = 76;   // nothing says that the page waits for the worker
-const NO_TRACK = 77;  // with no track the title is cut off and the status line is hidden
 const REPLACED = 79;  // a page replaced in place loses the playing mark and the pause status
 
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
@@ -74,7 +72,19 @@ test.describe('silence', () => {
     await player.open();
     await player.untilDrawn();
     await player.untilSilentFor(2);
-    await player.check('first-track-waiting', { known: { 'silence has a reason in the window': WAITING, 'what the window says can be read': NO_TRACK } });
+    await player.check('first-track-waiting');
+  });
+
+  test('the worker has been silent for minutes', async ({ player, standin, page }) => {
+    standin.holdNext();
+    await page.clock.install();
+    await player.open();
+    await player.untilShown('status', 'Waiting for a track…');
+    await page.clock.fastForward('03:30');
+    await player.untilShown('status', 'Waiting for a track · 3 min');
+    await player.untilDrawn();
+    await player.untilSilentFor(1);
+    await player.check('first-track-waiting-minutes');
   });
 
   test('the worker has nothing ready: the queue is empty', async ({ player, standin }) => {
@@ -83,7 +93,7 @@ test.describe('silence', () => {
     await player.untilShown('title', 'No track ready');
     await player.untilDrawn();
     await player.untilSilentFor(2);
-    await player.check('queue-empty', { known: { 'silence has a reason in the window': NO_TRACK, 'what the window says can be read': NO_TRACK } });
+    await player.check('queue-empty');
   });
 
   test('a track is chosen and its audio has not arrived', async ({ player, standin }) => {
@@ -108,8 +118,31 @@ test.describe('silence', () => {
     await player.holdAt(7);
     await standin.press('altx');
     await player.untilSilentFor(2);
-    await player.check('skips-nothing-prepared', {
-      known: { 'silence has a reason in the window': WAITING, 'a silent window does not show a track the listener left': WAITING } });
+    await player.check('skips-nothing-prepared');
+  });
+
+  test('a track ends, nothing is prepared, and the worker does not answer', async ({ player, standin, page }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    standin.holdNext();
+    await page.evaluate(() => window.__ear.jump(182.5));
+    await player.untilSilentFor(2);
+    await player.check('track-ends-nothing-prepared');
+  });
+
+  test('the listener presses Like while the page waits for a track', async ({ player, standin, page }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    standin.holdNext();
+    await standin.press('altx');
+    await player.untilShown('status', 'Waiting for a track…');
+    await standin.press('altc');
+    await page.waitForTimeout(2000);   // long enough for a track to start, if the key started one
+    await player.check('like-while-waiting');
   });
 
   test('the listener pauses', async ({ player, standin }) => {
@@ -120,6 +153,29 @@ test.describe('silence', () => {
     await standin.press('pause');
     await player.untilSilentFor(1);
     await player.check('paused');
+  });
+
+  test('the listener pauses the only track there is', async ({ player, standin }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    await player.holdAt(42);
+    await standin.press('pausetoggle');
+    await player.untilSilent();
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilDrawn();
+    await player.check('paused-nothing-queued');
+  });
+
+  test('the only track there is has been chosen and its audio has not arrived', async ({ player, standin }) => {
+    standin.ready(1);
+    standin.holdAudio('amber');
+    await player.open();
+    await player.untilShown('title', 'Amber Lines');
+    await player.untilDrawn();
+    await player.untilSilentFor(2);
+    await player.check('single-track-no-audio');
   });
 
   test('the page is replaced in place during a pause', async ({ player, standin, page }) => {
