@@ -366,7 +366,8 @@ def _ready_queue_view(current, settled):
             tracks = []
             for track in _eligible_committed(con, committed, current, unavailable):
                 vid = track['videoId']
-                if vid not in files or not ready(vid):
+                # Left out before counting, so a start the snapshot does not show yet does not shorten the list.
+                if vid not in files or not _not_started([track]) or not ready(vid):
                     continue
                 raw_path, url = files[vid]
                 if vid in cloud:
@@ -384,7 +385,7 @@ def _ready_queue_view(current, settled):
                 tracks.append(audio)
                 if len(tracks) >= plan['discovery_reserve'] + 1:
                     break
-            tracks = _not_started(tracks)   # a start can be newer than this snapshot of the database
+            tracks = _not_started(tracks)   # a start can also land while this loop runs
             if not tracks:
                 return None
             artwork = catalog.artwork_urls(con, (t['videoId'] for t in tracks))
