@@ -210,6 +210,16 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
     'A pause keeps its status and its button');
   await paused.run('resumePlayback()'); await settle();
   assert.deepEqual(shown(paused),{playing:'true',status:'',button:null},'The button of the new page resumes the track');
+
+  // A track that is chosen and whose audio has not come yet: the window says so before and after.
+  const loading=gestureHarness(); await loading.start();
+  loading.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' event
+  await loading.run("nextTrack('early')"); await settle(); loading.tick(2000);
+  assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null});
+  replace(loading);
+  assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null},'The status line says why it is silent');
+  loading.run("X.audio.listeners.playing()");
+  assert.deepEqual(shown(loading),{playing:'true',status:'',button:null},'and clears when the audio comes');
 }
 async function testSkipBeforeSoundReportsNavigationEvidence(){
   const page=gestureHarness();
