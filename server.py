@@ -254,7 +254,7 @@ GET_ROUTES = {
     "/api/audio": get_audio,
     "/api/next": get_next,
     "/api/track": lambda h, qs: h._json(player.track_info((qs.get("v") or [""])[0])),
-    "/api/stats": lambda h, qs: h._json(player.stats()),
+    "/api/stats": lambda h, qs: h._json(player.stats(fresh=(qs.get("fresh") or [""])[0] == "1")),
     "/api/jev-usage": get_jev_usage,
     "/api/downloads": lambda h, qs: h._json(local_audio.download_progress()),
     "/api/resources": lambda h, qs: h._json(resource_usage.snapshot()),

@@ -697,7 +697,7 @@ class CommittedQueueTests(unittest.TestCase):
             player.on_event(dict(first,kind='early',dwell=4,pos=4,dur=100))
         row=self.con.execute('select queue_id,bet_score,reward from plays order by id desc limit 1').fetchone()
         self.assertEqual(row[:2],(first['queue_id'],.42))
-        history=player.stats()['bet_history']
+        history=player._collect_stats()['bet_history']   # player.stats() itself answers before the numbers exist
         self.assertEqual(history[-1]['bet_score'],.42)
         self.assertLess(history[-1]['reward'],0)
 

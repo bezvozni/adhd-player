@@ -99,7 +99,7 @@ class MusicRecoveryTests(unittest.TestCase):
 
     def test_fresh_database_supports_empty_player(self):
         self.assertEqual(player.next_tracks(5), [])
-        snapshot = player.stats()
+        snapshot = player._collect_stats()   # player.stats() itself answers before the numbers exist
         self.assertEqual(snapshot["counts"], {"pool": 0, "liked": 0, "disliked": 0})
         self.assertEqual(snapshot["health"]["state"], "learning")
 

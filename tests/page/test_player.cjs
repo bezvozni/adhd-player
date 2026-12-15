@@ -1045,7 +1045,7 @@ async function testCommittedFIFO(){
     api=async(url,body)=>{
       calls.push({url,body});
       if(url.startsWith('/api/next')) return [...serverQueue];
-      if(url==='/api/stats') return {counts:{pool:25,liked:0,disliked:0},sources:[],queue_target:target,queued:serverQueue.length};
+      if(url.startsWith('/api/stats')) return {counts:{pool:25,liked:0,disliked:0},sources:[],queue_target:target,queued:serverQueue.length};
       if(url==='/api/feedback') return [];
       if(url.startsWith('/api/track')) return {};
       if(url==='/api/event'&&body.kind==='start') serverQueue=serverQueue.filter(t=>t.queue_id!==body.queue_id);
@@ -1107,7 +1107,7 @@ async function testAlgorithmPanel(){
   const page=gestureHarness(); await page.start();
   page.run(`
     var statsReplies=[];
-    api=async(url,body)=>{ calls.push({url,body}); return url==='/api/stats'?statsReplies.shift():[] };
+    api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/stats')?statsReplies.shift():[] };
     cur={queue_id:'q-now',videoId:'sp:now',title:'Midnight City',artists:'M83',platform:'spotify',bet_score:.24,bet_mood:'energy_high',
       bet_contributions:{experience:.18,game:-.07,similarity:.11,novelty:0},
       sources:[{platform:'spotify',kind:'playlist',key:'x',title:'Spotify: плейлист Night drive'}]};
@@ -1136,7 +1136,7 @@ async function testAlgorithmPanel(){
       sources:[{platform:'soundcloud',source:'SoundCloud: похожие на Burial',ready:2,liked:0,skipped:1,played:4},
                {platform:'youtube',source:'YouTube Music: радио Bonobo',ready:9,liked:2,skipped:0,played:1},
                {platform:'spotify',source:'Spotify: каталог Idle',ready:0,liked:0,skipped:0,played:0}]}];`);
-  const statsCalls=()=>page.run("calls.filter(c=>c.url==='/api/stats').length");
+  const statsCalls=()=>page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length");
   await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),1);
   assert(page.dom.get('algo-summary').textContent.includes('⚠ Skips are not improving picks'));
@@ -1169,7 +1169,78 @@ async function testAlgorithmPanel(){
   guest.run('renderAlgoPanel()');
   assert.equal(guest.dom.get('algo-panel').hidden,true,'Guests do not see the panel');
   await guest.run('refreshAlgoStats()');
-  assert.equal(guest.run("calls.filter(c=>c.url==='/api/stats').length"),0);
+  assert.equal(guest.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),0);
+}
+
+// The stats read must not pile onto a busy worker: nothing is asked before the first track is known, and the wait
+// between reads counts from the end of the previous one, whether it was answered or failed.
+async function testAlgorithmPanelStatsCadence(){
+  function cadence(fails){
+    const page=gestureHarness();
+    page.run(`
+      var clockNow=1e6, statsAsked=[], statsUrls=[], statsEnded=[], statsOpen=[]; Date.now=()=>clockNow;
+      api=async(url,body)=>{
+        calls.push({url,body});
+        if(!url.startsWith('/api/stats')) return [];
+        statsAsked.push(clockNow); statsUrls.push(url);
+        if(${fails}){ statsEnded.push(clockNow); throw new Error('HTTP 500') }
+        return new Promise(resolve=>statsOpen.push({at:clockNow+30000,resolve}));
+      };
+    `);
+    return {page,
+      // What the page's 2 s timer does. An open request gets its answer 30 s after it was asked.
+      async run(seconds){
+        for(let passed=0;passed<seconds;passed+=2){
+          page.run(`clockNow+=2000;
+            for(const open of statsOpen.splice(0)){
+              if(open.at>clockNow) statsOpen.push(open);
+              else{ statsEnded.push(clockNow); open.resolve({bet_history:[],sources:[]}) }
+            }`);
+          await settle(); await settle();
+          page.run('refreshAlgoStats()');
+          await settle(); await settle();
+        }
+      },
+      // For every read after the first: how long after the end of the previous read it started.
+      waits(){
+        const asked=JSON.parse(page.run('JSON.stringify(statsAsked)')), ended=JSON.parse(page.run('JSON.stringify(statsEnded)'));
+        return asked.slice(1).map((at,i)=>at-ended[i]);
+      },
+      asked:()=>page.run('statsAsked.length'), urls:()=>JSON.parse(page.run('JSON.stringify(statsUrls)'))};
+  }
+  const slow=cadence(false);
+  await slow.run(60);
+  assert.equal(slow.asked(),0,'Nothing is asked while the page waits for its first track');
+  slow.page.run('cur=tracks[0]');
+  await slow.run(180);
+  assert(slow.asked()>=3,'The panel still reads the stats: '+slow.asked());
+  assert(slow.waits().every(wait=>wait>=15000),'A 30 s answer is followed by 15 s without a request: '+slow.waits());
+  assert.equal(slow.urls()[0],'/api/stats?fresh=1','A new track asks the worker for numbers collected after it');
+  assert(slow.urls().slice(1).every(url=>url==='/api/stats'),'Later reads of the same track take the snapshot: '+slow.urls());
+
+  // With no track for 90 s (an empty library, a queue that gives nothing) the panel reads anyway: empty, not loading.
+  const empty=cadence(false);
+  await empty.run(80);
+  assert.equal(empty.asked(),0,'Nothing is asked in the first 90 s without a track');
+  await empty.run(40);
+  assert(empty.asked()>=1,'Without a track for 90 s the panel still reads');
+  assert(empty.urls().every(url=>url==='/api/stats'),'Without a track nothing asks for a fresh collection');
+
+  const failing=cadence(true);
+  failing.page.run('cur=tracks[0]');
+  await failing.run(60);
+  const waits=failing.waits();
+  assert(waits.length>=2,'A failed read is tried again: '+waits);
+  assert(waits[0]>=6000,'The one re-read after a new track: '+waits);
+  assert(waits.slice(1).every(wait=>wait>=15000),'A failing worker is asked every 15 s, not on every tick: '+waits);
+
+  // Until the worker has collected its first snapshot it answers null: the panel keeps saying that it is loading.
+  const cold=gestureHarness();
+  cold.run("api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/stats')?null:[] }; cur=tracks[0]");
+  await cold.run('refreshAlgoStats()');
+  assert.equal(cold.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),1);
+  assert.equal(cold.run("blocks['algo-panel'].state().stats"),null);
+  assert(cold.dom.get('algo-recent').innerHTML.includes('Loading'));
 }
 
 async function testDiagnosticsRequests(){
@@ -1178,17 +1249,23 @@ async function testDiagnosticsRequests(){
     var releaseStats;
     api=async(url,body)=>{
       calls.push({url,body});
-      if(url==='/api/stats') return new Promise(resolve=>{releaseStats=resolve});
+      if(url.startsWith('/api/stats')) return new Promise(resolve=>{releaseStats=resolve});
       if(url==='/api/track?v=a') return {};
       return [];
     };
   `);
   await page.run('savedRefresh()');
-  assert.equal(page.run("calls.filter(c=>c.url==='/api/stats').length"),0);
+  assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),0);
   page.run("$('dev').open=true; var pendingRefresh=savedRefresh()");
   await settle(); await page.run('savedRefresh()');
-  assert.equal(page.run("calls.filter(c=>c.url==='/api/stats').length"),1);
+  assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),1);
   page.run("releaseStats({counts:{},sources:[]})"); await page.run('pendingRefresh');
+  // Until the worker has collected its first snapshot it answers null: the view draws without the numbers.
+  page.run("releaseStats=null; api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/stats')?null:url.startsWith('/api/track')?{}:[] }");
+  await page.run('savedRefresh()');
+  assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),2);
+  assert.equal(page.run('S'),null);
+  page.run('render()');
 }
 
 async function testManualSwitchFlags(){
@@ -1846,6 +1923,7 @@ return vm.runInContext('pendingRefill',context);
   await testCommittedFIFO();
   await testDiagnosticsRequests();
   await testAlgorithmPanel();
+  await testAlgorithmPanelStatsCadence();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();
