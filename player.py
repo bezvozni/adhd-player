@@ -672,6 +672,18 @@ def track_info(vid):
 _stats_refresh = threading.Lock()   # held while the one collection runs
 _stats_snapshot = None              # (database, fresh until, numbers) of the last finished collection
 _STATS_TTL = 5.0  # Diagnostics poll every five seconds.
+_first_pick = threading.Event()     # set once /api/next has answered: the worker's first pick is over
+_worker_started = time.monotonic()
+_FIRST_PICK_WAIT = 90.0             # after this, collect even if no /api/next has answered
+
+
+def first_pick_answered():
+    """server.py, after an answer to /api/next (with tracks or without): stats() may collect from now on."""
+    _first_pick.set()
+
+
+def _first_pick_running():
+    return not _first_pick.is_set() and time.monotonic() - _worker_started < _FIRST_PICK_WAIT
 
 
 def stats(fresh=False):
@@ -680,10 +692,14 @@ def stats(fresh=False):
     A missing or expired snapshot starts one collection in the background; so does fresh=True (the page asks so when
     its track changed, and the numbers before the change are no longer the ones it wants). Only one collection runs at
     a time. Until it ends every call gets what was collected before: None when nothing was yet, which the page shows as
-    still loading."""
+    still loading.
+
+    While the worker picks its first track (no answer to /api/next yet, at most 90 s after it started) nothing is
+    collected: a start is the slow part, and the page asks for the numbers from its first second (issue #135)."""
     cached = _stats_snapshot
     known = cached is not None and cached[0] == music.DB
-    if not (known and time.monotonic() < cached[1] and not fresh) and _stats_refresh.acquire(blocking=False):
+    if (not (known and time.monotonic() < cached[1] and not fresh) and not _first_pick_running()
+            and _stats_refresh.acquire(blocking=False)):
         try:
             threading.Thread(target=_refresh_stats, args=(music.DB,), name="stats", daemon=True).start()
         except RuntimeError:  # no thread to spare: the next call tries again
