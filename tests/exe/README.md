@@ -32,9 +32,15 @@ Run workflow, and give its name, e.g. `tests.exe.test_keys_live.PlayerKeys.test_
 A test that fails runs twice more on its own. Failing every time, it is a finding and fails the run; passing on a
 retry, it is unsteady and only reported. When a scheduled run or a push to `main` has findings, the **Findings**
 job opens an issue for each new one (five a run at most), labelled `exe-finding` and `agent-ready` so the task
-loop takes it to a pull request, and comments on the open issue of a known one; the hidden
-line `<!-- exe-finding: <test> -->` ties an issue to its test. A fix makes the test pass, or, if the test is wrong,
-changes the test and says why.
+loop takes it to a pull request. A known finding gets a comment on its open issue when its error changed or a day
+has passed, not on every run. An issue closed as not planned or as a duplicate keeps its finding quiet; one closed
+as fixed that fails again gets a new issue naming it. A run that broke (no report, no test ran, tests skipped on the
+runner) is a finding of its own, keyed `run`. The hidden line `<!-- exe-finding: <test> -->` ties an issue to its
+test. A fix makes the test pass, or, if the test is wrong, changes the test and says why.
+
+A finding that is known and not fixed yet can be marked in its test with `@unittest.expectedFailure` and a comment
+naming its issue: the run then counts it as a known finding, and fails as soon as the test passes, so the fix has to
+remove the mark.
 
 ## Adding a test
 

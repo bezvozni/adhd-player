@@ -110,6 +110,11 @@ request refreshes it (`test_stats_refresh.py`).
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
+- While nothing is prepared and the worker has not named a track, the window says that it waits: after 1.5 s the
+  title is "Picking the first track…" or "Picking the next track…" and the track that was left is no longer shown
+  as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
+  that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
+  `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
 
 ### 2.2 Events the page reports

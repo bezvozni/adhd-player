@@ -3,11 +3,15 @@
 
     python -B -m tests.exe.findings exe-report.json [--dry-run]
 
-A finding is a test that failed every time it ran (tests/exe/run.py retries it). A finding that already has an
-open issue gets a comment there; a new one gets an issue, a few per run at most. A test that passed only on a retry
-opens nothing, but it is noted on its open issue, if it has one. findings_from() and plan() are pure and tested
-offline (tests/exe/test_findings.py); only main() talks to GitHub, through the gh command.
+A finding is a test that failed every time it ran (tests/exe/run.py retries it), or a run that broke before or
+around the tests (no report, no test ran, tests skipped on the runner). A finding that already has an open issue gets
+a comment there when its error changed or a day has passed, not on every run; a new one gets an issue, a few per run
+at most. An issue closed as not planned or as a duplicate keeps its finding quiet; one closed as fixed that fails
+again gets a new issue that names it. A test that passed only on a retry opens nothing, but it is noted on its open
+issue, if it has one. findings_from() and plan() are pure and tested offline (tests/exe/test_findings.py); only
+main() talks to GitHub, through the gh command.
 """
+import datetime
 import json
 import os
 import re
@@ -20,6 +24,9 @@ LABEL = "exe-finding"
 LABELS = (LABEL, "agent-ready")
 NEW_ISSUES_PER_RUN = 5
 ERROR_LINES = 40
+QUIET_HOURS = 24            # an unchanged finding is told on its issue at most once in this many hours
+QUIET_REASONS = ("NOT_PLANNED", "DUPLICATE")
+RUN_KEY = "run"             # the finding for a run that broke, not for one test
 
 
 def mark(key):
@@ -31,8 +38,12 @@ def plain(text):
 
 
 def findings_from(report):
-    """The tests of a report that failed every time, and those that passed only on a retry."""
+    """The tests of a report that failed every time, and those that passed only on a retry; first, if the run
+    broke, a finding for the run itself."""
     found = []
+    if report.get("broken"):
+        found.append({"key": RUN_KEY, "title": "the live job", "outcome": "failed", "attempts": 1, "failures": 1,
+                      "error": plain(report["broken"])})
     for name, test in sorted(report.get("tests", {}).items()):
         if test.get("outcome") in ("failed", "unsteady"):
             errors = [plain(a.get("error")) for a in test.get("attempts", []) if a.get("error")]
@@ -47,9 +58,21 @@ def title_of(finding):
     return f'Exe tests: "{finding["title"]}" fails on Windows'
 
 
+def why_of(finding):
+    error = finding["error"].strip().splitlines()
+    return error[-1] if error else "no error text"
+
+
+def when(text):
+    try:
+        return datetime.datetime.fromisoformat((text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
 def told(finding, run="", commit=""):
     error = finding["error"].strip().splitlines()
-    why = error[-1] if error else "no error text"
+    why = why_of(finding)
     where = f"[this run]({run})" if run else "a run"
     lines = [f"Seen in {where} of the exe's live tests" + (f" at {commit[:12]}" if commit else "") + ": failed "
              f"{finding['failures']} of {finding['attempts']} attempts.", "",
@@ -62,24 +85,48 @@ def told(finding, run="", commit=""):
     return "\n".join(lines)
 
 
-def plan(findings, open_issues, run="", commit="", limit=NEW_ISSUES_PER_RUN):
-    """What to do: a comment where the finding already has an open issue, a new issue for a new one (at most
-    `limit` in a run), nothing for a test that passed on a retry and has no issue."""
+def last_told(issue):
+    """The newest text on an issue (its last comment, else its body) and when it was written."""
+    comments = issue.get("comments") or []
+    if comments:
+        return comments[-1].get("body") or "", when(comments[-1].get("createdAt"))
+    return issue.get("body") or "", when(issue.get("createdAt"))
+
+
+def plan(findings, issues, run="", commit="", limit=NEW_ISSUES_PER_RUN, now=None):
+    """What to do with each finding, given the exe-finding issues (open and closed):
+    comment   on its open issue, when the error changed or QUIET_HOURS passed since it was last told there
+    quiet     its open issue was told the same error lately, or it was closed as not planned or a duplicate
+    open      a new issue (at most `limit` in a run); after an issue closed as fixed, the new one names it
+    note      a test that passed on a retry and has no open issue
+    wait      a new finding beyond the limit, left for the next run"""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
     actions, opened = [], 0
     for finding in findings:
-        issue = next((i for i in open_issues if mark(finding["key"]) in (i.get("body") or "")), None)
+        marked = [i for i in issues if mark(finding["key"]) in (i.get("body") or "")]
+        issue = next((i for i in marked if (i.get("state") or "OPEN") == "OPEN"), None)
+        closed = sorted((i for i in marked if (i.get("state") or "OPEN") != "OPEN"),
+                        key=lambda i: i.get("closedAt") or "", reverse=True)
         if issue:
+            text, at = last_told(issue)
+            fresh = at is not None and (now - at).total_seconds() < QUIET_HOURS * 3600
+            if fresh and f"**What failed:** {why_of(finding)}" in text:
+                actions.append({"do": "quiet", "key": finding["key"], "number": issue["number"]})
+                continue
             again = "Seen again." if finding["outcome"] == "failed" else "Seen again, and it passed on a retry."
             actions.append({"do": "comment", "number": issue["number"], "key": finding["key"],
                             "body": again + "\n\n" + told(finding, run, commit)})
+        elif closed and (closed[0].get("stateReason") or "").upper() in QUIET_REASONS:
+            actions.append({"do": "quiet", "key": finding["key"], "number": closed[0]["number"]})
         elif finding["outcome"] != "failed":
             actions.append({"do": "note", "key": finding["key"], "title": title_of(finding)})
         elif opened < limit:
             opened += 1
+            before = (f"#{closed[0]['number']} was closed as fixed, and this fails again.\n\n" if closed else "")
             actions.append({"do": "open", "key": finding["key"], "title": title_of(finding),
-                            "body": told(finding, run, commit) + "Found by the scheduled live tests of the exe. A fix "
-                            "makes this test pass; if the test is what is wrong, the fix changes the test and says why."
-                            "\n\n" + mark(finding["key"]) + "\n"})
+                            "body": before + told(finding, run, commit) + "Found by the scheduled live tests of the "
+                            "exe. A fix makes this test pass; if the test is what is wrong, the fix changes the test "
+                            "and says why.\n\n" + mark(finding["key"]) + "\n"})
         else:
             actions.append({"do": "wait", "key": finding["key"], "title": title_of(finding)})
     return actions
@@ -90,8 +137,12 @@ def main(argv):
         print(__doc__)
         return 2
     dry = "--dry-run" in argv
-    with open(argv[0], encoding="utf-8") as f:
-        report = json.load(f)
+    try:
+        with open(argv[0], encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError) as error:
+        report = {"broken": "The job ended before the live tests wrote their report (the build, the sound card or "
+                            f"the unpack failed, or the run was cut short): {type(error).__name__}: {error}"}
     run, commit = os.environ.get("RUN_URL", report.get("run", "")), os.environ.get("GITHUB_SHA", report.get("commit", ""))
 
     def gh(args, stdin=None):
@@ -101,9 +152,9 @@ def main(argv):
     if not findings:
         print("No findings in this report.")
         return 0
-    open_issues = [] if dry else json.loads(gh(["issue", "list", "--label", LABEL, "--state", "open", "--limit",
-                                                 "200", "--json", "number,body"]))
-    actions = plan(findings, open_issues, run, commit)
+    issues = [] if dry else json.loads(gh(["issue", "list", "--label", LABEL, "--state", "all", "--limit", "300",
+                                           "--json", "number,body,state,stateReason,createdAt,closedAt,comments"]))
+    actions = plan(findings, issues, run, commit)
     if not dry and any(a["do"] == "open" for a in actions):
         gh(["label", "create", LABEL, "--force", "--color", "C5DEF5",
             "--description", "Found by the scheduled live tests of the exe"])
@@ -120,6 +171,8 @@ def main(argv):
                 gh(["issue", "comment", str(action["number"]), "--body-file", "-"], action["body"])
         elif action["do"] == "note":
             print("Passed on a retry, no issue:", action["title"])
+        elif action["do"] == "quiet":
+            print(f"Already told on #{action['number']}, or closed there as not planned: {action['key']}")
         else:
             print(f"Left for the next run ({NEW_ISSUES_PER_RUN} new issues a run at most):", action["title"])
     return 0

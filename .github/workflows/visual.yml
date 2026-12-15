@@ -2,6 +2,8 @@
 # a scripted stand-in worker. Every state is compared with its baseline picture, and what the window shows is
 # checked against the sound that is measured. No network, accounts or secrets.
 # The suite is split over four machines; the Report job merges their results and is the one check to look at.
+# Besides the fixed states it takes random walks through the player. A scheduled run walks new paths every time
+# and, when it fails, the Findings job opens an issue for every new finding (tests/visual/support/findings.mjs).
 name: Visual
 
 on:
@@ -11,6 +13,13 @@ on:
   schedule:
     - cron: "23 */3 * * *"   # every three hours, also when nobody pushes
   workflow_dispatch:
+    inputs:
+      walk_seed:
+        description: Seed of the first random walk (empty repeats the usual walks)
+        required: false
+      walks:
+        description: How many walks to take in each window
+        required: false
 
 permissions:
   contents: read
@@ -31,6 +40,11 @@ jobs:
     defaults:
       run:
         working-directory: tests/visual
+    env:
+      # A scheduled run walks new paths every time (its run number is the first seed). Every other run repeats the
+      # same two walks, so a pull request is not failed by a path nobody has seen before.
+      WALK_SEED: ${{ inputs.walk_seed || (github.event_name == 'schedule' && github.run_id) || '' }}
+      WALKS: ${{ inputs.walks || (github.event_name == 'schedule' && '40') || '2' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,6 +79,7 @@ jobs:
           cache: npm
           cache-dependency-path: tests/visual/package-lock.json
       - run: npm ci
+      - run: node --test support/findings.test.mjs   # what a failed run turns into, checked against a recorded report
       - uses: actions/download-artifact@v4
         with:
           path: tests/visual/blobs
@@ -81,6 +96,39 @@ jobs:
           name: visual-report
           path: tests/visual/report
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: visual-report-data
+          path: tests/visual/report.json
+          retention-days: 3
       - run: node support/summary.mjs report.json >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ needs.states.result != 'success' }}
         run: exit 1
+
+  # A run that nobody is watching (the schedule, a push to main) and that fails tells somebody: a new finding gets
+  # an issue, a finding that already has an open one gets a comment there. A pull request shows its own red check.
+  findings:
+    name: Findings
+    if: ${{ !cancelled() && needs.report.result == 'failure' && (github.event_name == 'schedule' || github.event_name == 'push') }}
+    needs: report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        working-directory: tests/visual
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: visual-report-data
+          path: tests/visual
+      - run: node support/findings.mjs report.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

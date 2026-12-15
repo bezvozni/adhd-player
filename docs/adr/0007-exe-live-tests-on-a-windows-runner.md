@@ -30,7 +30,8 @@ press of right Ctrl skips their track, a held right Ctrl pauses it, and a held l
   that touch the exe's code, on pushes to `main` and on a schedule.
 - A failed test runs twice more on its own (`tests/exe/run.py`). Failing every time makes it a finding; passing on
   a retry makes it unsteady, which is reported and fails nothing. A scheduled run or a push to `main` with a
-  finding opens an issue labelled `exe-finding`, or comments on the open one (`tests/exe/findings.py`).
+  finding opens an issue labelled `exe-finding`, or comments on the open one at most once a day unless the error
+  changed (`tests/exe/findings.py`).
 
 ## Alternatives
 
