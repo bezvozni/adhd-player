@@ -25,9 +25,12 @@ def probe(player):
     heard = threading.Event()
     try:
         from desktop.windows import volume
+        started = time.monotonic()
         volume.wait_volume_event(0.01)
-        time.sleep(1)
-        step(f"desktop.windows.volume: watch thread registered a callback: {volume._watch['callback'] is not None}")
+        while volume._watch["callback"] is None and time.monotonic() - started < 15:
+            time.sleep(0.05)
+        step(f"desktop.windows.volume: watch thread registered a callback: {volume._watch['callback'] is not None} "
+             f"after {time.monotonic() - started:.2f} s")
     except Exception:
         step("desktop.windows.volume failed:\n" + traceback.format_exc())
 

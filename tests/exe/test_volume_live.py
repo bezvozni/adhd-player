@@ -45,27 +45,38 @@ class WindowsVolume(unittest.TestCase):
 
     def test_a_change_made_elsewhere_wakes_the_wait_at_once(self):
         live.set_volume(40)
+        # The first wait starts a thread that registers with Windows; on a cold start (imports without .pyc files)
+        # that takes a moment, and a change made before it is not reported. So wait for the registration first.
         waiter = subprocess.Popen(
             [str(live.PYTHON), "-X", "utf8", "-B", "-c",
              "import sys, time; sys.path.insert(0, %r)\n"
-             "from desktop.windows.volume import wait_volume_event, system_volume\n"
-             "wait_volume_event(0.01); time.sleep(1)\n"          # the watch thread registers with Windows
-             "print('ready', flush=True); t = time.monotonic(); wait_volume_event(10)\n"
-             "print(round(time.monotonic() - t, 2), system_volume(), flush=True)" % str(live.PLAYER)],
+             "from desktop.windows import volume\n"
+             "t = time.monotonic(); volume.wait_volume_event(0.01)\n"
+             "while volume._watch['callback'] is None and time.monotonic() - t < 15: time.sleep(0.05)\n"
+             "print('ready', round(time.monotonic() - t, 2), volume._watch['callback'] is not None, flush=True)\n"
+             "t = time.monotonic(); volume.wait_volume_event(10)\n"
+             "print(round(time.monotonic() - t, 2), volume.system_volume(), flush=True)" % str(live.PLAYER)],
             cwd=str(live.PLAYER), stdout=subprocess.PIPE, text=True)
         try:
-            self.assertEqual(waiter.stdout.readline().strip(), "ready")
+            ready, took, registered = waiter.stdout.readline().split()
+            self.assertEqual(ready, "ready")
+            if registered != "True":
+                self.fail(f"the volume watch did not register with Windows within {took} s. volume_probe.py says:\n"
+                          + self.probe())
             time.sleep(0.5)
             live.set_volume(55)
             waited, level = waiter.stdout.readline().split()
         finally:
             live.stop(waiter)
-        if float(waited) >= 3.0:
-            probe = subprocess.run([str(live.PYTHON), "-X", "utf8", "-B", str(Path(__file__).with_name("volume_probe.py")),
-                                    str(live.PLAYER)], cwd=str(live.PLAYER), capture_output=True, text=True, timeout=60)
-            self.fail(f"the wait did not wake on Windows' change event (waited {waited} s). volume_probe.py says:\n"
-                      + probe.stdout + probe.stderr[-2000:])
+        self.assertLess(float(waited), 3.0, f"the wait did not wake on Windows' change event (the watch registered "
+                                            f"after {took} s). volume_probe.py says:\n" + self.probe())
         self.assertEqual(int(level), 55)
+
+    @staticmethod
+    def probe():
+        done = subprocess.run([str(live.PYTHON), "-X", "utf8", "-B", str(Path(__file__).with_name("volume_probe.py")),
+                               str(live.PLAYER)], cwd=str(live.PLAYER), capture_output=True, text=True, timeout=60)
+        return done.stdout + done.stderr[-2000:]
 
 
 @live.ONLY_ON_CI
