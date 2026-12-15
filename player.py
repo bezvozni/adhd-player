@@ -225,7 +225,7 @@ def _start_fraction(track, rapid):
     return 0
 
 
-def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile):
+def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile, playable):
     """Return playable options and their distances, without admitting a next track."""
     mode = selection_mode()
     with music._lock:
@@ -242,16 +242,27 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
     if plan['skip_burst'] or len(rows) + len(top_rows) > reserve:
         random.Random(current).shuffle(rows)
     combined_rows = top_rows + rows
-    options = []
+    # While Drive is the only store, a recording can play now only if it is already in RAM or in the disk cache.
+    # The request read that once (playable), so the walk needs no database or disk until it has its candidates.
+    cached = playable['cloud'] if playable['cloud_primary'] else None
+    options, picked, cold = [], [], []
     for start in range(0, len(combined_rows), pool_target):
         chunk = [dict(videoId=vid, title=title, artists=artists, source=source_by_id.get(vid) or '',
                       platform=catalog.player_identity(vid)[0])
                  for vid, title, artists in combined_rows[start:start + pool_target]
                  if not music.title_rules_fail(title, artists or '')]
-        if chunk:
+        if cached is not None:
+            picked.extend(t for t in chunk if t['videoId'] in cached)
+            # As before, the first two recordings of each chunk that are not cached yet are asked from Drive.
+            cold.extend([t['videoId'] for t in chunk if t['videoId'] not in cached][:2])
+        elif chunk:
             options.extend(local_audio.ready_tracks(con, chunk))
-        if len(options) >= pool_target:
+        if len(options) + len(picked) >= pool_target:
             break
+    if picked:
+        options = local_audio.ready_tracks(con, picked)
+    if cold:
+        local_audio.prefetch(con, cold)
     with music._lock:
         real_src = _real_sources(con, [t['videoId'] for t in options])
     cluster_by_id = {
@@ -363,7 +374,8 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
         with _selection_lock:
             with music._lock:
                 unavailable = _blocked(con)
-            files = local_audio.status(con, unavailable | {current})
+            playable = local_audio.availability(con)   # read once, for the numbers and for the options below
+            files = local_audio.status(con, unavailable | {current}, playable)
             with music._lock:
                 now = time.time()
                 plan = play_queue.policy(con, now)
@@ -383,7 +395,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 if settled and plan['skip_burst']:
                     plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
                 reserve = plan['discovery_reserve']
-                options = _exploration_options(con, current, src, blocked, parked, plan, profile)
+                options = _exploration_options(con, current, src, blocked, parked, plan, profile, playable)
                 planned = []
                 if trust > .5 or plan['skip_burst'] or not options:
                     eligible = list(_eligible_committed(con, committed, current, unavailable))
