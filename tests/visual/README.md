@@ -52,7 +52,7 @@ starts no checks by itself; the workflow starts the `Visual` check for it.
 A state whose window does not tell the truth today carries a `known` mark with the number of its issue:
 
 ```js
-await player.check('queue-empty', { known: { 'silence has a reason in the window': 77 } });
+await player.check('paused-replaced-in-place', { known: { 'silence has a reason in the window': 79 } });
 ```
 
 The test passes while the claim keeps failing, and fails as soon as the claim holds. So the change that fixes the
