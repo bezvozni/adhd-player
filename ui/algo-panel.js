@@ -8,8 +8,9 @@ const ALGO_LABELS={experience:'Long-term listening',game:'This session',similari
   intro:'Heard sound',session_mood:'Session mood',jev:'Jev labels',novelty:'Exploration',prior:'Initial rank',
   calibration:'Bet calibration'};
 // /api/stats answers at once with the snapshot the worker has; an answer older than 5 s makes it collect a new one.
-// A track change asks for a fresh collection (?fresh=1). The panel reads also before the first track: the worker itself
-// starts no collection while it picks that track (player.stats), so the read costs it nothing then.
+// A track change asks for a fresh collection (?fresh=1). The panel reads also before the first track. After a worker
+// start the worker itself starts no collection until its first pick has answered (player.stats); a page opened later,
+// on a worker that has been running, gets the usual background collection beside its first /api/next.
 const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
 
 export function mount(host, saved){

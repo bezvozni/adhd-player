@@ -1172,8 +1172,9 @@ async function testAlgorithmPanel(){
   assert.equal(guest.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),0);
 }
 
-// The stats read must not pile onto a busy worker: nothing is asked before the first track is known, and the wait
-// between reads counts from the end of the previous one, whether it was answered or failed.
+// The stats read must not pile onto a busy worker: the wait between reads counts from the end of the previous one,
+// whether it was answered or failed. Before the first track the panel reads too; the worker holds the collection back
+// while it picks its first track after a start (player.stats).
 async function testAlgorithmPanelStatsCadence(){
   function cadence(fails){
     const page=gestureHarness();
