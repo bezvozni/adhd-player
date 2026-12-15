@@ -8,16 +8,14 @@ const ALGO_LABELS={experience:'Long-term listening',game:'This session',similari
   intro:'Heard sound',session_mood:'Session mood',jev:'Jev labels',novelty:'Exploration',prior:'Initial rank',
   calibration:'Bet calibration'};
 // /api/stats answers at once with the snapshot the worker has; an answer older than 5 s makes it collect a new one.
-// A track change asks for a fresh collection (?fresh=1). With no track at all the panel still reads after 90 s, so an
-// empty library is shown as empty and not as loading.
-const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000, ALGO_NO_TRACK_WAIT_MS=90000;
+// A track change asks for a fresh collection (?fresh=1). The panel reads also before the first track: the worker itself
+// starts no collection while it picks that track (player.stats), so the read costs it nothing then.
+const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
 
 export function mount(host, saved){
   const {$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
          guest:GUEST, preview:PREVIEW}=host;
   let algoStats=saved?.stats??null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
-  let algoTrackKnown=!!saved?.trackKnown;   // false while the page still waits for its first track
-  let algoWaitingSince=null;                 // when the panel first found no track
   function algoContributions(t){
     if(t?.bet_contributions&&typeof t.bet_contributions==='object') return t.bet_contributions;
     const saved=t?.bet_components||{};
@@ -103,14 +101,11 @@ export function mount(host, saved){
       '<p class="algo-line">'+(stats?'No source has ready tracks.':'Loading…')+'</p>');
   }
   // Read the stats when the track changes (twice: the first answer is the snapshot the worker already had, and asking
-  // with ?fresh=1 makes it collect a new one), after a like, and every 15 s. Not before the first track is known, the
-  // worker is busy picking it, unless no track has come for 90 s.
+  // with ?fresh=1 makes it collect a new one), after a like, and every 15 s.
   async function refresh(){
     if(GUEST||PREVIEW||algoStatsPending||!host.alive()) return;
     const cur=host.cur();
     const now=host.now();
-    if(cur) algoTrackKnown=true;
-    else if(!algoTrackKnown&&now-(algoWaitingSince??=now)<ALGO_NO_TRACK_WAIT_MS) return;
     const key=cur?queueKey(cur):'';
     const changed=key!==algoStatsKey, recheck=algoRecheckAt&&now>=algoRecheckAt;
     if(!changed&&!recheck&&now<algoStatsAt+ALGO_STATS_EVERY_MS) return;
@@ -133,5 +128,5 @@ export function mount(host, saved){
   return {render, refresh,
     recheckSoon(ms=0){ algoRecheckAt=host.now()+ms },                 // a like asks for a fresh read
     reset(){ algoStats=null; algoSignature=null },
-    state:()=>({stats:algoStats, recheckAt:algoRecheckAt, trackKnown:algoTrackKnown})};
+    state:()=>({stats:algoStats, recheckAt:algoRecheckAt})};
 }

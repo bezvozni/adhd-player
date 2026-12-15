@@ -217,8 +217,10 @@ def get_ping(h, qs):
 
 def get_next(h, qs):
     n = int(qs['n'][0]) if 'n' in qs else None
-    return h._json(player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
-                                      settled=qs.get('settled') == ['1']))
+    tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
+                                settled=qs.get('settled') == ['1'])
+    player.first_pick_answered()   # from now on /api/stats may collect its numbers
+    return h._json(tracks)
 
 
 def get_jev_usage(h, qs):
