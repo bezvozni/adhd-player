@@ -14,7 +14,7 @@ The server runs as a thread of the worker (music.py worker), so it is always up.
 """
 import json, mimetypes, os, queue, random, secrets, sqlite3, subprocess, threading, time
 from collections import defaultdict
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from itertools import islice, zip_longest
 from pathlib import Path
 from urllib.parse import quote
@@ -94,8 +94,48 @@ def soundcloud_url(con, vid):
 
 
 _selection_lock = threading.Lock()
+# The page's events do not wait for a selection in flight, which can take minutes. A selection that read the
+# exclusions before a start was committed learns about that start here and leaves the track out.
+# Lock order: _selection_lock, then music._lock, then _started_guard, which guards only the two names below.
+# An event takes music._lock without _selection_lock and commits before it releases music._lock.
+_started_guard = threading.Lock()
+_started = set()   # (database, videoId) of the starts recorded since a selection last read the exclusions
+_open_views = 0    # queue views in flight: they read the database without any lock
 _EXPLORATION_POOL = 96
 _GENERIC_SOURCES = {'', 'youtube_recommendations'}
+
+
+def _note_started(vid):
+    """Called under music._lock, in the block that commits the start."""
+    with _started_guard:
+        _started.add((music.DB, vid))
+
+
+def _forget_started():
+    """Called under music._lock, in the block where a selection reads the exclusions. Every start noted so far has
+    left its own block, so this read and every later one see its `served` row. A queue view in flight may still hold
+    an older snapshot of the database: while there is one, the ids stay for the next selection."""
+    with _started_guard:
+        if not _open_views:
+            _started.clear()
+
+
+def _not_started(tracks):
+    with _started_guard:
+        return [t for t in tracks if (music.DB, t['videoId']) not in _started]
+
+
+@contextmanager
+def _open_view():
+    """Around a queue view that reads the database without any lock: started ids are kept until it has finished."""
+    global _open_views
+    with _started_guard:
+        _open_views += 1
+    try:
+        yield
+    finally:
+        with _started_guard:
+            _open_views -= 1
 
 
 def selection_mode():
@@ -326,7 +366,8 @@ def _ready_queue_view(current, settled):
             tracks = []
             for track in _eligible_committed(con, committed, current, unavailable):
                 vid = track['videoId']
-                if vid not in files or not ready(vid):
+                # Left out before counting, so a start the snapshot does not show yet does not shorten the list.
+                if vid not in files or not _not_started([track]) or not ready(vid):
                     continue
                 raw_path, url = files[vid]
                 if vid in cloud:
@@ -344,6 +385,7 @@ def _ready_queue_view(current, settled):
                 tracks.append(audio)
                 if len(tracks) >= plan['discovery_reserve'] + 1:
                     break
+            tracks = _not_started(tracks)   # a start can also land while this loop runs
             if not tracks:
                 return None
             artwork = catalog.artwork_urls(con, (t['videoId'] for t in tracks))
@@ -365,7 +407,8 @@ def _ready_queue_view(current, settled):
 def next_tracks(n=None, current='', view=False, explore=False, settled=False):
     """Fill the queue to the current trust depth without discarding admitted tracks."""
     if view and explore and n != 0 and (not current or _selection_lock.locked()):
-        ready = _ready_queue_view(current, settled)
+        with _open_view():
+            ready = _ready_queue_view(current, settled)
         if ready:
             return ready
     con = music.db()
@@ -374,6 +417,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
         with _selection_lock:
             with music._lock:
                 unavailable = _blocked(con)
+                _forget_started()
             playable = local_audio.availability(con)   # read once, for the numbers and for the options below
             files = local_audio.status(con, unavailable | {current}, playable)
             with music._lock:
@@ -411,7 +455,9 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                         planned = accepted[:1]
                         options = (accepted[1:] + play_queue.alternating_stakes(options,
                                    low_first=plan['next_low'], primary_since_soundcloud=plan['primary_since_soundcloud']))[:reserve]
-                return {**profile, 'tracks': planned, 'exploration': options, 'selection_depth': 1, 'single_next': True,
+                # A track that started while this selection ran is not offered again.
+                return {**profile, 'tracks': _not_started(planned), 'exploration': _not_started(options),
+                        'selection_depth': 1, 'single_next': True,
                         'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
             extra = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=src.get(current) or ''),
                      retention.reward('early', 3, 0)) if anchor else None
@@ -461,6 +507,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 if admit and not ready and not committed:
                     library = local_audio.library_tracks(con, n=None, exclude={current})
                     ready = play_queue.alternating_stakes(library, primary_since_soundcloud=plan['primary_since_soundcloud'])
+                ready = _not_started(ready)   # a track that started while this selection ran is not admitted
                 for t in ready[:target]:
                     with music._lock:
                         t['sources'] = source_graph.sources_for(con, t['videoId'])
@@ -469,7 +516,8 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                             if r and r[0]:
                                 t['url'] = r[0]
                 with music._lock:
-                    if play_queue.append(con, ready, target):
+                    # Checked again under the lock that a start holds: neither can fall between check and admission.
+                    if play_queue.append(con, _not_started(ready), target):
                         play_queue.reprice(con, [], key)
                     con.commit()
             with music._lock:
@@ -482,7 +530,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 result = [dict(t, start_fraction=_start_fraction(t, plan['rapid_skipping']),
                                **({'excerpt': True} if t['videoId'].startswith('tt:') else {}),
                                **({'sources': origins} if (origins := source_graph.sources_for(con, t['videoId'])) else {}))
-                          for t in result]
+                          for t in _not_started(result)]
                 result = result if n is None else result[:max(0, n)]
                 if not view:
                     return result
@@ -497,6 +545,10 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
 
 
 def on_event(e):
+    # No step here takes _selection_lock: the page sends its events one after another and asks for no new queue
+    # while one is unanswered, so an event must not wait for a selection in flight. Each step is one short
+    # transaction, begun and committed under music._lock; the selection reads and writes the same rows under
+    # music._lock too, so neither sees half of the other's step.
     con = music.db()
     _tables(con)
     music.plays_table(con)
@@ -507,7 +559,7 @@ def on_event(e):
             return  # A late acknowledgement or retry cannot turn navigation into listening.
     if kind in ('early', 'alt_x', 'end'):
         updates.track_boundary()   # a pending worker update restarts here, between tracks
-        with _selection_lock, music._lock:
+        with music._lock:
             additions = play_queue.note_transition(con, e)
             con.commit()
         if additions is not None:
@@ -518,7 +570,7 @@ def on_event(e):
         import sources
         sources.WAKE.set()
     if kind in ('early', 'alt_x') and e.get('manual_switch') and e.get('played') == [] and e.get('dwell') == 0:
-        with closing(con), _selection_lock, music._lock, con:
+        with closing(con), music._lock, con:
             if _already_unheard(con, e):
                 return
             placed = con.execute('select reward from bet_forecast where queue_id=? and videoId=?',
@@ -533,20 +585,20 @@ def on_event(e):
                          e.get('queue_id'), bet_forecast.placed(con, e)))
         return
     if kind == 'start' or kind.startswith('unplayable'):
+        probe = type(e.get('queue_id')) is int and e['queue_id'] < 0
+        ready = bool(local_audio.ready_tracks(con, [{'videoId':vid}])) if probe and kind == 'start' else False
         # Queue consumption and exclusion from future selection are one transition.
-        with _selection_lock:
-            probe = type(e.get('queue_id')) is int and e['queue_id'] < 0
-            ready = bool(local_audio.ready_tracks(con, [{'videoId':vid}])) if probe and kind == 'start' else False
-            with music._lock:
-                consumed = play_queue.consume(con, e, probe_ready=ready)
-                if kind == 'start' and not consumed:
-                    con.close()
-                    return  # duplicate/stale acknowledgement cannot consume another occurrence
-                if kind == 'start':
-                    bet_forecast.start(con, e, retention.arms)
-                table = 'served' if kind == 'start' else 'unplayable'
-                con.execute(f"insert or replace into {table} values(?,datetime('now'))", (vid,))
-                con.commit()
+        with music._lock:
+            consumed = play_queue.consume(con, e, probe_ready=ready)
+            if kind == 'start' and not consumed:
+                con.close()
+                return  # duplicate/stale acknowledgement cannot consume another occurrence
+            if kind == 'start':
+                bet_forecast.start(con, e, retention.arms)
+                _note_started(vid)   # for a selection that read the exclusions before this commit
+            table = 'served' if kind == 'start' else 'unplayable'
+            con.execute(f"insert or replace into {table} values(?,datetime('now'))", (vid,))
+            con.commit()
     local_audio.finish(con, e)
     if kind.startswith("unplayable"):  # "unplayable:<YT error code>" (101/150 = embedding off, 100 = removed)
         music.log(f"player: {kind}  {e.get('artists')} — {e.get('title')}")
