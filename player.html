@@ -1450,6 +1450,9 @@ function liveAdopt(s){
   }else $('startbtn').hidden=!X?.audio?.paused;
   startClocks();
   if(s.yielding) yieldToActivePage().catch(()=>{});   // another window took over while the old page asked (#93)
+  // With no track in progress the old page was waiting: for its first track, for a queue that had nothing ready, or
+  // between two tracks. Its pending requests and retries died with it (issue #92), so this page asks again.
+  if(!emergencyPaused&&!PREVIEW&&(!cur||!X?.audio||X.audio.ended)) play();
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);
 applyMode();

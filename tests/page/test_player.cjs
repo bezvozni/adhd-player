@@ -222,6 +222,52 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
   loading.run("X.audio.listeners.playing()");
   assert.deepEqual(shown(loading),{playing:'true',status:'',button:null},'and clears when the audio comes');
 }
+// Issue #92: a page replaced while no track is in progress (waiting for the first one, "No track ready", between two
+// tracks) starts the music by itself once a track is ready. The old page's requests and retries die with it.
+async function testReplacedPageStartsMusicWhenNothingPlays(){
+  const waiting=`api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?new Promise(()=>{}):Promise.resolve([]) };`;
+  const answering=`api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?tracks.map(t=>({...t})):[] };`;
+  async function replace(page){
+    page.run(`
+      var handed=LIVE.handover(), versionBefore=playVersion;
+      clearTimeout(retry); clearTimeout(gate);   // the old generation's timers die with it
+      poll=async()=>{};                         // the command poll would spin on the stub api() that answers at once
+      refillPending=null; eventDelivery=null;   // the new generation has none of the old one's requests
+      ${answering}
+      liveAdopt(handed);
+    `);
+    for(let i=0;i<4;i++) await settle();
+  }
+  const now=page=>JSON.parse(page.run(`JSON.stringify({track:cur?.videoId??null, heard:!!(X?.audio&&!X.audio.paused&&!X.audio.ended),
+    playing:$('player-shell').dataset.playing??null, asked:playVersion>versionBefore})`));
+
+  const first=gestureHarness();
+  first.run('q=[];'+waiting); first.run('play()'); await settle();
+  assert.equal(first.run('cur'),null,'The old page waits for its first track');
+  await replace(first);
+  assert.deepEqual(now(first),{track:'a',heard:true,playing:'true',asked:true},'Waiting for the first track: the new page starts it');
+
+  const empty=gestureHarness();
+  empty.run("q=[]; api=async(url,body)=>{ calls.push({url,body}); return [] }"); await empty.run('play()'); await settle();
+  assert.equal(empty.dom.get('title').textContent,'No track ready');
+  await replace(empty);
+  assert.deepEqual(now(empty),{track:'a',heard:true,playing:'true',asked:true},'"No track ready": the new page asks again and plays');
+
+  const between=gestureHarness(); await between.start();
+  between.run('q=[];'+waiting+' X.audio.currentTime=X.audio.duration; ended()'); await settle();
+  assert.equal(between.run('cur.videoId'),'a','The old page waits for the next track after "a" ended');
+  await replace(between);
+  assert.deepEqual(now(between),{track:'b',heard:true,playing:'true',asked:true},'Between two tracks: the new page plays the next one');
+  assert.equal(between.run("calls.filter(c=>c.url.startsWith('/api/next')).length")>=2,true);
+
+  // A track in progress, or a pause: nothing starts.
+  const playing=gestureHarness(); await playing.start();
+  await replace(playing);
+  assert.deepEqual(now(playing),{track:'a',heard:true,playing:'true',asked:false},'A playing track is left alone');
+  const paused=gestureHarness(); await paused.start(); paused.run('togglePause()');
+  await replace(paused);
+  assert.deepEqual(now(paused),{track:'a',heard:false,playing:'false',asked:false},'A pause stays a pause');
+}
 async function testSkipBeforeSoundReportsNavigationEvidence(){
   const page=gestureHarness();
   page.run('Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }');
@@ -1998,6 +2044,7 @@ return vm.runInContext('pendingRefill',context);
   await testAlgorithmPanel();
   await testAlgorithmPanelStatsCadence();
   await testReplacedPageKeepsWhatTheWindowShowed();
+  await testReplacedPageStartsMusicWhenNothingPlays();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();
