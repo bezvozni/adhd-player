@@ -8,6 +8,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 |---|---|---|---|
 | [0001](0001-tests-grouped-by-area.md) | Accepted | Every test lives in `tests/<area>/`, paths from `tests/paths.py`, one discover command in CI | `tests/repo/test_layout.py` |
 | [0002](0002-exe-carries-no-ffmpeg.md) | Accepted | The exe carries no ffmpeg: the player uses the system one, installs the latest stable one when there is none, and asks before touching one that does not fit | `tests/desktop/test_ffmpeg_tool.py` |
+| [0007](0007-exe-live-tests-on-a-windows-runner.md) | Accepted | The exe's keys and volume are tested live on a CI Windows runner only; a repeated failure opens an issue | `tests/exe/test_findings.py` |
 
 ## Rules
 
