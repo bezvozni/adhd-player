@@ -1,7 +1,9 @@
 # ADHDPlayer.exe (M58)
 
-One Windows executable for the whole player. The exe is the shell (window, tray, autostart, bundled runtimes); the
-player itself stays plain files beside it, so a change to `player.html` or the Python worker needs no exe rebuild.
+One Windows executable for the whole player, a few MB. The exe is the shell (window, tray, autostart) and the
+player's own code; the player itself stays plain files beside it, so a change to `player.html` or the Python worker
+needs no exe rebuild. It carries no other program: Python, its packages and ffmpeg are found on the PC or downloaded
+from their official sources on the first start (see "Python" and "ffmpeg" below).
 
 ## Why this wrapper
 
@@ -10,18 +12,19 @@ A thin C# WinForms + WebView2 shell, compiled by the `csc.exe` that ships with W
 - **One exe that unpacks once beside itself** (the listener's December 5 requirement). Electron's portable target and
   PyInstaller/Nuitka one-file builds unpack into a temp folder on every start.
 - **No new toolchain**: no Node, Rust or .NET SDK. Local build and CI build take about a minute after the first download.
-- **Small shell**: the window is the WebView2 runtime already in Windows 10/11; the exe's size is the payload
-  (embedded Python, packages). ffmpeg and rclone are not in it: see "ffmpeg" and "Google Drive sign-in" below.
+- **Small shell**: the window is the WebView2 runtime already in Windows 10/11; the exe's size is the player's own
+  code. Python, ffmpeg and rclone are not in it: see "Python", "ffmpeg" and "Google Drive sign-in" below.
 - **Least rewrite**: the worker, `desktop/` adapter, pycaw volume and the player keys (`hotkeys/keys.py`, Python,
-  Raw Input; AutoHotkey was dropped on 2026-12-08) run unchanged on the bundled Python.
+  Raw Input; AutoHotkey was dropped on 2026-12-08) run unchanged on the player's own Python.
 
 Alternatives stay available: the Electron shell (#68, `desktop/main.js`) and the Chrome PWA window (#79).
 
 ## Build
 
-On Windows with Python 3.11 x64:
+On Windows with any Python 3:
 
     python desktop/windows/exe/build.py          # -> desktop/windows/exe/dist/ADHDPlayer.exe
+    python desktop/windows/exe/build.py --lock   # after a change of runtime-requirements.txt (any OS, needs pip)
 
 CI (`.github/workflows/windows-exe.yml`) builds it on every PR that touches the player, smoke-tests it and keeps the exe
 as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release.
@@ -30,13 +33,42 @@ as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHu
 
     ADHDPlayer.exe
     player\                   the player source; your data (cache, auth, state, library) is created here
-    player\runtime\python     embedded Python 3.11 with runtime-requirements.txt
+    player\runtime\python     the player's own Python 3.11 and its packages, downloaded on the first start
     player\runtime\tools      a separate copy of ffmpeg when there is one (MUSIC_TOOLS)
     player\webview            the window's own browser profile (autoplay allowed)
     player\window.txt         where the window was left (x,y,width,height,maximized)
     player\shell.log          what the shell did
 
 A newer exe unpacks its code over `player\`; data folders are never in the payload and are never touched.
+
+## Python
+
+The exe carries no Python ([ADR-0005](../../../docs/adr/0005-exe-carries-no-python.md)). Before the worker starts,
+the shell (`Runtime.cs`) looks at `player\runtime\python`:
+
+- **Nothing there (a first launch):** it downloads the official embeddable Python from python.org and the packages
+  from PyPI, about 27 MB together, and the window shows the progress. It needs the internet once and takes about a
+  minute. Without a connection the window says so and tries again every 30 seconds for ten minutes; after that the
+  next start of the exe tries again.
+- **A Python is there** (it came inside an older exe): it stays, and nothing is asked. Packages whose locked version
+  differs are replaced, the rest are left alone.
+- **Everything matches the lock:** nothing runs; the start is as fast as before.
+
+What exactly is downloaded is in `desktop/windows/runtime-lock.json`: the Python archive and one wheel per package,
+each with its address and SHA-256. A file that does not match is deleted and never unpacked. The runtime is made in
+`player\runtime\python.partial` and renamed when it is complete, so an interrupted first launch simply starts again.
+The packages are unpacked by `desktop/windows/runtime_packages.py` (standard library only, no pip).
+
+The player always uses this copy and never a Python installed on the PC: the packages are built for one exact
+Python version, and a system Python can change or disappear under the player.
+
+An exe from before this change refuses to replace itself with a download under 10 MB. It reaches this small exe
+through an exe that checks a download by the release's size and SHA-256 instead (issue #68); a player that missed
+that one is updated by replacing `ADHDPlayer.exe` by hand once.
+
+To add or update a package: edit `runtime-requirements.txt`, run `build.py --lock`, commit both. No new exe is
+needed: the packages are installed when the worker restarts after that update (`updates.py`), or at the next start
+of the exe.
 
 ## ffmpeg
 
@@ -117,7 +149,8 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
 
 - `--background` start the worker and the tray icon only (used by "Start with Windows")
 - `--root <folder>` run the player from another folder, e.g. a git checkout, with this exe's runtimes
-- `--extract-only`, `--no-window [--wait N]` used by the CI smoke test
+- `--extract-only`, `--prepare` (unpack, get Python and its packages, exit), `--no-window [--wait N]` used by the
+  CI smoke test
 
 The exe always runs its own worker from `player\`. A worker from another folder that answers on 127.0.0.1:8791 (seen
 by `/api/ping` root and pid) is stopped; if this exe has no data yet, that folder's data is copied in once
@@ -125,7 +158,7 @@ by `/api/ping` root and pid) is stopped; if this exe has no data yet, that folde
 
 ## Not yet
 
-- The style model (sentence-transformers) is not bundled: it would add about 1 GB.
+- The style model (sentence-transformers) is not downloaded: it would add about 1 GB.
 - The exe is unsigned, so SmartScreen warns on first start.
 
 ## The tray menu

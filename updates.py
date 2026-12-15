@@ -11,12 +11,13 @@ Two kinds of player folder:
          never in the zip, so they are never touched.
 
 After an update the worker restarts itself (a detached helper waits for its lock to free and starts it again);
-player.html changes reach the open page by themselves (live UI, /api/ui-version).
+player.html changes reach the open page by themselves (live UI, /api/ui-version). When the update changed the exe's
+package lock, that helper installs the packages before the worker starts (sync_packages).
 
   GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy}
   POST /api/update {action: check|apply}
 """
-import io, json, os, subprocess, sys, threading, time, zipfile
+import importlib.util, io, json, os, subprocess, sys, threading, time, zipfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -286,6 +287,31 @@ def watch(root=HERE):
     threading.Thread(target=loop, daemon=True, name="updates").start()
 
 
+def sync_packages(python=None, root=HERE):
+    """The exe's own Python (docs/adr/0005): an update may have changed desktop/windows/runtime-lock.json. Bring the
+    packages to it while no worker runs. Returns how many were installed. A failure is logged and the worker starts
+    with the packages it has; the exe tries again at its next start."""
+    python = Path(python or sys.executable).parent
+    lock = root / "desktop" / "windows" / "runtime-lock.json"
+    installer = root / "desktop" / "windows" / "runtime_packages.py"
+    if python != root / "runtime" / "python" or not lock.exists() or not installer.exists():
+        return 0    # a checkout runs on the developer's own Python: its packages are not the player's to change
+    try:
+        spec = importlib.util.spec_from_file_location("runtime_packages", installer)
+        packages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packages)
+        marker = python / ".runtime-lock"
+        if marker.exists() and marker.read_text(encoding="ascii").strip() == packages.lock_id(lock):
+            return 0
+        done = packages.sync(lock, python / "Lib" / "site-packages", marker)
+        if done:
+            _log("packages installed: " + ", ".join(f"{item['name']} {item['version']}" for item in done))
+        return len(done)
+    except Exception as error:   # no network, a file in use: play with what is there
+        _log(f"packages not updated: {type(error).__name__}: {error}")
+        return 0
+
+
 def _restart_main(pid):
     sys.path.insert(0, str(HERE))
     import desktop
@@ -294,6 +320,7 @@ def _restart_main(pid):
         if not desktop.is_locked(str(lock)):
             break
         time.sleep(0.5)
+    sync_packages()
     flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
     subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(HERE / "music.py"), "ensure-worker"], cwd=HERE,
                      creationflags=flags, close_fds=True)

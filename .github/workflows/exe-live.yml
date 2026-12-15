@@ -65,8 +65,9 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'adhd'
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item desktop/windows/exe/dist/ADHDPlayer.exe $dir
-          $p = Start-Process (Join-Path $dir 'ADHDPlayer.exe') -ArgumentList '--extract-only' -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "unpack failed (exit $($p.ExitCode))" }
+          # --prepare: unpack, then download Python and its packages as a first launch does (docs/adr/0005).
+          $p = Start-Process (Join-Path $dir 'ADHDPlayer.exe') -ArgumentList '--prepare' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content (Join-Path $dir 'player\shell.log') -Tail 20; throw "unpack failed (exit $($p.ExitCode))" }
           "ADHD_EXE_DIR=$dir" >> $env:GITHUB_ENV
       - name: Windows has a volume to move
         shell: pwsh

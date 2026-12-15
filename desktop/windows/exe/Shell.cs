@@ -1,13 +1,15 @@
 // M58: the player as one Windows executable (ADHDPlayer.exe).
 //
-// The exe is the shell: window, tray, autostart and the bundled runtimes. The "brains" (player.html, the Python
-// worker, the player keys) are plain files that the exe unpacks once into a "player" folder beside
-// itself, so editing them needs no rebuild. A new exe version re-unpacks the code and runtimes over that folder;
-// the listener's data folders (cache, auth, state, library, browser) are never in the payload and are never touched.
+// The exe is the shell: window, tray and autostart. The "brains" (player.html, the Python worker, the player keys)
+// are plain files that the exe unpacks once into a "player" folder beside itself, so editing them needs no rebuild.
+// A new exe version re-unpacks the code over that folder; the listener's data folders (cache, auth, state, library,
+// browser) are never in the payload and are never touched. No program is in the payload: Python, ffmpeg and the
+// rest are found on the PC or downloaded from their official sources (docs/adr/0002, 0003, 0005).
 //
 //   ADHDPlayer.exe
 //   player\                 the player source (music.py, player.html, desktop\, sources\ ...)
-//   player\runtime\python   embedded Python 3.11 with the worker's packages
+//   player\runtime\python   embedded Python 3.11 with the worker's packages; not in the exe: the first start
+//                           downloads it from python.org and PyPI (Runtime.cs, desktop\windows\runtime-lock.json)
 //   player\runtime\tools    MUSIC_TOOLS: ffmpeg only as the separate copy the listener asked for, or what
 //                           an older exe unpacked (the exe carries no ffmpeg: ffmpeg_tool.py finds or installs one)
 //   player\runtime\webview2 WebView2Loader.dll
@@ -66,6 +68,8 @@ namespace AdhdPlayer
             {
                 Unpack.IfNeeded(Path.Combine(Home, "player"));
                 if (Has(args, "--extract-only")) return 0;
+                if (Has(args, "--prepare"))   // CI and headless use: unpack, get Python and its packages, exit
+                    return PythonRuntime.Ensure() && PythonRuntime.Failure == "" ? 0 : 5;
                 if (Has(args, "--no-window"))   // CI smoke test and headless use: start the worker, report, exit
                     return EnsureWorker(TimeSpan.FromSeconds(ArgInt(args, "--wait", 90))) ? 0 : 3;
                 return RunWindow(args, showSignal);
@@ -212,6 +216,8 @@ namespace AdhdPlayer
                 // First start next to no data of our own: take the listener's data from that folder (Migrate.cs).
                 if (!Migrate.HasData(Root) && Migrate.HasData(root)) Migrate.Import(root);
             }
+            // The exe carries no Python: the first start downloads it (Runtime.cs). Nothing to do when it is there.
+            if (!PythonRuntime.Ensure()) { Log("no Python to run the worker with: " + PythonRuntime.Failure); return false; }
             var start = new ProcessStartInfo(Python(true), "-X utf8 -B \"" + Path.Combine(Root, "music.py") + "\" ensure-worker");
             start.WorkingDirectory = Root;
             start.UseShellExecute = false;
@@ -587,7 +593,24 @@ namespace AdhdPlayer
                     OpenOutside(e.Uri);
                 };
                 core.NavigateToString(Message("Starting the player…<br><small>The first start takes your data from the old player folder: a few minutes.</small>"));
-                bool ready = await System.Threading.Tasks.Task.Run(() => Program.EnsureWorker(TimeSpan.FromSeconds(120)));
+                // A first launch downloads Python and its packages (Runtime.cs): the window says what is going on.
+                Action step = delegate { invoker.BeginInvoke((MethodInvoker)delegate { ShowStep(core); }); };
+                PythonRuntime.Changed += step;
+                bool ready = false;
+                try
+                {
+                    for (int attempt = 0; attempt < 20 && !ready; attempt++)
+                    {
+                        ready = await System.Threading.Tasks.Task.Run(() => Program.EnsureWorker(TimeSpan.FromSeconds(120)));
+                        if (ready || PythonRuntime.Present) break;
+                        // No Python and the download failed: usually no internet yet. Keep trying while the window is open.
+                        core.NavigateToString(Message("Не удалось скачать Python для плеера.<br><small>Нужен интернет: python.org и pypi.org. " +
+                                                      "Попробую снова через 30 секунд.<br>" + WebUtility.HtmlEncode(PythonRuntime.Failure) +
+                                                      "<br>Log: " + WebUtility.HtmlEncode(Program.LogPath) + "</small>"));
+                        await System.Threading.Tasks.Task.Delay(30000);
+                    }
+                }
+                finally { PythonRuntime.Changed -= step; }
                 if (ready) core.Navigate(Program.PlayerUrl);
                 else core.NavigateToString(Message("The local player did not start.<br><small>Log: " +
                                                    WebUtility.HtmlEncode(Program.LogPath) + "</small>"));
@@ -598,6 +621,17 @@ namespace AdhdPlayer
                 MessageBox.Show(window, "The player window could not open (is Microsoft Edge WebView2 installed?)\n\n" +
                                 ex.Message, "ADHD Player");
             }
+        }
+
+        // The step of a first launch, written into the page that is already shown (no reload, no flicker).
+        static void ShowStep(CoreWebView2 core)
+        {
+            string step = PythonRuntime.Step;
+            if (step == "") return;
+            string html = "Первый запуск: готовлю плеер<br><small>" + WebUtility.HtmlEncode(step) +
+                          "</small><br><small>Нужен интернет. Это один раз, около минуты.</small>";
+            try { core.ExecuteScriptAsync("document.body.innerHTML = " + new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(html)); }
+            catch (Exception ex) { Program.Log("step " + ex.Message); }
         }
 
         static string Message(string html)

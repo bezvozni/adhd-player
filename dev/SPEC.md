@@ -581,15 +581,20 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 ### 12.2 Exe shell (desktop/windows/exe, M58)
 
-- One exe, C# 5 compiled by Windows' own `csc.exe`, WebView2 window. It unpacks once into `player\` beside itself
-  (embedded Python 3.11). A newer exe unpacks code over `player\`; data folders are never in the
+- One exe, C# 5 compiled by Windows' own `csc.exe`, WebView2 window. It unpacks the player's code once into
+  `player\` beside itself. A newer exe unpacks code over `player\`; data folders are never in the
   payload (`test_windows_exe.py`; `desktop/windows/exe/README.md`).
+- **No Python inside** (ADR-0005, `Runtime.cs`, `desktop/windows/runtime_packages.py`, `test_runtime_packages.py`).
+  The first start downloads the official embeddable Python 3.11 from python.org and the packages from PyPI into
+  `player\runtime\python`, about 27 MB, and the window shows the progress. Every file is checked against the
+  SHA-256 in `desktop/windows/runtime-lock.json`; the runtime is renamed into place only when complete. A Python
+  that an older exe unpacked is kept. A Python installed on the PC is never used. The exe stays under 5 MB (CI).
 - **No ffmpeg inside** (ADR-0002, `ffmpeg_tool.py`, `test_ffmpeg_tool.py`). The worker uses the copy in
   `player\runtime\tools\ffmpeg` when there is one, otherwise the system ffmpeg (5.0 or newer, with ffprobe and
   https). With none at all it installs the latest stable one without a question: through winget, or as a separate
   copy in the player's folder when winget is missing or fails. A system ffmpeg that does not fit keeps being used
   while the page's status row and the tray menu ask: update the system one, put a separate copy into the player's
-  folder, or leave it. The exe stays under 55 MB (CI).
+  folder, or leave it.
 - **Autonomous:** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
   `/api/ping` root and pid) is stopped, and its data is imported once if the exe has none (`Migrate.cs`).
 - Data folder = `<exe folder>\player`. Moving the exe alone separates it from its data.
@@ -601,9 +606,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   with Windows; open the player folder; quit. Hover shows the current track.
 - **Self-update:** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; between
   tracks; the new exe starts with `--replace` and waits for the old one.
-- Flags: `--background`, `--root <folder>`, `--extract-only`, `--no-window [--wait N]`, `--replace`.
+- Flags: `--background`, `--root <folder>`, `--extract-only`, `--prepare`, `--no-window [--wait N]`, `--replace`.
 - **Gaps:** the style model (sentence-transformers, about 1 GB) is not
-  bundled, so style scoring does not run in the exe. The exe is unsigned.
+  downloaded, so style scoring does not run in the exe. The exe is unsigned.
 
 ---
 

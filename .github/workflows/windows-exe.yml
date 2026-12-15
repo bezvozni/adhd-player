@@ -38,9 +38,9 @@ jobs:
           name: ADHDPlayer-exe
           path: desktop/windows/exe/dist/ADHDPlayer.exe
           retention-days: 30
-      - name: Smoke test (unpack, imports, worker answers on 8791)
+      - name: Smoke test (unpack, first-launch download of Python, imports, worker answers on 8791)
         shell: pwsh
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'adhd'
           New-Item -ItemType Directory -Force $dir | Out-Null
@@ -51,6 +51,19 @@ jobs:
           if ($p.ExitCode -ne 0) { throw 'unpack failed' }
           $t = Measure-Command { $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit() }
           "second start (no unpack): $([math]::Round($t.TotalSeconds,1)) s"
+          # The exe carries no program (docs/adr/0002, 0003, 0005): no Python, no ffmpeg, no rclone.
+          if (Test-Path (Join-Path $dir 'player\runtime\python')) { throw 'Python is inside the exe again' }
+          if (Test-Path (Join-Path $dir 'player\runtime\tools')) { throw 'ffmpeg or rclone is inside the exe again' }
+          # A first launch for real: the embeddable Python from python.org and the packages from PyPI, each checked
+          # against the SHA-256 in desktop/windows/runtime-lock.json.
+          $t = Measure-Command { $p = Start-Process $exe -ArgumentList '--prepare' -PassThru; $p.WaitForExit() }
+          "first launch, Python and packages downloaded: $([math]::Round($t.TotalSeconds,1)) s, exit $($p.ExitCode)"
+          Get-Content (Join-Path $dir 'player\shell.log')
+          if ($p.ExitCode -ne 0) { throw 'Python was not prepared' }
+          if (Test-Path (Join-Path $dir 'player\runtime\python.partial')) { throw 'a half-made runtime was left behind' }
+          $t = Measure-Command { $p = Start-Process $exe -ArgumentList '--prepare' -PassThru; $p.WaitForExit() }
+          "second launch (nothing to download): $([math]::Round($t.TotalSeconds,1)) s, exit $($p.ExitCode)"
+          if ($p.ExitCode -ne 0 -or $t.TotalSeconds -gt 5) { throw 'the second launch prepared Python again' }
           $py = Join-Path $dir 'player\runtime\python\python.exe'
           & $py -X utf8 -B -c "import music, player, desktop, numpy, yt_dlp, pycaw.pycaw, psutil; print('imports ok', desktop.system_volume())"
           if ($LASTEXITCODE -ne 0) { throw 'imports failed' }
@@ -62,9 +75,13 @@ jobs:
           if ($k.HasExited) { throw "keys.py exited with $($k.ExitCode)" }
           if (!(Select-String -Quiet 'keys started' (Join-Path $dir 'player\cache\keys.log'))) { throw 'keys did not start' }
           Stop-Process $k
-          # The exe carries no other program. ffmpeg (docs/adr/0002): the worker uses the system one or installs one
-          # (ffmpeg_tool.py). rclone (docs/adr/0003): the Google Drive sign-in is the player's own code.
-          if (Test-Path (Join-Path $dir 'player\runtime\tools')) { throw 'ffmpeg or rclone is inside the exe again' }
+          # A player that came with its packages inside an older exe has no marker: it must be accepted as it is.
+          Remove-Item (Join-Path $dir 'player\runtime\python\.runtime-lock')
+          $before = (Get-ChildItem (Join-Path $dir 'player\runtime\python') -Recurse -File | Measure-Object).Count
+          $p = Start-Process $exe -ArgumentList '--prepare' -PassThru; $p.WaitForExit()
+          $after = (Get-ChildItem (Join-Path $dir 'player\runtime\python') -Recurse -File | Measure-Object).Count
+          "a runtime without a marker: exit $($p.ExitCode), files $before -> $after"
+          if ($p.ExitCode -ne 0 -or $after -ne $before + 1) { throw 'an existing runtime was not kept as it is' }
           $env:MUSIC_TOOLS = Join-Path $dir 'player\runtime\tools'
           $changed = git diff --name-only HEAD~1 HEAD -- ffmpeg_tool.py desktop/windows/__init__.py .github/workflows/windows-exe.yml
           if ($changed -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
@@ -91,8 +108,8 @@ jobs:
           (Invoke-WebRequest http://127.0.0.1:8791/ -UseBasicParsing).StatusCode
           Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
           "exe size: $([math]::Round((Get-Item $exe).Length / 1MB, 1)) MB"
-          # The size is a requirement (docs/adr/0002): a classic desktop player is 40-50 MB.
-          if ((Get-Item $exe).Length -gt 32MB) { throw 'the exe is over its 32 MB budget' }
+          # The size is a requirement (docs/adr/0002, 0005): the exe is the shell and the player's own code.
+          if ((Get-Item $exe).Length -gt 5MB) { throw 'the exe is over its 5 MB budget' }
       - name: Window check (own title bar, first launch docked right)
         shell: pwsh
         timeout-minutes: 4
