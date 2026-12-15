@@ -119,6 +119,46 @@ jobs:
           name: window-screenshot
           path: window-shot/
           if-no-files-found: ignore
+      # Issue #105. The Tests workflow runs on Linux without a C# compiler and skips the compiled half of this test.
+      - name: Unpack check (a folder that an update made newer keeps its files)
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          python -B -m unittest tests.desktop.test_exe_unpack -v
+          if ($LASTEXITCODE -ne 0) { throw 'the unpack rule failed its tests' }
+          # The same with the real exe, in a folder of its own.
+          $dir = Join-Path $env:RUNNER_TEMP 'adhd-unpack'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item desktop/windows/exe/dist/ADHDPlayer.exe $dir
+          $exe = Join-Path $dir 'ADHDPlayer.exe'
+          $player = Join-Path $dir 'player'
+          $page = Join-Path $player 'player.html'
+          $loader = Join-Path $player 'runtime\webview2\WebView2Loader.dll'
+          $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit()
+          if ($p.ExitCode -ne 0 -or !(Test-Path $page) -or !(Test-Path $loader)) { throw 'first unpack failed' }
+          $id = Get-Content (Join-Path $player '.payload-id') -Raw
+          "payload $id, built $(Get-Content (Join-Path $player '.payload-built') -Raw)"
+          # Written with .NET: Set-Content left .source-sha missing on the runner.
+          # An update from main arrives now, after this exe was built; then a different exe starts beside the folder.
+          [IO.File]::WriteAllText($page, 'page of main')
+          [IO.File]::WriteAllText((Join-Path $player '.source-sha'), ('c' * 40))
+          [IO.File]::WriteAllText((Join-Path $player '.payload-id'), 'another-exe')
+          Remove-Item $loader
+          "update written $((Get-Item -Force (Join-Path $player '.source-sha')).LastWriteTimeUtc.ToString('o')) UTC"
+          $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit()
+          Get-Content (Join-Path $player 'shell.log')
+          if ((Get-Content $page -Raw) -ne 'page of main') { throw 'the exe wrote its older page over a newer one' }
+          if ((Get-Content (Join-Path $player '.source-sha') -Raw) -ne ('c' * 40)) { throw 'the commit of the update is gone' }
+          if (!(Test-Path $loader)) { throw 'the exe did not bring its runtime' }
+          if ((Get-Content (Join-Path $player '.payload-id') -Raw) -ne $id) { throw 'the exe did not record its payload' }
+          # An exe that was built before the one that last unpacked here leaves the folder alone.
+          [IO.File]::WriteAllText((Join-Path $player '.payload-id'), 'a-later-exe')
+          [IO.File]::WriteAllText((Join-Path $player '.payload-built'), '2099-01-01T00:00:00Z')
+          Remove-Item $loader
+          $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit()
+          if (Test-Path $loader) { throw 'an older exe unpacked over a newer one' }
+          Get-Content (Join-Path $player 'shell.log') -Tail 1
+          if ((Get-Content (Join-Path $player '.payload-id') -Raw) -ne 'a-later-exe') { throw 'an older exe changed the marker' }
       - name: Publish the exe for self-update (main commits that change the shell)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
