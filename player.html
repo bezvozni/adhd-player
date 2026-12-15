@@ -825,7 +825,7 @@ let emergencyPaused=false, emergencyResume=false;
 $('startbtn').onclick=()=>resumePlayback();
 function emergencyPause(){
   emergencyPaused=true;
-  ++playVersion; clearTimeout(retry); clearTimeout(gate);
+  ++playVersion; stopRetry(); clearTimeout(gate);
   X?.pause();
   started=false;
   for(const audio of B.local.files.values()) audio.pause();
@@ -1052,7 +1052,9 @@ function showTrack(back=false){
     navigator.mediaSession.setActionHandler('pause',emergencyPause);
     navigator.mediaSession.setActionHandler('play',resumePlayback); }
 }
-let playVersion=0, retry=null;
+let playVersion=0, retry=null;   // retry: the timer of a play() that asks the worker again, null when none is set
+function stopRetry(){ clearTimeout(retry); retry=null }
+function retryPlay(){ retry=setTimeout(()=>{ retry=null; play() },1000) }
 const AUDIO_WAIT_NOTICE_MS=1500;
 /* ---- waiting for the worker to name a track (issue #76) ----
    play() has nothing prepared and asks the worker. Until the answer comes nothing is heard, so the window says that
@@ -1094,14 +1096,14 @@ function endTrackWait(){
 }
 async function play(){
   if(emergencyPaused||!LIVE.alive()) return;
-  const version=++playVersion; clearTimeout(retry);
+  const version=++playVersion; stopRetry();
   if(!q.length&&!exploratoryChoice(cur)){
     beginTrackWait(version);
     try{ await refill() }catch(error){
       if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
       if(!trackWait?.shown) status('Could not load the queue · Retrying…');
-      retry=setTimeout(play,1000); return;
+      retryPlay(); return;
     }
   }
   if(version!==playVersion||!LIVE.alive()) return;
@@ -1116,7 +1118,7 @@ async function play(){
     document.title=APP_NAME;
     if('mediaSession' in navigator) navigator.mediaSession.metadata=null;
     status(GUEST?'Waiting for a playable guest track…':'Downloading the next tracks…'); showQueue();
-    retry=setTimeout(play,1000); return;
+    retryPlay(); return;
   }
   picked.add(queueKey(cur));
   showTrack();
@@ -1171,7 +1173,7 @@ function restoreAltx(){
   const g=altxGesture; if(!g) return;
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
-  ++playVersion; clearTimeout(retry); clearTimeout(gate); X?.pause();
+  ++playVersion; stopRetry(); clearTimeout(gate); X?.pause();
   const s=g.snapshot;
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
@@ -1227,7 +1229,7 @@ if(!LIVE.prev) addEventListener('DOMContentLoaded', startUp, {once:true});
 let yielding=0;   // yields not decided yet: a newer page takes them over (LIVE.handover)
 async function yieldToActivePage(){
   yielding++;
-  try{ await yieldIfAnotherPlays() }finally{ yielding-- }
+  try{ return await yieldIfAnotherPlays() }finally{ yielding-- }   // true: this window gave way
 }
 async function yieldIfAnotherPlays(){
   // A queued yield may arrive after this window has started playing again.
@@ -1238,10 +1240,11 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
-  ++playVersion; clearTimeout(retry); clearTimeout(gate);
+  ++playVersion; stopRetry(); clearTimeout(gate);
   X?.pause();
   $('startbtn').hidden=!X?.audio;
   status('Playing in another window · This window is paused');
+  return true;
 }
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
@@ -1420,7 +1423,9 @@ LIVE.handover=()=>{
     selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
-    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0};
+    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
+    // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
+    trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
 };
 function liveAdopt(s){
   ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
@@ -1442,14 +1447,24 @@ function liveAdopt(s){
   // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
   // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the
   // Resume button. Those are what say why nothing is heard.
+  // The old page was waiting for the worker to name a track: its first one, the next one after a skip, a failed file
+  // or the end of a track, or one more try after "No track ready". Its requests and retry stop with the old code
+  // (issue #93), so this page takes the wait over and asks again (issue #92). A page from before this change does
+  // not say whether it waited; then no track in progress stands for it, unless the window gave way to another one.
+  const waiting=!emergencyPaused&&!PREVIEW&&('retrying' in s?!!(s.trackWait||s.retrying)
+    :(!cur||!X?.audio||X.audio.ended)&&!/another window/.test(s.status??''));
   $('player-shell').dataset.playing=started&&X?.audio&&!X.audio.paused&&!X.audio.ended?'true':'false';
   if(typeof s.status==='string'&&s.status) status(s.status);
   if(emergencyPaused){
     $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
     status('Emergency pause · Resume when ready');
-  }else $('startbtn').hidden=!X?.audio?.paused;
+  }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
-  if(s.yielding) yieldToActivePage().catch(()=>{});   // another window took over while the old page asked (#93)
+  if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }
+  const resume=()=>{ if(waiting) play() };
+  // Another window took over while the old page asked (#93): ask again, and wait for the track only if it did not.
+  if(s.yielding) yieldToActivePage().then(gaveWay=>{ if(!gaveWay) resume() },resume);
+  else resume();
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);
 applyMode();

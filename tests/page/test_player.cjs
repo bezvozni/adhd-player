@@ -222,6 +222,98 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
   loading.run("X.audio.listeners.playing()");
   assert.deepEqual(shown(loading),{playing:'true',status:'',button:null},'and clears when the audio comes');
 }
+// Issue #92: a page replaced while the old page waited for the worker to name a track (the first one, "No track ready",
+// after a track ended, after a skip) starts the music by itself once a track is ready. The old page's requests and
+// retry stop with the old code (issue #93). This decides from the handed-over state only; tests/visual/swap.spec.mjs
+// runs the same cases with the real host script, two generations of the code and late answers.
+async function testReplacedPageStartsMusicWhenNothingPlays(){
+  const waiting=`api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?new Promise(()=>{}):Promise.resolve([]) };`;
+  const answering=`api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?tracks.map(t=>({...t})):[] };`;
+  // older: the old page is from before #92 and hands over neither trackWait nor retrying.
+  async function replace(page,{older=false,worker=answering}={}){
+    page.run(`
+      var handed=LIVE.handover(), versionBefore=playVersion;
+      ${older?'delete handed.trackWait; delete handed.retrying; delete handed.yielding;':''}
+      stopRetry(); clearTimeout(gate);          // the old generation's timers die with it
+      poll=async()=>{};                         // the command poll would spin on the stub api() that answers at once
+      refillPending=null; eventDelivery=null;   // the new generation has none of the old one's requests
+      ${worker}
+      liveAdopt(handed);
+    `);
+    for(let i=0;i<4;i++) await settle();
+  }
+  const now=page=>JSON.parse(page.run(`JSON.stringify({track:cur?.videoId??null, heard:!!(X?.audio&&!X.audio.paused&&!X.audio.ended),
+    playing:$('player-shell').dataset.playing??null, asked:playVersion>versionBefore})`));
+
+  const first=gestureHarness();
+  first.run('q=[];'+waiting); first.run('play()'); await settle();
+  assert.equal(first.run('cur'),null,'The old page waits for its first track');
+  await replace(first);
+  assert.deepEqual(now(first),{track:'a',heard:true,playing:'true',asked:true},'Waiting for the first track: the new page starts it');
+
+  const empty=gestureHarness();
+  empty.run("q=[]; api=async(url,body)=>{ calls.push({url,body}); return [] }"); await empty.run('play()'); await settle();
+  assert.equal(empty.dom.get('title').textContent,'No track ready');
+  await replace(empty);
+  assert.deepEqual(now(empty),{track:'a',heard:true,playing:'true',asked:true},'"No track ready": the new page asks again and plays');
+
+  const between=gestureHarness(); await between.start();
+  between.run('q=[];'+waiting+' X.audio.currentTime=X.audio.duration; ended()'); await settle();
+  assert.equal(between.run('cur.videoId'),'a','The old page waits for the next track after "a" ended');
+  await replace(between);
+  assert.deepEqual(now(between),{track:'b',heard:true,playing:'true',asked:true},'Between two tracks: the new page plays the next one');
+  assert.equal(between.run("calls.filter(c=>c.url.startsWith('/api/next')).length")>=2,true);
+
+  const skipped=gestureHarness(); await skipped.start();
+  skipped.run('q=[]; exploration=null;'+waiting); skipped.run("nextTrack('early')"); await settle();
+  assert.equal(skipped.run('!!trackWait&&!X.audio.ended&&X.audio.paused'),true,'After a skip the old page waits, its track paused, not ended');
+  await replace(skipped);
+  assert.deepEqual(now(skipped),{track:'b',heard:true,playing:'true',asked:true},'After a skip: the new page plays the next track');
+
+  // A track in progress, or a pause: nothing starts.
+  const playing=gestureHarness(); await playing.start();
+  await replace(playing);
+  assert.deepEqual(now(playing),{track:'a',heard:true,playing:'true',asked:false},'A playing track is left alone');
+  const paused=gestureHarness(); await paused.start(); paused.run('togglePause()');
+  await replace(paused);
+  assert.deepEqual(now(paused),{track:'a',heard:false,playing:'false',asked:false},'A pause stays a pause');
+  // Another window took over while this one waited for its first track: it keeps waiting for the listener.
+  const yielded=gestureHarness();
+  yielded.run(`q=[]; api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?new Promise(()=>{})
+    :Promise.resolve(url==='/api/alive'?{active:'another'}:[]) };`);
+  yielded.run('play()'); await settle(); await yielded.run('yieldToActivePage()'); await settle();
+  await replace(yielded);
+  assert.deepEqual(now(yielded),{track:null,heard:false,playing:'false',asked:false},'A window that gave way stays quiet');
+
+  // While the newer page waits on: the wait on show, and no button, since the music comes by itself.
+  const slow=gestureHarness(); await slow.start();
+  slow.run('q=[]; exploration=null;'+waiting); slow.run("nextTrack('early')"); await settle(); slow.tick(2000);
+  assert.equal(slow.dom.get('title').textContent,'Picking the next track…');
+  await replace(slow,{worker:waiting});
+  assert.deepEqual([slow.dom.get('title').textContent,slow.dom.get('status').textContent,slow.dom.get('startbtn').hidden],
+    ['Picking the next track…','Waiting for a track…',true],'The newer page shows the wait it took over, with nothing to press');
+
+  // The worker failed to answer: the old page shows it and tries again every second. The newer page does too.
+  const failing=gestureHarness();
+  failing.run(`q=[]; api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?Promise.reject(new Error('HTTP 500')):Promise.resolve([]) };`);
+  failing.run('play()'); await settle(); failing.tick(1600); await settle();
+  assert.equal(failing.dom.get('status').textContent,'Could not load the queue…');
+  await replace(failing);
+  assert.deepEqual(now(failing),{track:'a',heard:true,playing:'true',asked:true},'After a failed answer: the new page asks again and plays');
+
+  // A page from before this change does not say whether it waited: no track in progress stands for it, but a
+  // window that gave way stays quiet.
+  const olderFirst=gestureHarness();
+  olderFirst.run('q=[];'+waiting); olderFirst.run('play()'); await settle();
+  await replace(olderFirst,{older:true});
+  assert.deepEqual(now(olderFirst),{track:'a',heard:true,playing:'true',asked:true},'An older page waiting for its first track');
+  const olderYielded=gestureHarness();
+  olderYielded.run(`q=[]; api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?new Promise(()=>{})
+    :Promise.resolve(url==='/api/alive'?{active:'another'}:[]) };`);
+  olderYielded.run('play()'); await settle(); await olderYielded.run('yieldToActivePage()'); await settle();
+  await replace(olderYielded,{older:true});
+  assert.deepEqual(now(olderYielded),{track:null,heard:false,playing:'false',asked:false},'An older page that gave way stays quiet');
+}
 async function testSkipBeforeSoundReportsNavigationEvidence(){
   const page=gestureHarness();
   page.run('Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }');
@@ -1998,6 +2090,7 @@ return vm.runInContext('pendingRefill',context);
   await testAlgorithmPanel();
   await testAlgorithmPanelStatsCadence();
   await testReplacedPageKeepsWhatTheWindowShowed();
+  await testReplacedPageStartsMusicWhenNothingPlays();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();

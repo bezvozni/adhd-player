@@ -82,18 +82,83 @@ test.describe('the replaced page code', () => {
     expect(standin.asked.get('/api/volume-event') ?? 0, 'no raise is reported: the listener did not touch the volume').toBe(0);
   });
 
-  // Issue #93, case 2: the old code waited for its first track when it was replaced. Its answer comes later.
-  test('the old code that waited for its first track starts nothing', async ({ player, standin, page }) => {
+  // Issue #93, case 2, and issue #92: the old code waited for its first track when it was replaced. Its answer comes
+  // later and starts nothing; the newer page asks for itself and plays the track it is given.
+  test('the old code that waited for its first track starts nothing, the newer page starts it', async ({ player, standin, page }) => {
     standin.holdNext();
     await player.open();
     await until('the old code asks for its first track', () => standin.held.next.length === 1);
     await hostKnowsVersion(standin);
     standin.editPage(nextVersion);
     await untilVersion(page, 2);
+    await until('the newer page asks for the track itself', () => standin.held.next.length === 2);
     const first = standin.held.next.shift();
     await standin.json(first, standin.next(first));   // the answer reaches the old code only
-    await page.waitForTimeout(3000);
+    await page.waitForTimeout(1500);
     expect(starts(standin), 'the old code started no track').toEqual([]);
     expect((await player.sound()).audible, 'and nothing the window does not show is heard').toBe(false);
+    await standin.releaseNext();
+    await player.untilHeard('amber');
+    await keepsPlaying(player, 'amber', 3);
+    expect(starts(standin), 'one start, from the newer page').toEqual(['amber']);
   });
+});
+
+// Issue #92: the page replaced while it waited for the worker to name a track. The music starts once a track is
+// ready, with no key pressed.
+test.describe('the page replaced while it waits for a track', () => {
+  test('for the first one, and the old request is gone with the old worker', async ({ player, standin, page }) => {
+    player.expectError(/Failed to load resource/);   // the old request, cut off
+    standin.holdNext();
+    await player.open();
+    await until('the page asks for its first track', () => standin.held.next.length === 1);
+    await hostKnowsVersion(standin);
+    standin.editPage(nextVersion);
+    await untilVersion(page, 2);
+    await until('the newer page asks for the track itself', () => standin.held.next.length === 2);
+    await standin.held.next.shift().abort();
+    await standin.releaseNext();
+    await player.untilHeard('amber');
+    await keepsPlaying(player, 'amber', 3);
+  });
+
+  test('with "No track ready" on show', async ({ player, standin, page }) => {
+    standin.ready(0);
+    await player.open();
+    await player.untilShown('title', 'No track ready');
+    await hostKnowsVersion(standin);
+    standin.editPage(nextVersion);
+    await untilVersion(page, 2);
+    standin.ready(3);
+    await player.untilHeard('amber');
+    await keepsPlaying(player, 'amber', 3);
+  });
+
+  for (const [how, leave] of [
+    ['after a track ended', (page) => page.evaluate(() => window.__ear.jump(182.5))],
+    ['after a skip', (page, standin) => standin.press('next')],
+  ]) {
+    test(how, async ({ player, standin, page }) => {
+      standin.ready(1);
+      await player.open();
+      await player.untilHeard('amber');
+      await player.untilShown('buffer', 'Now playing');   // nothing prepared after "amber"
+      await hostKnowsVersion(standin);
+      standin.holdNext();
+      await leave(page, standin);
+      await player.untilSilentFor(1);
+      await until('the page waits for the worker', () => standin.held.next.length >= 1);
+      standin.editPage(nextVersion);
+      await untilVersion(page, 2);
+      // While the worker still says nothing, the newer page shows the wait and offers nothing to press.
+      await player.untilShown('title', 'Picking the next track…');
+      const facts = await player.facts();
+      expect(facts.shows.start.seen, 'no button: the music comes by itself').toBe('no');
+      expect(judge(facts).filter((v) => !v.ok).map((v) => `${v.claim}: ${v.why}`), 'the window tells the truth while it waits').toEqual([]);
+      standin.ready(2);
+      await standin.releaseNext();
+      await player.untilHeard('basalt');
+      await keepsPlaying(player, 'basalt', 3);
+    });
+  }
 });
