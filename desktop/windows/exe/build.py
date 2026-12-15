@@ -170,6 +170,7 @@ def main():
                     f"/reference:{core}", f"/reference:{winforms}",
                     f"/resource:{packed},AdhdPlayer.payload.zip",
                     f"/resource:{ident},AdhdPlayer.payload-id.txt",
+                    str(HERE / "Payload.cs"),   # a source file; the others are at the end of this list
                     f"/resource:{built},AdhdPlayer.build-time.txt",
                     f"/resource:{core},AdhdPlayer.Microsoft.Web.WebView2.Core.dll",
                     f"/resource:{winforms},AdhdPlayer.Microsoft.Web.WebView2.WinForms.dll",
