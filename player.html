@@ -346,6 +346,7 @@ const APP_NAME='ADHD Player';
 const LIVE=globalThis.playerLive?.enter?.()??{alive:()=>true, prev:null};
 const whenLoaded=fn=>LIVE.prev?fn():addEventListener('load',fn);
 let P=null, q=[], cur=null, maxPos=0, devForced=null, picked=new Set();
+let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
 const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest');
 // The owner 2026-12-08: the lab and diagnostics are not part of the player window; open the page with ?dev to see them.
@@ -696,8 +697,8 @@ function renderSelectionLab(){ blocks['selection-lab']?.render() }
 const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
-    cur:()=>cur, selection:()=>selection}),
-  'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>cur, X:()=>X, selection:()=>selection,
+    cur:()=>shownTrack(), selection:()=>selection}),
+  'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>X, selection:()=>selection,
     choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
     queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),
     visibleQueue:()=>visibleQueue(), listLayout:()=>listLayout()}),
@@ -783,7 +784,7 @@ function render(){
   const upcoming=visibleQueue().length;
   const picking=altxTransition?.outgoing&&(!cur||cur===altxTransition.outgoing);
   $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
-    picking?'Picking the next track…':cur?'Now playing':'Queue empty';
+    picking||trackWait?pickingText():cur?'Now playing':'Queue empty';
   renderChart();
   finishAltxTransition();
   const progress=downloadState??S;
@@ -1015,15 +1016,18 @@ function flipTrack(back=false){
     {transform:'perspective(900px) rotateY(0deg)',transformOrigin:back?'right center':'left center',opacity:1}],
     {duration:280,easing:'cubic-bezier(.2,.7,.3,1)'})||null;
 }
+function nameTrack(){
+  $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
+  $('title').textContent=cur.title;
+  $('artist').textContent=(cur.artists||'')+(cur.audio_platform==='tiktok'||cur.excerpt?' · Excerpt':'');
+  document.title=APP_NAME+' · '+cur.title;
+}
 function showTrack(back=false){
   flipTrack(back);
   moodTracks.set(cur.queue_id??cur.videoId,cur);
   if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
-  $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
-  status(cur.from_library?'Playing from your library · New tracks are downloading':''); $('title').textContent=cur.title;
-  $('artist').textContent=(cur.artists||'')+(cur.audio_platform==='tiktok'||cur.excerpt?' · Excerpt':'');
+  status(cur.from_library?'Playing from your library · New tracks are downloading':''); nameTrack();
   $('elapsed').textContent='0:00'; $('duration').textContent='—'; renderPlaybackProgress(0,0);
-  document.title=APP_NAME+' · '+cur.title;
   if('mediaSession' in navigator){ navigator.mediaSession.metadata=new MediaMetadata({title:cur.title,artist:cur.artists,album:APP_NAME});
     navigator.mediaSession.setActionHandler('nexttrack',()=>nextTrack('early'));
     navigator.mediaSession.setActionHandler('pause',emergencyPause);
@@ -1031,16 +1035,58 @@ function showTrack(back=false){
 }
 let playVersion=0, retry=null;
 const AUDIO_WAIT_NOTICE_MS=1500;
+/* ---- waiting for the worker to name a track (issue #76) ----
+   play() has nothing prepared and asks the worker. Until the answer comes nothing is heard, so the window says that
+   it waits: after TRACK_WAIT_NOTICE_MS the track the listener left is no longer shown as the current one, and from
+   TRACK_WAIT_CLOCK_MS on the status line also says for how long. A quick answer shows none of this. The wait lasts
+   through retries; it ends when the worker answers, or when something else takes over (a pause, another window). */
+const TRACK_WAIT_NOTICE_MS=1500, TRACK_WAIT_CLOCK_MS=10000;
+function shownTrack(){ return trackWait?.shown?null:cur }
+const pickingText=()=>picked.size?'Picking the next track…':'Picking the first track…';
+function waitedText(ms){
+  const seconds=Math.floor(ms/1000);
+  return seconds<60?seconds+' s':Math.floor(seconds/60)+' min';
+}
+function beginTrackWait(version){
+  if(trackWait){ trackWait.version=version; return }
+  trackWait={version,since:performance.now(),shown:false,failed:false,timer:setTimeout(showTrackWait,250)};
+}
+function showTrackWait(){
+  const w=trackWait; if(!w) return;
+  if(w.version!==playVersion){ endTrackWait(); return }
+  w.timer=setTimeout(showTrackWait,250);
+  const waited=performance.now()-w.since;
+  if(waited<TRACK_WAIT_NOTICE_MS) return;
+  if(!w.shown){
+    w.shown=true;
+    altxTransition?.animation?.cancel();   // the track that was fading out is no longer on show
+    $('title').textContent=pickingText();
+    $('artist').textContent=''; $('pick').textContent=''; document.title=APP_NAME;
+    updateTransport(); showQueue();
+  }
+  const said=(w.failed?'Could not load the queue':'Waiting for a track')+(waited<TRACK_WAIT_CLOCK_MS?'…':' · '+waitedText(waited));
+  if($('status').textContent!==said) status(said);
+}
+function endTrackWait(){
+  const w=trackWait; if(!w) return;
+  clearTimeout(w.timer); trackWait=null;
+  // Something else took over while the wait was on show: the window names its track again.
+  if(w.shown&&w.version!==playVersion&&cur){ nameTrack(); updateTransport(); showQueue() }
+}
 async function play(){
   if(emergencyPaused) return;
   const version=++playVersion; clearTimeout(retry);
   if(!q.length&&!exploratoryChoice(cur)){
+    beginTrackWait(version);
     try{ await refill() }catch(error){
       if(version!==playVersion) return;
-      status('Could not load the queue · Retrying…'); retry=setTimeout(play,1000); return;
+      if(trackWait) trackWait.failed=true;
+      if(!trackWait?.shown) status('Could not load the queue · Retrying…');
+      retry=setTimeout(play,1000); return;
     }
   }
   if(version!==playVersion) return;
+  endTrackWait();
   cur=q.shift()??exploratoryChoice(cur); maxPos=0; dwell=0; lastPos=null; halfskip=false;
   document.querySelectorAll('#tags button').forEach(b=>{ b.dataset.on=''; b.textContent=b.textContent.replace(/^✓ /,'') });
   clearTimeout(gate); $('startbtn').hidden=true; W=null; $('why').textContent='—'; $('platform-feedback').textContent='';
@@ -1135,7 +1181,9 @@ function altx(){
   beginAltxTransition();
   return nextTrack('early',true);
 }
-function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return; if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
+function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
+  if(trackWait) return;   // waiting for the worker to name a track: the one that was left is not started again
+  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
@@ -1146,7 +1194,7 @@ function startClocks(){
     lastPos=p; updateTransport() },1000);
   if(!PREVIEW) poll(); }
 function updateTransport(){
-  const p=cur&&X?X.pos():0, d=cur&&X?X.dur():0;
+  const p=shownTrack()&&X?X.pos():0, d=shownTrack()&&X?X.dur():0;
   $('elapsed').textContent=formatClock(p); $('duration').textContent=d>0?formatClock(d):'—';
   renderPlaybackProgress(p,d);
   updateChartProgress();
