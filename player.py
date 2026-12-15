@@ -610,14 +610,16 @@ _stats_snapshot = None              # (database, fresh until, numbers) of the la
 _STATS_TTL = 5.0  # Diagnostics poll every five seconds.
 
 
-def stats():
+def stats(fresh=False):
     """The last collected numbers, at once: a request never waits for a collection.
 
-    A missing or expired snapshot starts one collection in the background. Until it ends every call gets what was
-    collected before: None when nothing was yet, which the page shows as still loading."""
+    A missing or expired snapshot starts one collection in the background; so does fresh=True (the page asks so when
+    its track changed, and the numbers before the change are no longer the ones it wants). Only one collection runs at
+    a time. Until it ends every call gets what was collected before: None when nothing was yet, which the page shows as
+    still loading."""
     cached = _stats_snapshot
     known = cached is not None and cached[0] == music.DB
-    if not (known and time.monotonic() < cached[1]) and _stats_refresh.acquire(blocking=False):
+    if not (known and time.monotonic() < cached[1] and not fresh) and _stats_refresh.acquire(blocking=False):
         try:
             threading.Thread(target=_refresh_stats, args=(music.DB,), name="stats", daemon=True).start()
         except RuntimeError:  # no thread to spare: the next call tries again

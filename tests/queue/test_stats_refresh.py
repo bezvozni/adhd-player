@@ -31,9 +31,9 @@ class StatsCase(unittest.TestCase):
         # Runs first on the way out: no collection may outlive the test's patches or its scratch database.
         self.addCleanup(wait_for_refresh)
 
-    def at_once(self):
+    def at_once(self, **kwargs):
         """player.stats() on a request thread, which must have its answer within a second."""
-        request = self.requests.submit(player.stats)
+        request = self.requests.submit(player.stats, **kwargs)
         try:
             return request.result(1)
         except concurrent.futures.TimeoutError:
@@ -104,6 +104,20 @@ class StatsRefreshTests(StatsCase):
             self.assertEqual(self.at_once(), fresh)
             wait_for_refresh()
             scan.assert_not_called()
+
+    def test_fresh_request_collects_again_while_the_snapshot_is_fresh(self):
+        """The page asks with ?fresh=1 when its track changed: the numbers from before the change are not wanted."""
+        before, after = {"ready": 4}, {"ready": 5}
+        with patch.object(player, "_stats_snapshot", (player.music.DB, time.monotonic() + 60, before)), patch.object(
+            player, "_collect_stats", side_effect=self.collect(after)
+        ) as scan:
+            self.assertEqual(self.at_once(fresh=True), before)
+            self.assertTrue(self.entered.wait(5))
+            self.assertEqual(self.at_once(fresh=True), before)   # one collection at a time
+            self.release.set()
+            wait_for_refresh()
+            self.assertEqual(self.at_once(), after)
+            scan.assert_called_once_with()
 
     def test_failed_collection_is_retried_by_a_later_call(self):
         scan = Mock(side_effect=[RuntimeError("database busy"), {"ready": 3}])
