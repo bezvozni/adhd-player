@@ -34,6 +34,9 @@ _progress = {}
 READY_RESERVE = 24
 DOWNLOAD_WORKERS = 2
 MIN_AUDIO_BYTES = 1024
+# ready_tracks() looks recordings up by id up to this many; beyond it one pass over the tables is cheaper.
+# Measured on 55,000-row tables: 10,000 lookups take about a third of a full pass, 55,000 take 2.5 times one.
+KEYED_LOOKUPS = 10000
 
 
 def maintain():
@@ -122,11 +125,42 @@ def _duration_from_source(path, modified_ns):
     return value if type(value) in (int, float) and 0 < value < math.inf else None
 
 
-def ready_tracks(con, tracks):
+def availability(con):
+    """One reading of what can play right now, shared by the status numbers and the exploration walk of a request.
+
+    Drive recordings come from one listing of the disk cache plus the RAM entries, so only the rows of cached
+    recordings are loaded and no file is checked per ready recording. Local files keep their own check; while
+    Drive is the only store they cannot play and are not read. The result is a new dict for the caller alone:
+    nothing is kept between calls, so there is no shared state to protect.
+    """
+    copies = drive_audio.local_copies()   # the directory listing stays outside the database lock
     with music._lock:
         table(con)
-        rows = {v: (p, u) for v, p, u in con.execute("select videoId,path,source_url from local_audio where state='ready'")}
-        cloud = drive_audio.recordings(con)
+        cloud = drive_audio.cached_recordings(con, copies)
+        cloud_primary = drive_audio.primary(con)
+        complete = con.execute("select videoId,retained from local_audio where state='ready' "
+                               "and videoId in (select value from json_each(?))", (json.dumps(list(cloud)),)).fetchall()
+        files = []
+        if not cloud_primary:
+            unregistered = (" and not exists(select 1 from drive_audio d where d.videoId=a.videoId)"
+                            if con.execute("select 1 from sqlite_master where name='drive_audio'").fetchone() else '')
+            files = con.execute("select a.videoId,a.path,a.retained from local_audio a "
+                                "where a.state='ready'" + unregistered).fetchall()
+    complete += [(vid, keep) for vid, p, keep in files if p and _safe_path(p).is_file()]
+    return {'cloud': cloud, 'cloud_primary': cloud_primary, 'complete': complete}
+
+
+def ready_tracks(con, tracks):
+    tracks = list(tracks)
+    # Read only the recordings asked about, not the whole tables. A caller that asks about most of the library
+    # (the diagnostics count) keeps the single pass over both tables: it is cheaper than that many lookups.
+    ids = [track['videoId'] for track in tracks] if len(tracks) <= KEYED_LOOKUPS else None
+    with music._lock:
+        table(con)
+        asked = ('', ()) if ids is None else (" and videoId in (select value from json_each(?))", (json.dumps(ids),))
+        rows = {v: (p, u) for v, p, u in con.execute(
+            "select videoId,path,source_url from local_audio where state='ready'" + asked[0], asked[1])}
+        cloud = drive_audio.recordings(con, ids)
         cloud_primary = drive_audio.primary(con)
     ready = []
     prefetched = 0
@@ -153,6 +187,15 @@ def ready_tracks(con, tracks):
             continue
         ready.append(with_audio(track, path, url))
     return ready
+
+
+def prefetch(con, ids):
+    """Ask Drive for these recordings in the background, in this order; ids Drive does not hold are skipped."""
+    with music._lock:
+        cloud = drive_audio.recordings(con, ids)
+    for vid in ids:
+        if vid in cloud:
+            drive_audio.prefetch(cloud[vid])
 
 
 def with_audio(track, path, url):
@@ -737,15 +780,9 @@ def download_progress():
             'download_progress': sorted(progress, key=lambda p: p['phase'] == 'queued')}
 
 
-def status(con, exclude=()):
-    with music._lock:
-        table(con)
-        files = con.execute("select videoId,path,retained from local_audio where state='ready'").fetchall()
-        cloud = drive_audio.recordings(con)
-        cloud_primary = drive_audio.primary(con)
-    complete = [(vid, keep) for vid, p, keep in files
-                if (drive_audio.available(cloud[vid]) if vid in cloud else
-                    not cloud_primary and p and _safe_path(p).is_file())]
+def status(con, exclude=(), reading=None):
+    """The reserve in numbers. A request that already took availability() passes it instead of reading again."""
+    complete = (reading or availability(con))['complete']
     available = [vid for vid, _ in complete if vid not in exclude]
     return {'prepared': sum(not keep for _, keep in complete), 'library': sum(bool(keep) for _, keep in complete),
             'available': len(available),

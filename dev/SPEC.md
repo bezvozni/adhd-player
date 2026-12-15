@@ -92,8 +92,12 @@ Behaviour:
 | `/api/track` | details of one track |
 | `/api/audio` | the audio bytes, with Range |
 
-`/api/stats` shares one pool scan between simultaneous cold requests and serves an expired snapshot while one
-request refreshes it (`test_stats_refresh.py`).
+`/api/stats` answers at once with the last collected snapshot (`null` before the first one exists) and never makes
+the request wait. A missing or expired snapshot (5 s) starts one collection on a background thread; its own reads
+use a read-only connection without `music._lock` (`test_stats_refresh.py`). `?fresh=1` starts a collection even
+while the snapshot is fresh; the algorithm panel sends it when its track changed. The panel asks only once the first
+track is known, or after 90 s without one, and counts its 15 s between reads from the end of the previous one
+(`test_player.cjs`).
 
 ---
 

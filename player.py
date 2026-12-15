@@ -225,7 +225,7 @@ def _start_fraction(track, rapid):
     return 0
 
 
-def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile):
+def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile, playable):
     """Return playable options and their distances, without admitting a next track."""
     mode = selection_mode()
     with music._lock:
@@ -242,16 +242,27 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
     if plan['skip_burst'] or len(rows) + len(top_rows) > reserve:
         random.Random(current).shuffle(rows)
     combined_rows = top_rows + rows
-    options = []
+    # While Drive is the only store, a recording can play now only if it is already in RAM or in the disk cache.
+    # The request read that once (playable), so the walk needs no database or disk until it has its candidates.
+    cached = playable['cloud'] if playable['cloud_primary'] else None
+    options, picked, cold = [], [], []
     for start in range(0, len(combined_rows), pool_target):
         chunk = [dict(videoId=vid, title=title, artists=artists, source=source_by_id.get(vid) or '',
                       platform=catalog.player_identity(vid)[0])
                  for vid, title, artists in combined_rows[start:start + pool_target]
                  if not music.title_rules_fail(title, artists or '')]
-        if chunk:
+        if cached is not None:
+            picked.extend(t for t in chunk if t['videoId'] in cached)
+            # As before, the first two recordings of each chunk that are not cached yet are asked from Drive.
+            cold.extend([t['videoId'] for t in chunk if t['videoId'] not in cached][:2])
+        elif chunk:
             options.extend(local_audio.ready_tracks(con, chunk))
-        if len(options) >= pool_target:
+        if len(options) + len(picked) >= pool_target:
             break
+    if picked:
+        options = local_audio.ready_tracks(con, picked)
+    if cold:
+        local_audio.prefetch(con, cold)
     with music._lock:
         real_src = _real_sources(con, [t['videoId'] for t in options])
     cluster_by_id = {
@@ -363,7 +374,8 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
         with _selection_lock:
             with music._lock:
                 unavailable = _blocked(con)
-            files = local_audio.status(con, unavailable | {current})
+            playable = local_audio.availability(con)   # read once, for the numbers and for the options below
+            files = local_audio.status(con, unavailable | {current}, playable)
             with music._lock:
                 now = time.time()
                 plan = play_queue.policy(con, now)
@@ -383,7 +395,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 if settled and plan['skip_burst']:
                     plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
                 reserve = plan['discovery_reserve']
-                options = _exploration_options(con, current, src, blocked, parked, plan, profile)
+                options = _exploration_options(con, current, src, blocked, parked, plan, profile, playable)
                 planned = []
                 if trust > .5 or plan['skip_burst'] or not options:
                     eligible = list(_eligible_committed(con, committed, current, unavailable))
@@ -605,64 +617,75 @@ def track_info(vid):
     return out
 
 
-_stats_refresh = threading.Lock()
-_stats_snapshot = None
+_stats_refresh = threading.Lock()   # held while the one collection runs
+_stats_snapshot = None              # (database, fresh until, numbers) of the last finished collection
 _STATS_TTL = 5.0  # Diagnostics poll every five seconds.
 
 
-def stats():
-    """Share one diagnostic scan across clients, serving the last result during refresh."""
-    global _stats_snapshot
+def stats(fresh=False):
+    """The last collected numbers, at once: a request never waits for a collection.
+
+    A missing or expired snapshot starts one collection in the background; so does fresh=True (the page asks so when
+    its track changed, and the numbers before the change are no longer the ones it wants). Only one collection runs at
+    a time. Until it ends every call gets what was collected before: None when nothing was yet, which the page shows as
+    still loading."""
     cached = _stats_snapshot
-    if cached and cached[0] == music.DB:
-        if time.monotonic() < cached[1] or not _stats_refresh.acquire(blocking=False):
-            return cached[2]
-    else:
-        _stats_refresh.acquire()
+    known = cached is not None and cached[0] == music.DB
+    if not (known and time.monotonic() < cached[1] and not fresh) and _stats_refresh.acquire(blocking=False):
+        try:
+            threading.Thread(target=_refresh_stats, args=(music.DB,), name="stats", daemon=True).start()
+        except RuntimeError:  # no thread to spare: the next call tries again
+            _stats_refresh.release()
+    return cached[2] if known else None
+
+
+def _refresh_stats(database):
+    """One collection; stats() took _stats_refresh for it. A failure keeps the last snapshot: the next call retries."""
+    global _stats_snapshot
     try:
-        cached = _stats_snapshot
-        if cached and cached[0] == music.DB and time.monotonic() < cached[1]:
-            return cached[2]
         snapshot = _collect_stats()
-        _stats_snapshot = music.DB, time.monotonic() + _STATS_TTL, snapshot
-        return snapshot
+        _stats_snapshot = database, time.monotonic() + _STATS_TTL, snapshot
+    except Exception as error:
+        music.log("player: stats collection failed", type(error).__name__)
     finally:
         _stats_refresh.release()
 
 
 def _collect_stats():
+    """One scan of the library for the diagnostics and the algorithm panel; slow on a big library.
+
+    Its own reads go through a read-only connection without music._lock: they see committed rows only, and a scan of
+    the whole source graph must not keep the queue's writers waiting. The lock stays where this code writes."""
     con = music.db()
     try:
-        _tables(con)
-        with music._lock:
-            plays = dict(con.execute("select outcome, count(*) from plays where at > datetime('now','-1 day') "
-                                     "group by outcome").fetchall()) if con.execute(
+        _tables(con)  # also creates every table the read-only connection is asked for
+        with closing(sqlite3.connect(Path(music.DB).resolve().as_uri() + '?mode=ro', uri=True)) as reader:
+            plays = dict(reader.execute("select outcome, count(*) from plays where at > datetime('now','-1 day') "
+                                        "group by outcome").fetchall()) if reader.execute(
                 "select 1 from sqlite_master where name='plays'").fetchone() else {}
-            counts = {"pool": con.execute("select count(*) from pool").fetchone()[0],
-                      "liked": con.execute("select count(*) from liked").fetchone()[0],
-                      "disliked": con.execute("select count(*) from disliked").fetchone()[0]}
-        try:
-            with open(music.os.path.join(music.HERE, "cache", "worker.log"), encoding="utf-8") as log_file:
-                tail = log_file.read().splitlines()[-25:]
-        except OSError:
-            tail = []
-        qualified = music.pool_ready(con)
-        with music._lock:
-            blocked = _blocked(con)
-        ready = local_audio.ready_tracks(con, [t for t in qualified if t['videoId'] not in blocked])
-        with music._lock:
-            source_rows = [r for r in source_graph.report(con, [t['videoId'] for t in ready]) if r['kind'] != 'historical']
-        files = local_audio.status(con, blocked)
-        with music._lock:
-            plan = play_queue.policy(con)
-            discovery = play_queue.discovery_workload(con)
-            jev = jev_mood.stats(con)
-            profile = play_queue.trust_profile(con, time.time(), plan['queue_target'], files['available'], counts['pool'])
-            con.commit()
-            queued = len(play_queue.snapshot(con))
+            counts = {"pool": reader.execute("select count(*) from pool").fetchone()[0],
+                      "liked": reader.execute("select count(*) from liked").fetchone()[0],
+                      "disliked": reader.execute("select count(*) from disliked").fetchone()[0]}
+            try:
+                with open(music.os.path.join(music.HERE, "cache", "worker.log"), encoding="utf-8") as log_file:
+                    tail = log_file.read().splitlines()[-25:]
+            except OSError:
+                tail = []
+            qualified = music.pool_ready(con)
+            blocked = _blocked(reader)
+            ready = local_audio.ready_tracks(con, [t for t in qualified if t['videoId'] not in blocked])
+            source_rows = [r for r in source_graph.report(reader, [t['videoId'] for t in ready]) if r['kind'] != 'historical']
+            files = local_audio.status(con, blocked)
+            with music._lock:
+                plan = play_queue.policy(con)  # writes the policy's first row when it is missing
+                con.commit()
+            discovery = play_queue.discovery_workload(reader)
+            jev = jev_mood.stats(reader)
+            profile = play_queue.trust_profile(reader, time.time(), plan['queue_target'], files['available'], counts['pool'])
+            queued = len(play_queue.read_snapshot(reader))
             history = [dict(zip(('queue_id','videoId','title','bet_score','reward'), row)) for row in
-                       con.execute('select queue_id,videoId,title,bet_score,reward from plays '
-                                   'where bet_score is not null and reward is not null order by id desc limit 15')]
+                       reader.execute('select queue_id,videoId,title,bet_score,reward from plays '
+                                      'where bet_score is not null and reward is not null order by id desc limit 15')]
             history.reverse()
         return {"bet_history": history, "queued": queued, **plan, **profile, "discovery_workload": discovery, "jev": jev,
                 "counts": counts, "candidates": len(qualified), "ready": len(ready), "plays_24h": plays,
