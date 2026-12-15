@@ -45,6 +45,12 @@ class Samples:
         def test_never_runs(self):
             pass
 
+    class FailsTwice(unittest.TestCase):
+        def tearDown(self):
+            self.fail("keys.py did not go back to the default keys")
+
+        def test_sends_too_much(self):
+            self.fail("the keys sent a command for a press that is not theirs")
 
 
 class Retries(unittest.TestCase):
@@ -91,6 +97,16 @@ class Retries(unittest.TestCase):
         text = run.summary(report)
         self.assertIn("1 passed, 1 failed every time, 1 passed only on a retry, 0 skipped.", text)
         self.assertIn("AssertionError: the volume did not move", text)
+
+    def test_a_failing_body_and_tear_down_keep_both_errors_in_the_log(self):
+        report = {"tests": self.run_sample(Samples.FailsTwice)}
+        (test,) = report["tests"].values()
+        error = test["attempts"][0]["error"]
+        self.assertLess(error.index("a press that is not theirs"), error.index("did not go back"))
+        full = run.details(report)
+        self.assertEqual(full.count("Traceback"), 2 * (1 + run.RETRIES))
+        self.assertIn("attempt 3", full)
+        self.assertEqual(run.details({"tests": self.run_sample(Samples.BrokenSetup)}).count("--- "), 1 + run.RETRIES)
 
     def test_outcome_of_attempts(self):
         ok, bad = {"status": "ok"}, {"status": "failed"}

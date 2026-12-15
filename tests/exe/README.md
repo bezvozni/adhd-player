@@ -11,7 +11,8 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | `test_keys_live.py` | `keys.py` from the exe's folder, real key presses, a stand-in worker that records the commands |
 | `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw; the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
 | `live.py` | the guard `ONLY_ON_CI`, key presses (SendInput), the stand-in worker, the bundled Python |
-| `run.py` | runs them, retries a failure twice, writes `exe-report.json` and the summary |
+| `volume_probe.py` | step by step registration for Windows' volume change events; the volume test runs it when the wait did not wake |
+| `run.py` | runs them, retries a failure twice, writes `exe-report.json` and the summary, and prints every error in full to the job log |
 | `findings.py` | turns a report into issues labelled `exe-finding` |
 | `test_findings.py` | the guard, the retries and the issue rules, offline (runs everywhere) |
 

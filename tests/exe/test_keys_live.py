@@ -41,16 +41,18 @@ class PlayerKeys(unittest.TestCase):
 
     def tearDown(self):
         self.keyboard.release_all()
-        self.assertTrue(live.reset_keys_file(), "keys.py did not go back to the default keys within 6 s")
+        self.assertTrue(live.reset_keys_file(), "keys.py did not go back to the default keys within 6 s; keys.log ends:\n"
+                        + "\n".join(live.keys_log_lines()[-8:]))
 
-    def assertNothingSent(self, wait=1.0):
+    def assertNothingMore(self, sent=(), wait=1.0):
+        """After `wait` s the keys have sent `sent` and nothing else."""
         time.sleep(wait)
-        self.assertEqual(self.worker.commands, [], "the keys sent a command for a press that is not theirs")
+        self.assertEqual(self.worker.commands, list(sent), "the keys sent a command for a press that is not theirs")
 
     def test_a_tap_on_right_ctrl_is_next_track(self):
         self.keyboard.tap("RCTRL")
         self.assertEqual(self.worker.wait_for(1), ["altx"])
-        self.assertNothingSent(0.5)
+        self.assertNothingMore(["altx"], 0.5)
 
     def test_a_tap_on_left_ctrl_asks_the_page_for_louder_and_leaves_windows_alone(self):
         live.set_volume(50)
@@ -64,7 +66,7 @@ class PlayerKeys(unittest.TestCase):
         time.sleep(0.9)                             # PAUSE_HOLD_MS is 600
         self.keyboard.up("RCTRL")
         self.assertEqual(self.worker.wait_for(1), ["pausetoggle"])
-        self.assertNothingSent(0.5)
+        self.assertNothingMore(["pausetoggle"], 0.5)
 
     def test_holding_left_ctrl_lowers_the_windows_volume(self):
         live.set_volume(60)
@@ -82,7 +84,7 @@ class PlayerKeys(unittest.TestCase):
             time.sleep(0.05)
             self.keyboard.tap("F13")
             self.keyboard.up(ctrl)
-        self.assertNothingSent()
+        self.assertNothingMore()
 
     def test_both_keys_held_then_two_new_keys_reassign_them(self):
         self.keyboard.down("LCTRL", "RCTRL")
@@ -97,7 +99,7 @@ class PlayerKeys(unittest.TestCase):
         self.keyboard.tap("F14")
         self.keyboard.tap("RCTRL")                  # no longer a player key
         self.assertEqual(self.worker.wait_for(1), ["altx"])
-        self.assertNothingSent(0.5)
+        self.assertNothingMore(["altx"], 0.5)
 
     def test_escape_cancels_a_reassign(self):
         self.keyboard.down("LCTRL", "RCTRL")

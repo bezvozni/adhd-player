@@ -60,7 +60,13 @@ class Recorder(unittest.TestResult):
 
     def _note(self, test, status, error=None):
         seconds = round(time.monotonic() - self._started.get(test.id(), time.monotonic()), 2)
-        self.seen[target_of(test)] = {"title": title_of(test), "status": status, "error": error, "seconds": seconds}
+        name = target_of(test)
+        before = self.seen.get(name)
+        if before and before["status"] in ("failed", "error"):
+            # The body failed and then tearDown failed too: keep both, the first one is usually the cause.
+            before["error"] = (before["error"] or "") + "\n" + (error or "")
+            return
+        self.seen[name] = {"title": title_of(test), "status": status, "error": error, "seconds": seconds}
 
     def addSuccess(self, test):
         self._note(test, "ok")
@@ -122,6 +128,18 @@ def summary(report):
     return "\n".join(lines)
 
 
+def details(report):
+    """The whole error of every attempt of what failed, for the job log (the summary keeps only the last line)."""
+    lines = []
+    for name, t in sorted(report["tests"].items()):
+        if t["outcome"] not in ("failed", "unsteady"):
+            continue
+        for number, attempt in enumerate(t["attempts"], 1):
+            if attempt["error"]:
+                lines += [f"--- {name}, attempt {number} ({attempt['seconds']} s)", attempt["error"].rstrip(), ""]
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("names", nargs="*", help="tests or classes to run (default: every live test)")
@@ -139,6 +157,9 @@ def main(argv=None):
         json.dump(report, f, indent=1, ensure_ascii=False)
     text = summary(report)
     print(text)
+    more = details(report)
+    if more:
+        print("\n### Errors in full\n\n" + more)
     page = os.environ.get("GITHUB_STEP_SUMMARY")
     if page:
         with open(page, "a", encoding="utf-8") as f:

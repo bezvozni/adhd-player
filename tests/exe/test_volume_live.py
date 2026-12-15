@@ -5,6 +5,7 @@ with a fake pycaw; this file checks it against Windows.
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from tests.exe import live
 
@@ -59,7 +60,11 @@ class WindowsVolume(unittest.TestCase):
             waited, level = waiter.stdout.readline().split()
         finally:
             live.stop(waiter)
-        self.assertLess(float(waited), 3.0, "the wait did not wake on Windows' change event")
+        if float(waited) >= 3.0:
+            probe = subprocess.run([str(live.PYTHON), "-X", "utf8", "-B", str(Path(__file__).with_name("volume_probe.py")),
+                                    str(live.PLAYER)], cwd=str(live.PLAYER), capture_output=True, text=True, timeout=60)
+            self.fail(f"the wait did not wake on Windows' change event (waited {waited} s). volume_probe.py says:\n"
+                      + probe.stdout + probe.stderr[-2000:])
         self.assertEqual(int(level), 55)
 
 

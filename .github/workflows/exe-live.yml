@@ -90,6 +90,8 @@ jobs:
           $player = Join-Path $env:ADHD_EXE_DIR 'player'
           if (Test-Path "$player\shell.log") { Copy-Item "$player\shell.log" exe-report/ }
           if (Test-Path "$player\cache") { Get-ChildItem "$player\cache" -Filter *.log | Copy-Item -Destination exe-report/ }
+          # The artifact is not always reachable for whoever reads the run, so the end of each log goes to the job log too.
+          Get-ChildItem exe-report -Filter *.log | ForEach-Object { "::group::$($_.Name)"; Get-Content $_.FullName -Tail 80; "::endgroup::" }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
