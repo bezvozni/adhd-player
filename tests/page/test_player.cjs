@@ -1070,6 +1070,67 @@ async function testAlgorithmPanel(){
   assert.equal(guest.run("calls.filter(c=>c.url==='/api/stats').length"),0);
 }
 
+// The stats read must not pile onto a busy worker: nothing is asked before the first track is known, and the wait
+// between reads counts from the end of the previous one, whether it was answered or failed.
+async function testAlgorithmPanelStatsCadence(){
+  function cadence(fails){
+    const page=gestureHarness();
+    page.run(`
+      var clockNow=1e6, statsAsked=[], statsEnded=[], statsOpen=[]; Date.now=()=>clockNow;
+      api=async(url,body)=>{
+        calls.push({url,body});
+        if(url!=='/api/stats') return [];
+        statsAsked.push(clockNow);
+        if(${fails}){ statsEnded.push(clockNow); throw new Error('HTTP 500') }
+        return new Promise(resolve=>statsOpen.push({at:clockNow+30000,resolve}));
+      };
+    `);
+    return {page,
+      // What the page's 2 s timer does. An open request gets its answer 30 s after it was asked.
+      async run(seconds){
+        for(let passed=0;passed<seconds;passed+=2){
+          page.run(`clockNow+=2000;
+            for(const open of statsOpen.splice(0)){
+              if(open.at>clockNow) statsOpen.push(open);
+              else{ statsEnded.push(clockNow); open.resolve({bet_history:[],sources:[]}) }
+            }`);
+          await settle(); await settle();
+          page.run('refreshAlgoStats()');
+          await settle(); await settle();
+        }
+      },
+      // For every read after the first: how long after the end of the previous read it started.
+      waits(){
+        const asked=JSON.parse(page.run('JSON.stringify(statsAsked)')), ended=JSON.parse(page.run('JSON.stringify(statsEnded)'));
+        return asked.slice(1).map((at,i)=>at-ended[i]);
+      },
+      asked:()=>page.run('statsAsked.length')};
+  }
+  const slow=cadence(false);
+  await slow.run(60);
+  assert.equal(slow.asked(),0,'Nothing is asked while the page waits for its first track');
+  slow.page.run('cur=tracks[0]');
+  await slow.run(180);
+  assert(slow.asked()>=3,'The panel still reads the stats: '+slow.asked());
+  assert(slow.waits().every(wait=>wait>=15000),'A 30 s answer is followed by 15 s without a request: '+slow.waits());
+
+  const failing=cadence(true);
+  failing.page.run('cur=tracks[0]');
+  await failing.run(60);
+  const waits=failing.waits();
+  assert(waits.length>=2,'A failed read is tried again: '+waits);
+  assert(waits[0]>=6000,'The one re-read after a new track: '+waits);
+  assert(waits.slice(1).every(wait=>wait>=15000),'A failing worker is asked every 15 s, not on every tick: '+waits);
+
+  // Until the worker has collected its first snapshot it answers null: the panel keeps saying that it is loading.
+  const cold=gestureHarness();
+  cold.run("api=async(url,body)=>{ calls.push({url,body}); return url==='/api/stats'?null:[] }; cur=tracks[0]");
+  await cold.run('refreshAlgoStats()');
+  assert.equal(cold.run("calls.filter(c=>c.url==='/api/stats').length"),1);
+  assert.equal(cold.run("blocks['algo-panel'].state().stats"),null);
+  assert(cold.dom.get('algo-recent').innerHTML.includes('Loading'));
+}
+
 async function testDiagnosticsRequests(){
   const page=gestureHarness(); await page.start();
   page.run(`
@@ -1087,6 +1148,12 @@ async function testDiagnosticsRequests(){
   await settle(); await page.run('savedRefresh()');
   assert.equal(page.run("calls.filter(c=>c.url==='/api/stats').length"),1);
   page.run("releaseStats({counts:{},sources:[]})"); await page.run('pendingRefresh');
+  // Until the worker has collected its first snapshot it answers null: the view draws without the numbers.
+  page.run("releaseStats=null; api=async(url,body)=>{ calls.push({url,body}); return url==='/api/stats'?null:url.startsWith('/api/track')?{}:[] }");
+  await page.run('savedRefresh()');
+  assert.equal(page.run("calls.filter(c=>c.url==='/api/stats').length"),2);
+  assert.equal(page.run('S'),null);
+  page.run('render()');
 }
 
 async function testManualSwitchFlags(){
@@ -1741,6 +1808,7 @@ return vm.runInContext('pendingRefill',context);
   await testCommittedFIFO();
   await testDiagnosticsRequests();
   await testAlgorithmPanel();
+  await testAlgorithmPanelStatsCadence();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();

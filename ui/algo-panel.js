@@ -7,12 +7,14 @@
 const ALGO_LABELS={experience:'Long-term listening',game:'This session',similarity:'Similar tracks',account:'Your library',
   intro:'Heard sound',session_mood:'Session mood',jev:'Jev labels',novelty:'Exploration',prior:'Initial rank',
   calibration:'Bet calibration'};
-const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;  // the server keeps /api/stats for 5 s
+// /api/stats answers at once with the snapshot the worker has; an answer older than 5 s makes it collect a new one.
+const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
 
 export function mount(host, saved){
   const {$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
          guest:GUEST, preview:PREVIEW}=host;
   let algoStats=saved?.stats??null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
+  let algoTrackKnown=!!saved?.trackKnown;   // false while the page still waits for its first track
   function algoContributions(t){
     if(t?.bet_contributions&&typeof t.bet_contributions==='object') return t.bet_contributions;
     const saved=t?.bet_components||{};
@@ -97,23 +99,35 @@ export function mount(host, saved){
       }).join('')+'</table>'+(stats?.counts?'<p class="algo-line">Pool '+stats.counts.pool+' · 👍 '+stats.counts.liked+' · 👎 '+stats.counts.disliked+'</p>':''):
       '<p class="algo-line">'+(stats?'No source has ready tracks.':'Loading…')+'</p>');
   }
-  // Read the stats when the track changes (twice: the server keeps them for 5 s), after a like, and every 15 s.
+  // Read the stats when the track changes (twice: the first answer is the snapshot the worker already had, and asking
+  // makes it collect a new one), after a like, and every 15 s. Not before the first track is known: the worker is
+  // busy picking it.
   async function refresh(){
     if(GUEST||PREVIEW||algoStatsPending||!host.alive()) return;
-    const cur=host.cur(), key=cur?queueKey(cur):'', now=host.now();
+    const cur=host.cur();
+    if(cur) algoTrackKnown=true;
+    else if(!algoTrackKnown) return;
+    const key=cur?queueKey(cur):'', now=host.now();
     const changed=key!==algoStatsKey, recheck=algoRecheckAt&&now>=algoRecheckAt;
     if(!changed&&!recheck&&now<algoStatsAt+ALGO_STATS_EVERY_MS) return;
-    algoRecheckAt=changed?now+ALGO_STATS_RECHECK_MS:0;
+    const again=changed?now+ALGO_STATS_RECHECK_MS:0;
+    algoRecheckAt=again;
     algoStatsPending=true;
     try{
       const data=await host.api('/api/stats');
-      if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; algoStatsKey=key; algoStatsAt=now; render() }
+      if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; render() }
     }catch{
       // Keep the last numbers until the next read.
-    }finally{ algoStatsPending=false }
+    }finally{
+      // The wait for the next read counts from the end of this one, answered or not: a slow or failing worker is not
+      // asked again at once. An answer that took longer than the second read's delay needs no second read either.
+      algoStatsKey=key; algoStatsAt=host.now();
+      if(algoRecheckAt===again&&again<=algoStatsAt) algoRecheckAt=0;
+      algoStatsPending=false;
+    }
   }
   return {render, refresh,
     recheckSoon(ms=0){ algoRecheckAt=host.now()+ms },                 // a like asks for a fresh read
     reset(){ algoStats=null; algoSignature=null },
-    state:()=>({stats:algoStats, recheckAt:algoRecheckAt})};
+    state:()=>({stats:algoStats, recheckAt:algoRecheckAt, trackKnown:algoTrackKnown})};
 }
