@@ -95,9 +95,10 @@ Behaviour:
 `/api/stats` answers at once with the last collected snapshot (`null` before the first one exists) and never makes
 the request wait. A missing or expired snapshot (5 s) starts one collection on a background thread; its own reads
 use a read-only connection without `music._lock` (`test_stats_refresh.py`). `?fresh=1` starts a collection even
-while the snapshot is fresh; the algorithm panel sends it when its track changed. The panel asks only once the first
-track is known, or after 90 s without one, and counts its 15 s between reads from the end of the previous one
-(`test_player.cjs`).
+while the snapshot is fresh; the algorithm panel sends it when its track changed. While the worker picks its first
+track (no answer to `/api/next` yet, at most 90 s after it started) it starts no collection and answers what it has.
+The panel reads from its first second, with or without a track, and counts its 15 s between reads from the end of the
+previous one (`test_player.cjs`).
 
 ---
 

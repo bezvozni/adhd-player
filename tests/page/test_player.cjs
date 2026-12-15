@@ -1172,8 +1172,9 @@ async function testAlgorithmPanel(){
   assert.equal(guest.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),0);
 }
 
-// The stats read must not pile onto a busy worker: nothing is asked before the first track is known, and the wait
-// between reads counts from the end of the previous one, whether it was answered or failed.
+// The stats read must not pile onto a busy worker: the wait between reads counts from the end of the previous one,
+// whether it was answered or failed. Before the first track the panel reads too; the worker holds the collection back
+// while it picks its first track after a start (player.stats).
 async function testAlgorithmPanelStatsCadence(){
   function cadence(fails){
     const page=gestureHarness();
@@ -1208,23 +1209,23 @@ async function testAlgorithmPanelStatsCadence(){
       },
       asked:()=>page.run('statsAsked.length'), urls:()=>JSON.parse(page.run('JSON.stringify(statsUrls)'))};
   }
+  // The panel reads also while the page waits for its first track (issue #135): the worker itself starts no
+  // collection during its first pick, so an empty queue shows its numbers and not "Loading…" for a minute and a half.
   const slow=cadence(false);
-  await slow.run(60);
-  assert.equal(slow.asked(),0,'Nothing is asked while the page waits for its first track');
+  await slow.run(2);
+  assert.equal(slow.asked(),1,'The panel reads at once, with no track yet');
+  await slow.run(58);
+  assert(slow.urls().every(url=>url==='/api/stats'),'Without a track nothing asks for a fresh collection: '+slow.urls());
+  const before=slow.asked();
   slow.page.run('cur=tracks[0]');
   await slow.run(180);
-  assert(slow.asked()>=3,'The panel still reads the stats: '+slow.asked());
-  assert(slow.waits().every(wait=>wait>=15000),'A 30 s answer is followed by 15 s without a request: '+slow.waits());
-  assert.equal(slow.urls()[0],'/api/stats?fresh=1','A new track asks the worker for numbers collected after it');
-  assert(slow.urls().slice(1).every(url=>url==='/api/stats'),'Later reads of the same track take the snapshot: '+slow.urls());
-
-  // With no track for 90 s (an empty library, a queue that gives nothing) the panel reads anyway: empty, not loading.
-  const empty=cadence(false);
-  await empty.run(80);
-  assert.equal(empty.asked(),0,'Nothing is asked in the first 90 s without a track');
-  await empty.run(40);
-  assert(empty.asked()>=1,'Without a track for 90 s the panel still reads');
-  assert(empty.urls().every(url=>url==='/api/stats'),'Without a track nothing asks for a fresh collection');
+  assert(slow.asked()-before>=3,'The panel still reads the stats: '+slow.asked());
+  // waits()[i] is the pause before read i+1. The read for the new track (read `before`) comes at once; all others wait.
+  const pauses=slow.waits();
+  assert(pauses.slice(0,before-1).concat(pauses.slice(before)).every(wait=>wait>=15000),
+    'A 30 s answer is followed by 15 s without a request: '+pauses);
+  assert.equal(slow.urls()[before],'/api/stats?fresh=1','A new track asks the worker for numbers collected after it');
+  assert(slow.urls().slice(before+1).every(url=>url==='/api/stats'),'Later reads of the same track take the snapshot: '+slow.urls());
 
   const failing=cadence(true);
   failing.page.run('cur=tracks[0]');
