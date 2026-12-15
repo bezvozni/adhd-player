@@ -616,6 +616,13 @@ namespace AdhdPlayer
         void Quit()
         {
             quitting = true;
+            // An exe update that is downloading stops and deletes its part file (issue #106). Wait a moment for that;
+            // a download that has stalled stops only at its read timeout, and the next start removes what it left.
+            if (SelfUpdate.Busy)
+            {
+                Download.Cancel();
+                for (int waited = 0; waited < 30 && SelfUpdate.Busy; waited++) Thread.Sleep(100);
+            }
             tray.Visible = false;
             if (window != null) window.Close();
             Context.ExitThread();

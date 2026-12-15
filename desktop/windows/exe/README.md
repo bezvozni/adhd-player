@@ -111,7 +111,9 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
   program), checks the file against the release's size and SHA-256 (`Download.cs`: a short or different download is
   deleted and the running exe stays), swaps itself between tracks and the new one starts with `--replace`
   (`SelfUpdate.cs`). A start removes what an interrupted download left, also the `ADHDPlayer.new.exe` that older
-  versions kept beside the exe.
+  versions kept beside the exe. While it downloads, the pill reads "Обновляю exe · 46 / 116 МБ" (repainted once a
+  second) and the menu has "Отменить обновление exe"; a cancelled release is not downloaded again by the automatic
+  update, only by "Обновить exe сейчас" or when a newer one comes out. Quitting the player cancels the download too.
 
 ## Flags
 

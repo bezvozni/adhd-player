@@ -316,6 +316,7 @@ namespace AdhdPlayer
         static Action quit;
         static System.Threading.Timer exeCheck;
         static double seenBoundary;           // the worker's last track boundary already seen
+        static string cancelledTag = "";      // the release whose download the listener cancelled: not again by itself
 
         public static void Start(Control owner, Action quitForUpdate)
         {
@@ -343,17 +344,30 @@ namespace AdhdPlayer
             double.TryParse(Feed.Text("boundary_at"), NumberStyles.Float, CultureInfo.InvariantCulture, out boundary);
             bool fresh = boundary > seenBoundary && seenBoundary > 0;
             if (boundary > 0) seenBoundary = Math.Max(seenBoundary, boundary);
-            if (fresh && Feed.Setting("auto_exe") && SelfUpdate.Available && !SelfUpdate.Busy) ApplyExe();
+            if (fresh && Feed.Setting("auto_exe") && SelfUpdate.Available && !SelfUpdate.Busy &&
+                SelfUpdate.LatestTag != cancelledTag) ApplyExe();
         }
 
         public static void ApplyExe()
         {
             Raise();
+            // While it downloads, the pill and the menu show the megabytes: repaint them once a second.
+            var ticks = new System.Threading.Timer(delegate { Later(Raise); }, null, 1000, 1000);
             ThreadPool.QueueUserWorkItem(delegate
             {
-                SelfUpdate.Apply(delegate { Later(delegate { if (quit != null) quit(); }); });
+                try { SelfUpdate.Apply(delegate { Later(delegate { if (quit != null) quit(); }); }); }
+                finally { ticks.Dispose(); }
                 Later(Raise);
             });
+        }
+
+        // The menu's cancel item: the download stops and its part file is deleted. Automatic updates leave this
+        // release alone; "Обновить exe сейчас" or a newer release starts again.
+        static void CancelExe()
+        {
+            cancelledTag = SelfUpdate.LatestTag;
+            Download.Cancel();
+            Raise();
         }
 
         public static void CheckNow()
@@ -395,7 +409,13 @@ namespace AdhdPlayer
             else info("Обновлений нет", false);
             if (Feed.Text("error") != "") info(Feed.Text("error"), false);
             info("exe: " + SelfUpdate.Current + (SelfUpdate.LatestTag != "" ? "   ·   последний: " + SelfUpdate.LatestTag : ""), false);
-            if (SelfUpdate.Available)
+            if (SelfUpdate.Busy)
+            {
+                string got = Download.Megabytes();
+                info("Скачиваю exe" + (got != "" ? ": " + got : "…"), false);
+                items.Add("Отменить обновление exe").Click += delegate { CancelExe(); };
+            }
+            else if (SelfUpdate.Available)
             {
                 var exeNow = items.Add("Обновить exe сейчас (окно откроется заново)");
                 exeNow.Font = new Font(exeNow.Font, FontStyle.Bold);
@@ -465,7 +485,11 @@ namespace AdhdPlayer
             if (feed == null || feed.State == null) return "";
             string busy = feed.Text("busy");
             if (busy == "apply" || busy == "restart") return "Обновляю…";
-            if (SelfUpdate.Busy) return "Обновляю exe…";
+            if (SelfUpdate.Busy)
+            {
+                string got = Download.Megabytes();
+                return got == "" ? "Обновляю exe…" : "Обновляю exe · " + got;
+            }
             int behind = feed.Number("behind");
             if (behind > 0) return "↑ Обновить · " + behind;
             if (SelfUpdate.Available) return "↑ Новый exe";

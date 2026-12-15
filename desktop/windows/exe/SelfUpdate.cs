@@ -123,6 +123,7 @@ namespace AdhdPlayer
         {
             if (Busy || !Available) return false;
             Busy = true;
+            Download.Begin(assetSize);   // the progress the title bar shows, and no cancel left from an earlier update
             string exe = Program.Exe;
             string part = Download.PartPath(Program.Root);
             string old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");

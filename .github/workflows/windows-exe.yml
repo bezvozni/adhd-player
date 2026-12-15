@@ -31,8 +31,8 @@ jobs:
       - name: Build
         run: python desktop/windows/exe/build.py
       # The Tests workflow runs on Linux, where csc.exe is missing and the compiled half of this test is skipped.
-      - name: Self-update download check (Download.cs on real files)
-        run: python -B -m unittest tests.desktop.test_exe_download -v
+      - name: Self-update download check (Download.cs on real files and over local HTTP)
+        run: python -B -m unittest tests.desktop.test_exe_download tests.desktop.test_exe_selfupdate_progress -v
       - uses: actions/upload-artifact@v4
         with:
           name: ADHDPlayer-exe
