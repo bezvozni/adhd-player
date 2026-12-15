@@ -79,9 +79,6 @@ class WindowsVolume(unittest.TestCase):
     def test_a_change_made_elsewhere_wakes_the_wait_at_once(self):
         self.wait_for_a_change(read_first=True)
 
-    # Known finding #130: when the watch thread is the first to import comtypes, its registration fails. The fix
-    # removes this mark; the test fails as soon as the registration works, so the mark cannot outlive the fix.
-    @unittest.expectedFailure
     def test_a_first_wait_before_any_volume_read_also_wakes(self):
         self.wait_for_a_change(read_first=False)
 
