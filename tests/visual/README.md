@@ -69,8 +69,42 @@ position so that the picture repeats. A new answer the page needs from the worke
 `support/standin.mjs`; a request the stand-in does not know fails the test, so the stand-in cannot silently fall
 behind the page.
 
+## Walks
+
+The states cover the situations somebody thought of. `walks.spec.mjs` reaches the others: a walk is a sequence of
+what a listener and a worker can do (skip, skip and take it back, pause and resume, Like, a track plays to its
+end, the worker stops answering and answers again, a file goes missing, the system volume moves), drawn from a
+seed (`support/walk.mjs`). After every step the window gets eight seconds to tell the truth again: the same claims
+as in the states, without pictures.
+
+```
+npx playwright test walks                                    # the two walks every run repeats
+WALK_SEED=20261214 WALKS=30 npx playwright test walks        # thirty new ones in each window
+WALK_SEED=5007 WALKS=1 npx playwright test walks --project=small   # repeat one walk
+```
+
+A walk that fails names its seed, its steps and the claim, and attaches the facts and a picture. What it found gets
+an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is checked on every pull request
+(`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
+left out of the walks until issue #79 is fixed.
+
+## Findings
+
+A run on the schedule or on `main` that fails opens issues by itself (`support/findings.mjs`, the `Findings` job):
+one issue for every finding, labelled `visual-finding`, with what is wrong, what was heard and shown, and the
+command that repeats it. The same finding seen in several windows or walks is one issue. A finding that already
+has an open issue gets a comment there instead, and one run opens five new issues at most. A walk that passes on
+its retry is not a finding. `node --test support/findings.test.mjs` checks all of this offline against a recorded
+report.
+
+A new issue also gets the label `agent-ready`, from which the agents' task loop takes work: an agent then prepares
+the fix as a draft pull request, and the owner decides whether it is merged. A comment on an existing issue changes
+no labels.
+
 ## In CI
 
 `.github/workflows/visual.yml` runs the suite on every pull request, on every push to `main` and every three
 hours, split over four machines (`--shard`), and merges their results into one report (the `visual-report`
-artifact, with expected, actual and difference pictures for every failure).
+artifact, with expected, actual and difference pictures for every failure). A pull request and a push repeat
+the same two walks in each window; a scheduled run takes forty new ones in each window, with its run number as the
+first seed.

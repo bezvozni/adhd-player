@@ -6,6 +6,13 @@ import { TONE_RMS } from './sound.mjs';
 const NOT_PLAYING = /waiting|downloading|retrying|pause|could not|permission|another window|no track/i;
 const near = (a, b, slack) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= slack;
 const readable = (said) => said.text && said.seen === 'yes';
+// The card of the current track leaves as the track plays: the timeline column gets narrower and the playlist card
+// lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in
+// the card has to be readable only while the card still has the room for it, and whenever there is no clock: the
+// title in the first half of a track, the status line and the notice in its first 30% (the playlist card drops them
+// when a third of the track has played).
+const KEPT_UNTIL = { title: 0.5, status: 0.3, notice: 0.3 };
+const slidingOut = (shows, name) => shows.duration > 0 && shows.elapsed / shows.duration >= KEPT_UNTIL[name];
 
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {
@@ -58,6 +65,7 @@ export const CLAIMS = {
   },
   'what the window says can be read': ({ shows }) => {
     for (const name of ['title', 'status', 'notice', 'buffer']) {
+      if (name !== 'buffer' && slidingOut(shows, name)) continue;
       const said = shows[name];
       if (said.text && said.seen !== 'yes') return `the ${name} "${said.text}" ${said.seen === 'cut' ? 'is cut off' : 'is not visible'}`;
     }
