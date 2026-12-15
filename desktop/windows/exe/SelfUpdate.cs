@@ -5,10 +5,13 @@
 // (.github/workflows/windows-exe.yml). The repository is private: the same read-only token as the file updates is
 // used (github-token.txt beside the exe, or player\state\github-token.txt).
 //
-// Swapping: the new exe is downloaded beside the running one, the running exe is renamed to ADHDPlayer.old.exe (Windows
-// allows renaming a running exe), the new one takes its name and starts with --replace, which waits for this one to
-// exit. The worker keeps running; only the window reopens (a short pause in the music, so automatic swaps happen right
-// after a track ends).
+// Swapping: the new exe is downloaded into the player folder as cache\exe-update.part (never under an exe name and not
+// beside the running exe: a download that was cut off must not look like the program) and checked against the release
+// asset's size and SHA-256 (Download.cs; a short or different file is deleted and nothing is swapped). Then the running
+// exe is renamed to ADHDPlayer.old.exe (Windows allows renaming a running exe), the checked file takes its name and
+// starts with --replace, which waits for this one to exit. If the new exe does not start, the running one gets its
+// name back. The worker keeps running; only the window reopens (a short pause in the music, so automatic swaps happen
+// right after a track ends).
 //
 // C# 5 only.
 using System;
@@ -27,6 +30,8 @@ namespace AdhdPlayer
         const string Api = "https://api.github.com/repos/bezvozni/adhd-player/releases/latest";
         public static string LatestTag = "";      // "exe-<commit>" of the newest release, "" when unknown
         static string assetUrl = "";
+        static long assetSize;                    // bytes of the release asset, as the releases API reports it
+        static string assetDigest = "";           // its "sha256:<hex>", "" when the release has none
         public static string Error = "";
         public static volatile bool Busy;
 
@@ -85,15 +90,22 @@ namespace AdhdPlayer
                     text = reader.ReadToEnd();
                 var release = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
                 string tag = Convert.ToString(release["tag_name"]);
-                string url = "";
+                string url = "", digest = "";
+                long size = 0;
                 foreach (var item in (System.Collections.IEnumerable)release["assets"])
                 {
                     var asset = item as Dictionary<string, object>;
-                    if (asset != null && Convert.ToString(asset["name"]) == "ADHDPlayer.exe") url = Convert.ToString(asset["url"]);
+                    if (asset == null || Convert.ToString(asset["name"]) != "ADHDPlayer.exe") continue;
+                    url = Convert.ToString(asset["url"]);
+                    object value;
+                    if (asset.TryGetValue("size", out value) && value != null) size = Convert.ToInt64(value);
+                    if (asset.TryGetValue("digest", out value) && value != null) digest = Convert.ToString(value);
                 }
                 if (url == "" || !tag.StartsWith("exe-", StringComparison.Ordinal)) { Error = "в релизе нет exe"; return; }
                 LatestTag = tag;
                 assetUrl = url;
+                assetSize = size;
+                assetDigest = digest;
                 latestPublished = DateTime.Parse(Convert.ToString(release["published_at"]), System.Globalization.CultureInfo.InvariantCulture,
                                                  System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
                 Error = "";
@@ -112,7 +124,7 @@ namespace AdhdPlayer
             if (Busy || !Available) return false;
             Busy = true;
             string exe = Program.Exe;
-            string fresh = Path.Combine(Program.Home, "ADHDPlayer.new.exe");
+            string part = Download.PartPath(Program.Root);
             string old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");
             try
             {
@@ -126,17 +138,25 @@ namespace AdhdPlayer
                 if (string.IsNullOrEmpty(location)) throw new IOException("no download link");
                 var second = Request(location, null, "application/octet-stream");
                 second.Timeout = 300000;
+                second.ReadWriteTimeout = 60000;   // a download that stalls fails in a minute (five by default)
+                // Nothing is swapped unless the file is exactly the release asset (a download can end early without an
+                // error): Receive deletes anything else and throws.
                 using (var response = second.GetResponse())
                 using (var body = response.GetResponseStream())
-                using (var file = File.Create(fresh))
-                    body.CopyTo(file);
-                if (new FileInfo(fresh).Length < 10 * 1024 * 1024) throw new IOException("download too small");
+                    Download.Receive(body, part, assetSize, assetDigest);
                 if (File.Exists(old)) File.Delete(old);
                 File.Move(exe, old);
-                try { File.Move(fresh, exe); }
+                try { File.Move(part, exe); }
                 catch { File.Move(old, exe); throw; }
                 Program.Log("self-update: " + Current + " -> " + LatestTag);
-                Process.Start(new ProcessStartInfo(exe, "--replace") { UseShellExecute = false, WorkingDirectory = Program.Home });
+                try { Process.Start(new ProcessStartInfo(exe, "--replace") { UseShellExecute = false, WorkingDirectory = Program.Home }); }
+                catch
+                {
+                    // The new exe did not start: this one keeps running under its own name.
+                    File.Move(exe, part);
+                    File.Move(old, exe);
+                    throw;
+                }
                 quit();
                 return true;
             }
@@ -144,15 +164,18 @@ namespace AdhdPlayer
             {
                 Error = "обновление exe: " + ex.Message;
                 Program.Log("self-update failed: " + ex);
-                try { if (File.Exists(fresh)) File.Delete(fresh); } catch (IOException) { }
+                try { if (File.Exists(part)) File.Delete(part); } catch (IOException) { }
                 return false;
             }
             finally { Busy = false; }
         }
 
-        // At start: a previous swap leaves the old exe behind; it is free to delete once that process has exited.
+        // At start, in the instance that owns the shell's mutex. An interrupted download leaves a partial file: remove it
+        // (first, long before this instance can start a download of its own). A previous swap leaves the old exe behind;
+        // it is free to delete once that process has exited.
         public static void CleanUp()
         {
+            Download.Tidy(Program.Home, Program.Root);
             string old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");
             for (int i = 0; i < 20 && File.Exists(old); i++)
             {
