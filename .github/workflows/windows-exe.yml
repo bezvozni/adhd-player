@@ -143,7 +143,9 @@ jobs:
           Set-Content -NoNewline (Join-Path $player '.source-sha') ('c' * 40)
           Set-Content -NoNewline (Join-Path $player '.payload-id') 'another-exe'
           Remove-Item $loader
+          "update written $((Get-Item -Force (Join-Path $player '.source-sha')).LastWriteTimeUtc.ToString('o')) UTC"
           $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit()
+          Get-Content (Join-Path $player 'shell.log')
           if ((Get-Content $page -Raw) -ne 'page of main') { throw 'the exe wrote its older page over a newer one' }
           if ((Get-Content (Join-Path $player '.source-sha') -Raw) -ne ('c' * 40)) { throw 'the commit of the update is gone' }
           if (!(Test-Path $loader)) { throw 'the exe did not bring its runtime' }
@@ -154,8 +156,8 @@ jobs:
           Remove-Item $loader
           $p = Start-Process $exe -ArgumentList '--extract-only' -PassThru; $p.WaitForExit()
           if (Test-Path $loader) { throw 'an older exe unpacked over a newer one' }
+          Get-Content (Join-Path $player 'shell.log') -Tail 1
           if ((Get-Content (Join-Path $player '.payload-id') -Raw) -ne 'a-later-exe') { throw 'an older exe changed the marker' }
-          Get-Content (Join-Path $player 'shell.log')
       - name: Publish the exe for self-update (main commits that change the shell)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh

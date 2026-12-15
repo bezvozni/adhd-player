@@ -61,9 +61,10 @@ namespace AdhdPlayer
                 return "older";
             }
 
-            bool keep = SourceIsNewer(source, id, built);
+            string why;
+            bool keep = SourceIsNewer(source, id, built, out why);
             log("unpacking payload " + id + " into " + player
-                + (keep ? " (runtime only: the player files there are from a newer update)" : ""));
+                + (keep ? " (runtime only: the player files there are from a newer update)" : "") + "; " + why);
             DateTime started = DateTime.UtcNow;
             List<string> kept = Extract(open, player, delegate(string name) { return !keep || IsRuntime(name); }, log);
             // The marker is written last: a start that was cut short unpacks again.
@@ -83,16 +84,28 @@ namespace AdhdPlayer
         }
 
         // True when the player files in the folder are the same as the payload's or newer.
-        static bool SourceIsNewer(string source, string id, DateTime built)
+        // why: one line for the log, so that a wrong decision can be traced on the listener's PC.
+        static bool SourceIsNewer(string source, string id, DateTime built, out string why)
         {
+            why = "no .source-sha";
             if (!File.Exists(source)) return false;
             string sha = File.ReadAllText(source).Trim();
+            why = "empty .source-sha";
             if (sha == "") return false;
             string commit = id.Split('-')[0];
             // The same commit, and the build had no local edits on top of it.
+            why = ".source-sha " + (sha.Length > 12 ? sha.Substring(0, 12) : sha) + " is this exe's commit";
             if (id == commit && commit.Length >= 7 && sha.StartsWith(commit, StringComparison.OrdinalIgnoreCase)) return true;
             // An update takes the head of main. One applied after this exe was built took this exe's commit or a later one.
-            return built != DateTime.MinValue && File.GetLastWriteTimeUtc(source) >= built;
+            DateTime written = File.GetLastWriteTimeUtc(source);
+            why = ".source-sha " + (sha.Length > 12 ? sha.Substring(0, 12) : sha) + " written " + Stamp(written)
+                  + ", exe built " + (built == DateTime.MinValue ? "at an unknown time" : Stamp(built));
+            return built != DateTime.MinValue && written >= built;
+        }
+
+        static string Stamp(DateTime time)
+        {
+            return time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
         }
 
         // Writes the wanted entries; returns the names of those it could not write because the file is in use.
