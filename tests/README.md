@@ -10,6 +10,9 @@ python -B -m unittest discover -s tests -t . -p "test_*.py"
 node tests/page/test_player.cjs
 ```
 
+The visual tests are a Playwright project with its own command and workflow: `cd tests/visual && npm ci && npx playwright test`
+([tests/visual/README.md](visual/README.md)).
+
 One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
 `python -B -m unittest tests.queue.test_play_queue`.
 
@@ -21,6 +24,7 @@ One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
 | `audio/` | getting and reading audio: local files, Drive, staging, audio features | `local_audio.py`, `drive_audio.py`, `audio_*.py`, `section_audio.py`, `voice_audio.py` |
 | `desktop/` | the app on the PC: window, keys, volume, exe build, self-update, live page swap | `desktop/`, `server.py`, `updates.py`, `volume_events.py`, `accounts.py` |
 | `page/` | the player page `player.html` in node, without a browser | `player.html` |
+| `visual/` | the player window in a real browser: baseline pictures of its states, and what it shows checked against the sound that is measured ([README](visual/README.md)) | `player.html`, `ui/` |
 | `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), this layout | `project_board.py`, `dev/fork_check.py`, `.github/scripts/` |
 
 ## Adding a test

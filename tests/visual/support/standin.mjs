@@ -1,0 +1,198 @@
+// A scripted stand-in for the player's worker. The real page (player.html and ui/*.js from this checkout) is
+// served to a headless browser, and every request the page makes is answered here, in the test's own process:
+// no port is opened, nothing leaves the machine, and any number of pages can run side by side. A test tells the
+// stand-in how the worker behaves (answers at once, keeps a request waiting, has nothing ready, loses a file)
+// and then looks at what the page shows and what is heard.
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { toneWav } from './sound.mjs';
+
+export const ORIGIN = 'http://127.0.0.1:18791';   // never the live player's port (8791)
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const COVER_HOST = 'i.ytimg.com';                 // the page shows covers only from the platforms' own hosts
+
+// Synthetic tracks. Each one sounds as a pure tone of its own pitch (see sound.mjs).
+export const TRACKS = [
+  ['amber', 'Amber Lines', 'Northern Relay', 'youtube', 184, 330, 0.42, 'calm'],
+  ['basalt', 'Basalt', 'Mira Holt Trio', 'soundcloud', 201, 440, 0.18, 'dark'],
+  ['cinder', 'Cinder Bloom', 'The Quiet Fuses', 'spotify', 157, 550, -0.12, 'bright'],
+  ['dune', 'Dune Runner', 'Okta Vale', 'youtube', 223, 660, 0.31, 'intense'],
+  ['ember', 'Ember Street', 'Lumen and Co', 'soundcloud', 176, 770, 0.05, 'calm'],
+  ['fjord', 'Fjord Lights', 'Sable North', 'youtube', 192, 880, 0.27, 'bright'],
+  ['gale', 'Gale Warning', 'Kite Assembly', 'spotify', 168, 990, -0.2, 'intense'],
+  ['harbor', 'Harbor Glass', 'Nine Lanterns', 'youtube', 210, 1100, 0.12, 'sad'],
+].map(([videoId, title, artists, platform, duration_s, hz, bet_score, bet_mood], index) => ({
+  videoId, queue_id: index + 1, title, artists, platform, duration_s, hz, bet_score, bet_mood,
+  audio_url: '/api/audio?v=' + videoId,
+  bet_contributions: { experience: bet_score * 0.5, game: 0.08 - index * 0.03, similarity: bet_score * 0.3, novelty: 0.02 * (index % 3) },
+  bet_components: { experience: bet_score, game: 0.1, similarity: bet_score / 2, account: -0.4 },
+  sources: [{ platform, kind: index % 2 ? 'playlist' : 'radio', key: 'fixture-' + videoId, title: index % 2 ? 'Night drive' : 'Station ' + title }],
+  artwork_urls: [`https://${COVER_HOST}/vi/${videoId}/hqdefault.jpg`],
+}));
+
+const PROFILE = { selection_trust: 62, selection_depth: 1, selection_metrics:
+  { catalog_size: 1280, listen_count: 46, listened_percent: 61.5, bet_count: 31, bet_accuracy_percent: 58.1 } };
+const STATS = { counts: { pool: 1280, liked: 212, disliked: 96 }, candidates: 340, ready: 18, prepared: 6, library: 940,
+  health: { state: 'holding', recent: 0.21, before: 0.17, fast_skips: 0.2, moves: 46 },
+  selection_metrics: PROFILE.selection_metrics, worker_log: [],
+  bet_history: [['Past One', 0.4, 0.6], ['Past Two', -0.1, -0.8], ['Past Three', 0.3, 0.9], ['Past Four', 0.1, -0.3]]
+    .map(([title, bet_score, reward], i) => ({ videoId: 'past-' + i, title, bet_score, reward })),
+  sources: [['youtube', 'YouTube Music: радио Amber Lines', 9, 41, 12, 60], ['soundcloud', 'SoundCloud: похожие на Basalt', 6, 17, 9, 30],
+    ['spotify', 'Spotify: плейлист Night drive', 3, 22, 4, 28]]
+    .map(([platform, source, ready, liked, skipped, played]) => ({ platform, source, ready, liked, skipped, played, found: played * 3, passed: played * 2 })) };
+const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_requests: 0, drive_tracks: 54120,
+  drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
+  codex: null, ffmpeg: { state: 'ok', version: '7.1' } };
+
+const cover = (track) => `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+<rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
+<rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`;
+
+const wavs = new Map();
+function wav(track) {
+  if (!wavs.has(track.videoId)) wavs.set(track.videoId, toneWav(track.duration_s, track.hz));
+  return wavs.get(track.videoId);
+}
+
+export class StandIn {
+  constructor() {
+    this.catalog = TRACKS;
+    this.readyCount = TRACKS.length;   // how many tracks the worker has ready to play
+    this.started = new Set();          // tracks the page reported as started: the worker does not offer them again
+    this.mode = { next: 'answer', event: 'answer' };
+    this.audio = new Map();            // videoId -> 'hold' | 'missing'
+    this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
+    this.events = [];                  // what the page reported to /api/event
+    this.asked = new Map();            // path -> how many times the page asked
+    this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
+    this.held = { next: [], event: [], cmd: [], volume: [], audio: [] };
+    this.commands = [];
+    this.pageEdits = [];
+    this.pageVersion = 1;
+    this.blockVersion = 1;
+    this.closed = false;
+  }
+
+  async attach(context) {
+    await context.route('**/*', (route) => this.answer(route).catch((error) => {
+      if (!this.closed) throw error;   // a page that is being closed drops its requests
+    }));
+  }
+
+  // ---- what a test scripts ----
+  ready(count) { this.readyCount = count; return this }
+  holdNext() { this.mode.next = 'hold'; return this }          // the worker takes its time over /api/next
+  async releaseNext() { this.mode.next = 'answer'; await this.flush('next', (route) => this.json(route, this.next(route))) }
+  holdAudio(videoId) { this.audio.set(videoId, 'hold'); return this }
+  async releaseAudio(videoId) { this.audio.delete(videoId); await this.flush('audio', (route) => this.sendAudio(route)) }
+  loseAudio(videoId) { this.audio.set(videoId, 'missing'); return this }
+  setWindows(level) { this.windows = level == null ? null : { level }; this.flush('volume', (route) => this.json(route, this.volume())); return this }
+  // A hotkey: the worker hands the command to the page that waits on /api/cmd.
+  async press(cmd) {
+    const waiting = this.held.cmd.shift();
+    if (waiting) await this.json(waiting, { cmd }); else this.commands.push(cmd);
+  }
+  // A new version of the page arrives (an update, or a local edit): the page swaps it in without a reload.
+  editPage(change) { this.pageEdits.push(change); this.pageVersion++; return this }
+
+  page() {
+    let html = readFileSync(ROOT + 'player.html', 'utf8');
+    for (const change of this.pageEdits) html = change(html);
+    return html;
+  }
+
+  volume() {
+    if (!this.windows) return { volume: null, db: null };
+    return { volume: this.windows.level, db: +(40 * Math.log10(Math.max(this.windows.level, 0.01) / 100)).toFixed(2) };
+  }
+
+  next(route) {
+    const current = new URL(route.request().url()).searchParams.get('v') || '';
+    const fresh = this.catalog.slice(0, this.readyCount).filter((t) => !this.started.has(t.videoId) && t.videoId !== current);
+    return { ...PROFILE, tracks: fresh.slice(0, 1), exploration: fresh.slice(1, 5), single_next: true, skip_burst: 0, discovery_reserve: 4 };
+  }
+
+  // ---- answering ----
+  json(route, data, status = 200) {
+    return route.fulfill({ status, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(data) });
+  }
+  async flush(kind, send) { for (const route of this.held[kind].splice(0)) await send(route) }
+
+  sendAudio(route) {
+    const url = new URL(route.request().url()), track = this.catalog.find((t) => t.videoId === url.searchParams.get('v'));
+    const script = track && this.audio.get(track.videoId);
+    if (!track || script === 'missing') return route.fulfill({ status: 404, body: '' });
+    if (script === 'hold') { this.held.audio.push(route); return }
+    const body = wav(track), wanted = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range ?? '');
+    const start = wanted ? Number(wanted[1]) : 0, end = wanted?.[2] ? Math.min(Number(wanted[2]), body.length - 1) : body.length - 1;
+    const headers = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+    if (!wanted && end === body.length - 1) return route.fulfill({ status: 200, contentType: 'audio/wav', headers, body });
+    headers['Content-Range'] = `bytes ${start}-${end}/${body.length}`;
+    return route.fulfill({ status: 206, contentType: 'audio/wav', headers, body: body.subarray(start, end + 1) });
+  }
+
+  async answer(route) {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    if (url.host === COVER_HOST) {
+      const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track) }) : route.fulfill({ status: 404, body: '' });
+    }
+    if (url.origin !== ORIGIN) { this.unknown.push(request.url()); return route.abort() }
+    this.asked.set(path, (this.asked.get(path) ?? 0) + 1);
+    if (path === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', headers: { 'Cache-Control': 'no-store' }, body: this.page() });
+    if (path.startsWith('/ui/') && path.endsWith('.js')) {
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: readFileSync(ROOT + path.slice(1), 'utf8') });
+    }
+    if (path === '/app/manifest.webmanifest') return this.json(route, { name: 'ADHD Player', display: 'standalone', start_url: '/' });
+    if (path === '/api/audio') return this.sendAudio(route);
+    if (path === '/api/ui-version') return this.json(route, { v: String(this.pageVersion) });
+    if (path === '/api/ui-blocks') {
+      return this.json(route, Object.fromEntries(readdirSync(ROOT + 'ui').filter((n) => n.endsWith('.js')).map((n) => [n.slice(0, -3), String(this.blockVersion)])));
+    }
+    if (path === '/api/next') {
+      if (this.mode.next === 'hold') { this.held.next.push(route); return }
+      return this.json(route, this.next(route));
+    }
+    if (path === '/api/event') {
+      const event = request.postDataJSON();
+      this.events.push(event);
+      if (event.kind === 'start') this.started.add(event.videoId);
+      if (this.mode.event === 'hold') { this.held.event.push(route); return }
+      return this.json(route, {});
+    }
+    if (path === '/api/cmd') {
+      if (request.method() === 'POST') return this.json(route, {});
+      const cmd = this.commands.shift();
+      if (cmd) return this.json(route, { cmd });
+      this.held.cmd.push(route); return;
+    }
+    if (path === '/api/volume') {
+      if (request.method() === 'POST' && this.windows) {
+        const body = request.postDataJSON();
+        if (Number.isFinite(body?.db)) this.windows.level = Math.max(0, Math.min(100, Math.round(100 * 10 ** (body.db / 40))));
+      }
+      return this.json(route, this.volume());
+    }
+    if (path === '/api/volume-wait') {
+      const seen = Number(url.searchParams.get('db')), now = this.volume();
+      if (now.db === null || !url.searchParams.get('db') || Math.abs(now.db - seen) > 0.01) return this.json(route, now);
+      this.held.volume.push(route); return;   // answered when the system volume changes
+    }
+    if (path === '/api/alive') return this.json(route, { pages: 1, active: null });
+    if (path === '/api/stats') return this.json(route, STATS);
+    if (path === '/api/jev-usage') return this.json(route, USAGE);
+    if (path === '/api/track') return this.json(route, {});
+    if (path === '/api/downloads') return this.json(route, { downloading: 0, download_progress: [] });
+    if (path === '/api/resources') return this.json(route, { cpu_percent: 3, cpu_peak: 9, ram_mib: 412, manual_switches_per_minute: 0 });
+    if (path === '/api/feedback') return this.json(route, request.method() === 'POST' ? {} : []);
+    if (['/api/startup', '/api/rate', '/api/volume-event', '/api/bye', '/api/guest-active'].includes(path)) return this.json(route, {});
+    this.unknown.push(request.method() + ' ' + path);
+    return route.fulfill({ status: 404, body: '' });
+  }
+
+  // The page is going away: let go of everything that was kept waiting.
+  async close() {
+    this.closed = true;
+    for (const routes of Object.values(this.held)) for (const route of routes.splice(0)) await route.abort().catch(() => {});
+  }
+}

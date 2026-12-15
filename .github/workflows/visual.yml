@@ -1,0 +1,86 @@
+# Visual tests of the player window (tests/visual/README.md, ADR-0006): the real page in a headless browser against
+# a scripted stand-in worker. Every state is compared with its baseline picture, and what the window shows is
+# checked against the sound that is measured. No network, accounts or secrets.
+# The suite is split over four machines; the Report job merges their results and is the one check to look at.
+name: Visual
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 */3 * * *"   # every three hours, also when nobody pushes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  states:
+    name: States, part ${{ matrix.shard }} of 4
+    runs-on: ubuntu-24.04   # pictures are compared on the system the baselines were made on
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: tests/visual
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx playwright test --shard=${{ matrix.shard }}/4
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: visual-blob-${{ matrix.shard }}
+          path: tests/visual/blob-report
+          retention-days: 3
+
+  report:
+    name: Report
+    if: ${{ !cancelled() }}
+    needs: states
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tests/visual
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: tests/visual/blobs
+          pattern: visual-blob-*
+          merge-multiple: true
+      - run: npx playwright merge-reports --reporter=html,json ./blobs
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: report
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_JSON_OUTPUT_FILE: report.json
+      # Expected, actual and difference pictures of every failure, and the facts each state was judged on.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: visual-report
+          path: tests/visual/report
+          retention-days: 14
+      - run: node support/summary.mjs report.json >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ needs.states.result != 'success' }}
+        run: exit 1
