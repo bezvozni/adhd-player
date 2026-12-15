@@ -86,7 +86,7 @@ WALK_SEED=5007 WALKS=1 npx playwright test walks --project=small   # repeat one 
 A walk that fails names its seed, its steps and the claim, and attaches the facts and a picture. What it found gets
 an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is checked on every pull request
 (`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
-left out of the walks until issue #79 is fixed.
+left out of the walks until issue #92 is fixed (#79 is).
 
 ## Findings
 

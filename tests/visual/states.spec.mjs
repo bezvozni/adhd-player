@@ -4,8 +4,7 @@
 // claim starts to hold, so the mark goes away in the same change that fixes the page.
 import { test, expect } from './support/player.mjs';
 
-// Claims that do not hold today, by issue.
-const REPLACED = 79;  // a page replaced in place loses the playing mark and the pause status
+// Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
   { message: 'the page code was replaced in place' }).toBe(generation);
@@ -62,7 +61,7 @@ test.describe('sound', () => {
     await untilVersion(page, 2);
     await player.untilHeard('amber');
     await player.untilDrawn();
-    await player.check('replaced-in-place', { hold: 42, known: { 'sound is called playing': REPLACED } });
+    await player.check('replaced-in-place', { hold: 42 });
   });
 });
 
@@ -188,6 +187,6 @@ test.describe('silence', () => {
     standin.editPage(nextVersion);
     await untilVersion(page, 2);
     await player.untilDrawn();
-    await player.check('paused-replaced-in-place', { known: { 'silence has a reason in the window': REPLACED } });
+    await player.check('paused-replaced-in-place');
   });
 });

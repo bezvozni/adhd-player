@@ -1415,7 +1415,13 @@ function liveAdopt(s){
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
-  $('startbtn').hidden=!(X?.audio?.paused&&!emergencyPaused);
+  // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, and
+  // during an emergency pause its status and the Resume button, the only things that say why nothing is heard.
+  $('player-shell').dataset.playing=started&&X?.audio&&!X.audio.paused&&!X.audio.ended?'true':'false';
+  if(emergencyPaused){
+    $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
+    status('Emergency pause · Resume when ready');
+  }else $('startbtn').hidden=!X?.audio?.paused;
   startClocks();
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);

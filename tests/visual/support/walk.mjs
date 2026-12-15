@@ -15,8 +15,8 @@ export function dice(seed) {
 }
 
 // What can happen. `can` says when a step makes sense, `then` what it changes for the steps after it, `weight`
-// how often it is drawn. The page replaced in place is left out until issue #79 is fixed: a walk would report
-// that known defect every time.
+// how often it is drawn. The page replaced in place is left out until issue #92 is fixed: a replacement while no
+// track plays leaves the page silent, and a walk would report that known defect again and again.
 export const STEPS = {
   skip: { says: 'the listener skips the track', weight: 6, can: (now) => !now.paused },
   undo: { says: 'the listener skips and at once takes it back', weight: 1, can: (now) => !now.paused },
