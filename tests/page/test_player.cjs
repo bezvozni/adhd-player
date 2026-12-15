@@ -1851,6 +1851,26 @@ async function testBetGraphRescalesOnQueueGrowth(){
   assert.equal(graph.run("chartNodes.get('q:q-b').row.getAttribute('data-inside')"),'','Next track keeps its info card inside the column');
 }
 
+// Issue #141: a block reads the page only through its host. After an in-place update the newer page code runs inside
+// new Function(), so its state no longer has global names, and a block that names page state reads the state of the
+// first page code that ran in the window. Here every block is mounted in a world with the page's browser objects and
+// none of its names, as the newer page's blocks effectively are.
+async function testBlocksReadThePageThroughTheirHost(){
+  const page=gestureHarness(); await page.start();
+  page.run("cur.bet_score=-.4; selection={selection_trust:20,selection_depth:1}");
+  const window=page.run('globalThis'), browser=['console','URL','performance','location','navigator','document',
+    'addEventListener','setInterval','requestAnimationFrame','setTimeout','clearTimeout','Audio'];
+  const blocks=page.run('blocks');
+  for(const [name,source] of Object.entries(blockSources)){
+    const bare=vm.createContext(Object.fromEntries(browser.map(key=>[key,window[key]]))); bare.window=bare;
+    const module=vm.runInContext('(function(){'+source.replace(/^export /gm,'')+'\n;return {mount}})()',bare);
+    const saved=blocks[name]?.state?.(); blocks[name]?.dispose?.();
+    blocks[name]=module.mount(page.run(`BLOCK_HOSTS[${JSON.stringify(name)}]()`),saved);
+  }
+  page.run('showQueue=savedQueueView');
+  for(const draw of ['showQueue()','fit()','updateTransport()','renderChart()']) assert.doesNotThrow(()=>page.run(draw),'The blocks draw from their host alone: '+draw);
+  assert(page.dom.get('track-current-stake').textContent.includes('Bet 30'),'The card of the current track describes it');
+}
 async function testBetGraphWithAnEmptyQueue(){
   const empty=gestureHarness(); await empty.start();
   empty.run('q=[]; cur.bet_score=-.4; selection={selection_trust:20,selection_depth:1}; fit(); updateTransport()');
@@ -1974,6 +1994,7 @@ return vm.runInContext('pendingRefill',context);
   await testDurationTimelineAndNaturalHandoff();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
+  await testBlocksReadThePageThroughTheirHost();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();

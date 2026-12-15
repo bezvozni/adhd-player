@@ -10,7 +10,10 @@ code does not run again and the music carries on. This works in the shipped play
     export function mount(host, saved) { ...; return { render, state, ... } }
 
 - `host` is everything the block gets from the page; `BLOCK_HOSTS` in `player.html` lists it per block. A block
-  reaches the page only through `host`, and imports nothing (the page tests evaluate the file as plain code).
+  reaches the page only through `host`, and imports nothing (the page tests evaluate the file as plain code). A name
+  of the page used directly would work only until the first in-place update: the newer page code runs inside
+  `new Function()`, so its names are not globals, and the block would keep reading the first page's state (#141).
+  The page tests mount every block in a world without the page's names to check this.
 - `saved` is what the previous version's `state()` returned, or nothing on the first mount.
 - `render()` draws the block; the page calls it after mounting and whenever its own data changes.
 - `refresh()`, when a block has one, reads the block's data from the worker; the page calls it after loading the block.
