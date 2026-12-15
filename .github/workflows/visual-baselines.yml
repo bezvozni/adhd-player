@@ -1,0 +1,61 @@
+# Record the baseline pictures of the visual tests on a pull request's own branch (tests/visual/README.md).
+# Pictures are compared on Linux, so an author on Windows cannot make them: the label `visual:update` on the pull
+# request makes this workflow record them here and commit them to the branch. The author then reads the new
+# pictures in the diff like any other change.
+name: Visual baselines
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: write         # commit the pictures to the pull request's branch
+  pull-requests: write    # take the label off again
+  actions: write          # start the Visual check for the new commit
+
+jobs:
+  record:
+    name: Record the baselines
+    # Only a branch of this repository: a fork's pull request gets no write access.
+    if: ${{ github.event.label.name == 'visual:update' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - run: npm ci
+        working-directory: tests/visual
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: tests/visual
+      # A claim that fails does not stop the recording: the Visual check reports it.
+      - run: npx playwright test --update-snapshots=changed || true
+        working-directory: tests/visual
+      - name: Commit the pictures that changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tests/visual/baselines
+          if git diff --cached --quiet; then
+            echo "The baselines already match." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git diff --cached --stat >> "$GITHUB_STEP_SUMMARY"
+            git commit -m "Record the visual baselines on CI"
+            git push origin "HEAD:$BRANCH"
+            # A push by a workflow starts no checks, so start the Visual check for it by hand. That works once
+            # visual.yml is on main; until then the last step below is the check of the new pictures.
+            gh workflow run visual.yml --ref "$BRANCH" || true
+          fi
+      - if: ${{ always() }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/visual:update" || true
+      # With the new pictures in place only a claim can still fail, and that makes this job red.
+      - run: npx playwright test
+        working-directory: tests/visual

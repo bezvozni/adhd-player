@@ -826,7 +826,7 @@ function resumePlayback(){
 }
 function begun(){
   if(emergencyPaused){ X?.pause(); return }
-  if($('status').textContent==='Waiting for audio…') status('');
+  clearTimeout(gate); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
   if(started) return;
@@ -1030,6 +1030,7 @@ function showTrack(back=false){
     navigator.mediaSession.setActionHandler('play',resumePlayback); }
 }
 let playVersion=0, retry=null;
+const AUDIO_WAIT_NOTICE_MS=1500;
 async function play(){
   if(emergencyPaused) return;
   const version=++playVersion; clearTimeout(retry);
@@ -1059,7 +1060,9 @@ async function play(){
   X=B.local;
   X.load(cur); updateTransport(); showQueue();
   if(!altxGesture){ refill(); refreshDev() }
-  clearTimeout(gate); gate=setTimeout(()=>{ if(!started) status('Waiting for audio…') },6000); }
+  // A track that is shown and not heard says so soon; a prepared file starts long before this, so nothing flickers.
+  // The line is about this track only: not once it has sounded, and not after the listener has left it.
+  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status('Waiting for audio…') },AUDIO_WAIT_NOTICE_MS); }
 function nextTrack(kind,tentative=false){
   if(emergencyPaused) return;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }

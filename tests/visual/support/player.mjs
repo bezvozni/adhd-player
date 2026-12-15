@@ -1,0 +1,175 @@
+// The test's view of the player: one page of the real player.html served by the stand-in worker. It can read
+// what the window shows (only what a listener could see), measure what is heard, press the hotkeys the worker
+// would pass on, and take the picture of a state.
+import { test as base, expect } from '@playwright/test';
+import { ORIGIN, StandIn, TRACKS } from './standin.mjs';
+import { installEar, listen } from './sound.mjs';
+import { judge } from './truth.mjs';
+
+const VOLUME_STORE = 'adhd-player.volume-flow';
+
+// Runs in the page: everything a listener can read in the window, and whether each text can really be read.
+function readWindow() {
+  const node = (id) => document.getElementById(id);
+  const seen = (el) => {
+    if (!el || !el.textContent.trim()) return 'no';
+    if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return 'no';
+    const box = el.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return 'no';
+    if (box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight) return 'no';
+    const own = getComputedStyle(el);
+    if (own.display !== 'inline' && own.overflow !== 'visible' && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) return 'cut';
+    for (let up = el.parentElement; up; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const frame = up.getBoundingClientRect();
+      if (box.left < frame.left - 1 || box.right > frame.right + 1 || box.top < frame.top - 1 || box.bottom > frame.bottom + 1) return 'cut';
+    }
+    return 'yes';
+  };
+  const said = (id) => ({ text: node(id)?.textContent.trim() ?? '', seen: seen(node(id)) });
+  const clock = (text) => { const m = /^(\d+):(\d\d)$/.exec(text.trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null };
+  const share = (part, whole) => { const w = whole?.getBoundingClientRect().width; return w ? 100 * part.getBoundingClientRect().width / w : 0 };
+  const shell = node('player-shell'), meter = node('volume-meter'), bar = node('playback-bar'), start = node('startbtn');
+  return {
+    title: said('title'), artist: said('artist'), status: said('status'), notice: said('notice'), buffer: said('buffer'),
+    elapsed: clock(node('elapsed').textContent), duration: clock(node('duration').textContent),
+    progress: Number(bar.getAttribute('aria-valuenow')), fill: share(node('progress-fill'), bar),
+    playing: shell.dataset.playing ?? null,
+    layout: shell.dataset.layout ?? 'timeline',
+    tab: document.title,
+    start: { text: start.textContent.trim(), seen: start.hidden ? 'no' : seen(start) },
+    volume: meter.hidden ? null : {
+      heard: Number(meter.getAttribute('aria-valuenow')),
+      windows: share(node('volume-windows'), node('volume-track')),
+      gain: share(node('volume-heard'), node('volume-ours')),
+      mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left) },
+    queue: [...document.querySelectorAll('#track-list .track-row:not(#track-current) .track-title')].map((el) => el.textContent.trim()),
+    overflow: { x: document.documentElement.scrollWidth - innerWidth, y: document.documentElement.scrollHeight - innerHeight },
+  };
+}
+
+export class Player {
+  constructor(page, worker, info) {
+    this.page = page; this.worker = worker; this.info = info;
+    this.errors = [];
+    this.allowed = [];
+    page.on('pageerror', (error) => this.errors.push(String(error)));
+    page.on('console', (message) => { if (message.type() === 'error') this.errors.push(message.text()) });
+  }
+
+  // Open the player. `stored` is what an earlier run left in the browser (the player's own gain survives a restart).
+  async open({ stored } = {}) {
+    await this.page.addInitScript(installEar);
+    if (stored) await this.page.addInitScript(([key, value]) => localStorage.setItem(key, value), [VOLUME_STORE, JSON.stringify(stored)]);
+    await this.page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded' });
+  }
+
+  expectError(pattern) { this.allowed.push(pattern) }
+
+  async sound() { return listen(this.page, TRACKS) }
+  async shows() { return this.page.evaluate(readWindow) }
+
+  // Tracks the listener has left (skipped or heard to the end) and that have not started again.
+  left() {
+    const over = new Set();
+    for (const event of this.worker.events) {
+      if (event.kind === 'start') over.delete(event.videoId);
+      else if (['early', 'alt_x', 'end'].includes(event.kind)) over.add(event.videoId);
+    }
+    return TRACKS.filter((t) => over.has(t.videoId)).map((t) => t.title);
+  }
+
+  async facts() {
+    await this.settle();
+    const sound = await this.sound(), shows = await this.shows();
+    const windows = this.worker.windows?.level ?? null;
+    return { sound, shows, windows, left: this.left(), track: TRACKS.find((t) => t.videoId === sound.track) ?? null };
+  }
+
+  // Wait until the window has drawn what it knows: fonts in, two frames painted.
+  async settle() {
+    await this.page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+  }
+
+  // The parts that fill in by themselves (the status rows, the algorithm panel, the volume scale) are drawn.
+  async untilDrawn() {
+    await expect(this.page.locator('#jev-spend'), 'the status rows are drawn').toBeVisible();
+    await expect(this.page.locator('#algo-recent table'), 'the algorithm panel has its numbers').toBeAttached();
+    if (this.worker.windows) await expect(this.page.locator('#volume-meter'), 'the volume scale is drawn').toBeVisible();
+  }
+  // Silence that has lasted: a moment without sound between two tracks is not yet a state.
+  async untilSilentFor(seconds = 2) {
+    await this.untilSilent();
+    const until = Date.now() + seconds * 1000;
+    while (Date.now() < until) {
+      expect((await this.sound()).audible, 'the silence lasts').toBe(false);
+      await this.page.waitForTimeout(200);
+    }
+  }
+  async untilHeard(videoId) {
+    await expect.poll(async () => (await this.sound()).track, { message: 'the track ' + videoId + ' is heard', timeout: 10_000 }).toBe(videoId);
+  }
+  async untilSilent() {
+    await expect.poll(async () => (await this.sound()).audible, { message: 'nothing is heard', timeout: 10_000 }).toBe(false);
+  }
+  async untilShown(id, text) {
+    await expect(this.page.locator('#' + id), 'the window shows it').toHaveText(text, { timeout: 10_000 });
+  }
+
+  // Hold the sounding track at one position, so that two pictures of the same state are the same picture. The
+  // track stays unpaused: only its clock stops.
+  async holdAt(seconds) {
+    expect(await this.page.evaluate((position) => window.__ear.hold(position), seconds), 'a track plays and can be held').toBe(true);
+  }
+
+  // The facts, the verdict on every claim, and the picture of the state.
+  async check(name, { known = {}, hold = null } = {}) {
+    const facts = await this.facts();
+    const verdicts = judge(facts);
+    await this.info.attach(name + '-facts.json', { body: JSON.stringify({ facts, verdicts }, null, 2), contentType: 'application/json' });
+    if (hold != null) await this.holdAt(hold);
+    await this.settle();
+    await expect.soft(this.page, 'the picture of the state "' + name + '"').toHaveScreenshot(name + '.png');
+    const wrong = [];
+    for (const verdict of verdicts) {
+      const issue = known[verdict.claim];
+      if (issue && verdict.ok) wrong.push(`${verdict.claim}: holds now, so issue #${issue} looks fixed. Remove its mark from this state.`);
+      if (!issue && !verdict.ok) wrong.push(`${verdict.claim}: ${verdict.why}`);
+    }
+    for (const claim of Object.keys(known)) {
+      if (!verdicts.some((v) => v.claim === claim)) wrong.push(`${claim}: marked as a known issue, but there is no such claim`);
+    }
+    const brief = (said) => said.text ? `"${said.text}"${said.seen === 'yes' ? '' : ' (' + (said.seen === 'cut' ? 'cut off' : 'not visible') + ')'}` : 'nothing';
+    const summary = `heard: ${facts.sound.audible ? `"${facts.sound.title ?? facts.sound.hz + ' Hz'}" at ${facts.sound.position.toFixed(1)} s, volume ${facts.sound.volume.toFixed(3)}` : 'nothing'}` +
+      ` | shown: title ${brief(facts.shows.title)}, status ${brief(facts.shows.status)}, notice ${brief(facts.shows.notice)}, queue line ${brief(facts.shows.buffer)},` +
+      ` marked playing: ${facts.shows.playing}, button: ${facts.shows.start.seen === 'yes' ? facts.shows.start.text : 'none'}`;
+    expect(wrong, `the window "${name}" tells the truth about the sound (${summary})`).toEqual([]);
+    return facts;
+  }
+
+  async finish() {
+    const unexpected = this.errors.filter((text) => !this.allowed.some((pattern) => pattern.test(text)));
+    expect(unexpected, 'the page reported no errors').toEqual([]);
+    expect(this.worker.unknown, 'the page asked only for what the worker serves').toEqual([]);
+  }
+}
+
+export const test = base.extend({
+  standin: async ({ context }, use) => {
+    const standin = new StandIn();
+    await standin.attach(context);
+    await use(standin);
+    await standin.close();
+  },
+  player: async ({ page, standin }, use, info) => {
+    const player = new Player(page, standin, info);
+    await use(player);
+    standin.closed = true;
+    await player.finish();
+  },
+});
+export { expect, TRACKS };
