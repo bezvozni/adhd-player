@@ -345,14 +345,93 @@ class BoardTests(unittest.TestCase):
         self.assertIsNone(board.lookup("M03").repository)
 
     def test_repository_identity_visibility_and_issue_settings_checked_before_create(self):
-        for field, value in [("nameWithOwner", "other/music"), ("isPrivate", False), ("isArchived", True),
-                             ("hasIssuesEnabled", False)]:
-            with self.subTest(field=field):
+        for field, value in [("nameWithOwner", "other/music"), ("isPrivate", False), ("isPrivate", None),
+                             ("isArchived", True), ("hasIssuesEnabled", False)]:
+            with self.subTest(field=field, value=value):
                 remote = FakeProject()
                 remote.repo[field] = value
                 with self.assertRaises(pb.BoardError):
                     remote.open(repository="fixture/music").seed([seed_row("M01")])
                 self.assertFalse(remote.mutations)
+
+    def test_public_repository_is_read_and_never_written(self):
+        remote = FakeProject()
+        remote.repo["isPrivate"] = False
+        taken = remote.manual_issue(2, status="In Progress")
+        waiting = remote.manual_issue(4)
+        remote.manual_issue(3, key="M03")
+        # An unknown visibility is not treated as either: the board does not open at all.
+        remote.repo["isPrivate"] = None
+        with self.assertRaises(pb.BoardError) as unknown:
+            remote.open(repository="fixture/music")
+        self.assertNotEqual(str(unknown.exception), pb.PUBLIC_READ_ONLY)
+        remote.repo["isPrivate"] = False
+        board = remote.open(repository="fixture/music")
+        listing = board.listing()
+        self.assertEqual(listing["project"]["write_mode"], "read_only")
+        self.assertEqual([(row["url"], row["status"]) for row in listing["inbox"]],
+                         [(taken["url"], "In Progress"), (waiting["url"], "Todo")])
+        self.assertEqual([card["key"] for card in listing["cards"]], ["M03"])
+        before = copy.deepcopy((remote.items, remote.issues))
+        for write in [
+            lambda: board.seed([seed_row("M05")]), lambda: board.adopt(waiting["url"]),
+            lambda: board.move("M03", "Done"), lambda: board.move("M03", "In Progress", agent="grok/1"),
+            lambda: board.note("M03", "A checkpoint"),
+        ]:
+            with self.assertRaises(pb.BoardError) as refused:
+                write()
+            self.assertEqual(str(refused.exception), pb.PUBLIC_READ_ONLY)
+        # Seeding a card that already exists changes nothing, so there is nothing to refuse.
+        self.assertEqual([card.status for card in board.seed([seed_row("M03", "Done")])], ["Todo"])
+        self.assertFalse(remote.mutations)
+        self.assertEqual((remote.items, remote.issues), before)
+        # The same board over a private repository still writes.
+        remote.repo["isPrivate"] = True
+        private = remote.open(repository="fixture/music")
+        self.assertEqual(private.listing()["project"]["write_mode"], "issues")
+        self.assertEqual(private.move("M03", "Done").status, "Done")
+
+    def test_repository_public_on_any_issue_page_is_never_written(self):
+        for pages in ([True, False], [False, True]):
+            with self.subTest(is_private_per_page=pages):
+                remote = FakeProject()
+                for number in (1, 2, 3):
+                    remote.manual_issue(number, key=f"M0{number}")
+                answers = iter(pages)
+
+                def api(query, **variables):
+                    if query == pb.REPO_PAGE:
+                        remote.repo["isPrivate"] = next(answers)
+                    return remote(query, **variables)
+
+                board = pb.Board("fixture", 7, "Fixture", api=api, repository="fixture/music")
+                self.assertEqual(remote.issue_reads, [0, 2])
+                self.assertEqual(board.listing()["project"]["write_mode"], "read_only")
+                with self.assertRaises(pb.BoardError) as refused:
+                    board.move("M01", "Done")
+                self.assertEqual(str(refused.exception), pb.PUBLIC_READ_ONLY)
+                self.assertFalse(remote.mutations)
+
+    def test_reading_only_refuses_every_mutation_and_passes_every_query(self):
+        sent = []
+        guarded = pb.reading_only(lambda query, **variables: sent.append(query))
+        for mutation in (pb.CREATE, pb.SET_STATUS, pb.SET_AGENT, pb.CLEAR_AGENT, pb.EDIT,
+                         pb.CREATE_ISSUE, pb.ATTACH_ISSUE, pb.EDIT_ISSUE):
+            with self.assertRaises(pb.BoardError) as refused:
+                guarded(mutation, input={})
+            self.assertEqual(str(refused.exception), pb.PUBLIC_READ_ONLY)
+        for query in (pb.PAGE, pb.READ_ITEM, pb.REPO_PAGE):
+            guarded(query)
+        self.assertEqual(sent, [pb.PAGE, pb.READ_ITEM, pb.REPO_PAGE])
+
+    def test_repository_issues_alone_never_write_to_a_public_repository(self):
+        remote = FakeProject()
+        remote.repo["isPrivate"] = False
+        issues = pb.RepositoryIssues(remote, "fixture/music")
+        with self.assertRaises(pb.BoardError) as refused:
+            issues.attach("p-7", "M01", "A wish", "<!-- music-that-works:M01 -->\n\nEvidence")
+        self.assertEqual(str(refused.exception), pb.PUBLIC_READ_ONLY)
+        self.assertFalse(remote.mutations)
 
     def test_repo_issue_pages_find_unattached_issue_and_detect_collisions_before_seeding(self):
         remote = FakeProject()
@@ -513,6 +592,33 @@ class WriteBindingTests(unittest.TestCase):
                 self.assertEqual(pb.main(args), 1)
                 self.open_board.assert_not_called()
                 self.assertFalse(self.remote.reads)
+                self.assertFalse(self.remote.mutations)
+
+    def test_public_repository_binding_lists_the_board_and_rejects_each_write(self):
+        self.remote.repo["isPrivate"] = False
+        issue = self.remote.manual_issue(1)
+        self.remote.manual_issue(2, key="M02")
+        self.bind(repository="fixture/music")
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            self.assertEqual(pb.main(["list"]), 0)
+        listing = json.loads(printed.getvalue())
+        self.assertEqual(listing["project"]["write_mode"], "read_only")
+        self.assertEqual([row["url"] for row in listing["inbox"]], [issue["url"]])
+        seeds = pb.HERE / "seeds.json"
+        seeds.write_text(json.dumps([seed_row("M03")]), encoding="utf-8")
+        for args in [
+            ["add", "M03", "wish", "--body", "evidence"], ["seed", str(seeds)],
+            ["move", "M02", "Done"], ["note", "M02", "note"],
+            ["link-pr", "M02", "https://github.com/fixture/music/pull/1"], ["adopt", issue["url"]],
+            # These would send nothing, so only the refusal in main() stops them.
+            ["move", "M02", "Todo"], ["note", "M09", "note"], ["link-pr", "M02", "not-a-url"],
+        ]:
+            with self.subTest(command=args):
+                refusal = io.StringIO()
+                with redirect_stderr(refusal):
+                    self.assertEqual(pb.main(args), 1)
+                self.assertIn(pb.PUBLIC_READ_ONLY, refusal.getvalue())
                 self.assertFalse(self.remote.mutations)
 
     def test_drafts_flag_or_true_local_setting_enables_draft_creation(self):
