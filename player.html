@@ -656,6 +656,16 @@ function zoomTimeline(...a){ return blocks['queue-view']?.zoomTimeline(...a) }
 function listLayout(...a){ return blocks['queue-view']?.listLayout(...a) }
 function listCurrentHeight(...a){ return blocks['queue-view']?.listCurrentHeight(...a) }
 function orientCard(...a){ return blocks['queue-view']?.orientCard(...a) }
+// The queue line in the top left corner: what waits, or, with nothing waiting, what happens to the one track there
+// is. "Now playing" is said only while that track has really started. The listener's pause makes it "Paused"; a wait
+// for audio or another window playing make it "Not playing", and the status line gives the reason. Called again
+// whenever playback starts or stops.
+function showQueueLine(){
+  const upcoming=visibleQueue().length;
+  const picking=altxTransition?.outgoing&&(!cur||cur===altxTransition.outgoing);
+  $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
+    picking||trackWait?pickingText():!cur?'Queue empty':started?'Now playing':pausedByListener()?'Paused':'Not playing';
+}
 function showTrackArtwork(...a){ return blocks['queue-view']?.showTrackArtwork(...a) }
 function trackCardShape(...a){ return blocks['queue-view']?.trackCardShape(...a) }
 let devRefreshPending=false, downloadState=null;
@@ -781,10 +791,7 @@ function render(){
     $('health').textContent=H.state==='struggling' ? '⚠ Выдача пока не улучшилась: последние ходы '+H.recent+' против '+H.before : '';
   }
   $('notes').innerHTML = N.slice(0,LIM.notes).map(x=>`${esc(x.at)} · ${esc(cut(x.title||'',40))} · ${esc(x.tags||'')} ${x.text?'— '+esc(cut(x.text,80)):''}`).join('<br>');
-  const upcoming=visibleQueue().length;
-  const picking=altxTransition?.outgoing&&(!cur||cur===altxTransition.outgoing);
-  $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
-    picking||trackWait?pickingText():cur?'Now playing':'Queue empty';
+  showQueueLine();
   renderChart();
   finishAltxTransition();
   const progress=downloadState??S;
@@ -818,9 +825,10 @@ function emergencyPause(){
 }
 // M19: the hotkey's Emergency Pause key pauses at once; pressing it again resumes the same track.
 function togglePause(){ return emergencyPaused?resumePlayback():emergencyPause() }
+function pausedByListener(){ return emergencyPaused }
 function resumePlayback(){
   emergencyResume=emergencyPaused&&started_&&cur&&X?.audio&&!X.audio.ended;
-  emergencyPaused=false;
+  emergencyPaused=false; showQueueLine();
   $('startbtn').textContent='Play music';
   if(cur&&X?.audio&&!X.audio.ended) return X.play();
   return play();
@@ -831,7 +839,7 @@ function begun(){
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
   if(started) return;
-  started_=true; started=true; if(!emergencyResume) ev('start'); emergencyResume=false;
+  started_=true; started=true; showQueueLine(); if(!emergencyResume) ev('start'); emergencyResume=false;
   // How long from opening the page to the first sound (The owner wants a faster start): one line in worker.log per page.
   if(!firstSoundLogged&&!GUEST&&!PREVIEW){ firstSoundLogged=true; api('/api/startup',{ms:Math.round(performance.now()), videoId:cur?.videoId||''}).catch(()=>{}) }
   updateTransport(); if(!altxGesture) refill();
@@ -919,7 +927,7 @@ B.local={audio:null, files:new Map(), generation:0,
         if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun() }
       });
       a.addEventListener('pause',()=>{
-        if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false' }
+        if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false'; showQueueLine() }
       });
       a.addEventListener('ended',()=>{ if(active()&&a.ended) ended() });
       a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file') });
@@ -956,7 +964,7 @@ B.local={audio:null, files:new Map(), generation:0,
   },
   pause(){
     audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
-    ++this.generation; this.startSeek=null; this.audio?.pause(); started=false; $('player-shell').dataset.playing='false';
+    ++this.generation; this.startSeek=null; this.audio?.pause(); started=false; $('player-shell').dataset.playing='false'; showQueueLine();
   },
   pos(){ return this.audio?.currentTime||0 },
   dur(){ return Number.isFinite(this.audio?.duration)?this.audio.duration:0 },

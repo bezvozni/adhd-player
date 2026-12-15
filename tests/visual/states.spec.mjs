@@ -155,6 +155,29 @@ test.describe('silence', () => {
     await player.check('paused');
   });
 
+  test('the listener pauses the only track there is', async ({ player, standin }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    await player.holdAt(42);
+    await standin.press('pausetoggle');
+    await player.untilSilent();
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilDrawn();
+    await player.check('paused-nothing-queued');
+  });
+
+  test('the only track there is has been chosen and its audio has not arrived', async ({ player, standin }) => {
+    standin.ready(1);
+    standin.holdAudio('amber');
+    await player.open();
+    await player.untilShown('title', 'Amber Lines');
+    await player.untilDrawn();
+    await player.untilSilentFor(2);
+    await player.check('single-track-no-audio');
+  });
+
   test('the page is replaced in place during a pause', async ({ player, standin, page }) => {
     await player.open();
     await player.untilHeard('amber');
