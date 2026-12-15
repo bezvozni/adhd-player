@@ -59,13 +59,14 @@ export class StandIn {
     this.catalog = TRACKS;
     this.readyCount = TRACKS.length;   // how many tracks the worker has ready to play
     this.started = new Set();          // tracks the page reported as started: the worker does not offer them again
-    this.mode = { next: 'answer', event: 'answer' };
+    this.mode = { next: 'answer', event: 'answer', volumeSet: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     this.events = [];                  // what the page reported to /api/event
     this.asked = new Map();            // path -> how many times the page asked
     this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
-    this.held = { next: [], event: [], cmd: [], volume: [], audio: [] };
+    this.held = { next: [], event: [], cmd: [], volume: [], audio: [], volumeSet: [] };
+    this.active = null;                // the page the worker names as the one that plays (/api/alive)
     this.commands = [];
     this.pageEdits = [];
     this.pageVersion = 1;
@@ -86,6 +87,8 @@ export class StandIn {
   holdAudio(videoId) { this.audio.set(videoId, 'hold'); return this }
   async releaseAudio(videoId) { this.audio.delete(videoId); await this.flush('audio', (route) => this.sendAudio(route)) }
   loseAudio(videoId) { this.audio.set(videoId, 'missing'); return this }
+  holdVolumeSet() { this.mode.volumeSet = 'hold'; return this }   // the worker takes its time over a volume step
+  async releaseVolumeSet() { this.mode.volumeSet = 'answer'; await this.flush('volumeSet', (route) => this.json(route, this.volume())) }
   setWindows(level) { this.windows = level == null ? null : { level }; this.flush('volume', (route) => this.json(route, this.volume())); return this }
   // A hotkey: the worker hands the command to the page that waits on /api/cmd.
   async press(cmd) {
@@ -170,6 +173,7 @@ export class StandIn {
       if (request.method() === 'POST' && this.windows) {
         const body = request.postDataJSON();
         if (Number.isFinite(body?.db)) this.windows.level = Math.max(0, Math.min(100, Math.round(100 * 10 ** (body.db / 40))));
+        if (this.mode.volumeSet === 'hold') { this.held.volumeSet.push(route); return }
       }
       return this.json(route, this.volume());
     }
@@ -178,7 +182,7 @@ export class StandIn {
       if (now.db === null || !url.searchParams.get('db') || Math.abs(now.db - seen) > 0.01) return this.json(route, now);
       this.held.volume.push(route); return;   // answered when the system volume changes
     }
-    if (path === '/api/alive') return this.json(route, { pages: 1, active: null });
+    if (path === '/api/alive') return this.json(route, { pages: this.active ? 2 : 1, active: this.active });
     if (path === '/api/stats') return this.json(route, STATS);
     if (path === '/api/jev-usage') return this.json(route, USAGE);
     if (path === '/api/track') return this.json(route, {});

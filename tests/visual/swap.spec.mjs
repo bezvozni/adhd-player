@@ -45,6 +45,43 @@ test.describe('the replaced page code', () => {
     await keepsPlaying(player, 'basalt', 4);
   });
 
+  // Another window took over while the old code still asked whether it had (its report of a Like was on its way).
+  test('a window that was told to give way gives way after the update', async ({ player, standin, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await hostKnowsVersion(standin);
+    await until('the start of "amber" reached the worker', () => starts(standin).includes('amber'));
+    standin.mode.event = 'hold';
+    await standin.press('altc');                  // Like: its report waits at the worker
+    await until('the report of the Like waits', () => standin.held.event.length >= 1);
+    standin.active = 'another-window';
+    await standin.press('yield');                 // the old code waits for the report before it asks
+    await page.waitForTimeout(300);
+    standin.editPage(nextVersion);
+    await untilVersion(page, 2);
+    standin.mode.event = 'answer';
+    await standin.flush('event', (route) => standin.json(route, {}));
+    await player.untilSilent();
+    await player.untilShown('status', 'Playing in another window · This window is paused');
+  });
+
+  // The player moves the system volume in small steps by itself. A step on its way when the code is replaced must not
+  // look like the listener's hand to the newer page: that would be reported as a raise and change the listener's level.
+  test('a volume step of the player is not taken for the listener\'s hand', async ({ player, standin, page }) => {
+    standin.setWindows(30);                       // below the home level: the player raises the system volume itself
+    await player.open();
+    await player.untilHeard('amber');
+    await hostKnowsVersion(standin);
+    standin.holdVolumeSet();
+    await until('a volume step is on its way', () => standin.held.volumeSet.length >= 1, 15_000);
+    standin.editPage(nextVersion);
+    await page.waitForTimeout(1500);              // the host waits for the step before it swaps
+    await standin.releaseVolumeSet();
+    await untilVersion(page, 2);
+    await page.waitForTimeout(2000);
+    expect(standin.asked.get('/api/volume-event') ?? 0, 'no raise is reported: the listener did not touch the volume').toBe(0);
+  });
+
   // Issue #93, case 2: the old code waited for its first track when it was replaced. Its answer comes later.
   test('the old code that waited for its first track starts nothing', async ({ player, standin, page }) => {
     standin.holdNext();

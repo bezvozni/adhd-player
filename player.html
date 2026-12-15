@@ -444,6 +444,7 @@ function refillGuest(){
   }
   guestRefreshAt=Date.now()+30000;
   guestLoading=api('/api/guest').then(data=>{
+    if(!LIVE.alive()) return;
     if(!Array.isArray(data.tracks)) throw new Error('Guest catalog unavailable');
     const tracks=new Map(data.tracks.filter(t=>t?.videoId&&t.audio_url).map(t=>[t.videoId,t]));
     for(const old of guestCatalog){
@@ -567,6 +568,7 @@ function refill(){
   refillRequest=request;
   refillPending=(async()=>{
     if(eventDelivery) await eventDelivery;
+    if(!LIVE.alive()) return;
     const data=await api(request);
     if(!LIVE.alive()) return;
     const announced=selection?.single_next?visibleQueue()[0]:null;
@@ -960,7 +962,7 @@ B.local={audio:null, files:new Map(), generation:0,
     const a=this.audio; if(!a) return;
     const generation=++this.generation; a.playGeneration=generation;
     a.play().catch(error=>{
-      if(this.audio!==a||this.generation!==generation||error?.name==='AbortError') return;
+      if(!LIVE.alive()||this.audio!==a||this.generation!==generation||error?.name==='AbortError') return;
       if(error?.name==='NotSupportedError'){ a.preloadFailed=true; failed('Unsupported local file format') }
       else{
         clearTimeout(gate);
@@ -1222,13 +1224,19 @@ function updateTransport(){
   }
 }
 if(!LIVE.prev) addEventListener('DOMContentLoaded', startUp, {once:true});
+let yielding=0;   // yields not decided yet: a newer page takes them over (LIVE.handover)
 async function yieldToActivePage(){
+  yielding++;
+  try{ await yieldIfAnotherPlays() }finally{ yielding-- }
+}
+async function yieldIfAnotherPlays(){
   // A queued yield may arrive after this window has started playing again.
   if(altxGesture) await new Promise(resolve=>setTimeout(resolve,200));
   const generation=B.local.generation, version=playVersion, wasPlaying=started;
   if(eventDelivery) await eventDelivery;
+  if(!LIVE.alive()) return;   // the newer page was handed this yield
   const {active}=await api('/api/alive');
-  if(!LIVE.alive()){ globalThis.playerLive?.command?.({cmd:'yield'}); return }   // the newer page yields instead
+  if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
   ++playVersion; clearTimeout(retry); clearTimeout(gate);
   X?.pause();
@@ -1401,15 +1409,18 @@ async function watchVolume(){
 if(!GUEST){ pollVolume(); setInterval(pollVolume,1000); setInterval(()=>drainTick(), 2000); watchVolume(); }
 /* ---- live UI handover (M58): the state the next generation of this code takes over ---- */
 LIVE.handover=()=>{
-  if(altxGesture||altxTransition) return null;   // finish the gesture first; the host retries
+  // Finish the gesture first, and a volume step on its way: the step's answer and what the page does with it come
+  // back together, and a newer page that saw only half of it would take the player's own step for the listener's hand.
+  // The host tries again a second later.
+  if(altxGesture||altxTransition||volumeSetting) return null;
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   return {PID,P,q:[...q],cur,maxPos,devForced,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
-    guestCatalog,guestDeck,guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
+    guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
     selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
-    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent};
+    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0};
 };
 function liveAdopt(s){
   ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
@@ -1438,6 +1449,7 @@ function liveAdopt(s){
     status('Emergency pause · Resume when ready');
   }else $('startbtn').hidden=!X?.audio?.paused;
   startClocks();
+  if(s.yielding) yieldToActivePage().catch(()=>{});   // another window took over while the old page asked (#93)
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);
 applyMode();

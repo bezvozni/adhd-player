@@ -92,8 +92,10 @@ left out of the walks until issue #92 is fixed (#79 is).
 
 `swap.spec.mjs` replaces the page code while requests of the old code are still on their way, with the real
 `#live-host` script, and checks that only the newer page acts on the sound: a late answer to the old code leaves the
-newer page's track playing, and old code that waited for its first track starts nothing (issue #93). It takes no
-pictures and runs in the wide window only.
+newer page's track playing, old code that waited for its first track starts nothing, a window told to give way to
+another one still gives way, and a volume step of the player on its way is not taken for the listener's hand
+(issue #93). It takes no pictures and runs in the wide window only. `standin.active` names another window as the one
+that plays, and `standin.holdVolumeSet()` keeps the player's volume steps waiting.
 
 ## Findings
 
