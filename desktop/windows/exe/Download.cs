@@ -11,12 +11,17 @@
 // It is compared with the size and "sha256:<hex>" digest that GitHub's releases API gives for the asset, and a file
 // that fails is deleted. Leftovers are removed at start.
 //
-// No dependencies on the rest of the shell, so tests/desktop/test_exe_download.py compiles and runs it on its own.
-// C# 5 only.
+// The copy is a read loop that counts the bytes (issue #106: a slow update showed only "Обновляю exe…" for minutes,
+// and quitting meanwhile cut the download): the title bar and the update menu show "46 / 116 МБ", and the menu's cancel
+// item or quitting the player stops the loop, which deletes the part file.
+//
+// No dependencies on the rest of the shell, so tests/desktop/test_exe_download.py and test_exe_selfupdate_progress.py
+// compile and run it on their own. C# 5 only.
 using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace AdhdPlayer
 {
@@ -28,19 +33,65 @@ namespace AdhdPlayer
             return Path.Combine(Path.Combine(root, "cache"), "exe-update.part");
         }
 
+        // ---- progress and cancel: written by the download thread, read by the window ----
+
+        static long done;              // bytes received so far
+        static long total;             // bytes of the asset, 0 before a download starts
+        static volatile bool stop;     // set by Cancel: the read loop throws at its next chunk
+
+        public static long Done { get { return Interlocked.Read(ref done); } }
+        public static long Total { get { return Interlocked.Read(ref total); } }
+        public static bool Cancelled { get { return stop; } }
+
+        // At the start of an update, before its first request: a cancel from an earlier update does not carry over.
+        public static void Begin(long size)
+        {
+            stop = false;
+            Interlocked.Exchange(ref done, 0);
+            Interlocked.Exchange(ref total, Math.Max(size, 0));
+        }
+
+        // From the update menu or when the player quits (through SelfUpdate.Cancel, which also aborts the request that
+        // waits). A download in progress stops at its next chunk and leaves no file; one whose body has all arrived is
+        // refused after its check, and SelfUpdate.Apply asks again right before the swap.
+        public static void Cancel() { stop = true; }
+
+        // "46 / 116 МБ": for the title bar and the update menu. Empty before the first byte is counted.
+        public static string Megabytes()
+        {
+            long size = Total, got = Done;
+            if (size <= 0) return "";
+            const double mb = 1024 * 1024;
+            return Math.Floor(got / mb).ToString("0") + " / " + Math.Ceiling(size / mb).ToString("0") + " МБ";
+        }
+
         // Write the response body to path. Returns only when the file is exactly the asset; otherwise (a short or
-        // different body, or a transfer that failed) the file is deleted and the reason is thrown.
+        // different body, a transfer that failed or was cancelled) the file is deleted and the reason is thrown.
         public static void Receive(Stream body, string path, long size, string digest)
         {
             string wrong;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                using (var file = File.Create(path)) body.CopyTo(file);
+                using (var file = File.Create(path)) Copy(body, file);
                 wrong = Mismatch(path, size, digest);
+                if (wrong == null && stop) wrong = "загрузка отменена";   // cancelled while the file was checked
             }
             catch (Exception) { Drop(path); throw; }
             if (wrong != null) { Drop(path); throw new IOException(wrong); }
+        }
+
+        static void Copy(Stream body, Stream file)
+        {
+            var buffer = new byte[81920];
+            while (true)
+            {
+                if (stop) throw new IOException("загрузка отменена");
+                int read = body.Read(buffer, 0, buffer.Length);
+                if (read <= 0) return;
+                file.Write(buffer, 0, read);
+                Interlocked.Add(ref done, read);
+            }
         }
 
         // At start: remove what an interrupted download left. home is the folder of the exe, where older versions

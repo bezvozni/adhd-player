@@ -650,6 +650,14 @@ namespace AdhdPlayer
         void Quit()
         {
             quitting = true;
+            // An exe update that is downloading stops and deletes its part file (issue #106), and one that has its file
+            // is not swapped in: the listener quit, no new window may open. Wait a moment for that; whatever is left
+            // then is removed at the next start.
+            if (SelfUpdate.Busy)
+            {
+                SelfUpdate.Cancel();
+                for (int waited = 0; waited < 30 && SelfUpdate.Busy; waited++) Thread.Sleep(100);
+            }
             tray.Visible = false;
             if (window != null) window.Close();
             Context.ExitThread();
