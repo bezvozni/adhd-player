@@ -303,6 +303,92 @@ async function testEmergencyPause(){
   assert.equal(late.run('X.audio.paused'),true);
   assert.equal(late.events().length,0,'A rejected start cancelled by pause cannot become an unplayable skip');
 }
+async function testWaitingForATrack(){
+  // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits.
+  const silentWorker=`
+    q=[]; exploration=null;
+    var answer;
+    refill=()=>new Promise(resolve=>{ answer=next=>{ q=[...next]; resolve() } });
+    var waitingPlay=nextTrack('end');
+  `;
+  const text=(page,id)=>page.dom.get(id).textContent;
+
+  const page=gestureHarness(); await page.start();
+  page.run(silentWorker);
+  page.tick(1400);
+  assert.equal(text(page,'title'),'Song a','A short wait changes nothing in the window');
+  assert.equal(page.run('shownTrack()===cur'),true);
+  page.tick(200);
+  assert.equal(text(page,'title'),'Picking the next track…','After a second and a half the track that ended is no longer shown');
+  assert.equal(text(page,'artist'),'');
+  assert.equal(text(page,'status'),'Waiting for a track…');
+  assert.equal(text(page,'elapsed'),'0:00');
+  assert.equal(page.run('shownTrack()'),null,'The queue view and the algorithm panel draw no current track');
+  assert.equal(page.run('cur.videoId'),'a','Only the display changes: the page still knows which track it left');
+  page.run('like()'); await settle();
+  assert.equal(page.run('X.audio.paused'),true,'The Like key does not start the track that ended again');
+  assert.equal(page.events().some(e=>e.kind==='like'),false,'and rates nothing while no track is on show');
+  page.tick(9000);
+  assert.equal(text(page,'status'),'Waiting for a track · 10 s','From ten seconds on the status line says for how long');
+  page.tick(200000);
+  assert.equal(text(page,'status'),'Waiting for a track · 3 min');
+  page.run('answer([tracks[1]])'); await page.run('waitingPlay');
+  assert.equal(page.run('cur.videoId'),'b');
+  assert.equal(text(page,'title'),'Song b');
+  assert.equal(text(page,'status'),'');
+  assert.equal(page.run('trackWait'),null);
+  page.tick(5000);
+  assert.equal(text(page,'title'),'Song b','The wait leaves no timer behind');
+  assert.equal(text(page,'status'),'');
+
+  const quick=gestureHarness(); await quick.start();
+  quick.run(silentWorker);
+  quick.tick(1000);
+  quick.run('answer([tracks[1]])'); await quick.run('waitingPlay');
+  quick.tick(5000);
+  assert.equal(text(quick,'title'),'Song b','A worker that answers within a second shows no waiting text');
+  assert.equal(text(quick,'status'),'');
+
+  const paused=gestureHarness(); await paused.start();
+  paused.run(silentWorker);
+  paused.tick(2000);
+  assert.equal(text(paused,'title'),'Picking the next track…');
+  paused.run('emergencyPause()'); paused.tick(300);
+  assert.equal(text(paused,'title'),'Song a','A pause takes over: the window names its track again');
+  assert.equal(text(paused,'status'),'Emergency pause · Resume when ready');
+  assert.equal(paused.run('trackWait'),null);
+  assert.equal(paused.run('shownTrack()===cur'),true);
+
+  const down=gestureHarness(); await down.start();
+  down.run("q=[]; exploration=null; refill=()=>Promise.reject(new Error('down')); nextTrack('end')");
+  await settle();
+  assert.equal(text(down,'status'),'Could not load the queue · Retrying…');
+  assert.equal(text(down,'title'),'Song a');
+  for(let second=0;second<3;second++){ down.tick(1000); await settle() }
+  assert.equal(text(down,'title'),'Picking the next track…','Retries are one wait: the window stops showing the track that ended');
+  assert.equal(text(down,'status'),'Could not load the queue…');
+  for(let second=0;second<9;second++){ down.tick(1000); await settle() }
+  assert.equal(text(down,'status'),'Could not load the queue · 12 s');
+  down.run("refill=async()=>{ q=[tracks[2]] }"); down.tick(1000); await settle();
+  assert.equal(down.run('cur.videoId'),'c','The first answer ends the wait');
+  assert.equal(text(down,'title'),'Song c');
+  assert.equal(down.run('trackWait'),null);
+}
+async function testQueueLineFollowsPlayback(){
+  // With nothing waiting in the queue the line in the corner speaks about the one track there is.
+  const page=gestureHarness(); await page.start();
+  const line=()=>page.dom.get('buffer').textContent;
+  page.run('q=[]; exploration=null; showQueueLine()');
+  assert.equal(line(),'Now playing');
+  page.run('emergencyPause()');
+  assert.equal(line(),'Paused','A pause is not called playing, at the moment of the pause');
+  page.run('var heard=X.audio.listeners.playing; X.audio.listeners.playing=null; resumePlayback()');
+  assert.equal(line(),'Not playing','A resume ends "Paused" at once, and nothing is heard yet');
+  page.run('X.audio.listeners.playing=heard; heard()'); await settle();
+  assert.equal(line(),'Now playing','and playing is named again as soon as the sound is back');
+  page.run('q=[tracks[1]]; showQueueLine()');
+  assert.notEqual(line(),'Now playing','A waiting track is what the line names first');
+}
 async function testQueueHttpFailurePreservesReadyPlayback(){
   const page=gestureHarness(); await page.start();
   await page.run('refillPending');
@@ -1675,6 +1761,7 @@ async function testBetGraphWithAnEmptyQueue(){
   assert.equal(empty.dom.get('bet-bars').children.length,0);
   assert.equal(empty.dom.get('bet-segments').children.length,0);
   assert.equal(empty.dom.get('track-current').dataset.key,'');
+  assert.equal(empty.dom.get('track-current').style.height,'64px','With no track the card keeps room for its title and its status line');
 }
 
 async function testShortSuccessorStartsAtFullWidth(firstDuration=100,nextDuration=12){
@@ -1739,6 +1826,8 @@ return vm.runInContext('pendingRefill',context);
   await testPlayedRangesBelongToOneOccurrence();
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
+  await testWaitingForATrack();
+  await testQueueLineFollowsPlayback();
   testAdaptiveVolumeDrain();
   await testVolumeFlow();
   await testJevUsageRefresh();

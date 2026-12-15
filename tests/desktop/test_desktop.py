@@ -35,8 +35,8 @@ class DesktopAdapterTests(unittest.TestCase):
         offenders = []
         for path in _source_files():
             rel = path.relative_to(ROOT)
-            if rel.parts[0] == "desktop" or rel.name.startswith("test_"):
-                continue
+            if rel.parts[0] == "desktop" or rel.name.startswith("test_") or rel.parts[:2] == ("tests", "exe"):
+                continue                    # tests/exe drives Windows itself, on purpose (ADR-0007)
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 names = ([a.name for a in node.names] if isinstance(node, ast.Import)

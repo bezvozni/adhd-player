@@ -67,7 +67,12 @@ def _watch_thread():
         import comtypes
         from pycaw.callbacks import AudioEndpointVolumeCallback
 
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)   # callbacks then arrive without a message loop
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)   # callbacks then arrive without a message loop
+        except OSError:
+            # comtypes already initialized COM in this thread, as a single-threaded apartment, when this thread was
+            # the first to import it (#130). Windows calls the volume callback on a thread of its own either way.
+            pass
         _com.ready = True
 
         class Changed(AudioEndpointVolumeCallback):

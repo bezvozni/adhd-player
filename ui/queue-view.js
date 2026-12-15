@@ -227,6 +227,9 @@ export function mount(host){
   //   any other size keeps the mode it has. The page is a little shorter than the window (the exe's title bar,
   //   borders), hence the slack.
   const LIST_CARD_PX=84, LIST_GAP_PX=6, SCREEN_SLACK_PX=48;
+  // With no track the card of the current track still says what is going on ("No track ready" and the status
+  // line), so it keeps a height at which both lines can be read.
+  const NO_TRACK_CARD_PX=64;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
@@ -265,7 +268,8 @@ export function mount(host){
     if(!view.listState||$('player-shell').dataset.layout!=='list') return;
     const {items}=view.listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
     const currentHeight=current?Math.min(room,listCurrentHeight(current)):0;
-    const rest=room-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
+    const noTrack=host.cur()?0:NO_TRACK_CARD_PX+LIST_GAP_PX;   // the card that says there is no track
+    const rest=room-noTrack-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
     const others=items.length-(current?1:0);
     let fits=Math.max(0,Math.floor((rest+LIST_GAP_PX)/(LIST_CARD_PX+LIST_GAP_PX)));
     // Nothing else fits: one card still shows, smaller (only when the current one has slid out or there is none).
@@ -356,7 +360,8 @@ export function mount(host){
       currentRow.style.borderLeftColor='';
       currentRow.style.width='';
       currentRow.style.top='';
-      currentRow.style.height='';
+      currentRow.style.height=NO_TRACK_CARD_PX+'px';
+      orientCard(currentRow,null);
       $('track-current-stake').textContent='';
       $('track-current-reasons').textContent='';
       $('track-current-components').textContent='';

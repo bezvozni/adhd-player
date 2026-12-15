@@ -1,0 +1,83 @@
+// What the window owes the listener, whatever state the player is in. Every claim is judged from the same two
+// kinds of fact: what is heard (measured by an analyser, sound.mjs) and what can be read in the window
+// (player.mjs). A claim returns nothing when it holds and one sentence when it does not.
+import { TONE_RMS } from './sound.mjs';
+
+const NOT_PLAYING = /waiting|downloading|retrying|pause|could not|permission|another window|no track/i;
+const near = (a, b, slack) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= slack;
+const readable = (said) => said.text && said.seen === 'yes';
+// The card of the current track leaves as the track plays: the timeline column gets narrower and the playlist card
+// lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in
+// the card has to be readable only while the card still has the room for it, and whenever there is no clock: the
+// title in the first half of a track, the status line and the notice in its first 30% (the playlist card drops them
+// when a third of the track has played).
+const KEPT_UNTIL = { title: 0.5, status: 0.3, notice: 0.3 };
+const slidingOut = (shows, name) => shows.duration > 0 && shows.elapsed / shows.duration >= KEPT_UNTIL[name];
+
+export const CLAIMS = {
+  'silence is not called playing': ({ sound, shows }) => {
+    if (sound.audible) return;
+    if (shows.buffer.text === 'Now playing') return 'nothing is heard, yet the window says "Now playing"';
+    if (shows.playing === 'true') return 'nothing is heard, yet the window is marked as playing';
+  },
+  'silence has a reason in the window': ({ sound, shows }) => {
+    if (sound.audible || readable(shows.status) || readable(shows.notice) || shows.start.seen === 'yes') return;
+    return 'nothing is heard and the window does not say why: the status line is ' +
+      (shows.status.text ? `"${shows.status.text}", which ${shows.status.seen === 'cut' ? 'is cut off' : 'is not visible'}` : 'empty');
+  },
+  'a silent window does not show a track the listener left': ({ sound, shows, left }) => {
+    if (!sound.audible && left.includes(shows.title.text)) return `nothing is heard, and the window still shows "${shows.title.text}", which the listener already left`;
+  },
+  'one track sounds at a time': ({ sound }) => {
+    if (sound.voices > 1) return sound.voices + ' tracks sound at once';
+  },
+  'the sound is the track in the window': ({ sound, shows, track }) => {
+    if (!sound.audible) return;
+    if (!track) return `a sound of ${sound.hz} Hz is heard that belongs to no track`;
+    if (shows.title.text !== track.title) return `"${track.title}" is heard, the window shows "${shows.title.text}"`;
+    if (!shows.artist.text.startsWith(track.artists)) return `"${track.title}" by ${track.artists} is heard, the window names "${shows.artist.text}"`;
+    if (!shows.tab.includes(track.title)) return `"${track.title}" is heard, the window title is "${shows.tab}"`;
+  },
+  'sound is called playing': ({ sound, shows }) => {
+    if (!sound.audible) return;
+    if (shows.playing !== 'true') return 'a track is heard, yet the window is not marked as playing';
+    if (shows.start.seen !== 'no') return `a track is heard, yet the window offers "${shows.start.text}"`;
+    if (NOT_PLAYING.test(shows.status.text)) return `a track is heard, yet the status says "${shows.status.text}"`;
+    if (/not playing|paused|queue empty/i.test(shows.buffer.text)) return `a track is heard, yet the queue line says "${shows.buffer.text}"`;
+  },
+  'the position follows the sound': ({ sound, shows, track }) => {
+    if (!sound.audible || !track) return;
+    const position = Math.floor(sound.position), share = 100 * sound.position / track.duration_s;
+    if (!near(shows.elapsed, position, 1)) return `the track is at ${position} s, the window shows ${shows.elapsed} s`;
+    if (!near(shows.duration, track.duration_s, 1)) return `the track lasts ${track.duration_s} s, the window shows ${shows.duration} s`;
+    if (!near(shows.progress, share, 2) || !near(shows.fill, share, 2)) return `the track is ${share.toFixed(1)}% through, the bar shows ${shows.progress}% (${shows.fill.toFixed(1)}% wide)`;
+  },
+  'the volume scale shows the volume': ({ sound, shows, windows }) => {
+    if (windows === null) return;                       // the worker cannot read the system volume
+    const scale = shows.volume;
+    if (!scale) return `the system volume is ${windows}%, yet the window shows no volume scale`;
+    if (!near(scale.windows, windows, 1.5)) return `the system volume is ${windows}%, the scale shows ${scale.windows.toFixed(1)}%`;
+    if (!sound.audible) return;
+    const gain = 100 * sound.volume;
+    if (!near(scale.gain, gain, 1.5)) return `the player's own gain is ${gain.toFixed(1)}%, the scale shows ${scale.gain.toFixed(1)}%`;
+    if (!near(scale.heard, windows * sound.volume, 1)) return `${(windows * sound.volume).toFixed(1)}% is heard, the scale says ${scale.heard}%`;
+    if (!near(sound.level / TONE_RMS, sound.volume, 0.2 * sound.volume)) return `the sound is ${(100 * sound.level / TONE_RMS).toFixed(1)}% loud, the gain says ${gain.toFixed(1)}%`;
+  },
+  'what the window says can be read': ({ shows }) => {
+    for (const name of ['title', 'status', 'notice', 'buffer']) {
+      if (name !== 'buffer' && slidingOut(shows, name)) continue;
+      const said = shows[name];
+      if (said.text && said.seen !== 'yes') return `the ${name} "${said.text}" ${said.seen === 'cut' ? 'is cut off' : 'is not visible'}`;
+    }
+  },
+  'the page fits the window': ({ shows }) => {
+    if (shows.overflow.x > 1 || shows.overflow.y > 1) return `the page is ${Math.max(0, shows.overflow.x)} px wider and ${Math.max(0, shows.overflow.y)} px taller than the window`;
+  },
+};
+
+export function judge(facts) {
+  return Object.entries(CLAIMS).map(([claim, check]) => {
+    const why = check(facts);
+    return { claim, ok: !why, why: why ?? null };
+  });
+}

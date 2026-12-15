@@ -76,6 +76,37 @@ def save_keys(path, keys):
     path.write_text(",".join(str(k) for k in keys), encoding="utf-8")
 
 
+class KeysFile:
+    """The keys file as the keys last read or wrote it. Another program (or the listener) may change it at any time;
+    `changed()` says so until the keys `load()` it. Our own `save()` is not a change, and a change seen while the
+    keys cannot apply it (a key held, a reassign open) stays a change until they can (#128)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stamp = file_stamp(path)
+
+    def changed(self):
+        return file_stamp(self.path) != self.stamp
+
+    def load(self):
+        self.stamp = file_stamp(self.path)
+        return load_keys(self.path)
+
+    def save(self, keys):
+        save_keys(self.path, keys)
+        self.stamp = file_stamp(self.path)
+
+
+def reload_if_changed(keys, keys_file, log=lambda line: None):
+    """Take the keys from the file when it changed, unless a key is held or a reassign is open: then the change
+    waits for the next call (#128). True when the keys were reloaded."""
+    if not keys_file.changed() or keys.assigning or keys.down:
+        return False
+    keys.vol, keys.skip = keys_file.load()
+    log(f"keys reloaded: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
+    return True
+
+
 class Keys:
     """The key logic alone, driven by key events and a clock, so it can be tested anywhere. It calls
     send(cmd), volume() / set_volume(level), show(text, fraction) / hide(), save(keys), peek() / unpeek() (show the
@@ -314,20 +345,12 @@ def run():  # pragma: no cover - Windows only
             kernel32.SetEvent(handle)
             kernel32.CloseHandle(handle)
 
-    path = settings_path()
-    keys = Keys(load_keys(path), send=send_command, volume=system_volume, set_volume=set_system_volume,
-                show=show, hide=hide, save=lambda k: save_keys(path, k), indicator=indicator,
+    keys_file = KeysFile(settings_path())
+    keys = Keys(keys_file.load(), send=send_command, volume=system_volume, set_volume=set_system_volume,
+                show=show, hide=hide, save=keys_file.save, indicator=indicator,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
-    watch = {"next": 0, "stamp": file_stamp(path)}
-
-    def reload_if_changed():
-        stamp = file_stamp(path)
-        if stamp != watch["stamp"]:
-            watch["stamp"] = stamp
-            if not keys.assigning and not keys.down:
-                keys.vol, keys.skip = load_keys(path)
-                log(f"keys reloaded: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
+    watch = {"next": 0}
 
     own = {0xAF, 0xAE}                         # our own indicator taps are not the listener's keys
     buffer = ctypes.create_string_buffer(256)
@@ -351,7 +374,7 @@ def run():  # pragma: no cover - Windows only
                 keys.tick(now)
                 if now >= watch["next"]:
                     watch["next"] = now + 2000
-                    reload_if_changed()
+                    reload_if_changed(keys, keys_file, log)
         except Exception as error:   # one bad event must never end the keys
             log(f"error {type(error).__name__}: {error}")
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)

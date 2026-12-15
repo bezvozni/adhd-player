@@ -1,6 +1,7 @@
 # ADHD Player
 
 [![Tests](https://github.com/bezvozni/adhd-player/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bezvozni/adhd-player/actions/workflows/tests.yml)
+[![Visual](https://github.com/bezvozni/adhd-player/actions/workflows/visual.yml/badge.svg?branch=main)](https://github.com/bezvozni/adhd-player/actions/workflows/visual.yml)
 [![ADR](https://github.com/bezvozni/adhd-player/actions/workflows/adr.yml/badge.svg?branch=main)](docs/adr/README.md)
 
 *Music That Works*: a desktop music player for focused work. It sits on top of streaming services, picks modern
@@ -68,6 +69,15 @@ node tests/page/test_player.cjs
 ```
 
 The `Tests` workflow runs them on every pull request.
+
+The window itself is tested in a real browser, without a worker or accounts: [tests/visual/](tests/visual/README.md)
+compares pictures of its states with baselines and checks what it shows against the sound that is measured.
+
+```
+cd tests/visual && npm ci && npx playwright test
+```
+
+The `Visual` workflow runs them on every pull request and every three hours.
 
 ## Layout
 

@@ -110,6 +110,11 @@ request refreshes it (`test_stats_refresh.py`).
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
+- While nothing is prepared and the worker has not named a track, the window says that it waits: after 1.5 s the
+  title is "Picking the first track…" or "Picking the next track…" and the track that was left is no longer shown
+  as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
+  that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
+  `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
 
 ### 2.2 Events the page reports
@@ -608,6 +613,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (GitHub API with a read-only token from "Войти через GitHub", main as a zip written over the folder).
 - `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
   written (`test_updates.py::data_folders_are_never_written`).
+- The other writer of that folder is a new exe. It always writes `runtime/`, and the player's own files only when
+  it is newer than what the folder holds: a folder updated after the exe was built keeps its files and `.source-sha`;
+  an exe older than the one that last unpacked there writes nothing (`desktop/windows/exe/Payload.cs`,
+  `test_exe_unpack.py`).
 - Settings in `state/update-settings.json`:
   - `auto_web` (on by default): commits that change only the page, app files, docs or tests apply at once; the open
     page swaps itself (2.6).
@@ -648,8 +657,8 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 ## 15. Development tooling (not player behaviour)
 
 - `project_board.py`: GitHub Projects board CLI (list, add, note, move, adopt, link-pr) with strict identity,
-  idempotency and read-only bindings (`test_project_board.py`). Cloud agents use `wip:` labels and draft PRs instead
-  (AGENTS.md).
+  idempotency and read-only bindings; a public repository is only read (`test_project_board.py`). Cloud agents use
+  `wip:` labels and draft PRs instead (AGENTS.md).
 - `experiments/`: lab and variants archive; `dev/check_*.py`: optional Playwright acceptance checks with silent
   synthetic audio; `dev/*_trial.py`: local model trials.
 - `recover_history.py`, `RECOVERY.json`, `provenance/`: how the source was recovered in November 2026

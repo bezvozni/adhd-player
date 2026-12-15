@@ -109,6 +109,21 @@ resizable window, so dragging the bar snaps to screen edges, Win+arrows work, an
 makes a 400 px wide full-height column at the right edge of the screen, like a compact desktop music player; pressed
 again it returns. The first launch opens docked; later launches reopen where the window was left.
 
+## What a different exe writes into `player\`
+
+The folder has two writers: the exe (its payload holds the player files of the commit it was built from) and the
+updates from `main`, which record their commit in `player\.source-sha` and never write `runtime\`. `Payload.cs`
+decides at every start of an exe whose id differs from `player\.payload-id`:
+
+- `runtime\` is always written: it belongs to the exe.
+- The player's own files are written only when the exe is the newer of the two. A folder that was updated from `main`
+  after the exe was built keeps its files and its `.source-sha`, so an exe update is not followed by a second update
+  and one more worker restart.
+- An exe that was built before the one that last unpacked there (`player\.payload-built`) writes nothing.
+- A file that a running worker holds open is kept, listed in `player\.payload-retry` and written at a later start.
+
+To make a test build unpack everything beside an updated folder, delete `player\.source-sha` first.
+
 ## Updates in the title bar
 
 The pill left of the window buttons shows whether GitHub `main` is ahead of the player (`updates.py`, the worker's
