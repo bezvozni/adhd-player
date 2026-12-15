@@ -475,6 +475,7 @@ function renderPlaybackProgress(pos,dur){
   bar.setAttribute('aria-valuetext',whole+'%');
 }
 function primeQueue(){
+  if(!LIVE.alive()) return;
   const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
   B.local.prime([cur,...q.slice(0,depth),...(exploration||[])]);
 }
@@ -552,7 +553,12 @@ function refreshSingleNext(tracks, options, announced){
   })].slice(0,selection.discovery_reserve??Infinity);
 }
 let refillPending=null, refillRequest='', settledTrack=null;
+// Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
+// and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
+// the audio element and the worker are shared with the newer page, so retired code stops at every point where it
+// would come back to the queue or the audio (issue #93).
 function refill(){
+  if(!LIVE.alive()) return Promise.resolve();
   if(GUEST) return refillGuest();
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
@@ -562,6 +568,7 @@ function refill(){
   refillPending=(async()=>{
     if(eventDelivery) await eventDelivery;
     const data=await api(request);
+    if(!LIVE.alive()) return;
     const announced=selection?.single_next?visibleQueue()[0]:null;
     if(!Array.isArray(data)) selection=data;
     const previous=new Map((exploration||[]).map(t=>[t.videoId,t]));
@@ -900,6 +907,7 @@ class AudibleTime {
 let audibleTime=null;
 B.local={audio:null, files:new Map(), generation:0,
   prime(tracks){
+    if(!LIVE.alive()) return;   // it would unload the newer page's track (issue #93)
     tracks=[...tracks,altxGesture?.snapshot.cur].filter(Boolean);
     const wanted=new Set([cur?.videoId,...tracks.filter(Boolean).map(t=>t.videoId)]);
     for(const [id,a] of this.files){ if(!wanted.has(id)){ a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id) } }
@@ -932,7 +940,8 @@ B.local={audio:null, files:new Map(), generation:0,
       a.addEventListener('ended',()=>{ if(active()&&a.ended) ended() });
       a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file') });
   },
-  load(t){ this.prime([t,...q.slice(0,5),...(exploration||[])]);
+  load(t){ if(!LIVE.alive()) return;
+    this.prime([t,...q.slice(0,5),...(exploration||[])]);
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
     if(this.audio&&this.audio!==a) this.audio.pause(); this.audio=a;
     audibleTime=new AudibleTime(a);
@@ -1082,18 +1091,18 @@ function endTrackWait(){
   if(w.shown&&w.version!==playVersion&&cur){ nameTrack(); updateTransport(); showQueue() }
 }
 async function play(){
-  if(emergencyPaused) return;
+  if(emergencyPaused||!LIVE.alive()) return;
   const version=++playVersion; clearTimeout(retry);
   if(!q.length&&!exploratoryChoice(cur)){
     beginTrackWait(version);
     try{ await refill() }catch(error){
-      if(version!==playVersion) return;
+      if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
       if(!trackWait?.shown) status('Could not load the queue · Retrying…');
       retry=setTimeout(play,1000); return;
     }
   }
-  if(version!==playVersion) return;
+  if(version!==playVersion||!LIVE.alive()) return;
   endTrackWait();
   cur=q.shift()??exploratoryChoice(cur); maxPos=0; dwell=0; lastPos=null; halfskip=false;
   document.querySelectorAll('#tags button').forEach(b=>{ b.dataset.on=''; b.textContent=b.textContent.replace(/^✓ /,'') });
@@ -1219,6 +1228,7 @@ async function yieldToActivePage(){
   const generation=B.local.generation, version=playVersion, wasPlaying=started;
   if(eventDelivery) await eventDelivery;
   const {active}=await api('/api/alive');
+  if(!LIVE.alive()){ globalThis.playerLive?.command?.({cmd:'yield'}); return }   // the newer page yields instead
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
   ++playVersion; clearTimeout(retry); clearTimeout(gate);
   X?.pause();
@@ -1362,9 +1372,10 @@ async function volumeKey(){
   return true;
 }
 async function pollVolume(now=Date.now(),seen=null){
-  if(GUEST||volumeSetting) return;
+  if(GUEST||volumeSetting||!LIVE.alive()) return;
   try{
     const data=seen||await api('/api/volume');
+    if(!LIVE.alive()) return;   // the gain of the shared files belongs to the newer page now
     const db=data?.db;
     if(!Number.isFinite(db)||volumeSetting) return;
     if(Number.isFinite(data.volume)) lastLevel=data.volume;
@@ -1391,7 +1402,8 @@ if(!GUEST){ pollVolume(); setInterval(pollVolume,1000); setInterval(()=>drainTic
 /* ---- live UI handover (M58): the state the next generation of this code takes over ---- */
 LIVE.handover=()=>{
   if(altxGesture||altxTransition) return null;   // finish the gesture first; the host retries
-  return {PID,P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,
+  // Copies: code that is still finishing must not change the newer page's queue (issue #93).
+  return {PID,P,q:[...q],cur,maxPos,devForced,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck,guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
     selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,

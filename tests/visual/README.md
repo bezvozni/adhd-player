@@ -88,6 +88,13 @@ an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is 
 (`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
 left out of the walks until issue #92 is fixed (#79 is).
 
+## The page replaced in place
+
+`swap.spec.mjs` replaces the page code while requests of the old code are still on their way, with the real
+`#live-host` script, and checks that only the newer page acts on the sound: a late answer to the old code leaves the
+newer page's track playing, and old code that waited for its first track starts nothing (issue #93). It takes no
+pictures and runs in the wide window only.
+
 ## Findings
 
 A run on the schedule or on `main` that fails opens issues by itself (`support/findings.mjs`, the `Findings` job):
