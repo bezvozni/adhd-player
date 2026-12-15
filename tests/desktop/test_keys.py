@@ -114,6 +114,58 @@ class KeyLogic(unittest.TestCase):
             self.assertEqual(K.load_keys(path), K.DEFAULTS)
 
 
+class KeysFileChanges(unittest.TestCase):
+    """The keys reread the file when it changed since they last read or wrote it (#128)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name, "x_two-keys.txt")
+        self.file = K.KeysFile(self.path)
+
+    def test_no_change_until_somebody_writes_it(self):
+        self.assertEqual(self.file.load(), K.DEFAULTS)
+        self.assertFalse(self.file.changed())
+        self.path.write_text("124,125", encoding="utf-8")
+        self.assertTrue(self.file.changed())
+        self.assertEqual(self.file.load(), (124, 125))
+        self.assertFalse(self.file.changed())
+
+    def test_our_own_save_is_no_change_and_its_removal_is_one(self):
+        self.file.save((124, 125))                       # a reassign
+        self.assertFalse(self.file.changed())
+        self.path.unlink()                               # gone before the next read: back to the default keys
+        self.assertTrue(self.file.changed())
+        self.assertEqual(self.file.load(), K.DEFAULTS)
+
+    def test_a_change_waits_for_the_keys_instead_of_being_lost(self):
+        self.path.write_text("124,125", encoding="utf-8")
+        self.assertTrue(self.file.changed())             # seen while a key is held: not loaded now
+        self.assertTrue(self.file.changed())             # still a change at the next read
+        self.assertEqual(self.file.load(), (124, 125))
+
+    def test_a_change_made_while_a_key_is_held_is_applied_once_it_is_let_go(self):
+        r = Rig()
+        r.k.key_down(Q, 0)                                   # the volume key is held
+        self.path.write_text("124,125", encoding="utf-8")
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+        r.k.key_up(Q, 100)
+        lines = []
+        self.assertTrue(K.reload_if_changed(r.k, self.file, lines.append))
+        self.assertEqual((r.k.vol, r.k.skip), (124, 125))
+        self.assertEqual(lines, ["keys reloaded: volume 0x7c, skip 0x7d"])
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+
+    def test_a_change_waits_for_an_open_reassign(self):
+        r = Rig()
+        r.k.assigning = True
+        self.path.write_text("124,125", encoding="utf-8")
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+        r.k.assigning = False
+        self.assertTrue(K.reload_if_changed(r.k, self.file))
+
+
 class Defaults(unittest.TestCase):
     def test_left_ctrl_volume_right_ctrl_skip(self):
         self.assertEqual(K.DEFAULTS, (0xA2, 0xA3))

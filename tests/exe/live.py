@@ -140,25 +140,16 @@ def start_keys(timeout=15):
 
 
 def reset_keys_file(timeout=6):
-    """Back to the default keys and no keys file. keys.py reads the file every 2 s and reloads when its size or time
-    changed since the last read; a file that keys.py itself wrote and that went away before its next read does not
-    count as a change (issue #128). So first write the default keys over it, which is always a change,
-    and wait for that reload; then remove the file and wait for the second one."""
-    path = hotkeys_file()
-    if not path.exists():
+    """Back to the default keys: remove the keys file and, if there was one, wait until keys.py has reloaded. A
+    file that keys.py wrote itself and that goes away before its next read is a change too (#128), so a test that
+    reassigns the keys and then resets them checks that."""
+    before = len(keys_log_lines())
+    try:
+        os.remove(hotkeys_file())
+    except OSError:
         return True
-
-    def reloaded(before):
-        return wait_until(lambda: any("keys reloaded: volume 0xa2, skip 0xa3" in line
-                                      for line in keys_log_lines()[before:]), timeout)
-
-    before = len(keys_log_lines())
-    path.write_text("162,163", encoding="utf-8")
-    if not reloaded(before):
-        return False
-    before = len(keys_log_lines())
-    os.remove(path)
-    return reloaded(before)
+    return wait_until(lambda: any("keys reloaded: volume 0xa2, skip 0xa3" in line
+                                  for line in keys_log_lines()[before:]), timeout)
 
 
 def stop(process):
