@@ -1,0 +1,110 @@
+# Visual tests of the player window
+
+The real `player.html` and `ui/*.js` are opened in a headless Chromium against a scripted stand-in for the worker.
+A test brings the page to one state (a track plays, the worker has not answered, the listener skipped until nothing
+was prepared, …) and then checks two things:
+
+- **The picture.** A screenshot of the window is compared with the baseline in `baselines/<window>/<state>.png`.
+- **The truth about the sound.** The sound is measured in the browser itself: every synthetic track is a pure tone
+  of its own pitch and the page's audio goes through an analyser, so a test knows whether anything is heard, how
+  loud, and which track it is. `support/truth.mjs` lists what the window owes the listener whatever the state, for
+  example: when nothing is heard the window does not say "Now playing" and says why it is silent; the track that is
+  heard is the track in the window; the volume scale shows the gain the sound really has.
+
+Nothing here touches a running player: no port is opened, every request is answered inside the test (the address
+`127.0.0.1:18791` never reaches the network), tracks and audio are synthetic. The decision is
+[ADR-0006](../../docs/adr/0006-visual-tests-in-a-real-browser.md).
+
+## Run
+
+```
+cd tests/visual
+npm ci
+npx playwright install chromium      # once; in a container that already has Playwright's Chromium, skip this
+npx playwright test                  # every state in three window shapes, in parallel
+npx playwright test -g "queue is empty" --project=docked
+npx playwright show-report report    # pictures, differences, traces of the last run
+```
+
+Every state runs in three windows: `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
+a 1920×1080 screen, where the page turns into the playlist). Each test attaches `<state>-facts.json`: what was
+heard, what the window showed and the verdict on every claim.
+
+## Pictures
+
+Pictures are compared only on Linux, where the baselines are made: the pinned Chromium, and the fonts from this
+folder's packages instead of the machine's own (`support/fonts.mjs`; Selawik has the metrics of Segoe UI, which the
+page asks for). On Windows and macOS the same tests run and judge the claims, and skip the comparison.
+
+When a change is meant to alter the look of a state, record the picture again and commit it with the change:
+
+```
+npx playwright test --update-snapshots -g "queue is empty"
+```
+
+Without Linux at hand, put the label `visual:update` on the pull request: the `Visual baselines` workflow records
+the baselines on the pull request's branch, commits them there and runs the suite once more against them. Look at
+the new pictures in the diff before asking for review, the same as any other change. A commit made by a workflow
+starts no checks by itself; the workflow starts the `Visual` check for it.
+
+## When a claim does not hold
+
+A state whose window does not tell the truth today carries a `known` mark with the number of its issue:
+
+```js
+await player.check('paused-replaced-in-place', { known: { 'silence has a reason in the window': 79 } });
+```
+
+The test passes while the claim keeps failing, and fails as soon as the claim holds. So the change that fixes the
+page removes the mark and records the new picture, and a mark can never outlive its issue. A claim that fails
+without a mark is a finding: open an issue for it, then either fix the page or add the mark.
+
+## Adding a state
+
+Add a test to `states.spec.mjs`: script the stand-in (`standin.holdNext()`, `standin.ready(3)`,
+`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`), wait
+for what should be heard (`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then
+`player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
+position so that the picture repeats. A new answer the page needs from the worker goes into
+`support/standin.mjs`; a request the stand-in does not know fails the test, so the stand-in cannot silently fall
+behind the page.
+
+## Walks
+
+The states cover the situations somebody thought of. `walks.spec.mjs` reaches the others: a walk is a sequence of
+what a listener and a worker can do (skip, skip and take it back, pause and resume, Like, a track plays to its
+end, the worker stops answering and answers again, a file goes missing, the system volume moves), drawn from a
+seed (`support/walk.mjs`). After every step the window gets eight seconds to tell the truth again: the same claims
+as in the states, without pictures.
+
+```
+npx playwright test walks                                    # the two walks every run repeats
+WALK_SEED=20261214 WALKS=30 npx playwright test walks        # thirty new ones in each window
+WALK_SEED=5007 WALKS=1 npx playwright test walks --project=small   # repeat one walk
+```
+
+A walk that fails names its seed, its steps and the claim, and attaches the facts and a picture. What it found gets
+an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is checked on every pull request
+(`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
+left out of the walks until issue #79 is fixed.
+
+## Findings
+
+A run on the schedule or on `main` that fails opens issues by itself (`support/findings.mjs`, the `Findings` job):
+one issue for every finding, labelled `visual-finding`, with what is wrong, what was heard and shown, and the
+command that repeats it. The same finding seen in several windows or walks is one issue. A finding that already
+has an open issue gets a comment there instead, and one run opens five new issues at most. A walk that passes on
+its retry is not a finding. `node --test support/findings.test.mjs` checks all of this offline against a recorded
+report.
+
+A new issue also gets the label `agent-ready`, from which the agents' task loop takes work: an agent then prepares
+the fix as a draft pull request, and the owner decides whether it is merged. A comment on an existing issue changes
+no labels.
+
+## In CI
+
+`.github/workflows/visual.yml` runs the suite on every pull request, on every push to `main` and every three
+hours, split over four machines (`--shard`), and merges their results into one report (the `visual-report`
+artifact, with expected, actual and difference pictures for every failure). A pull request and a push repeat
+the same two walks in each window; a scheduled run takes forty new ones in each window, with its run number as the
+first seed.

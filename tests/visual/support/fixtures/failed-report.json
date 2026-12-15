@@ -1,0 +1,290 @@
+{
+ "note": "Recorded on 2026-12-14 from the visual tests run against a page whose status line was deliberately never written. Cut down to what support/findings.mjs reads.",
+ "stats": {
+  "expected": 4,
+  "unexpected": 9,
+  "flaky": 1
+ },
+ "suites": [
+  {
+   "title": "states.spec.mjs",
+   "specs": [],
+   "suites": [
+    {
+     "title": "sound",
+     "specs": [
+      {
+       "title": "a track plays",
+       "tests": [
+        {
+         "projectName": "wide",
+         "status": "expected",
+         "results": [
+          {
+           "status": "passed",
+           "errors": []
+          }
+         ]
+        },
+        {
+         "projectName": "small",
+         "status": "expected",
+         "results": [
+          {
+           "status": "passed",
+           "errors": []
+          }
+         ]
+        },
+        {
+         "projectName": "docked",
+         "status": "expected",
+         "results": [
+          {
+           "status": "passed",
+           "errors": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "suites": []
+    },
+    {
+     "title": "silence",
+     "specs": [
+      {
+       "title": "the worker has nothing ready: the queue is empty",
+       "tests": [
+        {
+         "projectName": "wide",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the picture of the state \"queue-empty\"\n\n\u001b[2mexpect(\u001b[22m\u001b[31mpage\u001b[39m\u001b[2m).\u001b[22mtoHaveScreenshot\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\n  148 pixels (ratio 0.01 of all image pixels) are different.\n\n  Snapshot: queue-empty.png\n\nCall log:\n\u001b[2m  - the picture of the state \"queue-empty\" with timeout 10000ms\u001b[22m\n\u001b[2m    - verifying given screenshot expectation\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - 148 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\u001b[2m  - waiting 100ms before taking screenshot\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - captured a stable screenshot\u001b[22m\n\u001b[2m  - 148 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\n\n   at support/player.mjs:136\n\n  134 |     if (hold != null) await this.holdAt(hold);\n  135 |     await this.settle();\n> 136 |     await expect.soft(this.page, 'the picture of the state \"' + name + '\"').toHaveScreenshot(name + '.png');\n      |                                                                             ^\n  137 |     const wrong = [];\n  138 |     for (const verdict of verdicts) {\n  139 |       const issue = known[verdict.claim];\n    at Player.check (tests/visual/support/player.mjs:136:77)\n    at tests/visual/states.spec.mjs:96:5"
+            },
+            {
+             "message": "Error: the window \"queue-empty\" tells the truth about the sound (heard: nothing | shown: title \"No track ready\", status nothing, notice nothing, queue line \"Queue empty\", marked playing: null, button: none)\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at support/player.mjs:150\n\n  148 |       ` | shown: title ${brief(facts.shows.title)}, status ${brief(facts.shows.status)}, notice ${brief(facts.shows.notice)}, queue line ${brief(facts.shows.buffer)},` +\n  149 |       ` marked playing: ${facts.shows.playing}, button: ${facts.shows.start.seen === 'yes' ? facts.shows.start.text : 'none'}`;\n> 150 |     expect(wrong, `the window \"${name}\" tells the truth about the sound (${summary})`).toEqual([]);\n      |                                                                                        ^\n  151 |     return facts;\n  152 |   }\n  153 |\n    at Player.check (tests/visual/support/player.mjs:150:88)\n    at tests/visual/states.spec.mjs:96:5"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "projectName": "small",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the picture of the state \"queue-empty\"\n\n\u001b[2mexpect(\u001b[22m\u001b[31mpage\u001b[39m\u001b[2m).\u001b[22mtoHaveScreenshot\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\n  148 pixels (ratio 0.01 of all image pixels) are different.\n\n  Snapshot: queue-empty.png\n\nCall log:\n\u001b[2m  - the picture of the state \"queue-empty\" with timeout 10000ms\u001b[22m\n\u001b[2m    - verifying given screenshot expectation\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - 148 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\u001b[2m  - waiting 100ms before taking screenshot\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - captured a stable screenshot\u001b[22m\n\u001b[2m  - 148 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\n\n   at support/player.mjs:136\n\n  134 |     if (hold != null) await this.holdAt(hold);\n  135 |     await this.settle();\n> 136 |     await expect.soft(this.page, 'the picture of the state \"' + name + '\"').toHaveScreenshot(name + '.png');\n      |                                                                             ^\n  137 |     const wrong = [];\n  138 |     for (const verdict of verdicts) {\n  139 |       const issue = known[verdict.claim];\n    at Player.check (tests/visual/support/player.mjs:136:77)\n    at tests/visual/states.spec.mjs:96:5"
+            },
+            {
+             "message": "Error: the window \"queue-empty\" tells the truth about the sound (heard: nothing | shown: title \"No track ready\", status nothing, notice nothing, queue line \"Queue empty\", marked playing: null, button: none)\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at support/player.mjs:150\n\n  148 |       ` | shown: title ${brief(facts.shows.title)}, status ${brief(facts.shows.status)}, notice ${brief(facts.shows.notice)}, queue line ${brief(facts.shows.buffer)},` +\n  149 |       ` marked playing: ${facts.shows.playing}, button: ${facts.shows.start.seen === 'yes' ? facts.shows.start.text : 'none'}`;\n> 150 |     expect(wrong, `the window \"${name}\" tells the truth about the sound (${summary})`).toEqual([]);\n      |                                                                                        ^\n  151 |     return facts;\n  152 |   }\n  153 |\n    at Player.check (tests/visual/support/player.mjs:150:88)\n    at tests/visual/states.spec.mjs:96:5"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "projectName": "docked",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the picture of the state \"queue-empty\"\n\n\u001b[2mexpect(\u001b[22m\u001b[31mpage\u001b[39m\u001b[2m).\u001b[22mtoHaveScreenshot\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\n  148 pixels (ratio 0.01 of all image pixels) are different.\n\n  Snapshot: queue-empty.png\n\nCall log:\n\u001b[2m  - the picture of the state \"queue-empty\" with timeout 10000ms\u001b[22m\n\u001b[2m    - verifying given screenshot expectation\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - 148 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\u001b[2m  - waiting 100ms before taking screenshot\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - captured a stable screenshot\u001b[22m\n\u001b[2m  - 148 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\n\n   at support/player.mjs:136\n\n  134 |     if (hold != null) await this.holdAt(hold);\n  135 |     await this.settle();\n> 136 |     await expect.soft(this.page, 'the picture of the state \"' + name + '\"').toHaveScreenshot(name + '.png');\n      |                                                                             ^\n  137 |     const wrong = [];\n  138 |     for (const verdict of verdicts) {\n  139 |       const issue = known[verdict.claim];\n    at Player.check (tests/visual/support/player.mjs:136:77)\n    at tests/visual/states.spec.mjs:96:5"
+            },
+            {
+             "message": "Error: the window \"queue-empty\" tells the truth about the sound (heard: nothing | shown: title \"No track ready\", status nothing, notice nothing, queue line \"Queue empty\", marked playing: null, button: none)\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at support/player.mjs:150\n\n  148 |       ` | shown: title ${brief(facts.shows.title)}, status ${brief(facts.shows.status)}, notice ${brief(facts.shows.notice)}, queue line ${brief(facts.shows.buffer)},` +\n  149 |       ` marked playing: ${facts.shows.playing}, button: ${facts.shows.start.seen === 'yes' ? facts.shows.start.text : 'none'}`;\n> 150 |     expect(wrong, `the window \"${name}\" tells the truth about the sound (${summary})`).toEqual([]);\n      |                                                                                        ^\n  151 |     return facts;\n  152 |   }\n  153 |\n    at Player.check (tests/visual/support/player.mjs:150:88)\n    at tests/visual/states.spec.mjs:96:5"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "title": "the listener pauses",
+       "tests": [
+        {
+         "projectName": "wide",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the picture of the state \"paused\"\n\n\u001b[2mexpect(\u001b[22m\u001b[31mpage\u001b[39m\u001b[2m).\u001b[22mtoHaveScreenshot\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\n  184 pixels (ratio 0.01 of all image pixels) are different.\n\n  Snapshot: paused.png\n\nCall log:\n\u001b[2m  - the picture of the state \"paused\" with timeout 10000ms\u001b[22m\n\u001b[2m    - verifying given screenshot expectation\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - 184 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\u001b[2m  - waiting 100ms before taking screenshot\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - captured a stable screenshot\u001b[22m\n\u001b[2m  - 184 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\n\n   at support/player.mjs:136\n\n  134 |     if (hold != null) await this.holdAt(hold);\n  135 |     await this.settle();\n> 136 |     await expect.soft(this.page, 'the picture of the state \"' + name + '\"').toHaveScreenshot(name + '.png');\n      |                                                                             ^\n  137 |     const wrong = [];\n  138 |     for (const verdict of verdicts) {\n  139 |       const issue = known[verdict.claim];\n    at Player.check (tests/visual/support/player.mjs:136:77)\n    at tests/visual/states.spec.mjs:155:5"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "projectName": "small",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the picture of the state \"paused\"\n\n\u001b[2mexpect(\u001b[22m\u001b[31mpage\u001b[39m\u001b[2m).\u001b[22mtoHaveScreenshot\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\n  184 pixels (ratio 0.01 of all image pixels) are different.\n\n  Snapshot: paused.png\n\nCall log:\n\u001b[2m  - the picture of the state \"paused\" with timeout 10000ms\u001b[22m\n\u001b[2m    - verifying given screenshot expectation\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - 184 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\u001b[2m  - waiting 100ms before taking screenshot\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - captured a stable screenshot\u001b[22m\n\u001b[2m  - 184 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\n\n   at support/player.mjs:136\n\n  134 |     if (hold != null) await this.holdAt(hold);\n  135 |     await this.settle();\n> 136 |     await expect.soft(this.page, 'the picture of the state \"' + name + '\"').toHaveScreenshot(name + '.png');\n      |                                                                             ^\n  137 |     const wrong = [];\n  138 |     for (const verdict of verdicts) {\n  139 |       const issue = known[verdict.claim];\n    at Player.check (tests/visual/support/player.mjs:136:77)\n    at tests/visual/states.spec.mjs:155:5"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "projectName": "docked",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the picture of the state \"paused\"\n\n\u001b[2mexpect(\u001b[22m\u001b[31mpage\u001b[39m\u001b[2m).\u001b[22mtoHaveScreenshot\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\n  184 pixels (ratio 0.01 of all image pixels) are different.\n\n  Snapshot: paused.png\n\nCall log:\n\u001b[2m  - the picture of the state \"paused\" with timeout 10000ms\u001b[22m\n\u001b[2m    - verifying given screenshot expectation\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - 184 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\u001b[2m  - waiting 100ms before taking screenshot\u001b[22m\n\u001b[2m  - taking page screenshot\u001b[22m\n\u001b[2m    - disabled all CSS animations\u001b[22m\n\u001b[2m  - waiting for fonts to load...\u001b[22m\n\u001b[2m  - fonts loaded\u001b[22m\n\u001b[2m  - captured a stable screenshot\u001b[22m\n\u001b[2m  - 184 pixels (ratio 0.01 of all image pixels) are different.\u001b[22m\n\n\n   at support/player.mjs:136\n\n  134 |     if (hold != null) await this.holdAt(hold);\n  135 |     await this.settle();\n> 136 |     await expect.soft(this.page, 'the picture of the state \"' + name + '\"').toHaveScreenshot(name + '.png');\n      |                                                                             ^\n  137 |     const wrong = [];\n  138 |     for (const verdict of verdicts) {\n  139 |       const issue = known[verdict.claim];\n    at Player.check (tests/visual/support/player.mjs:136:77)\n    at tests/visual/states.spec.mjs:155:5"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "suites": []
+    }
+   ]
+  },
+  {
+   "title": "walks.spec.mjs",
+   "specs": [],
+   "suites": [
+    {
+     "title": "walks",
+     "specs": [],
+     "suites": []
+    }
+   ]
+  },
+  {
+   "title": "walks.spec.mjs",
+   "specs": [],
+   "suites": [
+    {
+     "title": "walks",
+     "specs": [
+      {
+       "title": "walk 100",
+       "tests": [
+        {
+         "projectName": "small",
+         "status": "expected",
+         "results": [
+          {
+           "status": "passed",
+           "errors": []
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "title": "walk 103",
+       "tests": [
+        {
+         "projectName": "small",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the walk 103 tells the truth about the sound after step 12, \"the listener skips the track\" (heard: nothing | shown: title \"Picking the next track…\", status nothing, queue line \"Picking the next track…\", marked playing: false)\nSteps so far:\n1. the listener skips the track\n2. two seconds pass\n3. the listener skips the track\n4. the file of the next track goes missing\n5. the listener skips the track\n6. the listener skips the track\n7. the track plays to its end\n8. the listener skips the track\n9. the worker stops answering\n10. the listener skips the track\n11. the listener skips the track\n12. the listener skips the track\nRepeat: WALK_SEED=103 WALKS=1 npx playwright test walks --project=small\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  56 |           `(heard: ${facts.sound.audible ? `\"${facts.sound.title ?? facts.sound.hz + ' Hz'}\"` : 'nothing'} | shown: title ${said(facts.shows.title)}, ` +\n  57 |           `status ${said(facts.shows.status)}, queue line ${said(facts.shows.buffer)}, marked playing: ${facts.shows.playing})\\n` +\n> 58 |           `Steps so far:\\n${told(done)}\\nRepeat: WALK_SEED=${seed} WALKS=1 npx playwright test walks --project=${info.project.name}`).toEqual([]);\n     |                                                                                                                                       ^\n  59 |       };\n  60 |       await truth('opening the player');\n  61 |       for (const step of steps) {\n    at truth (tests/visual/walks.spec.mjs:58:135)\n    at tests/visual/walks.spec.mjs:64:9"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "title": "walk 118",
+       "tests": [
+        {
+         "projectName": "small",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the walk 118 tells the truth about the sound after step 11, \"the listener skips the track\" (heard: nothing | shown: title \"No track ready\", status nothing, queue line \"Picking the next track…\", marked playing: false)\nSteps so far:\n1. the listener skips the track\n2. the listener skips and at once takes it back\n3. the listener skips the track\n4. the file of the next track goes missing\n5. the listener skips the track\n6. the listener skips the track\n7. the listener likes the track\n8. the listener skips the track\n9. the listener skips the track\n10. the listener skips the track\n11. the listener skips the track\nRepeat: WALK_SEED=118 WALKS=1 npx playwright test walks --project=small\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  56 |           `(heard: ${facts.sound.audible ? `\"${facts.sound.title ?? facts.sound.hz + ' Hz'}\"` : 'nothing'} | shown: title ${said(facts.shows.title)}, ` +\n  57 |           `status ${said(facts.shows.status)}, queue line ${said(facts.shows.buffer)}, marked playing: ${facts.shows.playing})\\n` +\n> 58 |           `Steps so far:\\n${told(done)}\\nRepeat: WALK_SEED=${seed} WALKS=1 npx playwright test walks --project=${info.project.name}`).toEqual([]);\n     |                                                                                                                                       ^\n  59 |       };\n  60 |       await truth('opening the player');\n  61 |       for (const step of steps) {\n    at truth (tests/visual/walks.spec.mjs:58:135)\n    at tests/visual/walks.spec.mjs:64:9"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "title": "walk 121",
+       "tests": [
+        {
+         "projectName": "small",
+         "status": "unexpected",
+         "results": [
+          {
+           "status": "failed",
+           "errors": [
+            {
+             "message": "Error: the walk 121 tells the truth about the sound after step 11, \"the listener skips the track\" (heard: nothing | shown: title \"Picking the next track…\", status nothing, queue line \"Picking the next track…\", marked playing: false)\nSteps so far:\n1. the listener skips the track\n2. two seconds pass\n3. the worker stops answering\n4. the listener skips and at once takes it back\n5. the listener skips the track\n6. the listener skips the track\n7. the listener skips and at once takes it back\n8. the listener likes the track\n9. the listener skips the track\n10. the listener skips the track\n11. the listener skips the track\nRepeat: WALK_SEED=121 WALKS=1 npx playwright test walks --project=small\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  56 |           `(heard: ${facts.sound.audible ? `\"${facts.sound.title ?? facts.sound.hz + ' Hz'}\"` : 'nothing'} | shown: title ${said(facts.shows.title)}, ` +\n  57 |           `status ${said(facts.shows.status)}, queue line ${said(facts.shows.buffer)}, marked playing: ${facts.shows.playing})\\n` +\n> 58 |           `Steps so far:\\n${told(done)}\\nRepeat: WALK_SEED=${seed} WALKS=1 npx playwright test walks --project=${info.project.name}`).toEqual([]);\n     |                                                                                                                                       ^\n  59 |       };\n  60 |       await truth('opening the player');\n  61 |       for (const step of steps) {\n    at truth (tests/visual/walks.spec.mjs:58:135)\n    at tests/visual/walks.spec.mjs:64:9"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "suites": []
+    }
+   ]
+  },
+  {
+   "title": "walks.spec.mjs",
+   "specs": [
+    {
+     "title": "walk 999",
+     "tests": [
+      {
+       "projectName": "docked",
+       "status": "flaky",
+       "results": [
+        {
+         "status": "failed",
+         "errors": [
+          {
+           "message": "Error: the walk 103 tells the truth about the sound after step 12, \"the listener skips the track\" (heard: nothing | shown: title \"Picking the next track…\", status nothing, queue line \"Picking the next track…\", marked playing: false)\nSteps so far:\n1. the listener skips the track\n2. two seconds pass\n3. the listener skips the track\n4. the file of the next track goes missing\n5. the listener skips the track\n6. the listener skips the track\n7. the track plays to its end\n8. the listener skips the track\n9. the worker stops answering\n10. the listener skips the track\n11. the listener skips the track\n12. the listener skips the track\nRepeat: WALK_SEED=103 WALKS=1 npx playwright test walks --project=small\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"silence has a reason in the window: nothing is heard and the window does not say why: the status line is empty\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n  56 |           `(heard: ${facts.sound.audible ? `\"${facts.sound.title ?? facts.sound.hz + ' Hz'}\"` : 'nothing'} | shown: title ${said(facts.shows.title)}, ` +\n  57 |           `status ${said(facts.shows.status)}, queue line ${said(facts.shows.buffer)}, marked playing: ${facts.shows.playing})\\n` +\n> 58 |           `Steps so far:\\n${told(done)}\\nRepeat: WALK_SEED=${seed} WALKS=1 npx playwright test walks --project=${info.project.name}`).toEqual([]);\n     |                                                                                                                                       ^\n  59 |       };\n  60 |       await truth('opening the player');\n  61 |       for (const step of steps) {\n    at truth (tests/visual/walks.spec.mjs:58:135)\n    at tests/visual/walks.spec.mjs:64:9"
+          }
+         ]
+        },
+        {
+         "status": "passed",
+         "errors": []
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "suites": []
+  }
+ ]
+}
