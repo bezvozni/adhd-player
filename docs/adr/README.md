@@ -8,6 +8,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 |---|---|---|---|
 | [0001](0001-tests-grouped-by-area.md) | Accepted | Every test lives in `tests/<area>/`, paths from `tests/paths.py`, one discover command in CI | `tests/repo/test_layout.py` |
 | [0002](0002-exe-carries-no-ffmpeg.md) | Accepted | The exe carries no ffmpeg: the player uses the system one, installs the latest stable one when there is none, and asks before touching one that does not fit | `tests/desktop/test_ffmpeg_tool.py` |
+| [0003](0003-drive-sign-in-without-rclone.md) | Accepted | The Google Drive sign-in is the player's own code (local address, PKCE, token renewed at Google); the exe carries no rclone and the player never borrows rclone's shared client | `tests/audio/test_drive_audio.py` |
 | [0006](0006-visual-tests-in-a-real-browser.md) | Accepted | The player window is tested in a real browser against a stand-in worker: baseline pictures on Linux, and what the window shows checked against the sound that is measured | `tests/visual/states.spec.mjs`, `tests/repo/test_layout.py` |
 | [0007](0007-exe-live-tests-on-a-windows-runner.md) | Accepted | The exe's keys and volume are tested live on a CI Windows runner only; a repeated failure opens an issue | `tests/exe/test_findings.py` |
 

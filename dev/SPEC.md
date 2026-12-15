@@ -441,8 +441,11 @@ database starts with two tracks (README "Постоянная очередь"; `
   first, damaged files dropped (`test_drive_disk_cache.py`).
 - Drive is primary once every ready recording is mapped. Then there is no disk fallback, and a cloud failure is
   unavailable, never a local substitute (`test_local_audio.py::primary_cutover_*`, `cloud_*`).
-- Expired sign-in shows a red row until a request succeeds; `/api/drive-login` signs in again; rclone renews its own
-  token (`authorization_failure_shows_until_a_request_succeeds`, `rclone_expired_token_message_counts_as_login_expired`).
+- Expired sign-in shows a red row until a request succeeds; `/api/drive-login` signs in again. The sign-in is the
+  player's own code, no rclone (ADR-0003): consent in the browser answered on a one-time local address, the token
+  renewed at Google's token endpoint, the login kept in `state/drive/rclone.conf`. A login without its own OAuth
+  client says that the client file is missing (`authorization_failure_shows_until_a_request_succeeds`,
+  `a_refresh_google_refuses_counts_as_login_expired_and_keeps_googles_words_out`, `test_drive_audio.py::SignIn`).
 - Staging folders are owned. A normal exit removes them, an abrupt exit releases ownership, foreign or unmarked
   folders are preserved (`test_audio_staging.py`).
 
@@ -574,7 +577,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 12.2 Exe shell (desktop/windows/exe, M58)
 
 - One exe, C# 5 compiled by Windows' own `csc.exe`, WebView2 window. It unpacks once into `player\` beside itself
-  (embedded Python 3.11, rclone). A newer exe unpacks code over `player\`; data folders are never in the
+  (embedded Python 3.11). A newer exe unpacks code over `player\`; data folders are never in the
   payload (`test_windows_exe.py`; `desktop/windows/exe/README.md`).
 - **No ffmpeg inside** (ADR-0002, `ffmpeg_tool.py`, `test_ffmpeg_tool.py`). The worker uses the copy in
   `player\runtime\tools\ffmpeg` when there is one, otherwise the system ffmpeg (5.0 or newer, with ffprobe and

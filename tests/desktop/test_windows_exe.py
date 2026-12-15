@@ -50,10 +50,20 @@ class ExeBuild(unittest.TestCase):
         self.assertNotIn("codexffmpeg", source)
         self.assertFalse(hasattr(build, "ffmpeg"))
         workflow = (HERE / ".github/workflows/windows-exe.yml").read_text(encoding="utf-8")
-        self.assertIn("ffmpeg is inside the exe again", workflow)
+        self.assertIn("is inside the exe again", workflow)
         budget = re.search(r"\.Length -gt (\d+)MB\) \{ throw 'the exe is over its", workflow)
         self.assertIsNotNone(budget, "CI must fail an exe that is over its size budget")
-        self.assertLessEqual(int(budget.group(1)), 55)
+        self.assertLessEqual(int(budget.group(1)), 32)
+
+    def test_the_exe_carries_no_rclone(self):
+        """ADR-0003: rclone was 22 MB of the exe for a sign-in the player now does itself (drive_audio.py)."""
+        source = (HERE / "desktop/windows/exe/build.py").read_text(encoding="utf-8")
+        self.assertNotIn("rclone/rclone/releases", source)
+        self.assertNotIn("rclone.exe", source)
+        self.assertFalse(hasattr(build, "rclone"))
+        workflow = (HERE / ".github/workflows/windows-exe.yml").read_text(encoding="utf-8")
+        self.assertIn("ffmpeg or rclone is inside the exe again", workflow)
+        self.assertNotIn("rclone.exe", workflow)
 
     def test_tools_folder_follows_music_tools(self):
         env = dict(os.environ, MUSIC_TOOLS=str(HERE / "some-tools"))

@@ -8,7 +8,7 @@
 //   ADHDPlayer.exe
 //   player\                 the player source (music.py, player.html, desktop\, sources\ ...)
 //   player\runtime\python   embedded Python 3.11 with the worker's packages
-//   player\runtime\tools    MUSIC_TOOLS: rclone; ffmpeg only as the separate copy the listener asked for, or what
+//   player\runtime\tools    MUSIC_TOOLS: ffmpeg only as the separate copy the listener asked for, or what
 //                           an older exe unpacked (the exe carries no ffmpeg: ffmpeg_tool.py finds or installs one)
 //   player\runtime\webview2 WebView2Loader.dll
 //   player\webview          the window's own browser profile (autoplay allowed)
@@ -381,7 +381,10 @@ namespace AdhdPlayer
                                          : drive == "reconnecting" ? "Google Drive: жду вход в браузере…"
                                          : drive == "expired" ? "Google Drive: вход истёк · войти"
                                          : drive == "none" ? "Google Drive: войти"
+                                         : drive == "needs-client" ? "Google Drive: нужен файл клиента OAuth · повторить"
                                          : "Google Drive: ?");
+            if (drive == "needs-client")   // dev/drive-connection.md: the sign-in has no OAuth client to sign in with
+                driveItem.ToolTipText = "Положи JSON клиента OAuth (тип Desktop app) в player\\state\\drive\\oauth-client.json";
             if (drive == "expired" || drive == "none") driveItem.Font = new Font(driveItem.Font, FontStyle.Bold);
             driveItem.Enabled = drive != "reconnecting" && drive != "";
             driveItem.Click += delegate { Accounts.Post("api/drive-login"); };

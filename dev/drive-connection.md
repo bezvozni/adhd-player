@@ -22,8 +22,8 @@ In a Google Cloud project controlled by the listener:
    Do not send this file through the chat. Do not add billing, deploy resources
    or publish an app as part of this connection step.
 
-Official references: [rclone client setup](https://rclone.org/drive/#making-your-own-client-id)
-and [Google OAuth setup](https://developers.google.com/workspace/guides/create-credentials).
+Official references: [Google OAuth setup](https://developers.google.com/workspace/guides/create-credentials)
+and [OAuth for installed applications](https://developers.google.com/identity/protocols/oauth2/native-app).
 Verify the consent/testing configuration and actual token lifetime before
 promising unattended long-term access. A fresh login alone does not prove renewal.
 
@@ -34,23 +34,32 @@ python -X utf8 -B drive_audio.py connect --client-file state/drive/oauth-client.
 ```
 
 An initial installation also needs `--folder-id` for an existing private folder.
-The current pilot already has its folder setting. Read the temporary local login
-URL with `python -B drive_audio.py status`, open it manually and complete consent.
+The current pilot already has its folder setting. Read Google's consent URL with
+`python -B drive_audio.py status`, open it manually and complete consent.
 The command does not open or control any browser. It remains running until consent
-completes or its ten-minute timeout expires.
+completes or its ten-minute timeout expires. With the client JSON saved as
+`state/drive/oauth-client.json`, the player's own sign-in (the tray menu, the red
+row in the page) does the same and opens the consent page itself.
 
-The helper passes custom client settings through the child process environment,
-not command arguments. It replaces the previous private configuration atomically
-only after receiving a complete new token. Failed or cancelled consent preserves
-the previous login. The full Drive OAuth scope is broader than the selected folder;
-the folder check is an application restriction, not a Google permission boundary.
+The sign-in is the player's own code since ADR-0003; no rclone is started. Google
+answers the consent on a one-time address `http://127.0.0.1:<port>/` that exists
+only while the sign-in waits; the request carries PKCE and a `state` value. The
+client secret and the tokens go only to Google's token endpoint and into the
+private login file, never to a command line, a log or the status file. The login
+file keeps its name and format (`state/drive/rclone.conf`), so a login that rclone
+made with the listener's own client keeps working. A new token replaces the
+previous configuration atomically and only when it is complete. Failed or
+cancelled consent preserves the previous login. The full Drive OAuth scope is
+broader than the selected folder; the folder check is an application restriction,
+not a Google permission boundary.
 
 ## Playback and verification
 
 `drive_audio.py` reads registered recordings by immutable Drive file ID using
 `files.get`. Before cache admission it checks parent folder, download capability,
-size and full SHA256. Rclone handles OAuth consent and renewal; the audio reader
-does not embed rclone's OAuth client secret or reuse chat connector credentials.
+size and full SHA256. The player renews its own token at Google's token endpoint
+with the client saved in the login; it does not embed or borrow rclone's OAuth
+client and does not reuse chat connector credentials.
 
 The RAM cache admits at most 128 MiB and rejects tracks larger than 32 MiB. Active
 HTTP readers and transient allocations also consume RAM; this is not a hard

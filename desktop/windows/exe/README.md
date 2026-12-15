@@ -11,7 +11,7 @@ A thin C# WinForms + WebView2 shell, compiled by the `csc.exe` that ships with W
   PyInstaller/Nuitka one-file builds unpack into a temp folder on every start.
 - **No new toolchain**: no Node, Rust or .NET SDK. Local build and CI build take about a minute after the first download.
 - **Small shell**: the window is the WebView2 runtime already in Windows 10/11; the exe's size is the payload
-  (embedded Python, packages, rclone). ffmpeg is not in it: see "ffmpeg" below.
+  (embedded Python, packages). ffmpeg and rclone are not in it: see "ffmpeg" and "Google Drive sign-in" below.
 - **Least rewrite**: the worker, `desktop/` adapter, pycaw volume and the player keys (`hotkeys/keys.py`, Python,
   Raw Input; AutoHotkey was dropped on 2026-12-08) run unchanged on the bundled Python.
 
@@ -22,7 +22,6 @@ Alternatives stay available: the Electron shell (#68, `desktop/main.js`) and the
 On Windows with Python 3.11 x64:
 
     python desktop/windows/exe/build.py          # -> desktop/windows/exe/dist/ADHDPlayer.exe
-    python desktop/windows/exe/build.py --no-rclone
 
 CI (`.github/workflows/windows-exe.yml`) builds it on every PR that touches the player, smoke-tests it and keeps the exe
 as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release.
@@ -32,7 +31,7 @@ as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHu
     ADHDPlayer.exe
     player\                   the player source; your data (cache, auth, state, library) is created here
     player\runtime\python     embedded Python 3.11 with runtime-requirements.txt
-    player\runtime\tools      rclone, and a separate copy of ffmpeg when there is one (MUSIC_TOOLS)
+    player\runtime\tools      a separate copy of ffmpeg when there is one (MUSIC_TOOLS)
     player\webview            the window's own browser profile (autoplay allowed)
     player\window.txt         where the window was left (x,y,width,height,maximized)
     player\shell.log          what the shell did
@@ -57,6 +56,18 @@ The exe carries no ffmpeg ([ADR-0002](../../../docs/adr/0002-exe-carries-no-ffmp
 
 The tray menu shows which ffmpeg is in use and offers the separate copy at any time. `MUSIC_NO_INSTALL=1` in the
 environment stops the player from installing anything by itself.
+
+## Google Drive sign-in
+
+The exe carries no rclone ([ADR-0003](../../../docs/adr/0003-drive-sign-in-without-rclone.md)); the sign-in is the
+player's own code in `drive_audio.py`. "Google Drive: войти" in the tray menu, or the red row in the page, opens
+Google's consent in the browser; the answer comes back to a one-time address `http://127.0.0.1:<port>/` and the token
+is saved in `player\state\drive\rclone.conf` (the name and format rclone used, so an older login keeps working). The
+player renews the token itself at Google's token endpoint.
+
+- The sign-in uses the OAuth client saved in the login, or `player\state\drive\oauth-client.json`
+  (`dev/drive-connection.md`). Without either the menu says "нужен файл клиента OAuth".
+- An older exe unpacked `player\runtime\tools\rclone`. Nothing uses it now; it can be deleted.
 
 ## The window frame
 
@@ -116,7 +127,7 @@ by `/api/ping` root and pid) is stopped; if this exe has no data yet, that folde
 ## The tray menu
 
 Everything that is not the web page is in the tray icon's right-click menu: show/hide the player; sign-ins (Google
-Drive: renew or make the rclone login in the browser; YouTube Music: inside the exe's own window, so no Firefox is
+Drive: renew or make the login in the browser; YouTube Music: inside the exe's own window, so no Firefox is
 needed, cookies saved to `state/accounts/cookies.json`, or through the music Firefox profile when Firefox exists;
 GitHub for updates); the update menu; start with Windows; open the player folder; quit. Hovering the icon shows the
 track that plays and what needs a sign-in (`Accounts.cs`, worker `/api/accounts`).
