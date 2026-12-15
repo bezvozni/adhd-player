@@ -49,12 +49,13 @@ export function installEar() {
         paused: audio.paused, ended: audio.ended, position: audio.currentTime, volume: audio.volume, muted: audio.muted,
         duration: Number.isFinite(audio.duration) ? audio.duration : null, ready: audio.readyState };
     }),
-    // Move the track that plays to another position, as if that much of it had been heard.
+    // Move the track that plays to another position, as if that much of it had been heard. A negative position
+    // counts from the end of the track.
     async jump(position) {
       const audio = taps.map((tap) => tap.audio).find((a) => !a.paused && !a.ended);
-      if (!audio) return false;
+      if (!audio || (position < 0 && !Number.isFinite(audio.duration))) return false;
       const seeked = new Promise((done) => audio.addEventListener('seeked', done, { once: true }));
-      audio.currentTime = position;
+      audio.currentTime = position < 0 ? Math.max(0, audio.duration + position) : position;
       await seeked;
       return true;
     },
