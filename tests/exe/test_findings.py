@@ -1,7 +1,11 @@
 """The machinery around the exe's live tests, checked anywhere (tests/exe/README.md): retries tell a finding from
 an unsteady test, a finding becomes one issue, and the live tests never run on a machine where somebody listens."""
+import datetime
 import importlib
 import inspect
+import json
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -44,6 +48,17 @@ class Samples:
 
         def test_never_runs(self):
             pass
+
+    class SubtestFails(unittest.TestCase):
+        def test_levels(self):
+            for level in (37, 80):
+                with self.subTest(level=level):
+                    self.assertNotEqual(level, 80, "the volume read back differs")
+
+    class Known(unittest.TestCase):
+        @unittest.expectedFailure
+        def test_marked(self):
+            self.fail("still broken, see its issue")
 
     class FailsTwice(unittest.TestCase):
         def tearDown(self):
@@ -95,7 +110,7 @@ class Retries(unittest.TestCase):
     def test_the_summary_names_findings_and_unsteady_tests(self):
         report = {"tests": self.run_sample(Samples.Sample)}
         text = run.summary(report)
-        self.assertIn("1 passed, 1 failed every time, 1 passed only on a retry, 0 skipped.", text)
+        self.assertIn("1 passed, 1 failed every time, 1 passed only on a retry, 0 known findings (marked expected failures), 0 skipped.", text)
         self.assertIn("AssertionError: the volume did not move", text)
 
     def test_a_failing_body_and_tear_down_keep_both_errors_in_the_log(self):
@@ -107,6 +122,21 @@ class Retries(unittest.TestCase):
         self.assertEqual(full.count("Traceback"), 2 * (1 + run.RETRIES))
         self.assertIn("attempt 3", full)
         self.assertEqual(run.details({"tests": self.run_sample(Samples.BrokenSetup)}).count("--- "), 1 + run.RETRIES)
+
+    def test_a_failing_subtest_is_a_failure_of_its_test(self):
+        tests = self.run_sample(Samples.SubtestFails)
+        (test,) = tests.values()
+        self.assertEqual(test["outcome"], "failed")
+        self.assertIn("the volume read back differs", test["attempts"][0]["error"])
+        self.assertIn("level=80", test["attempts"][0]["error"])
+
+    def test_a_marked_expected_failure_is_a_known_finding_not_a_pass(self):
+        report = {"tests": self.run_sample(Samples.Known)}
+        (test,) = report["tests"].values()
+        self.assertEqual(test["outcome"], "known")
+        self.assertEqual(len(test["attempts"]), 1)
+        self.assertIn("0 passed, 0 failed every time, 0 passed only on a retry, 1 known findings", run.summary(report))
+        self.assertEqual(findings.findings_from(report), [])
 
     def test_outcome_of_attempts(self):
         ok, bad = {"status": "ok"}, {"status": "failed"}
@@ -154,6 +184,51 @@ class Findings(unittest.TestCase):
         self.assertEqual(actions["wobbly"]["do"], "note")
         self.assertEqual((actions["wobbly_known"]["do"], actions["wobbly_known"]["number"]), ("comment", 9))
         self.assertIn("passed on a retry", actions["wobbly_known"]["body"])
+
+    def test_an_unchanged_finding_is_told_once_a_day(self):
+        found = findings.findings_from(report_with(known="failed"))
+        key = "tests.exe.test_keys_live.PlayerKeys.known"
+        now = datetime.datetime(2026, 12, 15, 12, tzinfo=datetime.timezone.utc)
+        told = findings.told(found[0])
+        issue = {"number": 7, "state": "OPEN", "body": told + findings.mark(key), "createdAt": "2026-12-15T06:00:00Z",
+                 "comments": []}
+        self.assertEqual(findings.plan(found, [issue], now=now)[0]["do"], "quiet")
+        issue["comments"] = [{"body": "Seen again.\n\n" + told, "createdAt": "2026-12-14T11:00:00Z"}]
+        self.assertEqual(findings.plan(found, [issue], now=now)[0]["do"], "comment")      # a day has passed
+        issue["comments"] = [{"body": "Seen again.\n\n**What failed:** something else", "createdAt": "2026-12-15T11:00:00Z"}]
+        self.assertEqual(findings.plan(found, [issue], now=now)[0]["do"], "comment")      # the error changed
+
+    def test_a_closed_issue_keeps_a_finding_quiet_or_names_the_fix_that_broke(self):
+        found = findings.findings_from(report_with(known="failed"))
+        key = "tests.exe.test_keys_live.PlayerKeys.known"
+        wontfix = {"number": 7, "state": "CLOSED", "stateReason": "NOT_PLANNED", "body": findings.mark(key),
+                   "closedAt": "2026-12-10T00:00:00Z"}
+        self.assertEqual(findings.plan(found, [wontfix])[0]["do"], "quiet")
+        fixed = dict(wontfix, number=8, stateReason="COMPLETED", closedAt="2026-12-12T00:00:00Z")
+        action = findings.plan(found, [wontfix, fixed])[0]
+        self.assertEqual(action["do"], "open")
+        self.assertTrue(action["body"].startswith("#8 was closed as fixed"))
+
+    def test_a_run_that_broke_is_a_finding_of_its_own(self):
+        found = findings.findings_from({"tests": {}, "broken": "No live test ran."})
+        self.assertEqual([(f["key"], f["outcome"]) for f in found], [(findings.RUN_KEY, "failed")])
+        actions = findings.plan(found, [])
+        self.assertEqual(actions[0]["do"], "open")
+        self.assertIn(findings.mark(findings.RUN_KEY), actions[0]["body"])
+
+    def test_a_missing_report_is_a_broken_run(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print") as printed:
+            self.assertEqual(findings.main([os.path.join(tmp, "exe-report.json"), "--dry-run"]), 0)
+        self.assertIn("New issue:", [c.args[0] for c in printed.call_args_list])
+
+    def test_a_run_that_skips_on_the_runner_says_so_in_its_report(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"ADHD_EXE_LIVE": "1"}), \
+                patch.object(run, "run_suite", return_value={"t": {"title": "t", "outcome": "skipped", "attempts": []}}), \
+                patch("builtins.print"):
+            path = os.path.join(tmp, "r.json")
+            self.assertEqual(run.main(["--report", path, "tests.exe.test_findings"]), 1)
+            with open(path, encoding="utf-8") as f:
+                self.assertIn("skipped", json.load(f)["broken"])
 
     def test_a_new_issue_goes_to_the_task_loop(self):
         self.assertEqual(findings.LABELS, ("exe-finding", "agent-ready"))

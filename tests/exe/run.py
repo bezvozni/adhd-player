@@ -21,9 +21,12 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
 def outcome(attempts):
-    """passed, unsteady (failed, then passed on a retry), failed (failed every time) or skipped."""
+    """passed, unsteady (failed, then passed on a retry), failed (failed every time), known (an expected failure
+    that is marked with its issue) or skipped."""
     if not attempts or attempts[0]["status"] == "skipped":
         return "skipped"
+    if attempts[0]["status"] == "known":
+        return "known"
     if attempts[0]["status"] == "ok":
         return "passed"
     return "unsteady" if any(a["status"] == "ok" for a in attempts[1:]) else "failed"
@@ -77,11 +80,19 @@ class Recorder(unittest.TestResult):
     def addError(self, test, err):
         self._note(test, "error", "".join(traceback.format_exception(*err)))
 
+    def addSubTest(self, test, subtest, err):
+        # A failing subtest is the only report of its test: unittest then calls neither addSuccess nor addFailure.
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            failed = issubclass(err[0], test.failureException)
+            self._note(test, "failed" if failed else "error",
+                       f"{subtest.id()}\n" + "".join(traceback.format_exception(*err)))
+
     def addSkip(self, test, reason):
         self._note(test, "skipped", reason)
 
     def addExpectedFailure(self, test, err):
-        self._note(test, "ok")
+        self._note(test, "known", "".join(traceback.format_exception(*err)))
 
     def addUnexpectedSuccess(self, test):
         self._note(test, "failed", "passed although it is marked as an expected failure")
@@ -112,11 +123,15 @@ def run_suite(suite, loader=None, retries=RETRIES):
 def summary(report):
     """Markdown for the run's summary page."""
     tests = report["tests"]
-    count = {k: sum(1 for t in tests.values() if t["outcome"] == k) for k in ("passed", "unsteady", "failed", "skipped")}
+    count = {k: sum(1 for t in tests.values() if t["outcome"] == k)
+             for k in ("passed", "unsteady", "failed", "known", "skipped")}
     lines = ["### The exe on Windows", "",
              f"{count['passed']} passed, {count['failed']} failed every time, {count['unsteady']} passed only on a "
-             f"retry, {count['skipped']} skipped.", ""]
-    for kind, heading in (("failed", "Failed every time (a finding)"), ("unsteady", "Passed only on a retry")):
+             f"retry, {count['known']} known findings (marked expected failures), {count['skipped']} skipped.", ""]
+    if report.get("broken"):
+        lines += [f"**The run broke:** {report['broken']}", ""]
+    for kind, heading in (("failed", "Failed every time (a finding)"), ("unsteady", "Passed only on a retry"),
+                          ("known", "Known findings, still failing as marked")):
         shown = [(name, t) for name, t in sorted(tests.items()) if t["outcome"] == kind]
         if shown:
             lines += [f"**{heading}**", ""]
@@ -153,6 +168,11 @@ def main(argv=None):
              else loader.discover(HERE, pattern=PATTERN, top_level_dir=ROOT))
     report = {"commit": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("RUN_URL", ""),
               "tests": run_suite(suite, loader)}
+    if not report["tests"]:
+        report["broken"] = "No live test ran."
+    elif os.environ.get("ADHD_EXE_LIVE") == "1" and any(t["outcome"] == "skipped" for t in report["tests"].values()):
+        report["broken"] = ("Live tests were skipped on the machine meant to run them (tests/exe/live.py "
+                            "ONLY_ON_CI).")
     with open(args.report, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1, ensure_ascii=False)
     text = summary(report)
@@ -164,12 +184,8 @@ def main(argv=None):
     if page:
         with open(page, "a", encoding="utf-8") as f:
             f.write(text + "\n")
-    if not report["tests"]:
-        print("No live test ran.", file=sys.stderr)
-        return 1
-    if os.environ.get("ADHD_EXE_LIVE") == "1" and any(t["outcome"] == "skipped" for t in report["tests"].values()):
-        print("Live tests were skipped on the machine meant to run them (tests/exe/live.py ONLY_ON_CI).",
-              file=sys.stderr)
+    if report.get("broken"):
+        print(report["broken"], file=sys.stderr)
         return 1
     return 1 if any(t["outcome"] == "failed" for t in report["tests"].values()) else 0
 

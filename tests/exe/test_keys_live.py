@@ -23,6 +23,7 @@ class PlayerKeys(unittest.TestCase):
         except OSError:
             pass
         cls.worker = live.StandInWorker()
+        cls.addClassCleanup(cls.worker.close)          # also when the keys do not start
         cls.keys = live.start_keys()
         cls.keyboard = live.Keyboard()
 
@@ -30,7 +31,6 @@ class PlayerKeys(unittest.TestCase):
     def tearDownClass(cls):
         cls.keyboard.release_all()
         live.stop(cls.keys)
-        cls.worker.close()
 
     def setUp(self):
         self.keyboard.release_all()
@@ -114,9 +114,10 @@ class PlayerKeys(unittest.TestCase):
 
     def test_keys_written_to_the_file_apply_without_a_restart(self):
         live.hotkeys_file().parent.mkdir(parents=True, exist_ok=True)
+        before = len(live.keys_log_lines())
         live.hotkeys_file().write_text("124,125", encoding="utf-8")
         reloaded = live.wait_until(lambda: any("keys reloaded: volume 0x7c, skip 0x7d" in line
-                                               for line in live.keys_log_lines()[-5:]), 5)
+                                               for line in live.keys_log_lines()[before:]), 5)
         self.assertTrue(reloaded, "keys.py did not pick up the new keys within 5 s")
         self.keyboard.tap("F14")
         self.assertEqual(self.worker.wait_for(1), ["altx"])
