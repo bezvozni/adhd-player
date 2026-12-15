@@ -97,6 +97,10 @@ has an open issue gets a comment there instead, and one run opens five new issue
 its retry is not a finding. `node --test support/findings.test.mjs` checks all of this offline against a recorded
 report.
 
+A new issue also gets the label `agent-ready`, from which the agents' task loop takes work: an agent then prepares
+the fix as a draft pull request, and the owner decides whether it is merged. A comment on an existing issue changes
+no labels.
+
 ## In CI
 
 `.github/workflows/visual.yml` runs the suite on every pull request, on every push to `main` and every three

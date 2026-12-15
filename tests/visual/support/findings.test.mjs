@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { findingsFrom, plan, NEW_ISSUES_PER_RUN } from './findings.mjs';
+import { findingsFrom, plan, NEW_ISSUES_PER_RUN, LABEL, AGENT_LABEL } from './findings.mjs';
 
 const report = JSON.parse(readFileSync(new URL('./fixtures/failed-report.json', import.meta.url), 'utf8'));
 const findings = findingsFrom(report);
@@ -38,6 +38,7 @@ test('a finding says what is wrong, what was heard and shown, and how to repeat 
 test('a new finding opens an issue that carries its mark', () => {
   const actions = plan(findings, [], { run: 'https://example.test/run/1' });
   assert.deepEqual(actions.map((action) => action.do), ['open', 'open', 'open', 'open']);
+  for (const action of actions) assert.deepEqual(action.labels, [LABEL, AGENT_LABEL], 'a new issue goes to the agents\' task loop too');
   const walk = actions.find((action) => action.key.startsWith('walk|'));
   assert.equal(walk.title, 'Visual tests: a walk through the player breaks this: silence has a reason in the window');
   assert.match(walk.body, /<!-- visual-finding: walk\|silence has a reason in the window -->/);

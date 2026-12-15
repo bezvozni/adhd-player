@@ -10,6 +10,9 @@ import { pathToFileURL } from 'node:url';
 import { CLAIMS } from './truth.mjs';
 
 export const LABEL = 'visual-finding';
+// A new issue also carries the label that the agents' task loop takes work from, so a finding reaches an agent that
+// prepares a fix as a draft pull request. Only new issues get it: a comment on an existing issue changes no labels.
+export const AGENT_LABEL = 'agent-ready';
 export const NEW_ISSUES_PER_RUN = 5;
 const mark = (key) => `<!-- visual-finding: ${key} -->`;
 const plain = (text) => (text ?? '').replace(/\u001b\[[0-9;]*m/g, '');
@@ -86,7 +89,7 @@ export function plan(findings, open, { run = '', limit = NEW_ISSUES_PER_RUN } = 
     const issue = open.find((candidate) => (candidate.body ?? '').includes(mark(finding.key)));
     if (issue) actions.push({ do: 'comment', number: issue.number, key: finding.key, body: 'Seen again.\n\n' + told(finding, run) });
     else if (opened++ < limit) {
-      actions.push({ do: 'open', key: finding.key, title: titleOf(finding),
+      actions.push({ do: 'open', key: finding.key, title: titleOf(finding), labels: [LABEL, AGENT_LABEL],
         body: told(finding, run) + '\nFound by the scheduled visual tests (tests/visual/README.md). A fix removes what is wrong and, for a walk, adds the walk as a named state.\n\n' + mark(finding.key) + '\n' });
     } else actions.push({ do: 'wait', key: finding.key, title: titleOf(finding) });
   }
@@ -102,11 +105,14 @@ function main([file, flag]) {
   const actions = plan(findings, open, { run });
   if (!dry && actions.some((action) => action.do === 'open')) {
     gh(['label', 'create', LABEL, '--force', '--color', 'D4C5F9', '--description', 'Found by the scheduled visual tests']);
+    // The task loop owns its label: create it only where it is missing, never change its colour or description.
+    const labels = JSON.parse(gh(['label', 'list', '--search', AGENT_LABEL, '--limit', '100', '--json', 'name']));
+    if (!labels.some((label) => label.name === AGENT_LABEL)) gh(['label', 'create', AGENT_LABEL, '--color', '0E8A16', '--description', 'Ready for an agent to take']);
   }
   for (const action of actions) {
     if (action.do === 'open') {
       console.log(`New issue: ${action.title}`);
-      if (!dry) console.log(gh(['issue', 'create', '--title', action.title, '--label', LABEL, '--body-file', '-'], action.body).trim());
+      if (!dry) console.log(gh(['issue', 'create', '--title', action.title, ...action.labels.flatMap((label) => ['--label', label]), '--body-file', '-'], action.body).trim());
     } else if (action.do === 'comment') {
       console.log(`Seen again, comment on #${action.number}: ${action.key}`);
       if (!dry) gh(['issue', 'comment', String(action.number), '--body-file', '-'], action.body);
