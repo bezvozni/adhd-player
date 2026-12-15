@@ -144,6 +144,27 @@ class KeysFileChanges(unittest.TestCase):
         self.assertTrue(self.file.changed())             # still a change at the next read
         self.assertEqual(self.file.load(), (124, 125))
 
+    def test_a_change_made_while_a_key_is_held_is_applied_once_it_is_let_go(self):
+        r = Rig()
+        r.k.key_down(Q, 0)                                   # the volume key is held
+        self.path.write_text("124,125", encoding="utf-8")
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+        r.k.key_up(Q, 100)
+        lines = []
+        self.assertTrue(K.reload_if_changed(r.k, self.file, lines.append))
+        self.assertEqual((r.k.vol, r.k.skip), (124, 125))
+        self.assertEqual(lines, ["keys reloaded: volume 0x7c, skip 0x7d"])
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+
+    def test_a_change_waits_for_an_open_reassign(self):
+        r = Rig()
+        r.k.assigning = True
+        self.path.write_text("124,125", encoding="utf-8")
+        self.assertFalse(K.reload_if_changed(r.k, self.file))
+        r.k.assigning = False
+        self.assertTrue(K.reload_if_changed(r.k, self.file))
+
 
 class Defaults(unittest.TestCase):
     def test_left_ctrl_volume_right_ctrl_skip(self):

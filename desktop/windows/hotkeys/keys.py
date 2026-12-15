@@ -97,6 +97,16 @@ class KeysFile:
         self.stamp = file_stamp(self.path)
 
 
+def reload_if_changed(keys, keys_file, log=lambda line: None):
+    """Take the keys from the file when it changed, unless a key is held or a reassign is open: then the change
+    waits for the next call (#128). True when the keys were reloaded."""
+    if not keys_file.changed() or keys.assigning or keys.down:
+        return False
+    keys.vol, keys.skip = keys_file.load()
+    log(f"keys reloaded: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
+    return True
+
+
 class Keys:
     """The key logic alone, driven by key events and a clock, so it can be tested anywhere. It calls
     send(cmd), volume() / set_volume(level), show(text, fraction) / hide(), save(keys), peek() / unpeek() (show the
@@ -342,11 +352,6 @@ def run():  # pragma: no cover - Windows only
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
     watch = {"next": 0}
 
-    def reload_if_changed():
-        if keys_file.changed() and not keys.assigning and not keys.down:
-            keys.vol, keys.skip = keys_file.load()
-            log(f"keys reloaded: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
-
     own = {0xAF, 0xAE}                         # our own indicator taps are not the listener's keys
     buffer = ctypes.create_string_buffer(256)
 
@@ -369,7 +374,7 @@ def run():  # pragma: no cover - Windows only
                 keys.tick(now)
                 if now >= watch["next"]:
                     watch["next"] = now + 2000
-                    reload_if_changed()
+                    reload_if_changed(keys, keys_file, log)
         except Exception as error:   # one bad event must never end the keys
             log(f"error {type(error).__name__}: {error}")
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
