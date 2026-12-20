@@ -120,6 +120,10 @@ previous one (`test_player.cjs`).
   as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
   that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
   `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
+- A pause or another window that takes over such a wait keeps the track that was left out of the window and out of
+  the speakers: the title stays "Picking the next track…", and **Resume music**, **Play music** or the media Play
+  button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
+  either. A page replaced in place keeps this (issue #143; `test_player.cjs`; `tests/visual`, state `paused-while-waiting`).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
 
 ### 2.2 Events the page reports
@@ -163,7 +167,8 @@ previous one (`test_player.cjs`).
 
 - `pause` stops at once on key-down, and stays paused across repeats, pending starts and queue replies.
   `pausetoggle` (holding the skip key for 600 ms) toggles it. **Resume music** or the media Play button
-  continues the same track and position. It records no start, no like and no volume change
+  continues the same track and position; a pause that came while the page waited for the next track resumes that
+  wait instead (2.1). It records no start, no like and no volume change
   (README; `player.html` `emergencyPause`, `resumePlayback`; `test_player.cjs` "Pause does not create listening
   feedback", "Resuming an existing occurrence is not another start or a like", "An outstanding queue request
   cannot start audio after Emergency Pause").
