@@ -153,6 +153,9 @@ previous one (`test_player.cjs`).
   `halfskip`, and the jump does not count as listening (README "Alt+X, источники"; `player.html` `altx`,
   `restoreAltx`; `test_player.cjs` "Target uses first-press position…", "Canceled preview creates no learning
   or platform event", "Double restores old audio even while queue is empty").
+- The restored track is the current one again, also when nothing was prepared and the page had begun to wait for
+  the next track: that wait ends, and a pause right after it resumes the restored track (2.1, issue #143;
+  `test_player.cjs`).
 - After 200 ms the skip commits: the old event is sent once and the preview start once.
 - Visual: the plot dims while the gesture is pending, then the next track slides in from the left (timeline)
   or from below (list). Reduced motion turns this off. Audio never waits for animation (`test_player.cjs`).

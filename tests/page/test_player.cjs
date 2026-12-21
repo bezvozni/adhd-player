@@ -523,6 +523,23 @@ async function testWaitingForATrack(){
   early.run('resumePlayback()'); await settle();
   assert.equal(early.run('X.audio.paused'),true,'and Resume does not play the skipped track again');
 
+  // A skip taken back within 200 ms (restoreAltx) brings the track back, so its wait for the next track ends there.
+  // A pause right after that is an ordinary pause: Resume continues the restored track.
+  const restored=gestureHarness(); await restored.start();
+  restored.run(silentWorker.replace("var waitingPlay=nextTrack('end');",''));
+  restored.run('var restoredAudio=X.audio; altx()'); restored.tick(100);
+  restored.run('altx()'); restored.tick(50);
+  assert.equal(restored.run('trackWait'),null,'Taking the skip back ends its wait for the next track');
+  restored.run('emergencyPause()'); restored.tick(5000);
+  assert.equal(text(restored,'title'),'Song a','A pause right after the skip was taken back keeps the restored track');
+  assert.equal(text(restored,'status'),'Emergency pause · Resume when ready');
+  assert.equal(restored.run('trackLeft'),false);
+  assert.equal(restored.run('shownTrack()===cur'),true);
+  restored.run('var pausedAt=X.audio.currentTime; resumePlayback()'); await settle();
+  assert.equal(restored.run('X.audio===restoredAudio&&!X.audio.paused'),true,'and Resume continues it');
+  assert.equal(restored.run('X.audio.currentTime===pausedAt'),true,'from where it was paused');
+  assert.equal(restored.run('cur.videoId'),'a');
+
   // Another window takes the wait over: the same, and the Like key starts nothing.
   const yielded=gestureHarness(); await yielded.start();
   yielded.run(silentWorker); yielded.tick(2000);

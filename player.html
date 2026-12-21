@@ -1104,8 +1104,9 @@ function takeOverTrackWait(){
 function endTrackWait(){
   const w=trackWait; if(!w) return;
   clearTimeout(w.timer); trackWait=null;
-  // The skip was taken back while the wait was on show (restoreAltx): the window names the restored track again. A pause
-  // or another window does not end the wait here; takeOverTrackWait() keeps the track that was left out of the window.
+  // The skip was taken back while the wait was on show (restoreAltx ends the wait at once): the window names the
+  // restored track again. A pause or another window does not end the wait here; takeOverTrackWait() keeps the track
+  // that was left out of the window.
   if(w.shown&&w.version!==playVersion&&cur){ nameTrack(); updateTransport(); showQueue() }
 }
 async function play(){
@@ -1187,7 +1188,8 @@ function restoreAltx(){
   const g=altxGesture; if(!g) return;
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
-  ++playVersion; stopRetry(); clearTimeout(gate); X?.pause();
+  // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
+  ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait(); X?.pause();
   const s=g.snapshot;
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
