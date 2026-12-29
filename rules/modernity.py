@@ -18,9 +18,9 @@ import re
 
 import music
 from . import Assessment, clamp, evidence, titles
+from .titles import REISSUE  # reissue words: one pattern, kept in rules/titles.py
 
 PASS = 0.5
-REISSUE = re.compile(r"\b(remaster\w*|anniversary|re-?recorded|redux|reissue)\b", re.I)
 REWORK = re.compile(r"\b(reimagined|remake|rework|in (the )?style of|theme|cover|tribute|rendition|arr\.)\b", re.I)
 
 
