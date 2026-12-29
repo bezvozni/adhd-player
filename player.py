@@ -802,8 +802,12 @@ def recent_feedback():
 
 
 def on_rate(e):
-    con = music.db()
     vid, rating = e.get("videoId"), e.get("rating")
+    if rating not in ("LIKE", "DISLIKE"):
+        # A missing or unknown rating is not a dislike: it changes nothing here or on the platforms.
+        music.log(f"player: rating {repr(rating)[:40]} ignored, not LIKE or DISLIKE {e.get('artists')} — {e.get('title')}")
+        return
+    con = music.db()
     table = "liked" if rating == "LIKE" else "disliked"
     if rating == 'DISLIKE':
         with music._lock:
