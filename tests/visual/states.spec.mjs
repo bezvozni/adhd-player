@@ -191,6 +191,18 @@ test.describe('silence', () => {
     await player.check('paused');
   });
 
+  // Issue #113: late in a track the playlist card has slid nearly out, and the reason for the silence still shows.
+  test('the listener pauses late in a track', async ({ player, standin }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await player.holdAt(150);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-late');
+  });
+
   test('the listener pauses the only track there is', async ({ player, standin }) => {
     standin.ready(1);
     await player.open();

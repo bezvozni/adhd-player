@@ -11,10 +11,11 @@ const readable = (said) => said.text && said.seen === 'yes';
 // the card has to be readable only while the card still has the room for it, and whenever there is no clock. On the
 // timeline: the title in the first half of a track, the status line and the notice in its first 30%. In the playlist
 // the title stays until the card is lower than the title's line, at about 63% of the track (#112), and a line
-// that has no room goes as a whole: nothing in the playlist is ever shown cut off.
+// that has no room goes as a whole: nothing in the playlist is ever shown cut off. The playlist card stops sliding
+// out while the status or the notice has text, so those stay readable to the end of a track (#113).
 const KEPT_UNTIL = {
   timeline: { title: 0.5, status: 0.3, notice: 0.3 },
-  list: { title: 0.62, status: 0.3, notice: 0.3 },
+  list: { title: 0.62, status: Infinity, notice: Infinity },
 };
 const slidingOut = (shows, name) => shows.duration > 0 &&
   shows.elapsed / shows.duration >= KEPT_UNTIL[shows.layout === 'list' ? 'list' : 'timeline'][name];

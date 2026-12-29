@@ -231,8 +231,10 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
    current track has something to say, it takes the line under the title together with the clock. Then come the
    explanation and the parts of the bet. The card of the current track loses height as the track plays: a line that
    no longer fits goes as a whole, from the bottom up, so no line is ever shown cut, and the title stays until the
-   card is lower than its line. The card has no padding of its own here, so the queries below measure the whole
-   card: 7 px above the first line, 24 px for the title's line (its type is 16 px at most), 19 px for each line under it. */
+   card is lower than its line. While the status has something to say, the card stops at the height of the title's
+   and the status's lines (LIST_SAYS_PX in ui/queue-view.js, #113). The card has no padding of its own here, so the
+   queries below measure the whole card: 7 px above the first line, 24 px for the title's line (its type is 16 px at
+   most), 19 px for each line under it. */
 #player-shell[data-layout="list"] .track-row[data-inside]{padding-block:0}
 #player-shell[data-layout="list"] .track-row .track-info{flex-direction:column;align-items:stretch;justify-content:flex-start;gap:3px;padding-block-start:7px}
 #player-shell[data-layout="list"] .track-row :is(.track-secondary,.track-meta){display:contents}
@@ -390,7 +392,8 @@ addEventListener('pagehide',()=>{
 });
 const replacedNode=document.createElement('div');
 const $=id=>LIVE.alive()?document.getElementById(id):replacedNode;  // a replaced generation writes nowhere
-const status=t=>$('status').textContent=t;
+// The playlist card of the current track keeps room for the status while it has text (#113): lay it out again now.
+const status=t=>{ $('status').textContent=t; updateListProgress() };
 const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const attr=s=>esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const platformName=p=>({youtube:'YouTube Music',soundcloud:'SoundCloud',spotify:'Spotify',tiktok:'TikTok'}[p]||p||'Unknown');

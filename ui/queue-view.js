@@ -230,6 +230,10 @@ export function mount(host){
   // With no track the card of the current track still says what is going on ("No track ready" and the status
   // line), so it keeps a height at which both lines can be read.
   const NO_TRACK_CARD_PX=64;
+  // Issue #113: while the status or the notice has something to say (a pause, a wait, an error, a restored track),
+  // the card of the current track stops sliding out at the height of two rows, the title's and the status's, so the
+  // reason is readable for as long as it stands, late in a track too. When the status is cleared the card goes on.
+  const LIST_SAYS_PX=57;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
@@ -267,7 +271,8 @@ export function mount(host){
   function updateListProgress(artwork=false){
     if(!view.listState||$('player-shell').dataset.layout!=='list') return;
     const {items}=view.listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
-    const currentHeight=current?Math.min(room,listCurrentHeight(current)):0;
+    const says=['status','notice'].some(id=>$(id)?.textContent);
+    const currentHeight=current?Math.min(room,Math.max(listCurrentHeight(current),says?LIST_SAYS_PX:0)):0;
     const noTrack=host.cur()?0:NO_TRACK_CARD_PX+LIST_GAP_PX;   // the card that says there is no track
     const rest=room-noTrack-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
     const others=items.length-(current?1:0);
