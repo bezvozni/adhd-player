@@ -125,17 +125,141 @@ def keys_log_lines():
         return []
 
 
-def start_keys(timeout=15):
+def start_keys(timeout=15, ordinary=False):
     """Start the player keys the way the worker does (pythonw keys.py from the player folder) and wait until they
-    log that they listen. Returns the process."""
+    log that they listen. Returns the process. `ordinary`: without administrator rights, as on the listener's PC."""
     KEYS_LOG.parent.mkdir(parents=True, exist_ok=True)     # keys.py logs nothing when cache/ is missing
     before = len(keys_log_lines())
-    process = subprocess.Popen([str(PYTHONW), "-X", "utf8", "-B", str(KEYS_SCRIPT)], cwd=str(PLAYER))
+    args = [str(PYTHONW), "-X", "utf8", "-B", str(KEYS_SCRIPT)]
+    process = OrdinaryProcess(args, PLAYER) if ordinary else subprocess.Popen(args, cwd=str(PLAYER))
     started = wait_until(lambda: any("keys started" in line for line in keys_log_lines()[before:]), timeout)
     if not started:
         process.kill()
         raise AssertionError("keys.py did not log 'keys started' within %d s. keys.log:\n%s"
                              % (timeout, "\n".join(keys_log_lines()[-20:])))
+    return process
+
+
+# ---- ordinary and administrator processes -------------------------------------------------------------------
+
+ORDINARY, ADMINISTRATOR = 0x2000, 0x3000      # integrity levels: medium and high
+
+
+def _advapi():
+    import ctypes
+    from ctypes import wintypes
+    kernel32, advapi32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    advapi32.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+    advapi32.GetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD))
+    advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    advapi32.GetSidSubAuthorityCount.argtypes = (ctypes.c_void_p,)
+    advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+    advapi32.GetSidSubAuthority.argtypes = (ctypes.c_void_p, wintypes.DWORD)
+    return ctypes, wintypes, kernel32, advapi32
+
+
+def integrity(pid):
+    """The integrity level of a process: ORDINARY, ADMINISTRATOR, or another number."""
+    ctypes, wintypes, kernel32, advapi32 = _advapi()
+    process, token, size = kernel32.OpenProcess(0x1000, False, pid), wintypes.HANDLE(), wintypes.DWORD()
+    if not process or not advapi32.OpenProcessToken(process, 0x8, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    advapi32.GetTokenInformation(token, 25, None, 0, ctypes.byref(size))            # TokenIntegrityLevel
+    label = ctypes.create_string_buffer(size.value)
+    if not advapi32.GetTokenInformation(token, 25, label, size, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    sid = ctypes.cast(label, ctypes.POINTER(ctypes.c_void_p))[0]
+    level = advapi32.GetSidSubAuthority(sid, advapi32.GetSidSubAuthorityCount(sid)[0] - 1)[0]
+    kernel32.CloseHandle(token)
+    kernel32.CloseHandle(process)
+    return level
+
+
+class OrdinaryProcess:
+    """A program started at the ordinary integrity level. The runner itself is an administrator, so what it starts
+    is one too; the listener's player is not. The few Popen methods the tests use."""
+
+    def __init__(self, args, cwd):
+        ctypes, wintypes, kernel32, advapi32 = _advapi()
+
+        class STARTUPINFO(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("reserved", wintypes.LPWSTR), ("desktop", wintypes.LPWSTR),
+                        ("title", wintypes.LPWSTR), ("numbers", wintypes.DWORD * 8), ("show", wintypes.WORD),
+                        ("cb2", wintypes.WORD), ("reserved2", ctypes.c_void_p), ("handles", wintypes.HANDLE * 3)]
+
+        class PROCESS_INFORMATION(ctypes.Structure):
+            _fields_ = [("process", wintypes.HANDLE), ("thread", wintypes.HANDLE), ("pid", wintypes.DWORD),
+                        ("tid", wintypes.DWORD)]
+
+        class LABEL(ctypes.Structure):
+            _fields_ = [("sid", ctypes.c_void_p), ("attributes", wintypes.DWORD)]
+
+        advapi32.DuplicateTokenEx.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, ctypes.c_int,
+                                              ctypes.c_int, ctypes.POINTER(wintypes.HANDLE))
+        advapi32.ConvertStringSidToSidW.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p))
+        advapi32.SetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        advapi32.CreateProcessAsUserW.argtypes = (
+            wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+            wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p)
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+
+        def check(ok):
+            if not ok:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        mine, token, sid, info = wintypes.HANDLE(), wintypes.HANDLE(), ctypes.c_void_p(), PROCESS_INFORMATION()
+        check(advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0xF01FF, ctypes.byref(mine)))
+        check(advapi32.DuplicateTokenEx(mine, 0xF01FF, None, 2, 1, ctypes.byref(token)))      # a primary token
+        check(advapi32.ConvertStringSidToSidW("S-1-16-8192", ctypes.byref(sid)))              # medium integrity
+        label = LABEL(sid, 0x20)
+        check(advapi32.SetTokenInformation(token, 25, ctypes.byref(label), ctypes.sizeof(label) + 12))
+        start = STARTUPINFO(cb=ctypes.sizeof(STARTUPINFO))
+        line = ctypes.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args]))
+        check(advapi32.CreateProcessAsUserW(token, None, line, None, None, False, 0x08000000, None, str(cwd),
+                                            ctypes.byref(start), ctypes.byref(info)))
+        self.pid, self._process, self._kernel32 = info.pid, info.process, kernel32
+
+    def poll(self):
+        return None if self._kernel32.WaitForSingleObject(self._process, 0) == 0x102 else 0
+
+    def kill(self):
+        self._kernel32.TerminateProcess(self._process, 1)
+
+    def wait(self, timeout):
+        if self._kernel32.WaitForSingleObject(self._process, int(timeout * 1000)) == 0x102:
+            raise subprocess.TimeoutExpired("ordinary process", timeout)
+        return 0
+
+
+FRONT_WINDOW = Path(__file__).resolve().parent / "front_window.py"
+
+
+def active_window():
+    """(title, process id) of the active window."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    window, title, pid = user32.GetForegroundWindow(), ctypes.create_unicode_buffer(200), wintypes.DWORD()
+    user32.GetWindowTextW(window, title, 200)
+    user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    return title.value, pid.value
+
+
+def open_front_window(title, administrator, timeout=15):
+    """Open a window of an administrator's or of an ordinary program and wait until it is the active one."""
+    args = [sys.executable, "-B", str(FRONT_WINDOW), title]
+    process = subprocess.Popen(args) if administrator else OrdinaryProcess(args, FRONT_WINDOW.parent)
+    if not wait_until(lambda: active_window()[0] == title, timeout):
+        stop(process)
+        raise AssertionError(f"the window {title!r} did not become active; active is {active_window()}")
     return process
 
 
