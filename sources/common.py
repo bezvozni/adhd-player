@@ -31,7 +31,8 @@ def to_pool(con, tracks, source, detail="", source_id=None):
             con.execute('insert or ignore into tracks(videoId,title,artists) values(?,?,?)', (t['videoId'], t.get('title'), music.names(t)))
             source_graph.link(con, t['videoId'], sid)
         con.commit()
-        have = {r[0] for r in con.execute("select videoId from pool")}
+        have = {r[0] for r in con.execute("select videoId from pool where videoId in (select value from json_each(?))",
+                                          (json.dumps([t["videoId"] for t in cand]),))}
     cand = [t for t in cand if t["videoId"] not in have]
     with ThreadPoolExecutor(music.WORKERS) as ex:
         res = list(ex.map(lambda t: (t, *music.verdict(con, t, detail)), cand))

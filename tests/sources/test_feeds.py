@@ -1,4 +1,5 @@
-"""Provider envelopes, bounded requests, persistent rotation, provenance."""
+"""Provider envelopes, bounded requests, persistent rotation, provenance, pool admission."""
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -6,8 +7,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
+import music
 import source_graph
-from sources import feeds
+from sources import common, feeds, foreign
 from tests.paths import ROOT
 
 
@@ -248,6 +250,60 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(res['feed']['candidates'], 1)
         src = source_graph.sources_for(self.con, 'sp:pub-track-1')[0]
         self.assertEqual((src['platform'], src['kind'], src['key']), ('spotify', 'playlist', 'pub-pl-1'))
+
+
+class PoolAdmissionTests(unittest.TestCase):
+    """to_pool judges only new candidates and finds the pooled ones in one bounded query (#188)."""
+
+    def setUp(self):
+        cache = ROOT / 'cache'
+        cache.mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(prefix='test-pool-admission-', dir=cache)
+        self.addCleanup(tmp.cleanup)
+        p = patch.object(music, 'DB', str(Path(tmp.name) / 'music.sqlite'))
+        p.start()
+        self.addCleanup(p.stop)
+        self.con = music.db()
+        self.addCleanup(self.con.close)
+        music.pool_add(self.con, [{'videoId': v, 'title': v, 'artists': 'Fixture'}
+                                  for v in ('yt-pooled', 'sp:pooled', 'unrelated')], 'fixture')
+        self.statements = []
+        self.con.set_trace_callback(self.statements.append)
+
+    def assert_one_pool_lookup_by_candidates(self):
+        self.con.set_trace_callback(None)
+        reads = [s for s in self.statements if re.search(r'\bfrom\s+pool\b', s, re.I)]
+        self.assertEqual(len(reads), 1, reads)
+        self.assertIn('json_each', reads[0], 'the lookup names the candidates instead of reading the whole pool')
+
+    def pooled(self):
+        return [r[0] for r in self.con.execute('select videoId from pool order by videoId')]
+
+    def test_youtube_candidates_already_in_the_pool_are_not_judged_again(self):
+        sid = source_graph.register(self.con, 'youtube', 'home', 'fixture')
+        judged = []
+        def verdict(con, track, detail):
+            judged.append(track['videoId'])
+            return 'ok', 'fixture'
+        with patch.object(music, 'verdict', side_effect=verdict):
+            result = common.to_pool(self.con, [{'videoId': 'yt-pooled'}, {'videoId': 'yt-new'}, {'videoId': 'yt-new'}],
+                                    'youtube_home', 'fixture', source_id=sid)
+        self.assertEqual((judged, result['candidates'], result['passed']), (['yt-new'], 1, 1))
+        self.assert_one_pool_lookup_by_candidates()
+        self.assertEqual(self.pooled(), ['sp:pooled', 'unrelated', 'yt-new', 'yt-pooled'])
+
+    def test_platform_candidates_already_in_the_pool_are_not_judged_again(self):
+        judged = []
+        def judge(con, facts, detail):
+            judged.append(facts['id'])
+            return 'ok', 'fixture', None
+        facts = [{'id': vid, 'platform': 'spotify', 'title': vid, 'artists': 'Fixture', 'years': [], 'url': ''}
+                 for vid in ('sp:pooled', 'sp:new', 'sp:new')]
+        with patch.object(foreign, 'judge', side_effect=judge):
+            result = foreign.to_pool(self.con, facts, 'spotify_search', '«fixture»')
+        self.assertEqual((judged, result['candidates'], result['passed']), (['sp:new'], 1, 1))
+        self.assert_one_pool_lookup_by_candidates()
+        self.assertEqual(self.pooled(), ['sp:new', 'sp:pooled', 'unrelated', 'yt-pooled'])
 
 
 if __name__ == '__main__':

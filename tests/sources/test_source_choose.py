@@ -4,8 +4,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import source_graph
 import sources
 from sources.common import stats_table
+
+KIND_TOTALS = source_graph.kind_totals
 
 
 class SourceChooseTests(unittest.TestCase):
@@ -21,9 +24,9 @@ class SourceChooseTests(unittest.TestCase):
         p = patch.object(sources, 'ALL', [self.liked, self.other])
         p.start()
         self.addCleanup(p.stop)
-        p = patch.object(sources.source_graph, 'report', return_value=[dict(
-            platform='spotify', kind='saved', liked=20, played=20, done=20, skipped=0, skip_events=0)])
-        self.report = p.start()
+        p = patch.object(sources.source_graph, 'kind_totals', return_value={
+            ('spotify', 'saved'): dict(liked=20, played=20, done=20, skipped=0, skip_events=0)})
+        self.feedback = p.start()
         self.addCleanup(p.stop)
 
     def cooldown(self, job, until):
@@ -57,7 +60,7 @@ class SourceChooseTests(unittest.TestCase):
         self.cooldown(self.liked, 1000)
         self.cooldown(self.other, 2000)
         self.assertIsNone(sources.choose(self.con, now=100))
-        self.report.assert_not_called()
+        self.feedback.assert_not_called()
         self.assertIs(sources.choose(self.con, now=1000), self.liked)
 
     def test_fresh_database_has_no_feed_state_and_keeps_untried_order(self):
@@ -130,6 +133,43 @@ class SourceChooseTests(unittest.TestCase):
         self.cooldown(self.other, 1100)
         self.assertIs(sources.choose(self.con, now=1002), self.liked)
 
+    def test_feedback_is_read_only_for_the_learned_choice(self):
+        # Untried, rapid-skip and overdue turns return before scoring, so they read no feedback (#188).
+        with patch.object(sources.source_graph, 'report') as full_report:
+            self.assertIs(sources.choose(self.con, now=1000), self.liked)
+            self.tried()
+            self.at(self.liked, 800)
+            self.at(self.other, 900)
+            self.event(990)
+            self.assertIs(sources.choose(self.con, now=1000), self.liked)
+            self.con.execute('delete from plays')
+            self.assertIs(sources.choose(self.con, now=5000), self.liked)
+            self.feedback.assert_not_called()
+            full_report.assert_not_called()
+            self.at(self.liked, 950)
+            self.assertIs(sources.choose(self.con, now=1000), self.other)
+            self.feedback.assert_called_once_with(self.con)
+            full_report.assert_not_called()
+
+    def test_learned_choice_sums_the_feedback_of_every_source_of_a_platform_and_kind(self):
+        self.feedback.side_effect = KIND_TOTALS
+        self.con.executescript("""
+          create table tracks(videoId text primary key,title text,artists text);
+          create table liked(videoId text primary key,title text,artists text,at text);
+          create table disliked(videoId text,title text,artists text,at text,primary key(videoId,title));
+          create table plays(id integer primary key,videoId text,length_s real,heard_s real,outcome text,at text);
+        """)
+        for platform, kind, key, vid in (('spotify', 'saved', 'a', 'sp:a'), ('spotify', 'saved', 'b', 'sp:b'),
+                                         ('youtube', 'home', 'h', 'yt-h')):
+            self.con.execute('insert or ignore into tracks(videoId) values(?)', (vid,))
+            source_graph.link(self.con, vid, source_graph.register(self.con, platform, kind, key))
+        # Home: 2 of 3 plays finished (0.4). Each saved playlist alone: 1 of 1 (1/3); both together: 2 of 2 (0.5).
+        self.con.executemany("insert into plays(videoId,outcome) values(?,?)",
+                             [('yt-h', 'done'), ('yt-h', 'done'), ('yt-h', 'stopped'), ('sp:a', 'done'), ('sp:b', 'done')])
+        self.tried()
+        with patch.object(sources, 'ALL', [self.other, self.liked]):
+            self.assertIs(sources.choose(self.con, now=1000), self.liked)
+        self.feedback.assert_called_once_with(self.con)
 
     def test_frequent_skips_try_native_tiktok_early_without_repeating_or_ignoring_cooldown(self):
         self.tried()
