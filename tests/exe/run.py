@@ -155,17 +155,6 @@ def details(report):
     return "\n".join(lines)
 
 
-def annotations(report):
-    """A GitHub annotation for every test that failed: unlike the job log, anyone can read those without signing in."""
-    lines = []
-    for name, t in sorted(report["tests"].items()):
-        error = next((a["error"] for a in reversed(t["attempts"]) if a["error"]), None)
-        if t["outcome"] in ("failed", "unsteady") and error:
-            text = error.strip()[-1500:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-            lines.append(f"::{'error' if t['outcome'] == 'failed' else 'warning'} title={name}::{text}")
-    return lines
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("names", nargs="*", help="tests or classes to run (default: every live test)")
@@ -193,7 +182,6 @@ def main(argv=None):
         print("\n### Errors in full\n\n" + more)
     page = os.environ.get("GITHUB_STEP_SUMMARY")
     if page:
-        print("\n".join(annotations(report)))
         with open(page, "a", encoding="utf-8") as f:
             f.write(text + "\n")
     if report.get("broken"):
