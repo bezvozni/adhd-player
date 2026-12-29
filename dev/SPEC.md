@@ -344,7 +344,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 - Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
   its staging copy is removed. Submission never blocks and counts dropped work. Missing models disable the module
-  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive.
+  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
+  at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
 
 ### 4.9 Jev labelling (jev_mood.py, jev_tasks.py, codex_planner.py)
 
