@@ -19,15 +19,19 @@ anything that can change those files.
 
 - `keys.py`, the worker and the shell stay ordinary programs. Nothing in the player's folder ever runs as
   administrator, except `ADHDPlayer.exe --admin-keys on|off` for a moment, after Windows' consent window.
-- `ADHDPlayerKeys.exe` (`desktop/windows/exe/AdminKeysHelper.cs`) is the only part that keeps running as
+- `ADHDPlayerKeys.exe` (`desktop/windows/exe/admin_keys_helper.c`) is the only part that keeps running as
   administrator. The listener turns it on in the tray menu. It lies in Program Files and is started by `keys.py`
   through a scheduled task that only administrators can change. The task has no trigger, and the helper ends 30 s
   after `keys.py` does.
+- The helper is C without a runtime library and loads only `user32`, `kernel32` and `advapi32`. Do not write it in
+  .NET or Python: those load whatever library the listener's environment variables name (`COR_PROFILER_PATH`,
+  `PYTHONPATH`), any ordinary program can set these, and the task may be started without a question.
 - The helper hands over only while the active window keeps `keys.py` from hearing the keyboard, and only: the presses
   and releases of the two player keys, if these type nothing (Ctrl, F-keys, media keys), and "another key went down"
   without its name while a player key is held. It has no files, no network and no arguments. Do not add any, and do
   not let it send other keys: any program can open a window named like the one of `keys.py`.
-- All rules about taps and holds stay in `keys.py`. New keys are assigned only from presses `keys.py` hears itself.
+- All rules about taps and holds stay in `keys.py`. New keys are assigned only from presses `keys.py` hears itself,
+  and never after a hold that the helper handed over.
 
 ## Alternatives
 
@@ -47,11 +51,16 @@ anything that can change those files.
 - **Costs:** one consent window when turning it on, with "unknown publisher", because the exe is not signed. When the
   helper changes, `AdminKeys.Version` rises and the listener confirms once more. A player key that types something
   (a letter) stays silent over administrator windows. A listener whose account is not an administrator gains nothing.
+  A local build without Visual Studio's C compiler has no helper and no menu item for it.
+- **Not proven by CI:** the runner is an administrator account whose processes only get a lower integrity level. That
+  an everyday account with Windows' split administrator token can start the task, cannot change it, and gets through
+  the consent window has to be seen once on a real PC.
 
 ## Verification
 
 - `tests/exe/test_keys_admin_live.py` — on Windows: without the helper the keys are deaf over an administrator
-  window; with it taps, holds and shortcuts work there and count once elsewhere; turning it off leaves nothing.
-- `tests/desktop/test_windows_exe.py` — the helper takes no arguments, uses no files or network, and lets no typing
-  key through; the names the three programs share are the same.
+  window; with it taps, holds and shortcuts work there and count once elsewhere; the built helper loads only the three
+  libraries; turning it off leaves nothing.
+- `tests/desktop/test_windows_exe.py` — the helper's source takes no arguments, uses no files or network, and lets no
+  typing key through; the names the three programs share are the same.
 - `tests/desktop/test_keys.py` — what the helper hands over follows the same rules, and it cannot assign keys.

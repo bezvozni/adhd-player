@@ -80,6 +80,33 @@ class KeyLogic(unittest.TestCase):
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
         self.assertEqual(r.k.down, set())
 
+    def test_holding_both_keys_over_an_administrator_window_assigns_nothing(self):
+        """The new keys could not be heard there; the next letters typed elsewhere would become the player keys."""
+        for first, second in ((True, True), (True, False), (False, True)):
+            r = Rig()
+            for vk, handed in ((Q, first), (P, second)):
+                K.handed_over(r.k, vk, False, 0) if handed else r.k.key_down(vk, 0)
+            r.run(4000)
+            self.assertFalse(r.k.assigning)
+            self.assertEqual(r.window, ["peek"])
+            K.handed_over(r.k, Q, True, r.now), K.handed_over(r.k, P, True, r.now)
+            self.assertEqual(r.window, ["peek", "unpeek"])
+            r.press(0x48), r.press(0x45)
+            self.assertEqual((r.saved, r.sent), ([], []))
+            r.press(P)
+            self.assertEqual(r.sent, ["altx"])
+
+    def test_a_helper_that_does_not_start_is_tried_ever_more_rarely(self):
+        start, tries = K.HelperStart(), []
+        for now in range(0, 24 * 3600000, 5000):
+            if start.due(now, lambda: True, lambda: None):
+                tries.append(now)
+        self.assertEqual(tries[:3], [0, 15000, 45000])
+        self.assertLess(len(tries), 35)
+        self.assertFalse(start.due(now + K.HELPER_REST_MS, lambda: True, lambda: 1))          # it runs
+        self.assertTrue(start.due(now + K.HELPER_REST_MS + 15000, lambda: True, lambda: None))   # it has ended: at once
+        self.assertFalse(K.HelperStart().due(0, lambda: False, lambda: None))                 # it is turned off
+
     def test_the_helper_cannot_assign_new_keys(self):
         r = Rig()
         r.k.key_down(Q, 0), r.k.key_down(P, 0), r.run(1600)

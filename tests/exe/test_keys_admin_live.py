@@ -28,6 +28,30 @@ def helper_pid():
     return int(out.split('","')[1]) if "ADHDPlayerKeys" in out else None
 
 
+def loaded_libraries(exe):
+    """The libraries an exe names in its import table; ["<.net>"] for a .NET program."""
+    data = exe.read_bytes()
+    def number(at, size=4):
+        return int.from_bytes(data[at:at + size], "little")
+    pe = number(0x3C)
+    optional = pe + 24
+    sections = optional + number(pe + 20, 2)
+    def offset(address):
+        for s in range(sections, sections + 40 * number(pe + 6, 2), 40):
+            if number(s + 12) <= address < number(s + 12) + max(number(s + 8), number(s + 16)):
+                return address - number(s + 12) + number(s + 20)
+        raise ValueError(hex(address))
+    directories = optional + 112                        # 64-bit
+    if number(directories + 14 * 8):
+        return ["<.net>"]
+    names, entry = [], offset(number(directories + 8))
+    while number(entry + 12):
+        at = offset(number(entry + 12))
+        names.append(data[at:data.index(b"\0", at)].decode().lower())
+        entry += 20
+    return sorted(names)
+
+
 def task_exists():
     return subprocess.run(["schtasks", "/query", "/tn", "ADHD Player keys"], capture_output=True).returncode == 0
 
@@ -116,7 +140,28 @@ class WithTheHelper(Rig):
         time.sleep(0.05)
         self.keyboard.tap("F13")
         self.keyboard.up("RCTRL")
-        self.assertEqual(self.sent(), [])
+        time.sleep(0.5)
+        self.keyboard.tap("RCTRL")                      # the helper is there and hands over
+        self.assertEqual(self.sent(), ["altx"])
+
+    def test_both_keys_held_over_an_administrator_window_assign_nothing(self):
+        self.over("administrator window", True)
+        self.keyboard.down("LCTRL", "RCTRL")
+        time.sleep(1.9)
+        self.keyboard.up("LCTRL", "RCTRL")
+        time.sleep(0.3)
+        self.over("ordinary window", False)
+        self.keyboard.tap("F13")
+        self.keyboard.tap("F14")
+        self.keyboard.tap("RCTRL")
+        self.assertEqual(self.sent(), ["altx"])
+        self.assertFalse(live.hotkeys_file().exists())
+
+    def test_the_helper_loads_only_windows_own_libraries(self):
+        """.NET and Python load what environment variables name, and any ordinary program can set those: a way to
+        administrator rights without a consent window."""
+        self.assertEqual(loaded_libraries(live.EXE), ["<.net>"])       # the reader can tell
+        self.assertEqual(loaded_libraries(HELPER), ["advapi32.dll", "kernel32.dll", "user32.dll"])
 
     def test_a_tap_over_an_ordinary_window_still_counts_once(self):
         self.over("ordinary window", False)

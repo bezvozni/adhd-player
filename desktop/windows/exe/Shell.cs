@@ -459,7 +459,7 @@ namespace AdhdPlayer
             overAdmin.Checked = AdminKeys.On;
             bool turnOn = !AdminKeys.On || AdminKeys.Outdated;
             overAdmin.Click += delegate { ThreadPool.QueueUserWorkItem(delegate { AdminKeys.Ask(turnOn); }); };
-            menu.Items.Add(overAdmin);
+            if (AdminKeys.Available || AdminKeys.On) menu.Items.Add(overAdmin);
             menu.Items.Add("Открыть папку плеера").Click += delegate { Process.Start("explorer.exe", "\"" + Program.Root + "\""); };
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Выход").Click += delegate { Quit(); };

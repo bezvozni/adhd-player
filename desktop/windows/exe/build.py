@@ -126,6 +126,28 @@ def icon(dest):
     return dest
 
 
+def admin_keys_helper(work):
+    """ADHDPlayerKeys.exe (docs/adr/0008), or None without a C compiler: then the tray menu has no item for it. CI has
+    one (Visual Studio's), and must not publish an exe without the helper. It is C without a runtime library, so that
+    nothing but Windows' own user32, kernel32 and advapi32 is loaded into a program that runs as administrator."""
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", ""), "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    found = subprocess.run([str(vswhere), "-latest", "-products", "*", "-property", "installationPath", "-requires",
+                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"],
+                           capture_output=True, text=True).stdout.strip() if vswhere.exists() else ""
+    if not found:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            sys.exit("no C compiler for the administrator keys helper")
+        print("no C compiler: this exe has no keys over administrator windows")
+        return None
+    script, helper = work / "helper.cmd", work / "ADHDPlayerKeys.exe"
+    script.write_text(f'@call "{Path(found, "VC", "Auxiliary", "Build", "vcvars64.bat")}" >nul || exit /b 1\n'
+                      f'@cl /nologo /O1 /GS- /W4 /WX /Fo"{work}\\\\" "{HERE / "admin_keys_helper.c"}" /link /NODEFAULTLIB '
+                      f'/ENTRY:start /SUBSYSTEM:WINDOWS /DEPENDENTLOADFLAG:0x800 /MANIFEST:NO /OUT:"{helper}" '
+                      'kernel32.lib user32.lib advapi32.lib\n', encoding="mbcs")
+    subprocess.run(["cmd.exe", "/d", "/c", str(script)], check=True)
+    return helper
+
+
 def payload_id():
     try:
         commit = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=ROOT).decode().strip()
@@ -154,9 +176,7 @@ def main():
     ident.write_text(payload_id())
     built = work / "build-time.txt"   # SelfUpdate.cs: only a release published after this build is newer
     built.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-    helper = work / "ADHDPlayerKeys.exe"   # AdminKeys.cs puts it into Program Files (docs/adr/0008)
-    subprocess.run([str(CSC), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{helper}",
-                    "/reference:System.dll", "/reference:System.Windows.Forms.dll", str(HERE / "AdminKeysHelper.cs")], check=True)
+    helper = admin_keys_helper(work)
     DIST.mkdir(exist_ok=True)
     out = DIST / "ADHDPlayer.exe"
     subprocess.run([str(CSC), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{out}",
@@ -170,7 +190,7 @@ def main():
                     f"/resource:{ident},AdhdPlayer.payload-id.txt",
                     str(HERE / "Payload.cs"),   # a source file; the others are at the end of this list
                     f"/resource:{built},AdhdPlayer.build-time.txt",
-                    f"/resource:{helper},AdhdPlayer.AdminKeysHelper.exe", str(HERE / "AdminKeys.cs"),
+                    *([f"/resource:{helper},AdhdPlayer.AdminKeysHelper.exe"] if helper else []), str(HERE / "AdminKeys.cs"),
                     f"/resource:{core},AdhdPlayer.Microsoft.Web.WebView2.Core.dll",
                     f"/resource:{winforms},AdhdPlayer.Microsoft.Web.WebView2.WinForms.dll",
                     str(HERE / "Shell.cs"), str(HERE / "Frame.cs"), str(HERE / "SelfUpdate.cs"), str(HERE / "Download.cs"), str(HERE / "Migrate.cs"),

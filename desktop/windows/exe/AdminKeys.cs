@@ -1,4 +1,4 @@
-// The player keys over administrator windows (docs/adr/0008): turning AdminKeysHelper.cs on and off.
+// The player keys over administrator windows (docs/adr/0008): turning admin_keys_helper.c on and off.
 //
 // On: Windows asks for consent once; then ADHDPlayer.exe, started as administrator with --admin-keys on, puts the
 // helper into Program Files, where no ordinary program can change it, and registers a scheduled task that may run it
@@ -17,7 +17,7 @@ namespace AdhdPlayer
     static class AdminKeys
     {
         public const string TaskName = "ADHD Player keys";    // keys.py starts it by this name
-        const string Version = "1.0.0.0";                     // the AssemblyFileVersion of AdminKeysHelper.cs
+        const string Version = "1";                           // raise it with every change of admin_keys_helper.c
         const string Resource = "AdhdPlayer.AdminKeysHelper.exe";
 
         static string Folder
@@ -26,6 +26,11 @@ namespace AdhdPlayer
         }
         static string Helper { get { return Path.Combine(Folder, "ADHDPlayerKeys.exe"); } }
 
+        static string Installed { get { return Path.Combine(Folder, "version.txt"); } }
+        static string Definition { get { return Path.Combine(Folder, "task.xml"); } }
+
+        // False in an exe built without a C compiler (build.py).
+        public static bool Available { get { return Assembly.GetExecutingAssembly().GetManifestResourceInfo(Resource) != null; } }
         public static bool On { get { return File.Exists(Helper); } }
 
         // On, but put there by an exe with another helper.
@@ -33,7 +38,7 @@ namespace AdhdPlayer
         {
             get
             {
-                try { return On && FileVersionInfo.GetVersionInfo(Helper).FileVersion != Version; }
+                try { return On && Available && File.ReadAllText(Installed) != Version; }
                 catch (Exception) { return false; }
             }
         }
@@ -71,24 +76,19 @@ namespace AdhdPlayer
                 Schtasks("/Delete /F /TN \"" + TaskName + "\"");
                 foreach (var old in Process.GetProcessesByName("ADHDPlayerKeys"))
                     using (old) { try { old.Kill(); old.WaitForExit(5000); } catch (Exception) { } }
-                if (action != "on")
-                {
-                    if (File.Exists(Helper)) Retry(delegate { File.Delete(Helper); });
-                    if (Directory.Exists(Folder)) Directory.Delete(Folder);
-                    return 0;
-                }
+                if (action != "on") { Remove(); return 0; }
                 Directory.CreateDirectory(Folder);
                 Retry(delegate
                 {
                     using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(Resource))
                     using (var target = File.Create(Helper)) source.CopyTo(target);
                 });
-                string definition = Path.Combine(Folder, "task.xml");
-                File.WriteAllText(definition, TaskXml(sid.Value), Encoding.Unicode);
-                int code = Schtasks("/Create /F /TN \"" + TaskName + "\" /XML \"" + definition + "\"");
-                File.Delete(definition);
-                if (code == 0) code = Schtasks("/Run /TN \"" + TaskName + "\"");
-                else File.Delete(Helper);                     // On means it works
+                File.WriteAllText(Installed, Version);
+                File.WriteAllText(Definition, TaskXml(sid.Value), Encoding.Unicode);
+                int code = Schtasks("/Create /F /TN \"" + TaskName + "\" /XML \"" + Definition + "\"");
+                File.Delete(Definition);
+                if (code != 0) Remove();                      // On means that the task is there
+                else code = Schtasks("/Run /TN \"" + TaskName + "\"");
                 return code;
             }
             catch (Exception ex)
@@ -96,6 +96,13 @@ namespace AdhdPlayer
                 Console.Error.WriteLine(ex);
                 return 6;
             }
+        }
+
+        static void Remove()
+        {
+            if (!Directory.Exists(Folder)) return;
+            foreach (string file in new[] { Helper, Installed, Definition }) Retry(delegate { File.Delete(file); });
+            Directory.Delete(Folder);
         }
 
         // The listener may read and start the task; only administrators may change it.

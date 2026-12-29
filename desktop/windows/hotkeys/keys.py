@@ -39,7 +39,8 @@ OTHER_KEY = 0xFF                       # "some other key", when only that much i
 # While a program started as administrator is active, Windows gives this one no keys. When the listener has turned it on
 # (docs/adr/0008), a helper with administrator rights hands over the two player keys; keys.py starts it.
 HELPER = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ADHD Player keys" / "ADHDPlayerKeys.exe"
-HELPER_TASK, HELPER_TITLE, HELPER_EVERY_MS = "ADHD Player keys", "ADHD Player keys helper", 15000
+HELPER_TASK, HELPER_TITLE = "ADHD Player keys", "ADHD Player keys helper"
+HELPER_EVERY_MS, HELPER_REST_MS = 15000, 3600000
 
 
 def settings_path():
@@ -120,10 +121,26 @@ def handed_over(keys, vk, up, now):
     elif keys.assigning:                   # new keys are taken only from a press this process heard itself
         return
     elif vk in (keys.vol, keys.skip):
-        keys.key_down(vk, now)
+        keys.key_down(vk, now, handed=True)
     else:                                  # never kept as held: its release is not reported
         keys.key_down(OTHER_KEY, now)
         keys.key_up(OTHER_KEY, now)
+
+
+class HelperStart:
+    """When to start the administrator helper: it is turned on and not running. One that does not come up (its task was
+    deleted, or belongs to another Windows user) is tried ever more rarely, up to once an hour."""
+
+    def __init__(self):
+        self.next, self.wait = 0, HELPER_EVERY_MS
+
+    def due(self, now, installed, running):
+        if now < self.next:
+            return False
+        start = installed() and not running()
+        self.next = now + (self.wait if start else HELPER_EVERY_MS)
+        self.wait = min(self.wait * 2, HELPER_REST_MS) if start else HELPER_EVERY_MS
+        return start
 
 
 class Keys:
@@ -142,11 +159,14 @@ class Keys:
         self.lowering, self.last_lower = False, 0
         self.paused_by_hold = False
         self.assigning, self.assigned = False, []
+        self.handed = set()                     # held keys whose press came from the administrator helper
 
-    def key_down(self, vk, now):
+    def key_down(self, vk, now, handed=False):
         if vk in self.down:                     # auto-repeat while held
             return
         self.down.add(vk)
+        if handed:
+            self.handed.add(vk)
         if self.assigning:
             return self._assign(vk)
         if vk not in (self.vol, self.skip):
@@ -168,6 +188,7 @@ class Keys:
 
     def key_up(self, vk, now):
         self.down.discard(vk)
+        self.handed.discard(vk)
         if self.assigning or vk not in (self.vol, self.skip):
             return
         if vk == self.vol and self.lowering:
@@ -202,6 +223,10 @@ class Keys:
         if not self.holding:
             return
         elapsed = now - self.hold_at
+        if self.handed:
+            # Over an administrator window the new keys could not be heard: whatever is typed later in an ordinary
+            # window would become the player keys.
+            return self.show("Новые клавиши: сначала щёлкни по обычному окну", 0)
         if elapsed >= ASSIGN_AFTER_MS:
             self._start_assign()
         elif elapsed >= SHOW_AFTER_MS:
@@ -369,7 +394,8 @@ def run():  # pragma: no cover - Windows only
                 show=show, hide=hide, save=keys_file.save, indicator=indicator,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
-    watch = {"next": 0, "helper": 0, "told": None}
+    watch = {"next": 0, "told": None}
+    helper_start = HelperStart()
 
     user32.FindWindowW.restype = wintypes.HWND
     user32.SetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.HANDLE]
@@ -381,12 +407,10 @@ def run():  # pragma: no cover - Windows only
             watch["told"] = (keys.vol, keys.skip)
             user32.SetPropW(hwnd, "ADHDPlayerVolumeKey", keys.vol)
             user32.SetPropW(hwnd, "ADHDPlayerSkipKey", keys.skip)
-        if now >= watch["helper"]:
-            watch["helper"] = now + HELPER_EVERY_MS
-            if HELPER.is_file() and not user32.FindWindowW(None, HELPER_TITLE):
-                log("starting the administrator helper")
-                schtasks = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "schtasks.exe"
-                subprocess.Popen([str(schtasks), "/Run", "/TN", HELPER_TASK], creationflags=0x08000000)   # no console
+        if helper_start.due(now, HELPER.is_file, lambda: user32.FindWindowW(None, HELPER_TITLE)):
+            log("starting the administrator helper")
+            schtasks = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "schtasks.exe"
+            subprocess.Popen([str(schtasks), "/Run", "/TN", HELPER_TASK], creationflags=0x08000000)   # no console
 
     own = {0xAF, 0xAE}                         # our own indicator taps are not the listener's keys
     buffer = ctypes.create_string_buffer(256)
