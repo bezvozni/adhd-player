@@ -237,7 +237,9 @@ def pool_ready(con):
 
 def verdict(con, t, source_title=""):
     """Every rule for one track -> (verdict, reason). The two main criteria are separate modules (rules/):
-    modernity (2022+ original, confidence 0..1) and vocal (strength of distracting vocals 0..1)."""
+    modernity (2022+ original, confidence 0..1) and vocal (strength of distracting vocals 0..1).
+    The decision is stored in tracks.verdict / tracks.reason (a calm or cover verdict stays), the early ones
+    (disliked, ugc, farm) too, so worker.reassess_pool can skip them."""
     from rules import evidence, modernity, vocal
     if str(t.get('videoId') or '').startswith('tt:'):
         from sources import tiktok
@@ -253,17 +255,24 @@ def verdict(con, t, source_title=""):
                         "artists=coalesce(excluded.artists,tracks.artists)",
                         (t["videoId"], title, artists))
             con.commit()
+
+        def early(out, why):  # decided before modernity and vocal run
+            with _lock:
+                con.execute("update tracks set verdict=case when verdict in ('calm','cover') then verdict else ? end, "
+                            "reason=? where videoId=?", (out, why[:500], t["videoId"]))
+                con.commit()
+            return out, why
         if disliked(con, t):
-            return "disliked", "Alt+X"
+            return early("disliked", "Alt+X")
         vt = t.get("videoType")
         if vt:
             with _lock:
                 con.execute("insert or ignore into tracks(videoId,title) values(?,?)", (t["videoId"], t.get("title")))
                 con.execute("update tracks set vtype=? where videoId=?", (vt, t["videoId"])); con.commit()
             if vt not in OFFICIAL:
-                return "ugc", f"not an official release ({vt})"
+                return early("ugc", f"not an official release ({vt})")
         if FARM.search(names(t)):
-            return "farm", f"content-farm artist name: {names(t)}"
+            return early("farm", f"content-farm artist name: {names(t)}")
         m = modernity.assess(con, t)
         v = None
         if m.score >= modernity.PASS:
