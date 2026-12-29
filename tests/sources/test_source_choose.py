@@ -4,8 +4,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import source_graph
 import sources
 from sources.common import stats_table
+
+# setUp replaces the report with fixed rows; the skip test feeds real plays through the real one.
+REAL_REPORT = source_graph.report
 
 
 class SourceChooseTests(unittest.TestCase):
@@ -129,6 +133,41 @@ class SourceChooseTests(unittest.TestCase):
         self.assertIs(sources.choose(self.con, now=1001), self.liked)
         self.cooldown(self.other, 1100)
         self.assertIs(sources.choose(self.con, now=1002), self.liked)
+
+    def test_skips_demote_a_feed_but_an_unexplored_feed_is_kept(self):
+        # Plays reach the choice through the source graph, matched to a feed by its platform and kind.
+        bad = SimpleNamespace(NAME='bad', platform='soundcloud', kind='search')
+        new = SimpleNamespace(NAME='new', platform='spotify', kind='search')
+        good = SimpleNamespace(NAME='good', platform='tiktok', kind='feed')
+        self.con.executescript("""
+          create table tracks(videoId text primary key,title text,artists text);
+          create table pool(videoId text primary key,title text,artists text,source text);
+          create table liked(videoId text primary key,title text,artists text,at text);
+          create table disliked(videoId text,title text,artists text,at text,primary key(videoId,title));
+          create table plays(id integer primary key,videoId text,length_s real,heard_s real,outcome text,at text);
+        """)
+        for job in (bad, new, good):
+            vid = job.NAME + '-track'
+            self.con.execute("insert into tracks values(?,?,'Fixture')", (vid, vid))
+            source_graph.link(self.con, vid, source_graph.register(self.con, job.platform, job.kind, job.NAME))
+        # Equal turns, all taken in the last 15 minutes: only what was heard tells the feeds apart.
+        self.con.executemany("insert into source_stats(source,steps,last_step) values(?,10,datetime(?,'unixepoch'))",
+                             [('bad', 4700), ('new', 4800), ('good', 4900)])
+        with patch.object(sources, 'ALL', [bad, new, good]), \
+             patch.object(sources.source_graph, 'report', REAL_REPORT):
+            # Nothing heard yet: the feeds tie and the first one other than the last job is taken.
+            self.assertIs(sources.choose(self.con, now=5000), bad)
+            # Eight fast skips an hour ago on one feed, one track heard to the end and liked on another.
+            self.con.executemany("insert into plays(videoId,length_s,heard_s,outcome,at) "
+                                 "values('bad-track',100,2,'alt_x',datetime(1400,'unixepoch'))", [()] * 8)
+            self.con.execute("insert into plays(videoId,length_s,heard_s,outcome,at) "
+                             "values('good-track',100,100,'done',datetime(1400,'unixepoch'))")
+            self.con.execute("insert into liked values('good-track','Good','A','now')")
+            # The last job was the liked feed; the feed nobody has heard yet wins over the skipped one.
+            self.assertIs(sources.choose(self.con, now=5000), new)
+            # Once the unexplored feed has had its turn, the liked one still beats the skipped one.
+            self.at(new, 4950)
+            self.assertIs(sources.choose(self.con, now=5000), good)
 
 
     def test_frequent_skips_try_native_tiktok_early_without_repeating_or_ignoring_cooldown(self):
