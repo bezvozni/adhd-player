@@ -623,7 +623,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ## 13. Updates (updates.py)
 
 - Two kinds of folder: a git checkout (`git fetch` every 10 min, `merge --ff-only`) and an unpacked exe folder
-  (GitHub API with a read-only token from "Войти через GitHub", main as a zip written over the folder).
+  (GitHub API with a read-only token from "Войти через GitHub"). A token update writes the commit of main the last
+  check saw as a zip over the folder, so that check's restart decision fits what is written; a newer main waits for
+  its own check, and an update asked for before the first check checks first (`test_updates.py::TokenUpdates`).
 - `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
   written (`test_updates.py::data_folders_are_never_written`).
 - The other writer of that folder is a new exe. It always writes `runtime/`, and the player's own files only when
