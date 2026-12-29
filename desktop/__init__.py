@@ -33,7 +33,8 @@ PLAYER_URL = "http://127.0.0.1:8791/"
 
 # The player window: Chrome's app mode with the player's own profile (browser/chrome-player). Its own profile
 # keeps the player out of the everyday browser, lets it start sound without a click and is what
-# resource_usage.py counts as the player's window.
+# resource_usage.py counts as the player's window, like the exe window's WebView2 profiles (player/webview and
+# webview-signin).
 WINDOW_SIZE = (640, 560)
 
 
