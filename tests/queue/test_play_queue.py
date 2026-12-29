@@ -181,6 +181,70 @@ class CommittedQueueTests(unittest.TestCase):
         self.assertEqual(limits['windows'], [dict(remaining_percent=86, window_minutes=10080, resets_at=self.now)])
         self.assertEqual(limits['credit_balance'], '0')
 
+    def test_codex_quota_is_read_only_when_usage_asks_and_the_last_read_is_a_minute_old(self):
+        class Asleep(Exception):
+            pass
+
+        class Refresh:   # stands in for QUOTA_REFRESH: waiting with nothing asked is where the monitor sleeps
+            asked = False
+            def set(self): self.asked = True
+            def clear(self): self.asked = False
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise AssertionError('the quota monitor must not wake up on a timer')
+                if not self.asked:
+                    raise Asleep
+                return True
+
+        def monitor():   # the worker's quota thread, until it waits with nobody asking
+            with self.assertRaises(Asleep):
+                codex_planner.monitor_quota()
+
+        def later(seconds):
+            codex_planner._quota_read -= seconds
+
+        reads = []
+        quota = dict(windows=[], credit_balance=None, unlimited_credits=False)
+        rows = [(t['videoId'], t['title'], t['artists']) for t in self.tracks[:3]]
+        with patch.object(codex_planner, 'QUOTA_REFRESH', Refresh()), \
+             patch.object(codex_planner, '_quota', None), patch.object(codex_planner, '_quota_read', None), \
+             patch.object(codex_planner, '_cli', return_value='codex'), \
+             patch.object(codex_planner, 'read_quota', side_effect=lambda command: reads.append(command) or quota):
+            monitor()
+            self.assertEqual(reads, [])   # no page asks: no codex app-server starts
+            self.assertIsNone(codex_planner.usage(self.con)['quota'])
+            monitor()
+            self.assertEqual(reads, ['codex'])
+            self.assertEqual(codex_planner.usage(self.con)['quota'], quota)
+            monitor()
+            later(59)
+            codex_planner.usage(self.con)
+            monitor()
+            self.assertEqual(len(reads), 1)   # a read under a minute old is kept
+            later(1)
+            codex_planner.usage(self.con)
+            monitor()
+            self.assertEqual(len(reads), 2)
+            with patch.object(codex_planner.intro, 'mood_evidence', return_value=None), \
+                 patch.object(codex_planner, '_plan', return_value=([1, 0], (10, 0, 2))):
+                codex_planner.plan_batch(self.con, rows, dict(llm_examples=2, manual_switches_per_minute=0))
+            monitor()
+            self.assertEqual(len(reads), 2)   # a plan alone starts no app-server
+            codex_planner.usage(self.con)
+            monitor()
+            self.assertEqual(len(reads), 3)   # but the next request reads the quota it spent at once
+
+    def test_codex_usage_survives_a_plan_marking_the_quota_stale_during_its_check(self):
+        class Clock:   # plan_batch on the Jev thread marks the quota stale between usage()'s two looks at it
+            def monotonic(self):
+                codex_planner._quota_read = None
+                return 1000.0
+
+        with patch.object(codex_planner, 'QUOTA_REFRESH') as refresh, \
+             patch.object(codex_planner, '_quota_read', 0.0), patch.object(codex_planner, 'time', Clock()):
+            codex_planner.usage(self.con)
+        refresh.set.assert_called_once_with()
+
     def test_only_actual_start_or_explicit_failure_consumes_matching_occurrence(self):
         first = self.commit(self.tracks[:2], 2)[0]
         for kind in ('early', 'end', 'like'):
