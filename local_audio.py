@@ -34,6 +34,9 @@ _progress = {}
 READY_RESERVE = 24
 DOWNLOAD_WORKERS = 2
 MIN_AUDIO_BYTES = 1024
+# The audio files this module accepts: a download, a stream, a draft it prunes.
+# drive_audio.py still writes the same list out for itself.
+ALLOWED_AUDIO_EXTS = ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')
 # ready_tracks() looks recordings up by id up to this many; beyond it one pass over the tables is cheaper.
 # Measured on 55,000-row tables: 10,000 lookups take about a third of a full pass, 55,000 take 2.5 times one.
 KEYED_LOOKUPS = 10000
@@ -429,7 +432,7 @@ def download(url, folder, progress=None, *, proxy=None, max_bytes=None):
         options['progress_hooks'] = hooks
     with yt_dlp.YoutubeDL(options) as y:
         info = y.extract_info(url, download=True)
-    files = [p for p in folder.glob('audio.*') if p.suffix in ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')]
+    files = [p for p in folder.glob('audio.*') if p.suffix in ALLOWED_AUDIO_EXTS]
     if len(files) != 1 or files[0].stat().st_size < MIN_AUDIO_BYTES:
         raise ValueError('complete audio file missing')
     if max_bytes is not None and files[0].stat().st_size > max_bytes:
@@ -450,7 +453,6 @@ def download(url, folder, progress=None, *, proxy=None, max_bytes=None):
                       'extractor_metadata': catalog.public_metadata(info)}
 
 
-ALLOWED_AUDIO_EXTS = ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')
 STREAM_CHUNK_BYTES = 4 * 1024 * 1024
 
 
@@ -737,7 +739,7 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
                         continue
                     path = _safe_path(value)
                     if (not path.is_relative_to(draft_root) or path in protected_paths or
-                            path.suffix.lower() not in ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')):
+                            path.suffix.lower() not in ALLOWED_AUDIO_EXTS):
                         continue
                     con.execute("update local_audio set state='evicted',updated=? where videoId=?", (time.time(), vid))
                     try:
