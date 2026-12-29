@@ -34,9 +34,16 @@ _progress = {}
 READY_RESERVE = 24
 DOWNLOAD_WORKERS = 2
 MIN_AUDIO_BYTES = 1024
+# The audio files this module accepts: a download, a stream, a draft it prunes.
+# drive_audio.py still writes the same list out for itself.
+ALLOWED_AUDIO_EXTS = ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')
 # ready_tracks() looks recordings up by id up to this many; beyond it one pass over the tables is cheaper.
 # Measured on 55,000-row tables: 10,000 lookups take about a third of a full pass, 55,000 take 2.5 times one.
 KEYED_LOOKUPS = 10000
+# A retention that cannot complete yet (the library name is taken, the source file is gone) stays journaled.
+# Reads of the reserve retry it at most this often, so it is not retried, logged and written on every read.
+RETENTION_RETRY_S = 300
+_retention_retried = {}   # (videoId, source_path, target_path) -> time.monotonic() of the last failed retry from a read
 
 
 def maintain():
@@ -56,12 +63,20 @@ def table(con):
     con.execute("create table if not exists audio_retention(videoId text primary key, source_path text not null, "
                 "target_path text not null)")
     con.commit()
-    _recover_retention(con)
+    _recover_retention(con, from_read=True)
 
 
-def _recover_retention(con):
-    """Resume committed moves. Callers own the media lock; read-only serving never enters here."""
+def _recover_retention(con, from_read=False):
+    """Resume committed moves. Callers own the media lock; read-only serving never enters here.
+
+    finish() tries every journaled move at once, and so does the first table() call of a process (worker start).
+    A later table() call skips a move that failed in a table() call less than RETENTION_RETRY_S ago, so a move
+    that cannot complete yet costs one attempt per period and still completes once the obstacle is gone."""
+    now = time.monotonic()
     for vid, source, target in con.execute('select videoId,source_path,target_path from audio_retention').fetchall():
+        key = (vid, source, target)
+        if from_read and now - _retention_retried.get(key, -math.inf) < RETENTION_RETRY_S:
+            continue
         try:
             source, target = _safe_path(source), _safe_path(target)
             if not target.is_relative_to(Path(music.HERE, 'library').resolve()):
@@ -85,8 +100,11 @@ def _recover_retention(con):
                 os.replace(facts, destination)
             con.execute('delete from audio_retention where videoId=?', (vid,))
             con.commit()
+            _retention_retried.pop(key, None)
             music.log('audio: retained full listen', vid)
         except (OSError, ValueError) as error:
+            if from_read:
+                _retention_retried[key] = now
             con.execute('update local_audio set error=? where videoId=?', ('retention:' + type(error).__name__, vid))
             con.commit()
             music.log('audio: retention pending', vid, type(error).__name__)
@@ -102,6 +120,23 @@ def _safe_path(value):
     if not any(p.is_relative_to(root) for root in roots):
         raise ValueError('audio path outside music storage')
     return p
+
+
+def _stored_path(value):
+    """The stored path in music storage, or None when it lies outside.
+
+    local_audio keeps absolute paths, so a database copied from another folder still points into that folder.
+    Such a row counts as not ready and is left alone, as complete_path() treats it, instead of failing the request.
+    """
+    try:
+        return _safe_path(value)
+    except ValueError:
+        return None
+
+
+def _stored_file(value):
+    path = _stored_path(value) if value else None
+    return path is not None and path.is_file()
 
 
 def complete_path(value):
@@ -146,7 +181,7 @@ def availability(con):
                             if con.execute("select 1 from sqlite_master where name='drive_audio'").fetchone() else '')
             files = con.execute("select a.videoId,a.path,a.retained from local_audio a "
                                 "where a.state='ready'" + unregistered).fetchall()
-    complete += [(vid, keep) for vid, p, keep in files if p and _safe_path(p).is_file()]
+    complete += [(vid, keep) for vid, p, keep in files if _stored_file(p)]
     return {'cloud': cloud, 'cloud_primary': cloud_primary, 'complete': complete}
 
 
@@ -429,7 +464,7 @@ def download(url, folder, progress=None, *, proxy=None, max_bytes=None):
         options['progress_hooks'] = hooks
     with yt_dlp.YoutubeDL(options) as y:
         info = y.extract_info(url, download=True)
-    files = [p for p in folder.glob('audio.*') if p.suffix in ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')]
+    files = [p for p in folder.glob('audio.*') if p.suffix in ALLOWED_AUDIO_EXTS]
     if len(files) != 1 or files[0].stat().st_size < MIN_AUDIO_BYTES:
         raise ValueError('complete audio file missing')
     if max_bytes is not None and files[0].stat().st_size > max_bytes:
@@ -450,7 +485,6 @@ def download(url, folder, progress=None, *, proxy=None, max_bytes=None):
                       'extractor_metadata': catalog.public_metadata(info)}
 
 
-ALLOWED_AUDIO_EXTS = ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')
 STREAM_CHUNK_BYTES = 4 * 1024 * 1024
 
 
@@ -715,7 +749,7 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
             if con.execute("select 1 from sqlite_master where name='play_queue'").fetchone():
                 protected.update(r[0] for r in con.execute('select videoId from play_queue'))
             ready = {v for v, (s, p, _) in known.items()
-                     if v not in cloud and s == 'ready' and p and _safe_path(p).is_file()}
+                     if v not in cloud and s == 'ready' and _stored_file(p)}
             cached = sum(not known[v][2] for v in ready if v not in blocked)
             # Acquisition counts durable cloud drafts, independently of RAM eviction.
             # Otherwise a small RAM cache could trigger endless new downloads.
@@ -726,8 +760,8 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
                        and known.get(t['videoId'], (None,))[0] not in ('error', 'unavailable', 'discarded')}
                 slots = min(len(new), max(0, count - len(_pending)), max(0, target))
                 remove = max(0, cached + len(_pending) + slots - target) if slots else 0
-                protected_paths = {_safe_path(p) for v, (_, p, keep) in known.items()
-                                   if p and (v in protected or keep)}
+                protected_paths = {_stored_path(p) for v, (_, p, keep) in known.items()
+                                   if p and (v in protected or keep)} - {None}
                 draft_root = Path(music.HERE, 'cache', 'audio').resolve()
                 for vid in sorted(ready):
                     if not remove:
@@ -737,7 +771,7 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
                         continue
                     path = _safe_path(value)
                     if (not path.is_relative_to(draft_root) or path in protected_paths or
-                            path.suffix.lower() not in ('.m4a', '.mp3', '.opus', '.ogg', '.webm', '.wav', '.flac')):
+                            path.suffix.lower() not in ALLOWED_AUDIO_EXTS):
                         continue
                     con.execute("update local_audio set state='evicted',updated=? where videoId=?", (time.time(), vid))
                     try:
@@ -755,7 +789,7 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
                 break
             old = known.get(vid)
             if vid in _pending or (old and (old[0] in ('error', 'unavailable', 'discarded') or
-                                   old[0] == 'ready' and old[1] and _safe_path(old[1]).is_file())):
+                                   old[0] == 'ready' and _stored_file(old[1]))):
                 continue
             with music._lock:
                 con.execute("insert or replace into local_audio(videoId,state,title,artists,updated) values(?,'downloading',?,?,?)",
@@ -849,7 +883,9 @@ def finish(con, e):
                 con.execute('update local_audio set retained=1 where videoId=?', (e['videoId'],))
                 con.commit()
             return
-        p = _safe_path(r[0])
+        p = _stored_path(r[0])
+        if p is None:
+            return  # stored outside this folder: not ready here, and its file is not ours to move or delete
         if complete:
             name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', f'{r[2]} — {r[1]}').strip(' .')[:80]
             folder = Path(music.HERE, 'library', name + ' [' + _key(e['videoId'])[:12] + ']')

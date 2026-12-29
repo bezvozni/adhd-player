@@ -33,7 +33,9 @@ OFFICIAL = ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV")
 CALM_TITLE = re.compile(r"\b(lo-?fi|chill\w*|relax\w*|sleep\w*|calm\w*|study|studying|piano|jazz\w*|coffee|cafe|café|"
                         r"ambient|meditat\w*|spa|peaceful|soft|cozy|rain|rainy|acoustic|bossa|lounge|healing|yoga)\b", re.I)
 
-REWORK = re.compile(r"\b(remaster\w*|anniversary|re-?recorded|redux|reissue)\b", re.I)
+# Reissue words: an earlier release put out again. The one pattern for this check, rules/modernity.py and
+# music.pool_ready (modernity.REWORK is another rule: rework words that only lower the modernity score).
+REISSUE = re.compile(r"\b(remaster\w*|anniversary|re-?recorded|redux|reissue)\b", re.I)
 # any "(in style of X)" re-arranges an older song: "HALLOWEEN THEME (in style of DOOM)", "SONNE (in style of DOOM)"
 # = Rammstein 2001 (25.10): released earlier, so out. "E1M1"-style names are old game themes.
 IN_STYLE_OF = re.compile(r"\bin (the )?style of\b|\bE\d+M\d+\b", re.I)
@@ -42,5 +44,5 @@ IN_STYLE_OF = re.compile(r"\bin (the )?style of\b|\bE\d+M\d+\b", re.I)
 def title_rules_fail(title, arts=""):
     """Title-only rules applied to the REAL title shown to the listener (the pool may hold a shorter title)."""
     title = title or ""
-    return bool(REWORK.search(title) or COVER.search(title) or CLASSICAL.search(f"{title} {arts}")
+    return bool(REISSUE.search(title) or COVER.search(title) or CLASSICAL.search(f"{title} {arts}")
                 or FEAT.search(title) or CALM_TITLE.search(f"{title} {arts}") or IN_STYLE_OF.search(title))

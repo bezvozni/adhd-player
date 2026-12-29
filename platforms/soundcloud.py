@@ -3,14 +3,16 @@
   * release_date (when he set it) and created_at (upload) — an upload is never before the release, so an upload
     ≥ 2022 alone is weaker evidence (old songs get re-uploaded);
   * genre and tag_list — authors often write "instrumental" / "vocal" / "rap" there directly;
-  * description — "℗ 2019", "originally released", "remaster" show older material;
+  * description — "℗ 2019", "a classic from 1998", "originally released", "remaster" show older material
+    (a bare "classic" does not: "neoclassical", "an instant classic");
   * duration — SoundCloud is full of hour-long DJ sets (out).
 """
 import re
 
 from . import INSTR, MAX_TRACK_S, MIN_TRACK_S, MIX, VOCAL
 
-OLD_NOTE = re.compile(r"(?:℗|\(p\)|©)\s*(19\d\d|20[01]\d|202[01])|originally released|remaster|re-?upload|classic", re.I)
+OLD_NOTE = re.compile(r"(?:(?:℗|\(p\)|©)\s*|\bclassic\s+(?:from\s+)?)(19\d\d|20[01]\d|202[01])|"
+                      r"originally released|remaster|re-?upload", re.I)
 
 
 def facts(t):

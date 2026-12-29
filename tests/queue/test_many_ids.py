@@ -25,13 +25,11 @@ class ManyIds(unittest.TestCase):
         con.execute("create table intro_track(videoId text, audio_key text)")
         con.execute("create table intro_signature(audio_key text, version integer, features blob)")
         self.assertEqual(intro.openings(con, IDS), {})
-        if jev_mood._exists(con) is False:
-            con.execute("create table jev_mood(videoId text, recipe text, status text, mood text, confidence real, "
-                        "energy real, energy_confidence real)")
-        try:
-            jev_mood.profiles(con, IDS)
-        except sqlite3.OperationalError as error:
-            self.assertNotIn("too many SQL variables", str(error))
+        # profiles() returns {} before any query when the table is missing, so the table must exist here.
+        jev_mood.ensure(con)
+        con.execute("insert into jev_mood(videoId,recipe,status,mood,confidence,updated) values('v39999',?,'ready','calm',.9,0)",
+                    (jev_mood.RECIPE,))
+        self.assertEqual(jev_mood.profiles(con, IDS), {"v39999": {"mood": ("calm", .9)}})
 
 
 if __name__ == "__main__":

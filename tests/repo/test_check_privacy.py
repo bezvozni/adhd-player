@@ -39,6 +39,12 @@ class Findings(unittest.TestCase):
         self.assertEqual(kinds("Claude-Session: https://claude.ai" + "/code/session_01abc"), ["private chat link"])
         self.assertEqual(kinds("[thread](https://claude.ai" + "/code/project/chan_01x?thread=cmsg_01y)"), ["private chat link"])
 
+    def test_claude_artifact_and_project_links_are_found(self):
+        # Issue #155: these private Claude pages passed before.
+        self.assertEqual(kinds("see the [plan](https://claude.ai" + "/artifact/0f1e2d3c)"), ["private chat link"])
+        self.assertEqual(kinds("https://claude.ai" + "/project/0a1b2c3d-0000"), ["private chat link"])
+        self.assertEqual(kinds("https://claude.ai" + "/projects/0a1b2c3d-0000"), ["private chat link"])
+
     def test_safe_text_passes(self):
         for text in (
             f"Co-authored-by: Bot <{NOREPLY}>",
@@ -95,6 +101,17 @@ class AgainstARepository(unittest.TestCase):
         errors = self.run_check()
         self.assertIn("::error file=notes.md,line=2::user-profile path in an added line", errors)
         self.assertTrue(any("message holds a private chat link" in e for e in errors))
+
+    def test_line_starting_with_plus_plus_does_not_hide_the_rest_of_the_file(self):
+        # Issue #155: the diff row of an added "++ counter" line reads "+++ counter", which the check took
+        # for a file header, so it stopped reading that file. A new file and an edited one, both with
+        # personal data after such a line.
+        self.commit("start.md", f"++ counter\nmail {PERSONAL}\n", NOREPLY)
+        self.commit("readme.md", f"start\n++ total\nrun from {WIN_PATH}\n", NOREPLY)
+        self.assertEqual(sorted(self.run_check()), [
+            "::error file=readme.md,line=3::user-profile path in an added line",
+            "::error file=start.md,line=2::personal email in an added line",
+        ])
 
     def test_removed_line_is_not_reported(self):
         self.commit("old.md", f"{PERSONAL}\n", NOREPLY)

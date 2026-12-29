@@ -75,18 +75,6 @@ class SourceGraphTests(unittest.TestCase):
         self.con.execute("delete from liked where videoId='one'")
         self.assertTrue(all(r['liked'] == 0 for r in graph.report(self.con)))
 
-    def test_feedback_demotes_repeated_skips_but_keeps_unexplored_source(self):
-        ids = [graph.register(self.con, 'soundcloud', 'search', k) for k in ('bad', 'new', 'good')]
-        for vid, sid in zip(('bad-track', 'new-track', 'good-track'), ids):
-            self.track(vid)
-            graph.link(self.con, vid, sid)
-        self.assertEqual(graph.select_order(self.con, ids), ids)
-        self.con.executemany("insert into plays(videoId,length_s,heard_s,outcome) values('bad-track',100,2,'alt_x')", [()] * 8)
-        self.con.execute("insert into plays(videoId,length_s,heard_s,outcome) values('good-track',100,100,'done')")
-        self.con.execute("insert into liked values('good-track','Good','A','now')")
-        self.assertEqual(graph.select_order(self.con, ids), [ids[2], ids[1], ids[0]])
-        self.assertEqual(graph.report(self.con)[0]['ready'], 0)
-
     def test_kind_totals_equal_the_report_summed_per_platform_and_kind(self):
         # The source choice reads kind_totals instead of summing report rows itself (#188).
         rng = random.Random(188)

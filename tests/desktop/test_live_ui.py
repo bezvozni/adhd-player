@@ -1,4 +1,5 @@
 """M58 live UI: the version the page polls changes when player.html changes, and the page carries the swap host."""
+import re
 import time
 import unittest
 from unittest import mock
@@ -35,6 +36,19 @@ class LiveUi(unittest.TestCase):
         for anchor in ("async function check(){", "    nativeTimeout(check,1000);\n  }"):
             self.assertIn(repr(anchor)[1:-1], plugin)
             self.assertEqual(html.count(anchor), 1)
+
+    def test_the_mock_worker_names_the_check_that_starts_it(self):
+        """dev/live_ui_server.py stands in for the worker in a browser check of live editing. Its first line names that
+        check, and the check exists, starts the server itself and asserts what it sees (issue #194)."""
+        header = (HERE / "dev" / "live_ui_server.py").read_text(encoding="utf-8").splitlines()[0]
+        users = re.findall(r"dev/[\w./-]+\.m?js\b", header)
+        self.assertTrue(users, "the header names the check that uses this server")
+        for name in users:
+            with self.subTest(check=name):
+                self.assertTrue((HERE / name).is_file(), name + " exists")
+                code = (HERE / name).read_text(encoding="utf-8")
+                self.assertRegex(code, r"spawn\([^)]*live_ui_server\.py", "the check starts the mock worker itself")
+                self.assertRegex(code, r"\bassert\b", "the check asserts what it sees")
 
     def test_blocks_are_listed_and_served(self):
         """ui/<name>.js is a block: the page asks for the versions, loads each file and loads it again on a change."""

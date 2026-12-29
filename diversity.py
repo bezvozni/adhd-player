@@ -6,8 +6,13 @@ Candidates are not listened to (music.AUDIO is False), so a track's "style" is r
               coarse families, so "different" means another kind of music, not another breakbeat;
   * meaning — bge-base text embedding of "artist — title · source" (catches what the word list misses);
   * origin  — the search query / playlist the track came from, and the artist.
-away(): after a skip the next tracks are the ones farthest from the skipped ones (newest skip counts most),
-still taken from the best-ranked part of the ready pool, so quality rules and taste ordering stay in force.
+The module describes tracks and measures how far apart they are; retention.pick() does the selection:
+  families(), _origin(), _a0()  the genre, origin and artist arms retention.py learns on (and session_mood.py);
+  vectors()          the embeddings, cached in table temb; worker.py encodes new candidates ahead (prepare_missing());
+  _dist()            0 = same kind of track, 1 = fundamentally different; retention.py's session pull and push;
+  probe_distances()  _dist() between the prepared next tracks and the current one, mixed with opening sound and
+                     Jev mood. player.py sends them with /api/next; with no committed track next, while the queue
+                     is hidden or in a skip burst, the page prefers the prepared track farthest from the current one.
 """
 import re
 import sys
@@ -148,45 +153,3 @@ def probe_distances(con, tracks, anchor, lock):
         distances[aid] = against
     return distances
 
-
-def pick(con, cands, avoid, n, near=None, lock=None, top=400, rank_w=0.12):
-    """Swiping, as in short-video and dating apps: swipe (Alt+X) -> something fundamentally different at once;
-    heard to the end / 👍 -> more like that one. cands: ranked ready tracks (best first, with 'source');
-    avoid: skipped tracks, newest first; near: the track that hooked him (or None)."""
-    cands = cands[:top]
-    if (not avoid and not near) or not cands:
-        return cands[:n]
-    anchors = avoid + ([near] if near else [])
-    for t in cands + anchors:
-        t["_fam"] = families(_text(t))
-    vec = vectors(con, cands + anchors, lock)
-    D = lambda a, b: _dist(a, b, vec.get(a["videoId"]), vec.get(b["videoId"]))
-    bad_art = {_a0(a) for a in avoid}
-    w = [1.0, 0.6, 0.35][:len(avoid)]
-    scored = []
-    for r, c in enumerate(cands):
-        if _a0(c) in bad_art or (near and c["videoId"] == near["videoId"]):
-            continue
-        if avoid:
-            d = sum(wi * D(c, a) for wi, a in zip(w, avoid)) / sum(w)
-            far = min(d, D(c, avoid[0]) + 0.1)  # never close to the one just skipped
-        else:
-            far = 0.5
-        s_ = 0.7 * (1 - D(c, near)) + 0.3 * far if near else far
-        scored.append((s_ - rank_w * r / len(cands), r, c))
-    scored.sort(key=lambda x: -x[0])
-    pool, out = scored[:60], []
-    spread = 0.1 if near else 0.25   # near: a run of similar is the point; away: also vary among themselves
-    while pool and len(out) < n:
-        best = max(pool, key=lambda s: s[0] - spread * max([1 - D(s[2], o) for o in out] or [0]))
-        pool.remove(best)
-        out.append(best[2])
-    for t in out:
-        t.pop("_fam", None)
-        fam = ", ".join(sorted(families(_text(t)))) or "по смыслу"
-        t["why_pick"] = (f"похоже на «{near.get('title')}»: {fam}" if near else f"другое: {fam}")
-    return out
-
-
-def away(con, cands, avoid, n, lock=None, **kw):
-    return pick(con, cands, avoid, n, None, lock, **kw)

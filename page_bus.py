@@ -3,6 +3,7 @@
 
 Each open page has an id and long-polls `/api/cmd`. The page that started the last track is the active one;
 commands go only to it, and every other page gets "yield" and pauses itself ("Playing in another window").
+When the active page closes or stops polling, the next page to poll receives the commands.
 The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
 metadata, so the keys thought nothing was playing).
 """
@@ -42,10 +43,13 @@ def set_active(pid):
 
 
 def poll_command(pid, timeout=25):
-    """The next command for page `pid`, or None after `timeout` seconds. The first page to poll becomes active."""
+    """The next command for page `pid`, or None after `timeout` seconds. The first page to poll becomes active, and so
+    does the next page to poll once the active one is gone: closed (`forget`) or silent for SEEN_FOR seconds."""
     with _lock:
-        _seen[pid] = time.time()
-        if _active[0] is None:
+        now = _seen[pid] = time.time()
+        active = _active[0]
+        # A page that started a track before its first poll reached us is not gone: it is still opening.
+        if active is None or (active in _seen and now - _seen[active] >= SEEN_FOR):
             _active[0] = pid
         commands = _queues.setdefault(pid, queue.Queue())
     try:
@@ -71,7 +75,10 @@ def send(command):
 
 
 def forget(pid):
-    """The page closed: drop it at once, so the next window opens without waiting for a timeout."""
+    """The page closed: drop it at once, so the next window opens without waiting for a timeout and the next page to
+    poll receives the commands."""
     with _lock:
         _seen.pop(pid, None)
         _queues.pop(pid, None)
+        if _active[0] == pid:
+            _active[0] = None

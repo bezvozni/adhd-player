@@ -77,10 +77,13 @@ def _platform(video_id: str) -> str:
     return "youtube"
 
 
-def _unit_vec(blob: bytes | None) -> np.ndarray | None:
-    if not blob or len(blob) < 4 or len(blob) % 4 != 0:
+def _unit_vec(blob: bytes | None, dtype: str) -> np.ndarray | None:
+    """Unit vector from a stored blob. `temb` holds float16 (`<f2`, diversity.vectors);
+    `intro_signature` holds float32 (`<f4`, intro.cache)."""
+    size = np.dtype(dtype).itemsize
+    if not blob or len(blob) < size or len(blob) % size != 0:
         return None
-    vec = np.frombuffer(blob, dtype="<f4").astype(np.float64, copy=True)
+    vec = np.frombuffer(blob, dtype=dtype).astype(np.float64, copy=True)
     if not np.all(np.isfinite(vec)):
         return None
     norm = float(np.linalg.norm(vec))
@@ -139,7 +142,7 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                 "SELECT videoId, vec FROM temb WHERE videoId IN (SELECT value FROM json_each(?))",
                 (vids_json,),
             ):
-                vec = _unit_vec(blob)
+                vec = _unit_vec(blob, "<f2")
                 if vec is not None:
                     temb_by_vid[vid] = vec
 
@@ -152,7 +155,7 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                 WHERE t.videoId IN (SELECT value FROM json_each(?))
                 ORDER BY s.version ASC
             """, (vids_json,)):
-                vec = _unit_vec(blob)
+                vec = _unit_vec(blob, "<f4")
                 if vec is not None:
                     intro_by_vid[vid] = vec
 

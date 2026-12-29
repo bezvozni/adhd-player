@@ -1,12 +1,18 @@
+import io
 import json
 import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 import threading
 from unittest.mock import Mock, patch
+import wave
+
+import numpy as np
 
 import catalog
 import recommendation_archive as archive
@@ -35,6 +41,31 @@ class RecommendationArchiveTests(unittest.TestCase):
                 archive.archive_one(self.con)
         self.assertEqual([c.args[0].split('=')[-1] for c in download.call_args_list],
                          ['unavailable', 'fresh-track'])
+
+    def test_queued_rows_of_a_switched_off_platform_do_not_starve_active_ones(self):
+        # Issue #163: older rows of a switched-off platform headed the queue on every poll and blocked the rest.
+        @contextmanager
+        def session(**kwargs):
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'synthetic-request', session=session)
+        cases = (('youtube', [f'sp:{i}' for i in range(15)] + [f'sc:{i}' for i in range(15)], 'AbCdEf123_-'),
+                 ('spotify', [f'Yt{i:09d}' for i in range(30)], 'sp:active'))
+        for platforms, backlog, wanted in cases:
+            with self.subTest(platforms=platforms):
+                self.con.execute('delete from recommendation_audio')
+                self.con.executemany('insert into recommendation_audio(videoId,updated,priority) values(?,?,1)',
+                                     [(vid, index) for index, vid in enumerate(backlog)] + [(wanted, 100)])
+                self.con.commit()
+                with patch.dict('os.environ', {'MUSIC_PLATFORMS': platforms}), \
+                     patch.object(archive, 'client', return_value=hub), \
+                     patch.object(archive.local_audio, 'audio_sources', return_value=['https://soundcloud.com/a/b']), \
+                     patch.object(archive.local_audio, 'download_bytes', side_effect=RuntimeError('stop')) as download:
+                    archive.archive_one(self.con)
+                download.assert_called_once()
+                # Only the active row was tried; the switched-off backlog stays queued and untouched.
+                self.assertEqual(self.con.execute("select videoId,state from recommendation_audio "
+                                                  "where state<>'queued' or request_id is not null").fetchall(),
+                                 [(wanted, 'retry')])
 
     def test_http_client_needs_no_provider_source_tree(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory):
@@ -110,7 +141,7 @@ class RecommendationArchiveTests(unittest.TestCase):
             Path(directory, 'cache/audio').mkdir(parents=True)
             with patch.object(archive.music, 'HERE', directory), patch.object(archive, 'client', return_value=hub), \
                  patch.object(archive.local_audio, 'download_bytes', side_effect=download_bytes), \
-                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], 100.0)), \
+                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], None, 100.0)), \
                  patch.object(archive.intro, 'cache'), \
                  patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
                 result = archive.archive_one(self.con)
@@ -119,6 +150,50 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertEqual(self.con.execute('select videoId,src_pl from pool').fetchone(), (vid, None))
         self.assertEqual(self.con.execute('select state,path from local_audio').fetchone(), ('ready', None))
         self.assertEqual(self.con.execute('select state from recommendation_audio').fetchone()[0], 'archived')
+
+    def test_archived_recording_keeps_its_audible_onset_like_a_local_file(self):
+        # Issue #162: without the onset, a skip during the silent intro of an archived recording is not a misskip.
+        def wav_with_silent_lead(seconds):
+            rate = archive.intro.RATE
+            pcm = (.3 * np.sin(2 * np.pi * 220 * np.arange(30 * rate) / rate) * 32767).astype('<i2')
+            pcm[:seconds * rate] = 0
+            buffer = io.BytesIO()
+            with wave.open(buffer, 'wb') as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(rate)
+                out.writeframes(pcm.tobytes())
+            return buffer.getvalue()
+
+        def ffmpeg(command, input=None, **kwargs):
+            # Stands in for ffmpeg: decodes the WAV into the mono float PCM that intro.py reads.
+            source = command[command.index('-i') + 1]
+            if source == 'pipe:0' and ext == '.m4a':
+                raise subprocess.CalledProcessError(1, command)  # an .m4a with its index at the end needs a file
+            with wave.open(io.BytesIO(input if source == 'pipe:0' else Path(source).read_bytes())) as decoded:
+                samples = np.frombuffer(decoded.readframes(decoded.getnframes()), '<i2') / 32768
+            return subprocess.CompletedProcess(command, 0, samples.astype('<f4').tobytes(), b'')
+
+        @contextmanager
+        def session(**kwargs):
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'synthetic-request', session=session)
+        # From the downloaded bytes, and from the temporary file when ffmpeg cannot read an .m4a from a pipe.
+        for vid, ext, silent_lead in (('OnsetWebm01', '.webm', 4), ('OnsetM4a001', '.m4a', 3)):
+            with self.subTest(ext=ext):
+                data = wav_with_silent_lead(silent_lead)
+                facts = dict(duration=30, sha256=hashlib.sha256(data).hexdigest(), duration_verified=True)
+                self.con.execute('insert into recommendation_audio(videoId,updated) values(?,0)', (vid,))
+                self.con.commit()
+                with tempfile.TemporaryDirectory(dir=ROOT / 'cache') as directory:
+                    with patch.object(archive.music, 'HERE', directory), patch.object(archive, 'client', return_value=hub), \
+                         patch.object(archive.local_audio, 'download_bytes', return_value=(data, ext, facts)), \
+                         patch.object(archive.ffmpeg_tool, 'ffmpeg', return_value=Path('ffmpeg')), \
+                         patch.object(archive.intro, 'subprocess',
+                                      SimpleNamespace(run=ffmpeg, SubprocessError=subprocess.SubprocessError)), \
+                         patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
+                        self.assertEqual(archive.archive_one(self.con)['videoId'], vid)
+                self.assertEqual(archive.intro.onset(self.con, vid), silent_lead * 1000)
 
     def test_slow_metadata_source_does_not_block_audio_queue(self):
         entered, release, archived, stop = (threading.Event() for _ in range(4))
@@ -452,7 +527,7 @@ class RecommendationArchiveTests(unittest.TestCase):
                  patch.object(archive, 'client', return_value=hub), \
                  patch.object(archive.local_audio, 'audio_sources', side_effect=fake_sources), \
                  patch.object(archive.local_audio, 'download_bytes', side_effect=fake_download), \
-                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], 120.0)), \
+                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], None, 120.0)), \
                  patch.object(archive.intro, 'cache'), \
                  patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
                 r1 = archive.archive_one(self.con)
@@ -478,6 +553,24 @@ class RecommendationArchiveTests(unittest.TestCase):
              patch.object(archive.local_audio, 'download_bytes') as download:
             self.assertIsNone(archive.archive_one(self.con))
             download.assert_not_called()
+
+    def test_idle_archive_poll_reads_pending_rows_through_an_index(self):
+        # Issue #187: idle workers poll every 2 s under music._lock and the archive only grows,
+        # so the candidate query must neither step over archived rows nor sort them.
+        self.con.executemany("insert into recommendation_audio(videoId,state,updated,priority) values(?,'archived',?,?)",
+                             [(f'Archived{index:04d}', index, index % 4) for index in range(2000)])
+        self.con.execute("insert into recommendation_audio(videoId,state,updated,priority,next_attempt) "
+                         "values('RetryLater1','retry',0,0,9999999999)")
+        self.con.commit()
+        con = Mock(wraps=self.con)
+        with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory), \
+             patch.object(archive, 'client', return_value=Mock()):
+            self.assertIsNone(archive.archive_one(con))
+        sql, params = con.execute.call_args.args
+        self.assertIn('from recommendation_audio', sql)
+        plan = ' '.join(row[3] for row in self.con.execute('explain query plan ' + sql, params))
+        self.assertIn('recommendation_audio_pending', plan)
+        self.assertNotIn('TEMP B-TREE', plan)
 
 
 if __name__ == '__main__':

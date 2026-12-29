@@ -50,6 +50,26 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(sampler.sample(12), {"cpu_percent": 25, "cpu_peak": 25, "ram_mib": 80, "processes": 4})
             self.assertEqual(sampler.sample(73)["cpu_peak"], 0)
 
+    def test_exe_window_webview2_processes_count_with_their_children(self):
+        # ADHDPlayer.exe hosts the window and the YouTube sign-in in WebView2 with profiles in <root>/webview
+        # and <root>/webview-signin; WebView2 adds EBWebView, and Windows gives backslashes and any case.
+        exe = process(10, 0, "ADHDPlayer.exe")
+        worker = process(11, 0, "pythonw.exe")
+        window = process(12, 10, "msedgewebview2.exe",
+                         ["msedgewebview2.exe", "--embedded-browser-webview=1",
+                          "--user-data-dir=D:\\Fixture\\Player\\webview\\EBWebView"])
+        renderer = process(13, 12, "msedgewebview2.exe", ["msedgewebview2.exe", "--type=renderer"])
+        signin = process(14, 10, "msedgewebview2.exe",
+                         ["msedgewebview2.exe", "--user-data-dir=D:\\Fixture\\Player\\webview-signin\\EBWebView"])
+        other_app = process(15, 0, "msedgewebview2.exe",
+                            ["msedgewebview2.exe", "--user-data-dir=D:/other/EBWebView"])
+        near_miss = process(16, 0, "msedgewebview2.exe",
+                            ["msedgewebview2.exe", "--user-data-dir=D:/fixture/player/webview-old/EBWebView"])
+        tasks = [exe, worker, window, renderer, signin, other_app, near_miss]
+        with patch.object(resource_usage.psutil, 'process_iter', return_value=tasks):
+            usage = resource_usage.Sampler("D:/fixture/player", 11).sample(10)
+        self.assertEqual(usage, {"cpu_percent": None, "cpu_peak": None, "ram_mib": 80, "processes": 4})
+
     def test_disappearing_or_inaccessible_process_does_not_end_sampling(self):
         worker = process(1, 0, 'pythonw.exe')
         vanished = process(2, 1, 'ffmpeg.exe')
