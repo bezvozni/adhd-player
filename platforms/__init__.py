@@ -12,8 +12,10 @@ rules/modernity.py and rules/vocal.py read these facts (from_facts) next to thei
 """
 import re
 
-MIX = re.compile(r"\b(mix(tape)?|dj set|live set|set @|@ |b2b|podcast|radio show|episode|ep\.?\s*\d+|"
-                 r"full album|compilation|megamix|continuous)\b", re.I)
+# A bare "mix" is a release version ("Original Mix", "Extended Mix", "Radio Mix", "VIP Mix"), so it is a track;
+# an hour-long "Summer Mix" is still out by MAX_TRACK_S. "@" needs a space after it: "Set @ Club", not "@someone".
+MIX = re.compile(r"\b(mixtape|dj[ -]?mix|megamix|continuous|mixed by|dj set|live set|b2b|podcast|radio show|episode|"
+                 r"ep\.?\s*\d+|full album|compilation)\b|(?:^|\s)@\s", re.I)
 INSTR = re.compile(r"instrumental|no vocals?|without vocals|без слов|без слів|без вокала", re.I)
 VOCAL = re.compile(r"\b(vocals?|singer|sung|lyrics?|rap|rapper|feat\.?|ft\.|featuring|acapella|a cappella|"
                    r"song ?writer|chanson|vocal house)\b", re.I)
