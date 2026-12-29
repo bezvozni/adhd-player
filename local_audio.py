@@ -37,6 +37,10 @@ MIN_AUDIO_BYTES = 1024
 # ready_tracks() looks recordings up by id up to this many; beyond it one pass over the tables is cheaper.
 # Measured on 55,000-row tables: 10,000 lookups take about a third of a full pass, 55,000 take 2.5 times one.
 KEYED_LOOKUPS = 10000
+# A retention that cannot complete yet (the library name is taken, the source file is gone) stays journaled.
+# Reads of the reserve retry it at most this often, so it is not retried, logged and written on every read.
+RETENTION_RETRY_S = 300
+_retention_retried = {}   # (videoId, source_path, target_path) -> time.monotonic() of the last failed retry from a read
 
 
 def maintain():
@@ -56,12 +60,20 @@ def table(con):
     con.execute("create table if not exists audio_retention(videoId text primary key, source_path text not null, "
                 "target_path text not null)")
     con.commit()
-    _recover_retention(con)
+    _recover_retention(con, from_read=True)
 
 
-def _recover_retention(con):
-    """Resume committed moves. Callers own the media lock; read-only serving never enters here."""
+def _recover_retention(con, from_read=False):
+    """Resume committed moves. Callers own the media lock; read-only serving never enters here.
+
+    finish() tries every journaled move at once, and so does the first table() call of a process (worker start).
+    A later table() call skips a move that failed in a table() call less than RETENTION_RETRY_S ago, so a move
+    that cannot complete yet costs one attempt per period and still completes once the obstacle is gone."""
+    now = time.monotonic()
     for vid, source, target in con.execute('select videoId,source_path,target_path from audio_retention').fetchall():
+        key = (vid, source, target)
+        if from_read and now - _retention_retried.get(key, -math.inf) < RETENTION_RETRY_S:
+            continue
         try:
             source, target = _safe_path(source), _safe_path(target)
             if not target.is_relative_to(Path(music.HERE, 'library').resolve()):
@@ -85,8 +97,11 @@ def _recover_retention(con):
                 os.replace(facts, destination)
             con.execute('delete from audio_retention where videoId=?', (vid,))
             con.commit()
+            _retention_retried.pop(key, None)
             music.log('audio: retained full listen', vid)
         except (OSError, ValueError) as error:
+            if from_read:
+                _retention_retried[key] = now
             con.execute('update local_audio set error=? where videoId=?', ('retention:' + type(error).__name__, vid))
             con.commit()
             music.log('audio: retention pending', vid, type(error).__name__)

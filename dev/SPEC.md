@@ -469,6 +469,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   (`test_local_audio.py::80_percent_or_seek_gap_does_not_count_as_whole_listen`).
 - The move is journaled and retried on start. Existing library files and metadata are never overwritten
   (`retention_recovers_after_file_move_before_database_update`, `retention_never_overwrites_an_existing_library_file`).
+  A move that cannot complete yet is retried from reads of the reserve at most once every 5 minutes, and completes
+  once the obstacle is gone (`stuck_retention_is_retried_from_reads_at_most_once_per_period`).
 - Pruning never deletes the queue, the current file, the library, explicit files or pending full listens
   (`prune_preserves_fifo_current_library_explicit_and_pending_files`).
 
