@@ -84,6 +84,17 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual((self.root / "player.html").read_text(), "v1")
         self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": False, "auto_exe": False})
 
+    def test_a_busy_update_still_answers_with_the_settings(self):
+        # The exe keeps the POST reply as its update state: without "settings" its menu shows every box unchecked.
+        updates.save_settings({"auto_core": True})
+        updates._state["busy"] = "check"
+        self.addCleanup(updates._state.update, busy="")
+        for action, reply in (("check", updates.check(self.root)), ("apply", updates.apply(self.root))):
+            with self.subTest(action):
+                self.assertEqual(reply["busy"], "check")
+                self.assertEqual(reply["settings"], {"auto_web": True, "auto_core": True, "auto_exe": False})
+                self.assertNotIn("files", reply)
+
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40   # commits of main, oldest first
 
