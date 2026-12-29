@@ -337,7 +337,6 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <p>Прошлые ставки</p><div id="bet-history"></div><p>Источники</p><div id="sources"></div><p>Поиск</p><small id="wlog"></small>
 </details>
 </main>
-<div hidden><span id="modebadge"></span><span id="tags"></span><textarea id="note"></textarea><span id="sent"></span><span id="notes"></span></div>
 
 <script>
 const APP_NAME='ADHD Player';
@@ -345,7 +344,7 @@ const APP_NAME='ADHD Player';
 // previous generation (null on a normal page load).
 const LIVE=globalThis.playerLive?.enter?.()??{alive:()=>true, prev:null};
 const whenLoaded=fn=>LIVE.prev?fn():addEventListener('load',fn);
-let P=null, q=[], cur=null, maxPos=0, devForced=null, picked=new Set();
+let q=[], cur=null, maxPos=0, picked=new Set();
 let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
 let trackLeft=false;  // a pause or another window took that wait over: cur is the track the listener left; see takeOverTrackWait()
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
@@ -384,25 +383,15 @@ async function api(path, body){
   return response.json();
 }
 
-/* ---- dev mode: on while the owner is looking at this window (visible + focused); 🛠 forces on/off/auto ---- */
-function looking(){ return document.visibilityState==='visible' && document.hasFocus() }
+/* ---- dev mode: the diagnostics show with ?dev, never for a guest ---- */
 function applyMode(){ const on = !GUEST && DEV_PANELS;
   $('dev').hidden = !on;
-  $('modebadge').textContent = devForced===null ? (on?'авто: смотришь':'авто') : (devForced?'вкл':'выкл');
   if(on) refreshDev(); }
-function toggleDev(){ devForced = devForced===null ? true : devForced ? false : null; applyMode() }
-['focus','blur','visibilitychange'].forEach(e=>window.addEventListener(e,applyMode));
 
 const bar=(v,good)=>good ? `<meter min="0" max="1" low="0.5" optimum="1" value="${v||0}"></meter>`
                             : `<meter min="0" max="1" high="0.5" optimum="0" value="${v||0}"></meter>`;
 const cut=(t,n=170)=>{ t=String(t??'—'); return n<=0 ? '' : t.length>n ? t.slice(0,n)+'…' : t };
 if(!GUEST) setInterval(()=>refreshDev(), 5000);
-document.querySelectorAll('#tags button').forEach(b=>b.onclick=()=>{ if(GUEST||!cur) return; const t=b.dataset.t;
-  b.dataset.on = b.dataset.on ? '' : '1'; b.textContent = (b.dataset.on?'✓ ':'') + b.textContent.replace(/^✓ /,''); api('/api/feedback',{videoId:cur.videoId,title:cur.title,artists:cur.artists,tags:[t]});
-  status('Marked · '+b.textContent.replace(/^✓ /,'')); if(['vocal','old','cover'].includes(t)) setTimeout(()=>nextTrack('alt_x'),400); });
-async function sendNote(){ const t=$('note').value.trim(); if(GUEST||!t) return;
-  await api('/api/feedback',{videoId:cur?.videoId,title:cur?.title,artists:cur?.artists,tags:[],text:t});
-  $('note').value=''; $('sent').textContent='сохранено — Claude прочитает'; setTimeout(()=>$('sent').textContent='',4000); refreshDev(); }
 
 /* ---- player ---- */
 const queueKey=t=>t.queue_id??(t.from_library?t.replay_token:t.videoId);
@@ -589,8 +578,8 @@ function refill(){
 if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
 /* No CSS, so the page is fitted by content: after every render fit() shortens lists and texts until the page is
    no taller than the window (adaptive to any size; nothing scrolls). Data is cached, rendering is separate. */
-let W=null, S=null, N=[];
-const FULL={queue:5, log:8, src:8, ev:170, notes:3, srcw:40, wide:1};
+let W=null, S=null;
+const FULL={queue:5, log:8, src:8, ev:170, srcw:40, wide:1};
 let LIM={...FULL};
 const stakePoints=v=>Number.isFinite(v)?(Math.max(-1,Math.min(1,v))+1)*50:null;
 function stakeText(v){
@@ -691,7 +680,6 @@ async function refreshDev(){
     if(details){
       S=await api('/api/stats');
       downloadState=null;
-      N=await api('/api/feedback');
     }else if(track && queueVisible()){
       const progress=await api('/api/downloads');
       if(Array.isArray(progress?.download_progress)) downloadState=progress;
@@ -817,7 +805,6 @@ function render(){
     const H=S.health||{};
     $('health').textContent=H.state==='struggling' ? '⚠ Выдача пока не улучшилась: последние ходы '+H.recent+' против '+H.before : '';
   }
-  $('notes').innerHTML = N.slice(0,LIM.notes).map(x=>`${esc(x.at)} · ${esc(cut(x.title||'',40))} · ${esc(x.tags||'')} ${x.text?'— '+esc(cut(x.text,80)):''}`).join('<br>');
   showQueueLine();
   renderChart();
   finishAltxTransition();
@@ -1141,7 +1128,6 @@ async function play(){
   if(version!==playVersion||!LIVE.alive()) return;
   endTrackWait();
   cur=q.shift()??exploratoryChoice(cur); maxPos=0; dwell=0; lastPos=null; halfskip=false;
-  document.querySelectorAll('#tags button').forEach(b=>{ b.dataset.on=''; b.textContent=b.textContent.replace(/^✓ /,'') });
   clearTimeout(gate); $('startbtn').hidden=true; W=null; $('why').textContent='—'; $('platform-feedback').textContent='';
   if(!cur){
     X?.pause(); started=false; started_=false;
@@ -1450,10 +1436,11 @@ LIVE.handover=()=>{
   // The host tries again a second later.
   if(altxGesture||altxTransition||volumeSetting) return null;
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
-  return {PID,P,q:[...q],cur,maxPos,devForced,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
+  return {PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
-    selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
+    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,LIM,trackDetailId,timelineZoom,downloadState,
+    // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
+    N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
@@ -1461,8 +1448,9 @@ LIVE.handover=()=>{
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
 };
 function liveAdopt(s){
-  ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
-    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
+  // A page from before issue #193 also hands over P, devForced, N and selectionLabSignature: nothing reads them now.
+  ({q,cur,maxPos,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
+    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,LIM,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.

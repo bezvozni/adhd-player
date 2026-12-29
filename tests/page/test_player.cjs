@@ -1220,7 +1220,7 @@ async function testGuestPlayback(){
   assert.equal(new Set(heard).size,11,'Use the catalog before replaying');
   assert.notEqual(page.run('cur.videoId'),heard.at(-1),'A new round avoids immediate repeats');
   await page.run('eventDelivery');
-  page.run("like(); $('dev').open=true; $('note').value='guest'; sendNote(); savedRefresh(); refreshResources(); refreshJevUsage()");
+  page.run("like(); $('dev').open=true; savedRefresh(); refreshResources(); refreshJevUsage()");
   assert.equal(page.run('moodReactions.at(-1).weight'),1);
   page.run('altx()'); page.fire('pagehide');
   assert.deepEqual(page.beaconUrls(),['/api/bye']);
@@ -1461,12 +1461,36 @@ async function testDiagnosticsRequests(){
   await settle(); await page.run('savedRefresh()');
   assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),1);
   page.run("releaseStats({counts:{},sources:[]})"); await page.run('pendingRefresh');
+  // Issue #193: the notes listed from GET /api/feedback were never shown, and that request waits on the database.
+  assert.equal(page.run("calls.some(c=>c.url.startsWith('/api/feedback'))"),false,'Open diagnostics do not ask for feedback notes');
   // Until the worker has collected its first snapshot it answers null: the view draws without the numbers.
   page.run("releaseStats=null; api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/stats')?null:url.startsWith('/api/track')?{}:[] }");
   await page.run('savedRefresh()');
   assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),2);
   assert.equal(page.run('S'),null);
   page.run('render()');
+}
+
+// Issue #193: the hidden tag buttons, note box and "looking" dev mode of an older design are gone. A page from before
+// still hands their state over (P, devForced, N, selectionLabSignature); the newer page takes the rest and plays on.
+async function testOldDevUiIsGone(){
+  for(const id of ['modebadge','tags','note','sent','notes']) assert(!html.includes(`id="${id}"`),'No hidden #'+id+' in the page');
+  const page=gestureHarness('?dev'); await page.start();
+  assert.equal(page.run('[typeof sendNote,typeof toggleDev,typeof looking,typeof devForced,typeof P,typeof N].join()'),
+    'undefined,undefined,undefined,undefined,undefined,undefined','The handlers and the state of the old dev UI are gone');
+  const handed=page.run('LIVE.handover()');
+  assert.deepEqual(['P','devForced','selectionLabSignature'].filter(key=>key in handed),[],'The handover carries none of them');
+  assert.equal(page.run('Array.isArray(LIVE.handover().N)&&LIVE.handover().N.length===0'),true,
+    'A revert to a page from before #193, which reads N on every render, still finds an empty list');
+  page.run(`
+    var older=Object.assign(LIVE.handover(),{P:null,devForced:true,selectionLabSignature:'["q-a"]',
+      N:[{at:'2026-12-01 10:00',title:'Song a',tags:'vocal',text:'a note of the older page'}]});
+    poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
+    liveAdopt(older); render();
+  `);
+  await settle();
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify({track:cur.videoId,heard:!X.audio.paused,playing:$('player-shell').dataset.playing})")),
+    {track:'a',heard:true,playing:'true'},'The newer page takes an older handover over and the track plays on');
 }
 
 async function testManualSwitchFlags(){
@@ -2202,6 +2226,7 @@ return vm.runInContext('pendingRefill',context);
   await testGuestPlayback();
   await testCommittedFIFO();
   await testDiagnosticsRequests();
+  await testOldDevUiIsGone();
   await testAlgorithmPanel();
   await testAlgorithmPanelStatsCadence();
   await testReplacedPageKeepsWhatTheWindowShowed();

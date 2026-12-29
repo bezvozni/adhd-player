@@ -195,8 +195,6 @@ previous one (`test_player.cjs`).
 
 - `?preview` lays out without playing or taking commands. `?guest` is guest mode (14.3). `?dev` shows the
   diagnostics panels: selection lab, resources, Codex/Jev usage, Drive tracks, recent events.
-- **Gap:** the tag buttons (`vocal`, `old`, `cover`, …) and the note box still have handlers but sit in a
-  hidden `div`. A tag of `vocal`, `old` or `cover` would also skip. Today they are unreachable.
 
 ---
 
@@ -731,7 +729,7 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
 5. *(fixed in the public snapshot: exe README on its own worker and self-update)*
 6. **Platform scope.** README presents Spotify, SoundCloud and TikTok as active; code defaults to YouTube Music only.
    Drafts #44, #45 revive them.
-7. **Hidden tags and notes.** Track tags and the note box have handlers but no visible controls.
+7. *(fixed in #193: the hidden tag buttons and note box are gone from the page)*
 8. **Dead player-backend code.** The page still carries comments and leftovers of the Spotify SDK, SoundCloud
    widget and YouTube IFrame backends (tests assert their scripts are not loaded); only local audio plays.
 9. **M60 volume boost** above Windows 100 % (#25) and **M64 scale design** (#24) are open.
