@@ -293,6 +293,17 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   assert.deepEqual([slow.dom.get('title').textContent,slow.dom.get('status').textContent,slow.dom.get('startbtn').hidden],
     ['Picking the next track…','Waiting for a track…',true],'The newer page shows the wait it took over, with nothing to press');
 
+  // Paused while it waited for the next track (issue #143): the newer page keeps the skipped track out of the window,
+  // and Resume asks for the next one.
+  const pausedWait=gestureHarness(); await pausedWait.start();
+  pausedWait.run('q=[]; exploration=null;'+waiting); pausedWait.run("nextTrack('early')"); await settle(); pausedWait.tick(2000);
+  pausedWait.run('emergencyPause()');
+  await replace(pausedWait,{worker:waiting});
+  assert.deepEqual([pausedWait.dom.get('title').textContent,pausedWait.dom.get('status').textContent,now(pausedWait).heard],
+    ['Picking the next track…','Emergency pause · Resume when ready',false],'The newer page shows no track during the pause');
+  pausedWait.run('resumePlayback()'); await settle();
+  assert.equal(pausedWait.run('X.audio.paused'),true,'Resume after the swap does not play the skipped track again');
+
   // The worker failed to answer: the old page shows it and tries again every second. The newer page does too.
   const failing=gestureHarness();
   failing.run(`q=[]; api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?Promise.reject(new Error('HTTP 500')):Promise.resolve([]) };`);
@@ -479,15 +490,65 @@ async function testWaitingForATrack(){
   assert.equal(text(quick,'title'),'Song b','A worker that answers within a second shows no waiting text');
   assert.equal(text(quick,'status'),'');
 
+  // Issue #143: a pause takes the wait over. The track that was left stays out of the window and out of the speakers:
+  // Resume asks the worker for the next track.
   const paused=gestureHarness(); await paused.start();
   paused.run(silentWorker);
   paused.tick(2000);
   assert.equal(text(paused,'title'),'Picking the next track…');
-  paused.run('emergencyPause()'); paused.tick(300);
-  assert.equal(text(paused,'title'),'Song a','A pause takes over: the window names its track again');
+  paused.run('emergencyPause()'); paused.tick(5000);
+  assert.equal(text(paused,'title'),'Picking the next track…','A pause does not bring back the track that was left');
+  assert.equal(text(paused,'artist'),'');
   assert.equal(text(paused,'status'),'Emergency pause · Resume when ready');
   assert.equal(paused.run('trackWait'),null);
+  assert.equal(paused.run('shownTrack()'),null);
+  paused.run('like()'); await settle();   // the Like key resumes during a pause
+  assert.equal(paused.run('X.audio.paused'),true,'Resume does not play the track that was left again');
+  assert.equal(paused.run('cur.videoId'),'a');
+  paused.tick(1600);
+  assert.equal(text(paused,'status'),'Waiting for a track…','Resume waits for the next track');
+  paused.run('answer([tracks[1]])'); await settle();   // waitingPlay, the play() the pause stopped, never resolves
+  assert.equal(paused.run('cur.videoId'),'b');
+  assert.equal(text(paused,'title'),'Song b');
   assert.equal(paused.run('shownTrack()===cur'),true);
+  assert.deepEqual(paused.events().map(e=>[e.kind,e.videoId]),[['end','a'],['start','b']],'The next track reports its start');
+
+  // A pause before the wait is on show: the track the listener just skipped leaves the window at once.
+  const early=gestureHarness(); await early.start();
+  early.run(silentWorker.replace("nextTrack('end')","nextTrack('early')"));
+  early.tick(500);
+  assert.equal(text(early,'title'),'Song a');
+  early.run('emergencyPause()'); early.tick(5000);
+  assert.equal(text(early,'title'),'Picking the next track…','A pause right after a skip shows no track');
+  early.run('resumePlayback()'); await settle();
+  assert.equal(early.run('X.audio.paused'),true,'and Resume does not play the skipped track again');
+
+  // A skip taken back within 200 ms (restoreAltx) brings the track back, so its wait for the next track ends there.
+  // A pause right after that is an ordinary pause: Resume continues the restored track.
+  const restored=gestureHarness(); await restored.start();
+  restored.run(silentWorker.replace("var waitingPlay=nextTrack('end');",''));
+  restored.run('var restoredAudio=X.audio; altx()'); restored.tick(100);
+  restored.run('altx()'); restored.tick(50);
+  assert.equal(restored.run('trackWait'),null,'Taking the skip back ends its wait for the next track');
+  restored.run('emergencyPause()'); restored.tick(5000);
+  assert.equal(text(restored,'title'),'Song a','A pause right after the skip was taken back keeps the restored track');
+  assert.equal(text(restored,'status'),'Emergency pause · Resume when ready');
+  assert.equal(restored.run('trackLeft'),false);
+  assert.equal(restored.run('shownTrack()===cur'),true);
+  restored.run('var pausedAt=X.audio.currentTime; resumePlayback()'); await settle();
+  assert.equal(restored.run('X.audio===restoredAudio&&!X.audio.paused'),true,'and Resume continues it');
+  assert.equal(restored.run('X.audio.currentTime===pausedAt'),true,'from where it was paused');
+  assert.equal(restored.run('cur.videoId'),'a');
+
+  // Another window takes the wait over: the same, and the Like key starts nothing.
+  const yielded=gestureHarness(); await yielded.start();
+  yielded.run(silentWorker); yielded.tick(2000);
+  yielded.run("api=async(url,body)=>{ calls.push({url,body}); return url==='/api/alive'?{active:'another'}:[] }");
+  assert.equal(await yielded.run('yieldToActivePage()'),true); yielded.tick(5000);
+  assert.equal(text(yielded,'title'),'Picking the next track…','Giving way does not bring back the track that was left');
+  assert.equal(text(yielded,'status'),'Playing in another window · This window is paused');
+  yielded.run('like()'); await settle();
+  assert.equal(yielded.run('X.audio.paused'),true,'The Like key does not start the track that was left');
 
   const down=gestureHarness(); await down.start();
   down.run("q=[]; exploration=null; refill=()=>Promise.reject(new Error('down')); nextTrack('end')");

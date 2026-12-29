@@ -347,6 +347,7 @@ const LIVE=globalThis.playerLive?.enter?.()??{alive:()=>true, prev:null};
 const whenLoaded=fn=>LIVE.prev?fn():addEventListener('load',fn);
 let P=null, q=[], cur=null, maxPos=0, devForced=null, picked=new Set();
 let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
+let trackLeft=false;  // a pause or another window took that wait over: cur is the track the listener left; see takeOverTrackWait()
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
 const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest');
 // The owner 2026-12-08: the lab and diagnostics are not part of the player window; open the page with ?dev to see them.
@@ -825,7 +826,7 @@ let emergencyPaused=false, emergencyResume=false;
 $('startbtn').onclick=()=>resumePlayback();
 function emergencyPause(){
   emergencyPaused=true;
-  ++playVersion; stopRetry(); clearTimeout(gate);
+  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait();
   X?.pause();
   started=false;
   for(const audio of B.local.files.values()) audio.pause();
@@ -836,10 +837,12 @@ function emergencyPause(){
 function togglePause(){ return emergencyPaused?resumePlayback():emergencyPause() }
 function pausedByListener(){ return emergencyPaused }
 function resumePlayback(){
-  emergencyResume=emergencyPaused&&started_&&cur&&X?.audio&&!X.audio.ended;
+  // The same track and position, unless the listener had left it and the page was waiting for the next one (issue #143).
+  const same=!trackLeft&&cur&&X?.audio&&!X.audio.ended;
+  emergencyResume=emergencyPaused&&started_&&same;
   emergencyPaused=false; showQueueLine();
   $('startbtn').textContent='Play music';
-  if(cur&&X?.audio&&!X.audio.ended) return X.play();
+  if(same) return X.play();
   return play();
 }
 function begun(){
@@ -1042,6 +1045,7 @@ function nameTrack(){
   document.title=APP_NAME+' · '+cur.title;
 }
 function showTrack(back=false){
+  trackLeft=false;
   flipTrack(back);
   moodTracks.set(cur.queue_id??cur.videoId,cur);
   if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
@@ -1062,7 +1066,7 @@ const AUDIO_WAIT_NOTICE_MS=1500;
    TRACK_WAIT_CLOCK_MS on the status line also says for how long. A quick answer shows none of this. The wait lasts
    through retries; it ends when the worker answers, or when something else takes over (a pause, another window). */
 const TRACK_WAIT_NOTICE_MS=1500, TRACK_WAIT_CLOCK_MS=10000;
-function shownTrack(){ return trackWait?.shown?null:cur }
+function shownTrack(){ return trackWait?.shown||trackLeft?null:cur }
 const pickingText=()=>picked.size?'Picking the next track…':'Picking the first track…';
 function waitedText(ms){
   const seconds=Math.floor(ms/1000);
@@ -1078,20 +1082,31 @@ function showTrackWait(){
   w.timer=setTimeout(showTrackWait,250);
   const waited=performance.now()-w.since;
   if(waited<TRACK_WAIT_NOTICE_MS) return;
-  if(!w.shown){
-    w.shown=true;
-    altxTransition?.animation?.cancel();   // the track that was fading out is no longer on show
-    $('title').textContent=pickingText();
-    $('artist').textContent=''; $('pick').textContent=''; document.title=APP_NAME;
-    updateTransport(); showQueue();
-  }
+  if(!w.shown){ w.shown=true; showNoTrack() }
   const said=(w.failed?'Could not load the queue':'Waiting for a track')+(waited<TRACK_WAIT_CLOCK_MS?'…':' · '+waitedText(waited));
   if($('status').textContent!==said) status(said);
+}
+// The window names no track: the one the listener left is gone and the next one has not been named.
+function showNoTrack(){
+  altxTransition?.animation?.cancel();   // the track that was fading out is no longer on show
+  $('title').textContent=pickingText();
+  $('artist').textContent=''; $('pick').textContent=''; document.title=APP_NAME;
+  updateTransport(); showQueue();
+}
+// A pause or another window takes the wait over (issue #143). The track the listener left does not come back: the
+// window goes on showing no track, and Resume or Play asks the worker for the next one. A track named later
+// (showTrack) ends this.
+function takeOverTrackWait(){
+  const w=trackWait; if(!w) return;
+  clearTimeout(w.timer); trackWait=null; trackLeft=true;
+  if(!w.shown&&cur) showNoTrack();
 }
 function endTrackWait(){
   const w=trackWait; if(!w) return;
   clearTimeout(w.timer); trackWait=null;
-  // Something else took over while the wait was on show: the window names its track again.
+  // The skip was taken back while the wait was on show (restoreAltx ends the wait at once): the window names the
+  // restored track again. A pause or another window does not end the wait here; takeOverTrackWait() keeps the track
+  // that was left out of the window.
   if(w.shown&&w.version!==playVersion&&cur){ nameTrack(); updateTransport(); showQueue() }
 }
 async function play(){
@@ -1173,7 +1188,8 @@ function restoreAltx(){
   const g=altxGesture; if(!g) return;
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
-  ++playVersion; stopRetry(); clearTimeout(gate); X?.pause();
+  // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
+  ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait(); X?.pause();
   const s=g.snapshot;
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
@@ -1203,7 +1219,7 @@ function altx(){
   return nextTrack('early',true);
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
-  if(trackWait) return;   // waiting for the worker to name a track: the one that was left is not started again
+  if(trackWait||trackLeft) return;   // no track is on show: the one that was left is not started again
   if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
@@ -1240,7 +1256,7 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
-  ++playVersion; stopRetry(); clearTimeout(gate);
+  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait();
   X?.pause();
   $('startbtn').hidden=!X?.audio;
   status('Playing in another window · This window is paused');
@@ -1422,7 +1438,7 @@ LIVE.handover=()=>{
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
     selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
-    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,
+    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
@@ -1431,6 +1447,7 @@ function liveAdopt(s){
   ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
+  trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;
@@ -1441,7 +1458,8 @@ function liveAdopt(s){
   for(const [id,a] of B.local.files) B.local.wire(a,id);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
-  if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
+  if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
+  else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
   // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, the
   // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above

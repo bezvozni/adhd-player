@@ -144,6 +144,33 @@ test.describe('silence', () => {
     await player.check('like-while-waiting');
   });
 
+  // Started as walk 1193093553 (issue #143): a pause while the page waits for the next track brought back the title of
+  // the track the listener had just skipped, and Resume played that track again.
+  test('the listener pauses while the page waits for a track', async ({ player, standin }) => {
+    standin.ready(1);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilShown('buffer', 'Now playing');
+    standin.holdNext();
+    await standin.press('altx');
+    await player.untilShown('status', 'Waiting for a track…');
+    await standin.press('pausetoggle');
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilSilentFor(2);
+    await player.untilDrawn();
+    await player.check('paused-while-waiting');
+
+    // Resume asks the worker for the next track: the skipped one is not heard again.
+    await standin.press('pausetoggle');
+    await player.untilShown('status', 'Waiting for a track…');
+    await player.untilSilentFor(2);
+    standin.ready(2);
+    await standin.releaseNext();
+    await player.untilHeard('basalt');
+    expect(standin.events.filter((event) => event.kind === 'start').map((event) => event.videoId),
+      'the worker hears of the next track starting').toEqual(['amber', 'basalt']);
+  });
+
   test('the listener pauses', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');
