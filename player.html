@@ -659,13 +659,13 @@ function provenanceText(t){return provenanceEntries(t).map(s=>s.label).join('\n'
 function formatClock(seconds){
   return Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 }
-function renderChart(...a){ return blocks['queue-view']?.renderChart(...a) }
-function updateChartProgress(...a){ return blocks['queue-view']?.updateChartProgress(...a) }
-function updateListProgress(...a){ return blocks['queue-view']?.updateListProgress(...a) }
-function zoomTimeline(...a){ return blocks['queue-view']?.zoomTimeline(...a) }
-function listLayout(...a){ return blocks['queue-view']?.listLayout(...a) }
-function listCurrentHeight(...a){ return blocks['queue-view']?.listCurrentHeight(...a) }
-function orientCard(...a){ return blocks['queue-view']?.orientCard(...a) }
+function renderChart(...a){ return callBlock('queue-view','renderChart',...a) }
+function updateChartProgress(...a){ return callBlock('queue-view','updateChartProgress',...a) }
+function updateListProgress(...a){ return callBlock('queue-view','updateListProgress',...a) }
+function zoomTimeline(...a){ return callBlock('queue-view','zoomTimeline',...a) }
+function listLayout(...a){ return callBlock('queue-view','listLayout',...a) }
+function listCurrentHeight(...a){ return callBlock('queue-view','listCurrentHeight',...a) }
+function orientCard(...a){ return callBlock('queue-view','orientCard',...a) }
 // The queue line in the top left corner: what waits, or, with nothing waiting, what happens to the one track there
 // is. "Now playing" is said only while that track has really started. The listener's pause makes it "Paused"; a wait
 // for audio or another window playing make it "Not playing", and the status line gives the reason. Called again
@@ -676,8 +676,8 @@ function showQueueLine(){
   $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
     picking||trackWait?pickingText():!cur?'Queue empty':started?'Now playing':pausedByListener()?'Paused':'Not playing';
 }
-function showTrackArtwork(...a){ return blocks['queue-view']?.showTrackArtwork(...a) }
-function trackCardShape(...a){ return blocks['queue-view']?.trackCardShape(...a) }
+function showTrackArtwork(...a){ return callBlock('queue-view','showTrackArtwork',...a) }
+function trackCardShape(...a){ return callBlock('queue-view','trackCardShape',...a) }
 let devRefreshPending=false, downloadState=null;
 async function refreshDev(){
   if(GUEST || $('dev').hidden || devRefreshPending) return;
@@ -701,19 +701,20 @@ async function refreshDev(){
     // Keep the last displayed information until the next diagnostics refresh.
   }finally{ devRefreshPending=false }
 }
-function renderResources(data){ return blocks['usage-rows']?.renderResources(data) }
-function refreshResources(){ return blocks['usage-rows']?.refreshResources() }
-function renderCodexUsage(data){ return blocks['usage-rows']?.renderCodexUsage(data) }
-function renderJevUsage(data){ return blocks['usage-rows']?.renderJevUsage(data) }
-function renderDriveTracks(count,archive){ return blocks['usage-rows']?.renderDriveTracks(count,archive) }
-function renderFfmpeg(tool){ return blocks['usage-rows']?.renderFfmpeg(tool) }
-function refreshJevUsage(){ return blocks['usage-rows']?.refreshJevUsage() }
-function renderSelectionLab(){ blocks['selection-lab']?.render() }
+function renderResources(data){ return callBlock('usage-rows','renderResources',data) }
+function refreshResources(){ return callBlock('usage-rows','refreshResources') }
+function renderCodexUsage(data){ return callBlock('usage-rows','renderCodexUsage',data) }
+function renderJevUsage(data){ return callBlock('usage-rows','renderJevUsage',data) }
+function renderDriveTracks(count,archive){ return callBlock('usage-rows','renderDriveTracks',count,archive) }
+function renderFfmpeg(tool){ return callBlock('usage-rows','renderFfmpeg',tool) }
+function refreshJevUsage(){ return callBlock('usage-rows','refreshJevUsage') }
+function renderSelectionLab(){ callBlock('selection-lab','render') }
 /* ---- UI blocks (ui/*.js): parts of the page that are replaced on their own. When a block's file changes, the page
    loads the new version and mounts it with the state of the old one; the rest of the page code does not run again.
    BLOCK_HOSTS says what each block gets from the page. A block that fails to load leaves its part empty and the
    player playing. ui/README.md lists the blocks. The functions that moved into a block keep a thin wrapper here
-   under their old name. ---- */
+   under their old name; each goes through callBlock(), so an error inside a block is logged and play(), the pause and
+   the refill around it carry on (issue #168). ---- */
 const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
@@ -727,14 +728,30 @@ const BLOCK_HOSTS={
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
 };
 const blocks={}, blockVersions={};
+let blockMounting=null;   // the block whose new version mountBlock() is drawing: its errors go back to mountBlock()
+// A block's error stays in the block: it is logged and the call gives nothing back, as when the block is not loaded.
+function callBlock(name,fn,...a){
+  try{ return blocks[name]?.[fn](...a) }
+  catch(error){ if(name===blockMounting) throw error; console.error('UI block '+name+' failed in '+fn,error) }
+}
 function mountBlock(name,module){
   const old=blocks[name], handed=LIVE.prev?.blocks?.[name]??(name==='algo-panel'&&LIVE.prev?.algoStats?{stats:LIVE.prev.algoStats}:undefined);
+  let next=null;
   try{
     const saved=old?old.state?.():handed;
     old?.dispose?.();
-    const next=module.mount(BLOCK_HOSTS[name](),saved);
-    blocks[name]=next; next.render?.(); if(old) next.remounted?.();
-  }catch(error){ console.error('UI block '+name+' failed to mount',error) }   // the previous version stays
+    next=module.mount(BLOCK_HOSTS[name](),saved);
+    blocks[name]=next; blockMounting=name;
+    next.render?.(); if(old) next.remounted?.();
+    blockMounting=null;
+  }catch(error){
+    blockMounting=null;
+    console.error('UI block '+name+' failed to mount',error);
+    // The previous version stays: the new one removes what it built, and the previous one draws again.
+    try{ next?.dispose?.() }catch{}
+    if(old) blocks[name]=old; else delete blocks[name];
+    try{ old?.render?.(); old?.remounted?.() }catch(error){ console.error('UI block '+name+' failed to draw again',error) }
+  }
 }
 const blockLoading=new Set();
 async function loadBlock(name,version){
@@ -761,8 +778,8 @@ async function checkBlocks(){
 if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(playerBlocks[name]) mountBlock(name,playerBlocks[name]) }   // tests hand the modules in
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
-function renderAlgoPanel(){ blocks['algo-panel']?.render() }
-function refreshAlgoStats(){ return blocks['algo-panel']?.refresh() }
+function renderAlgoPanel(){ callBlock('algo-panel','render') }
+function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshJevUsage(); setInterval(refreshJevUsage,3000) } });
@@ -1220,7 +1237,7 @@ function altx(){
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft) return;   // no track is on show: the one that was left is not started again
-  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
+  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); callBlock('algo-panel','recheckSoon'); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
