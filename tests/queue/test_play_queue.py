@@ -1,5 +1,6 @@
 """FIFO invariants and listening-paced planning, without accounts or models."""
 import concurrent.futures
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -181,6 +182,70 @@ class CommittedQueueTests(unittest.TestCase):
         self.assertEqual(limits['windows'], [dict(remaining_percent=86, window_minutes=10080, resets_at=self.now)])
         self.assertEqual(limits['credit_balance'], '0')
 
+    def test_codex_quota_is_read_only_when_usage_asks_and_the_last_read_is_a_minute_old(self):
+        class Asleep(Exception):
+            pass
+
+        class Refresh:   # stands in for QUOTA_REFRESH: waiting with nothing asked is where the monitor sleeps
+            asked = False
+            def set(self): self.asked = True
+            def clear(self): self.asked = False
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise AssertionError('the quota monitor must not wake up on a timer')
+                if not self.asked:
+                    raise Asleep
+                return True
+
+        def monitor():   # the worker's quota thread, until it waits with nobody asking
+            with self.assertRaises(Asleep):
+                codex_planner.monitor_quota()
+
+        def later(seconds):
+            codex_planner._quota_read -= seconds
+
+        reads = []
+        quota = dict(windows=[], credit_balance=None, unlimited_credits=False)
+        rows = [(t['videoId'], t['title'], t['artists']) for t in self.tracks[:3]]
+        with patch.object(codex_planner, 'QUOTA_REFRESH', Refresh()), \
+             patch.object(codex_planner, '_quota', None), patch.object(codex_planner, '_quota_read', None), \
+             patch.object(codex_planner, '_cli', return_value='codex'), \
+             patch.object(codex_planner, 'read_quota', side_effect=lambda command: reads.append(command) or quota):
+            monitor()
+            self.assertEqual(reads, [])   # no page asks: no codex app-server starts
+            self.assertIsNone(codex_planner.usage(self.con)['quota'])
+            monitor()
+            self.assertEqual(reads, ['codex'])
+            self.assertEqual(codex_planner.usage(self.con)['quota'], quota)
+            monitor()
+            later(59)
+            codex_planner.usage(self.con)
+            monitor()
+            self.assertEqual(len(reads), 1)   # a read under a minute old is kept
+            later(1)
+            codex_planner.usage(self.con)
+            monitor()
+            self.assertEqual(len(reads), 2)
+            with patch.object(codex_planner.intro, 'mood_evidence', return_value=None), \
+                 patch.object(codex_planner, '_plan', return_value=([1, 0], (10, 0, 2))):
+                codex_planner.plan_batch(self.con, rows, dict(llm_examples=2, manual_switches_per_minute=0))
+            monitor()
+            self.assertEqual(len(reads), 2)   # a plan alone starts no app-server
+            codex_planner.usage(self.con)
+            monitor()
+            self.assertEqual(len(reads), 3)   # but the next request reads the quota it spent at once
+
+    def test_codex_usage_survives_a_plan_marking_the_quota_stale_during_its_check(self):
+        class Clock:   # plan_batch on the Jev thread marks the quota stale between usage()'s two looks at it
+            def monotonic(self):
+                codex_planner._quota_read = None
+                return 1000.0
+
+        with patch.object(codex_planner, 'QUOTA_REFRESH') as refresh, \
+             patch.object(codex_planner, '_quota_read', 0.0), patch.object(codex_planner, 'time', Clock()):
+            codex_planner.usage(self.con)
+        refresh.set.assert_called_once_with()
+
     def test_only_actual_start_or_explicit_failure_consumes_matching_occurrence(self):
         first = self.commit(self.tracks[:2], 2)[0]
         for kind in ('early', 'end', 'like'):
@@ -294,6 +359,61 @@ class CommittedQueueTests(unittest.TestCase):
         self.assertGreater(longer_listening['selection_trust'], better_bets['selection_trust'])
         self.con.execute('update plays set bet_score=null')
         self.assertIsNone(profile(1200)['selection_metrics']['bet_accuracy_percent'])
+
+    def test_selection_reads_recent_history_without_scanning_it(self):
+        """Selection runs under the main lock: it reaches the latest skips and ends through the index on `at` and
+        converts only the latest start time, with the same results as a full scan (issue #189)."""
+        for queue_id in range(1, 61):
+            at = self.now - 2 * ((60 - queue_id) // 2)   # pairs share a time; the play id orders such ties
+            kind = 'end' if queue_id % 3 else 'early'
+            self.con.execute('insert into queue_transitions(token,kind,at,dwell_s) values(?,?,?,?)',
+                             ('q:' + str(queue_id), kind, at, queue_id % 7))
+            self.con.execute("""insert into plays(videoId,outcome,dwell_s,length_s,queue_id,bet_score,reward)
+                             values('sc:fixture',?,?,120,?,.5,?)""",
+                             ('done' if kind == 'end' else 'early', 10 * (queue_id % 12), queue_id,
+                              1 if kind == 'end' else -.5))
+        for i in range(50):   # inserted out of order; the latest start was 100 s ago
+            self.con.execute("insert into served values(?,datetime(?,'unixepoch'))",
+                             ('served' + str(i), self.now - 100 - 10 * ((37 * i + 11) % 50)))
+        play_queue.policy(self.con, self.now)   # writes the policy row
+        self.con.commit()
+        reader = music.db(); self.addCleanup(reader.close)
+        converted = []
+
+        def strftime(fmt, value):   # a connection may replace a built-in SQL function; this one counts its calls
+            converted.append(value)
+            return value and str(int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp()))
+
+        reader.create_function('strftime', 2, strftime)   # before the reader prepares any statement that uses it
+
+        class Recorder:
+            def __init__(self, con):
+                self.con, self.queries = con, []
+
+            def execute(self, sql, params=()):
+                self.queries.append((sql, params))
+                return self.con.execute(sql, params)
+
+        def read():
+            recorder = Recorder(reader)
+            results = (play_queue.trust_profile(recorder, self.now, 12, 12, 400),
+                       play_queue.read_policy(recorder, self.now), play_queue.discovery_workload(recorder, self.now))
+            return results, recorder.queries
+
+        indexed, queries = read()
+        self.assertEqual(len(converted), 1)   # the latest start only, not each of the 50
+        self.assertEqual(indexed[1]['cadence_seconds'], 100)
+        self.assertEqual(indexed[0]['selection_metrics']['listen_count'], 24)   # the 24 latest transitions
+        history = [(sql, params) for sql, params in queries
+                   if 'queue_transitions' in sql and sql.lstrip().lower().startswith('select')]
+        self.assertEqual(len(history), 3)   # trust_profile, read_policy and discovery_workload
+        for sql, params in history:
+            plan = [row[3] for row in reader.execute('explain query plan ' + sql, params)]
+            self.assertTrue(any('USING INDEX queue_transitions_at' in step for step in plan), plan)
+            self.assertFalse([step for step in plan if step.startswith('SCAN') or step == 'USE TEMP B-TREE FOR ORDER BY'],
+                             plan)
+        self.con.execute('drop index queue_transitions_at')
+        self.assertEqual(read()[0], indexed)
 
     def test_acquaintance_gives_unexplored_styles_a_chance(self):
         self.con.execute("INSERT INTO arm(key,n,sum_r) VALUES('fam:techno', 100, 0)")

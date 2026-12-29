@@ -35,7 +35,8 @@ One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
 - Take paths from `tests/paths.py` (`ROOT`, `CACHE`), not from `__file__`: a test file's own folder
   is not the repository root.
 - `tests/repo/test_layout.py` fails when a `test_*` file is outside `tests/` (the carousel templates in `.github/scripts/` keep their own test beside them), a test folder has no
-  `__init__.py`, or CI stops running a test script.
+  `__init__.py`, CI stops running a test script, or a test file's `if __name__ == "__main__"` block is not at its end
+  (run directly, the file would skip every test below it).
 - Code that only runs on Windows is tested through mocks. A test that truly needs the owner's PC
   calls `unittest.skip` with the reason.
 - A test that must press real keys or move the real Windows volume goes to `exe/` with

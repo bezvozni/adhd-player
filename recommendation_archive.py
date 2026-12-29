@@ -398,6 +398,10 @@ def ensure(con):
         con.execute('alter table recommendation_audio add column priority integer not null default 3')
         _backfill_priority(con)
     con.execute('create index if not exists recommendation_audio_order on recommendation_audio(priority, updated)')
+    # archive_one's candidate query reads only rows not yet archived, in this order. Without this partial
+    # index every idle poll steps over the whole archive, which only grows, while holding music._lock.
+    con.execute("create index if not exists recommendation_audio_pending on recommendation_audio"
+                "(priority, updated, videoId) where state<>'archived'")
     root = frontier(con, 'home', 'home', {'title': 'YouTube Music Home'})
     for kind, title in SURFACES:
         frontier(con, kind, kind, {'title': title})
@@ -611,15 +615,24 @@ def _collect_surface(con, y, sid, kind, now):
             ingest(con, shelf_id, kind, key, key, rows, {})
 
 
+def _active_platform_sql():
+    """SQL condition and parameters keeping only ids of active platforms, mapped as platform_scope.of_video does."""
+    cases = ' '.join(f"when '{prefix}' then '{name}'" for prefix, name in platform_scope.VIDEO_PREFIXES.items())
+    active = sorted(platform_scope.active_platforms())
+    return f"(case substr(videoId,1,3) {cases} else 'youtube' end) in ({','.join('?' * len(active))})", active
+
+
 def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
     drive_audio._check_rate_limit()
     hub = client()  # Missing routing is a failure, never permission for direct download.
     max_priority = 4 if settings().get('archive_deep_sources') else MAX_AUDIO_PRIORITY
+    platforms_sql, platforms = _active_platform_sql()
     with music._lock:
-        candidates = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
-                                 'and priority<=? and next_attempt<=? order by priority,updated,videoId limit 25',
-                                 (max_priority, time.time())).fetchall()
-        row = next((r for r in candidates if platform_scope.active(platform_scope.of_video(r[0]))), None)
+        # Switched-off platforms are excluded in the query itself, so their queued backlog cannot block the rest.
+        row = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
+                          f'and priority<=? and next_attempt<=? and {platforms_sql} '
+                          'order by priority,updated,videoId limit 1',
+                          (max_priority, time.time(), *platforms)).fetchone()
         if not row:
             return None
         vid, request_id = row
@@ -653,7 +666,7 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
             controller.update_bytes(_slot, len(data))
         ffmpeg = ffmpeg_tool.ffmpeg()
         with _DECODE_SEM:
-            vector, highlights, decoded_duration = intro.analyze_bytes_with_duration(data, ffmpeg)
+            vector, highlights, onset, decoded_duration = intro.analyze_bytes_with_duration(data, ffmpeg)
             if not facts.get('duration_verified', True):
                 expected = float(facts.get('expected_duration') or facts.get('duration') or 0)
                 measured = decoded_duration if (decoded_duration and expected < 590) else None
@@ -677,7 +690,7 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
                 with audio_staging.directory(music.HERE) as folder:
                     temp_path = folder / ('analyze' + ext)
                     temp_path.write_bytes(data)
-                    vector, highlights = intro.analyze(temp_path, ffmpeg)
+                    vector, highlights, onset = intro.analyze_full(temp_path, ffmpeg)
         if controller is not None:
             controller.pace_upload(stop)
         cloud = drive_audio.archive_bytes(con, vid, data, ext, facts['duration'],
@@ -686,7 +699,7 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
             platform = platform_scope.of_video(vid)
             subject = catalog.entity(con, platform, 'track', vid)
             catalog.observe(con, subject, 'yt-dlp:audio', facts)
-            intro.cache(con, vid, facts['sha256'], vector, highlights)
+            intro.cache(con, vid, facts['sha256'], vector, highlights, onset)
             trow = con.execute('select title,artists from tracks where videoId=?', (vid,)).fetchone()
             title, artists = trow if trow else ('', '')
             music.pool_table(con)

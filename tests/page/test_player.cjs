@@ -4,6 +4,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+// The tests run as one promise chain on fake timers. When a test awaits a promise that never settles, node runs out
+// of work and would exit 0 without running the rest; a run that did not reach the last line fails instead (issue #154).
+let finished = false;
+process.on('exit', code => {
+  if (finished || code !== 0) return;
+  console.error('Browser contracts did not finish: a test awaited a promise that never settled, so the tests after it did not run');
+  process.exitCode = 1;
+});
+
 const html = fs.readFileSync(path.join(__dirname, '..', '..', 'player.html'), 'utf8');
 const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 // UI blocks (ui/*.js) are ES modules the page imports; here each one is evaluated inside the page's own context.
@@ -1228,7 +1237,7 @@ async function testGuestPlayback(){
   assert.equal(new Set(heard).size,11,'Use the catalog before replaying');
   assert.notEqual(page.run('cur.videoId'),heard.at(-1),'A new round avoids immediate repeats');
   await page.run('eventDelivery');
-  page.run("like(); $('dev').open=true; $('note').value='guest'; sendNote(); savedRefresh(); refreshResources(); refreshJevUsage()");
+  page.run("like(); $('dev').open=true; savedRefresh(); refreshResources(); refreshJevUsage()");
   assert.equal(page.run('moodReactions.at(-1).weight'),1);
   page.run('altx()'); page.fire('pagehide');
   assert.deepEqual(page.beaconUrls(),['/api/bye']);
@@ -1380,6 +1389,34 @@ async function testAlgorithmPanel(){
   assert.equal(guest.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),0);
 }
 
+// #201: what moved a bet is worked out once, by the page's betContributions. The track card's reasons (choiceReasons)
+// and the algorithm panel read the same values, also for an older pick that has only the saved components and prior.
+async function testBetContributionsWorkedOutOnce(){
+  assert(!blockSources['algo-panel'].includes('bet_prior'),'The panel keeps no copy of the fallback');
+  const page=gestureHarness(); await page.start();
+  assert.equal(page.run("BLOCK_HOSTS['algo-panel']().betContributions"),page.run('betContributions'),
+    'The panel gets the page\'s betContributions through its host');
+  page.run(`cur={queue_id:'q-old',videoId:'old',title:'Older pick',bet_score:.3,bet_prior:.06,
+    bet_components:{experience:.2,game:-.1,similarity:.05,account:-.4}}; blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  assert.deepEqual(JSON.parse(page.run('JSON.stringify(betContributions(cur))')),
+    {experience:.2,game:-.1,similarity:.05,prior:-.06,account:.6});
+  assert.equal(page.run('choiceReasons(cur)'),
+    'Past listening ↑ · This session ↓ · Similar tracks ↑ · Initial rank ↓ · Personal library ↑','Card reasons as before');
+  const rows=()=>[...page.dom.get('algo-current').innerHTML.matchAll(/data-signal="(\w+)".*?<\/td><td>([^<]*)<\/td><\/tr>/g)]
+    .map(([,key,points])=>key+' '+points);
+  assert.deepEqual(rows(),['account +30.0','experience +10.0','game −5.0','prior −3.0','similarity +2.5'],
+    'The panel shows the same signals, strongest first, as before');
+  // The panel draws what the host's function returns, not a calculation of its own.
+  page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
+    betContributions:()=>({calibration:-.2})}); blocks['algo-panel'].render()`);
+  assert.deepEqual(rows(),['calibration −10.0']);
+  // A page older than the block passes no betContributions (the block can load a moment before the page code is
+  // replaced): the panel draws without a breakdown instead of throwing.
+  assert.doesNotThrow(()=>page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
+    betContributions:undefined}); blocks['algo-panel'].render()`));
+  assert(page.dom.get('algo-current').innerHTML.includes('No signal breakdown recorded'));
+}
+
 // The stats read must not pile onto a busy worker: the wait between reads counts from the end of the previous one,
 // whether it was answered or failed. Before the first track the panel reads too; the worker holds the collection back
 // while it picks its first track after a start (player.stats).
@@ -1469,12 +1506,36 @@ async function testDiagnosticsRequests(){
   await settle(); await page.run('savedRefresh()');
   assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),1);
   page.run("releaseStats({counts:{},sources:[]})"); await page.run('pendingRefresh');
+  // Issue #193: the notes listed from GET /api/feedback were never shown, and that request waits on the database.
+  assert.equal(page.run("calls.some(c=>c.url.startsWith('/api/feedback'))"),false,'Open diagnostics do not ask for feedback notes');
   // Until the worker has collected its first snapshot it answers null: the view draws without the numbers.
   page.run("releaseStats=null; api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/stats')?null:url.startsWith('/api/track')?{}:[] }");
   await page.run('savedRefresh()');
   assert.equal(page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),2);
   assert.equal(page.run('S'),null);
   page.run('render()');
+}
+
+// Issue #193: the hidden tag buttons, note box and "looking" dev mode of an older design are gone. A page from before
+// still hands their state over (P, devForced, N, selectionLabSignature); the newer page takes the rest and plays on.
+async function testOldDevUiIsGone(){
+  for(const id of ['modebadge','tags','note','sent','notes']) assert(!html.includes(`id="${id}"`),'No hidden #'+id+' in the page');
+  const page=gestureHarness('?dev'); await page.start();
+  assert.equal(page.run('[typeof sendNote,typeof toggleDev,typeof looking,typeof devForced,typeof P,typeof N].join()'),
+    'undefined,undefined,undefined,undefined,undefined,undefined','The handlers and the state of the old dev UI are gone');
+  const handed=page.run('LIVE.handover()');
+  assert.deepEqual(['P','devForced','selectionLabSignature'].filter(key=>key in handed),[],'The handover carries none of them');
+  assert.equal(page.run('Array.isArray(LIVE.handover().N)&&LIVE.handover().N.length===0'),true,
+    'A revert to a page from before #193, which reads N on every render, still finds an empty list');
+  page.run(`
+    var older=Object.assign(LIVE.handover(),{P:null,devForced:true,selectionLabSignature:'["q-a"]',
+      N:[{at:'2026-12-01 10:00',title:'Song a',tags:'vocal',text:'a note of the older page'}]});
+    poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
+    liveAdopt(older); render();
+  `);
+  await settle();
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify({track:cur.videoId,heard:!X.audio.paused,playing:$('player-shell').dataset.playing})")),
+    {track:'a',heard:true,playing:'true'},'The newer page takes an older handover over and the track plays on');
 }
 
 async function testManualSwitchFlags(){
@@ -2041,7 +2102,8 @@ async function testBlocksReadThePageThroughTheirHost(){
     const saved=blocks[name]?.state?.(); blocks[name]?.dispose?.();
     blocks[name]=module.mount(page.run(`BLOCK_HOSTS[${JSON.stringify(name)}]()`),saved);
   }
-  page.run('showQueue=savedQueueView');
+  // The page logs a block's error instead of throwing it (issue #168), so the log is checked too.
+  page.run('showQueue=savedQueueView; var drawErrors=[]; console={...console,error:(...a)=>drawErrors.push(a.map(String).join(" "))}');
   // Every way the page draws a block: the queue view on the timeline, zoomed, as a list and with no track; the usage
   // rows' render functions themselves (their refresh swallows errors); the algorithm panel's refresh.
   const draws=['showQueue()','fit()','updateTransport()','renderChart()','zoomTimeline(1)','zoomTimeline(-1)',
@@ -2053,10 +2115,54 @@ async function testBlocksReadThePageThroughTheirHost(){
     "renderDriveTracks(3,null); renderFfmpeg({state:'missing'}); blocks['usage-rows'].render()"];
   for(const draw of draws){
     assert.doesNotThrow(()=>{ page.run(draw); page.flushFrames() },'The blocks draw from their host alone: '+draw);
+    assert.deepEqual(JSON.parse(page.run('JSON.stringify(drawErrors.splice(0))')),[],'The blocks draw from their host alone: '+draw);
   }
   await assert.doesNotReject(()=>page.run("blocks['algo-panel'].refresh()"),'The algorithm panel refreshes from its host alone');
   assert(page.dom.get('track-current-stake').textContent.includes('Bet 30'),'The card of the current track describes it');
   assert(page.dom.get('selection-work').innerHTML.includes('Bet:'),'The selection lab drew the current track');
+}
+// Issue #168: a block whose code throws (a defect in ui/*.js reaches open windows without a reload) stays inside its
+// part of the window. The error is logged; play(), the pause and the refill around it carry on; and a new version that
+// throws while it draws leaves the previous version in place.
+async function testBrokenBlockKeepsTheMusic(){
+  const watch=page=>page.run('var blockErrors=[]; console={...console,error:(...a)=>blockErrors.push(String(a[0]))}');
+  const logged=page=>JSON.parse(page.run('JSON.stringify(blockErrors.splice(0))'));
+  const breakChart="blocks['queue-view'].updateChartProgress=()=>{ throw new Error('defect in the queue view') }";
+
+  const page=gestureHarness(); watch(page);
+  page.run('Audio.prototype.play=()=>Promise.resolve(); '+breakChart);   // the file loads, its sound has not started
+  await assert.doesNotReject(()=>page.run('play()'),'play() carries on past the broken block');
+  await settle();
+  assert.equal(page.run('cur.videoId'),'a');
+  assert.equal(page.run("calls.filter(x=>x.url.startsWith('/api/next')).length"),1,'play() asks for the refill');
+  page.tick(1500);
+  assert.equal(page.dom.get('status').textContent,'Waiting for audio…','and says that it waits for the sound');
+  assert(logged(page).includes('UI block queue-view failed in updateChartProgress'),'The error is logged');
+
+  const paused=gestureHarness(); watch(paused); await paused.start();
+  paused.run(breakChart+"; blocks['algo-panel'].recheckSoon=()=>{ throw new Error('defect in the algorithm panel') }; like()");
+  assert(paused.run("calls.some(x=>x.url==='/api/rate')"),'A like is sent past the broken block');
+  paused.run('q=[]; exploration=null; refill=()=>new Promise(()=>{}); nextTrack(\'early\')'); paused.tick(500);
+  assert.doesNotThrow(()=>paused.run('emergencyPause()'),'The pause key works past the broken block');
+  assert.deepEqual([paused.dom.get('status').textContent,paused.dom.get('startbtn').hidden],
+    ['Emergency pause · Resume when ready',false],'The pause shows Resume');
+  const errors=logged(paused);
+  assert(['UI block algo-panel failed in recheckSoon','UI block queue-view failed in updateChartProgress'].every(e=>errors.includes(e)),
+    'Both errors are logged');
+
+  const swapped=gestureHarness(); watch(swapped); await swapped.start();
+  swapped.run(`showQueue=savedQueueView; fit(); var previous=blocks['queue-view'];
+    mountBlock('queue-view',{mount:host=>({...playerBlocks['queue-view'].mount(host),renderChart(){ throw new Error('defect in the new version') }})})`);
+  assert.equal(swapped.run("blocks['queue-view']===previous"),true,'A new version that throws while it draws: the previous one stays');
+  assert.deepEqual(logged(swapped),['UI block queue-view failed to mount']);
+  assert.equal(swapped.run("chartNodes.has('q:q-a')"),true,'and draws the queue again');
+  swapped.run('fit(); updateTransport()');
+  assert.deepEqual(logged(swapped),[],'The page draws with the previous version');
+  swapped.run(`var panel=blocks['algo-panel'];
+    mountBlock('algo-panel',{mount:(host,saved)=>({...playerBlocks['algo-panel'].mount(host,saved),render(){ throw new Error('defect') }})})`);
+  assert.equal(swapped.run("blocks['algo-panel']===panel"),true,'A block whose render() throws keeps its previous version too');
+  swapped.run("delete blocks['selection-lab']; mountBlock('selection-lab',{mount:()=>({render(){ throw new Error('defect') }})})");
+  assert.equal(swapped.run("'selection-lab' in blocks"),false,'With no previous version the part stays empty');
 }
 async function testBetGraphWithAnEmptyQueue(){
   const empty=gestureHarness(); await empty.start();
@@ -2167,7 +2273,9 @@ return vm.runInContext('pendingRefill',context);
   await testGuestPlayback();
   await testCommittedFIFO();
   await testDiagnosticsRequests();
+  await testOldDevUiIsGone();
   await testAlgorithmPanel();
+  await testBetContributionsWorkedOutOnce();
   await testAlgorithmPanelStatsCadence();
   await testReplacedPageKeepsWhatTheWindowShowed();
   await testReplacedPageStartsMusicWhenNothingPlays();
@@ -2184,6 +2292,7 @@ return vm.runInContext('pendingRefill',context);
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
+  await testBrokenBlockKeepsTheMusic();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
@@ -2311,5 +2420,6 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
   assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});

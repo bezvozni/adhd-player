@@ -96,6 +96,13 @@ def analyze(path, ffmpeg):
     return opening, highlights
 
 
+def _analyze_samples(samples):
+    """(opening, highlights, onset_ms, decoded_seconds) of decoded mono PCM, the same for a file and for bytes."""
+    opening = signature(samples)
+    return (opening, moments(samples) if opening is not None else [], audible_onset_ms(samples),
+            float(samples.size) / RATE if samples.size else None)
+
+
 def analyze_full(path, ffmpeg):
     """Opening signature, strong moments and the audible onset of one local file."""
     try:
@@ -103,26 +110,21 @@ def analyze_full(path, ffmpeg):
                                  "-t", "600", "-ac", "1", "-ar", str(RATE),
                                  "-f", "f32le", "pipe:1"], capture_output=True, timeout=12,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
-        samples = np.frombuffer(result.stdout, dtype="<f4")
-        opening = signature(samples)
-        return opening, moments(samples) if opening is not None else [], audible_onset_ms(samples)
+        return _analyze_samples(np.frombuffer(result.stdout, dtype="<f4"))[:3]
     except (OSError, subprocess.SubprocessError, ValueError):
         return None, [], None
 
 
 def analyze_bytes_with_duration(data, ffmpeg):
-    """Analyze bounded in-memory audio and return (opening, highlights, decoded_seconds) in one ffmpeg pass."""
+    """Analyze bounded in-memory audio and return (opening, highlights, onset_ms, decoded_seconds) in one ffmpeg pass."""
     try:
         result = subprocess.run([str(ffmpeg), "-v", "error", "-i", "pipe:0", "-vn",
                                  "-t", "600", "-ac", "1", "-ar", str(RATE),
                                  "-f", "f32le", "pipe:1"], input=data, capture_output=True, timeout=12,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
-        samples = np.frombuffer(result.stdout, dtype="<f4")
-        duration = float(samples.size) / RATE if samples.size else None
-        opening = signature(samples)
-        return opening, (moments(samples) if opening is not None else []), duration
+        return _analyze_samples(np.frombuffer(result.stdout, dtype="<f4"))
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None, [], None
+        return None, [], None, None
 
 
 def ensure(con):

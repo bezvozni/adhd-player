@@ -102,6 +102,23 @@ class PlatformFeedbackTests(unittest.TestCase):
         sp_like.assert_called_once_with('PUT','me/library',params={'uris':'spotify:track:456'})
         yt.return_value.rate_song.assert_called_once_with('abcdefghijk','LIKE')
 
+    def test_missing_or_unknown_rating_changes_nothing(self):
+        # Only LIKE and DISLIKE are ratings: anything else must not dislike the track or unlike it anywhere.
+        import spotify
+        vids=('sc:123','sp:456','abcdefghijk')
+        self.assertEqual([list(feedback.targets(self.con,v)) for v in vids],[['soundcloud'],['spotify'],['youtube']])
+        for rating in ({},{'rating':None},{'rating':'like'},{'rating':'DISLKE'},{'rating':'INDIFFERENT'}):
+            for vid in vids:
+                with self.subTest(rating=rating,vid=vid),patch.object(sc,'like') as like,patch.object(sc,'unlike') as unlike,\
+                        patch.object(spotify,'call') as sp,patch.object(music,'api') as yt,patch.object(music,'log') as log:
+                    player.on_rate(dict(videoId=vid,title='Pulse',artists='Artist',**rating))
+                    like.assert_not_called();unlike.assert_not_called();sp.assert_not_called()
+                    yt.return_value.rate_song.assert_not_called()
+                    log.assert_called_once()
+                    self.assertIn('ignored',log.call_args.args[0])
+        self.assertEqual(self.con.execute('select count(*) from disliked').fetchone()[0],0)
+        self.assertEqual(self.con.execute('select count(*) from liked').fetchone()[0],0)
+
     def test_catalog_duration_mismatch_cannot_mirror_feedback_on_equal_names(self):
         if 'yt_twin' not in {r[1] for r in self.con.execute('pragma table_info(tracks)')}:
             self.con.execute("alter table tracks add column yt_twin text")

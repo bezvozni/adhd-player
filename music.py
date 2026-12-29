@@ -36,7 +36,7 @@ WORKERS = 12
 
 # Title rules live in rules/titles.py; music.title_rules_fail stays for the selection code in player.py.
 from rules.titles import (CALM_TITLE, CLASSICAL, COVER, FARM, FEAT, NO_VOCALS_TITLE, OFFICIAL,  # noqa: E402,F401
-                          VARIANT, title_rules_fail)  # noqa: F401  (player.py and sources/* read these from music)
+                          REISSUE, VARIANT, title_rules_fail)  # noqa: F401  (player.py and sources/* read these from music)
 
 _lock = threading.Lock()
 NO_WINDOW = desktop.NO_WINDOW  # hidden worker: ffmpeg must not flash console windows
@@ -191,8 +191,8 @@ def pool_ready(con):
             continue
         if COVER.search(title or "") or CLASSICAL.search(f"{title} {arts}"):  # rules added after it was checked
             continue
-        if re.search(r"\b(remaster\w*|anniversary|re-?recorded|redux|reissue)\b", title or "", re.I):
-            continue  # same reissue words as rules/modernity.py (for tracks judged before it existed)
+        if REISSUE.search(title or ""):
+            continue  # the reissue words of rules/titles.py (for tracks judged before the rule existed)
         if CALM_TITLE.search(f"{title} {arts}"):  # "Chill Beats Lofi — Coffee at Night", "Study Calm Sounds"…
             continue
         if FARM.search(arts or "") or vtypes.get(vid) not in OFFICIAL + ("SPOTIFY", "SOUNDCLOUD", "TIKTOK"):  # farms; uploads / type unknown
@@ -237,7 +237,9 @@ def pool_ready(con):
 
 def verdict(con, t, source_title=""):
     """Every rule for one track -> (verdict, reason). The two main criteria are separate modules (rules/):
-    modernity (2022+ original, confidence 0..1) and vocal (strength of distracting vocals 0..1)."""
+    modernity (2022+ original, confidence 0..1) and vocal (strength of distracting vocals 0..1).
+    The decision is stored in tracks.verdict / tracks.reason (a calm or cover verdict stays), the early ones
+    (disliked, ugc, farm) too, so worker.reassess_pool can skip them."""
     from rules import evidence, modernity, vocal
     if str(t.get('videoId') or '').startswith('tt:'):
         from sources import tiktok
@@ -253,17 +255,24 @@ def verdict(con, t, source_title=""):
                         "artists=coalesce(excluded.artists,tracks.artists)",
                         (t["videoId"], title, artists))
             con.commit()
+
+        def early(out, why):  # decided before modernity and vocal run
+            with _lock:
+                con.execute("update tracks set verdict=case when verdict in ('calm','cover') then verdict else ? end, "
+                            "reason=? where videoId=?", (out, why[:500], t["videoId"]))
+                con.commit()
+            return out, why
         if disliked(con, t):
-            return "disliked", "Alt+X"
+            return early("disliked", "Alt+X")
         vt = t.get("videoType")
         if vt:
             with _lock:
                 con.execute("insert or ignore into tracks(videoId,title) values(?,?)", (t["videoId"], t.get("title")))
                 con.execute("update tracks set vtype=? where videoId=?", (vt, t["videoId"])); con.commit()
             if vt not in OFFICIAL:
-                return "ugc", f"not an official release ({vt})"
+                return early("ugc", f"not an official release ({vt})")
         if FARM.search(names(t)):
-            return "farm", f"content-farm artist name: {names(t)}"
+            return early("farm", f"content-farm artist name: {names(t)}")
         m = modernity.assess(con, t)
         v = None
         if m.score >= modernity.PASS:
@@ -301,24 +310,30 @@ def plays_table(con):
                 "artists text, length_s real, heard_s real, outcome text, at text)")
 
 
+def _first_artist(arts):
+    """The first artist of an artist string, Unicode-normalized: 'A, B', 'A & B' and 'A і B' all give 'a'."""
+    return _nt((arts or "").replace(" і ", ",").replace(" & ", ",").split(",")[0])
+
+
 def affinity(con):
-    """Lasting preference: +1 for a completed artist, +0.5 for its source, +3 for a liked artist."""
+    """Lasting preference: +1 for a completed artist, +0.5 for its source, +3 for a liked artist. Plays, likes and
+    pool rows are matched by the same first-artist key (_first_artist), so finishing 'A & B' lifts 'A & B' too."""
     with _lock:
         rows = con.execute("select artists, videoId from plays where outcome='done'").fetchall()
         src_of = dict(con.execute("select videoId, coalesce(src_pl, source) from pool").fetchall())
         liked_arts = [r[0] for r in con.execute("select artists from liked")]
     art, src = {}, {}
     for arts, vid in rows:
-        a0 = _nt((arts or "").replace(" і ", ",").replace(" & ", ",").split(",")[0])
+        a0 = _first_artist(arts)
         art[a0] = art.get(a0, 0) + 1
         if vid and src_of.get(vid):
             src[src_of[vid]] = src.get(src_of[vid], 0) + 0.5
     for arts in liked_arts:
-        a0 = _nt((arts or "").split(",")[0])
+        a0 = _first_artist(arts)
         art[a0] = art.get(a0, 0) + 3
     with _lock:
         pool = con.execute("select videoId, artists, coalesce(src_pl, source) from pool").fetchall()
-    return {vid: art.get(_nt((a or "").split(",")[0]), 0) + src.get(s, 0) for vid, a, s in pool}
+    return {vid: art.get(_first_artist(a), 0) + src.get(s, 0) for vid, a, s in pool}
 
 
 # ---------------- taste: what hooks the owner ----------------

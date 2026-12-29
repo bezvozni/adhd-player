@@ -4,6 +4,7 @@
 It runs as a thread of the worker (music.py worker), so it is always up. Each endpoint is one small function in the
 route tables below; the work itself is done by the module named in it (player: the queue and what happened,
 page_bus: commands to the page, volume_events: Windows volume, updates, accounts, drive_audio, ...).
+Only the player's own page and programs on this machine get an answer; another web page gets 403 (Handler._from_player).
 
   GET  /                  the page (uncached, so an edit shows at once)
   GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
@@ -43,6 +44,8 @@ import volume_events
 PORT = 8791
 WORKER_STARTED = time.time()
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
+LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d+)?", re.IGNORECASE)
 
 PAGE_FILE = Path(music.HERE, "player.html")
 # 04.12: installable app window (PWA). No service worker and no-store everywhere: the window always shows the
@@ -77,8 +80,9 @@ def ui_blocks():
 
 
 def _local_origin(origin):
-    """Requests from the player page, the exe's title bar (no Origin) or a local script; never another web page."""
-    return origin in (None, "", "null") + PLAYER_ORIGINS
+    """Requests from the player page, the exe's title bar (no Origin) or a local script; never another web page.
+    A sandboxed frame or a data: page sends Origin "null", so "null" is another web page too."""
+    return origin in (None, "") + PLAYER_ORIGINS
 
 
 def _read_only_db():
@@ -216,7 +220,10 @@ def get_ping(h, qs):
 
 
 def get_next(h, qs):
-    n = int(qs['n'][0]) if 'n' in qs else None
+    try:
+        n = int(qs['n'][0]) if 'n' in qs else None
+    except ValueError:
+        return h._send(400, '{"error":"n must be a whole number"}')
     try:
         tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
                                     settled=qs.get('settled') == ['1'])
@@ -377,6 +384,37 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def parse_request(self):
+        """Runs before every do_* method: a request from another web page gets 403 here, before any route acts."""
+        if not super().parse_request():
+            return False
+        if self._from_player():
+            return True
+        self.close_connection = True
+        self._send(403, '{"error":"player origin required"}')
+        return False
+
+    def _from_player(self):
+        """The player page or a program on this machine (the exe and the keys send no Origin), never another web page:
+        - Host must name this machine, so a page whose own name resolves here (DNS rebinding) is refused;
+        - a browser marks a request from another site with Sec-Fetch-Site, also a plain GET that has no Origin.
+          Only opening the page itself in a window (a link to http://127.0.0.1:8791/ in the README) may come from
+          another site: the page runs as itself, and that site can neither frame it nor read it;
+        - Origin, when sent, must be the page itself on this server's port: not a foreign site, not "null"."""
+        host = self.headers.get("Host")
+        if host is not None and not LOOPBACK_HOST.fullmatch(host):
+            return False
+        opens_page = (self.command == "GET" and urlparse(self.path).path == "/"
+                      and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                      and self.headers.get("Sec-Fetch-Dest") == "document")
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not opens_page:
+            return False
+        origin = self.headers.get("Origin")
+        if origin in (None, ""):
+            return True
+        ports = {PORT, self.server.server_address[1]}
+        return origin in {f"http://{name}:{port}" for name in LOOPBACK_NAMES for port in ports}
+
     def _send(self, code, body, ctype="application/json"):
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
@@ -402,8 +440,20 @@ class Handler(BaseHTTPRequestHandler):
         return route(self, parse_qs(u.query))
 
     def do_POST(self):
+        # A malformed request gets a 400; an exception here would drop the connection without any answer.
         u = urlparse(self.path)
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:   # rfile.read(-1) would wait for the client to close the connection
+            return self._send(400, '{"error":"invalid Content-Length"}')
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
+            body = None
+        if not isinstance(body, dict):   # the handlers read its fields with body.get(...)
+            return self._send(400, '{"error":"body must be a JSON object"}')
         route = POST_ROUTES.get(u.path)
         if route is None:
             return self._send(404, '{"error":"not found"}')

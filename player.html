@@ -336,7 +336,6 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <p>Прошлые ставки</p><div id="bet-history"></div><p>Источники</p><div id="sources"></div><p>Поиск</p><small id="wlog"></small>
 </details>
 </main>
-<div hidden><span id="modebadge"></span><span id="tags"></span><textarea id="note"></textarea><span id="sent"></span><span id="notes"></span></div>
 
 <script>
 const APP_NAME='ADHD Player';
@@ -344,7 +343,7 @@ const APP_NAME='ADHD Player';
 // previous generation (null on a normal page load).
 const LIVE=globalThis.playerLive?.enter?.()??{alive:()=>true, prev:null};
 const whenLoaded=fn=>LIVE.prev?fn():addEventListener('load',fn);
-let P=null, q=[], cur=null, maxPos=0, devForced=null, picked=new Set();
+let q=[], cur=null, maxPos=0, picked=new Set();
 let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
 let trackLeft=false;  // a pause or another window took that wait over: cur is the track the listener left; see takeOverTrackWait()
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
@@ -383,25 +382,15 @@ async function api(path, body){
   return response.json();
 }
 
-/* ---- dev mode: on while the owner is looking at this window (visible + focused); 🛠 forces on/off/auto ---- */
-function looking(){ return document.visibilityState==='visible' && document.hasFocus() }
+/* ---- dev mode: the diagnostics show with ?dev, never for a guest ---- */
 function applyMode(){ const on = !GUEST && DEV_PANELS;
   $('dev').hidden = !on;
-  $('modebadge').textContent = devForced===null ? (on?'авто: смотришь':'авто') : (devForced?'вкл':'выкл');
   if(on) refreshDev(); }
-function toggleDev(){ devForced = devForced===null ? true : devForced ? false : null; applyMode() }
-['focus','blur','visibilitychange'].forEach(e=>window.addEventListener(e,applyMode));
 
 const bar=(v,good)=>good ? `<meter min="0" max="1" low="0.5" optimum="1" value="${v||0}"></meter>`
                             : `<meter min="0" max="1" high="0.5" optimum="0" value="${v||0}"></meter>`;
 const cut=(t,n=170)=>{ t=String(t??'—'); return n<=0 ? '' : t.length>n ? t.slice(0,n)+'…' : t };
 if(!GUEST) setInterval(()=>refreshDev(), 5000);
-document.querySelectorAll('#tags button').forEach(b=>b.onclick=()=>{ if(GUEST||!cur) return; const t=b.dataset.t;
-  b.dataset.on = b.dataset.on ? '' : '1'; b.textContent = (b.dataset.on?'✓ ':'') + b.textContent.replace(/^✓ /,''); api('/api/feedback',{videoId:cur.videoId,title:cur.title,artists:cur.artists,tags:[t]});
-  status('Marked · '+b.textContent.replace(/^✓ /,'')); if(['vocal','old','cover'].includes(t)) setTimeout(()=>nextTrack('alt_x'),400); });
-async function sendNote(){ const t=$('note').value.trim(); if(GUEST||!t) return;
-  await api('/api/feedback',{videoId:cur?.videoId,title:cur?.title,artists:cur?.artists,tags:[],text:t});
-  $('note').value=''; $('sent').textContent='сохранено — Claude прочитает'; setTimeout(()=>$('sent').textContent='',4000); refreshDev(); }
 
 /* ---- player ---- */
 const queueKey=t=>t.queue_id??(t.from_library?t.replay_token:t.videoId);
@@ -588,8 +577,8 @@ function refill(){
 if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
 /* Data is cached, rendering is separate: fit() draws the page again from the cache, and the CSS fits it into the
    window. LIM caps the lists and texts of the diagnostics (?dev); it is part of the code and is not handed over. */
-let W=null, S=null, N=[];
-const LIM={log:8, src:8, ev:170, notes:3, srcw:40, wide:1};
+let W=null, S=null;
+const LIM={log:8, src:8, ev:170, srcw:40, wide:1};
 const stakePoints=v=>Number.isFinite(v)?(Math.max(-1,Math.min(1,v))+1)*50:null;
 function stakeText(v){
   const points=stakePoints(v);
@@ -600,6 +589,15 @@ const componentText=(t,labels=[['experience','Опыт'],['game','Трек'],['s
 function trackComponents(t){
   return componentText(t,[['experience','Past listening'],['game','Track'],['similarity','Similarity'],['account','Library']]);
 }
+// What moved a track's bet, signal by signal: the worker's exact record, or for a pick without one the saved
+// components and prior. choiceReasons reads it, and the algorithm panel gets it through its host.
+function betContributions(track){
+  if(track?.bet_contributions&&typeof track.bet_contributions==='object') return track.bet_contributions;
+  const saved=track?.bet_components||{};
+  return {experience:saved.experience,game:saved.game,similarity:saved.similarity,
+    prior:Number.isFinite(track?.bet_prior)?-track.bet_prior:undefined,
+    account:Number.isFinite(saved.account)?saved.account+1:undefined};
+}
 function choiceReasons(track){
   const trait={timbre:'Timbre',dynamics:'Dynamics',pulse:'Rhythm'}[track.bet_intro];
   const segment=track.start_fraction>0?'Excerpt':'Opening';
@@ -608,10 +606,7 @@ function choiceReasons(track){
   const labels={experience:'Past listening',game:'This session',similarity:'Similar tracks',novelty:'Novelty',
     prior:'Initial rank',account:'Personal library',intro:trait?segment+' · '+trait:segment,
     jev:'Jev'+(mood?' · '+mood:''),session_mood:'Current session mood'};
-  const exact=track.bet_contributions, saved=track.bet_components||{};
-  const contributions=exact||{experience:saved.experience,game:saved.game,similarity:saved.similarity,
-    prior:Number.isFinite(track.bet_prior)?-track.bet_prior:undefined,
-    account:Number.isFinite(saved.account)?saved.account+1:undefined};
+  const contributions=betContributions(track), exact=contributions===track.bet_contributions;
   const known=Object.entries(labels).filter(([key])=>Number.isFinite(contributions[key])&&contributions[key]!==0);
   if(exact) known.sort(([a],[b])=>Math.abs(contributions[b])-Math.abs(contributions[a]));
   return known.map(([key,label])=>label+' '+(contributions[key]>0?'↑':'↓')).join(' · ');
@@ -657,13 +652,13 @@ function provenanceText(t){return provenanceEntries(t).map(s=>s.label).join('\n'
 function formatClock(seconds){
   return Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 }
-function renderChart(...a){ return blocks['queue-view']?.renderChart(...a) }
-function updateChartProgress(...a){ return blocks['queue-view']?.updateChartProgress(...a) }
-function updateListProgress(...a){ return blocks['queue-view']?.updateListProgress(...a) }
-function zoomTimeline(...a){ return blocks['queue-view']?.zoomTimeline(...a) }
-function listLayout(...a){ return blocks['queue-view']?.listLayout(...a) }
-function listCurrentHeight(...a){ return blocks['queue-view']?.listCurrentHeight(...a) }
-function orientCard(...a){ return blocks['queue-view']?.orientCard(...a) }
+function renderChart(...a){ return callBlock('queue-view','renderChart',...a) }
+function updateChartProgress(...a){ return callBlock('queue-view','updateChartProgress',...a) }
+function updateListProgress(...a){ return callBlock('queue-view','updateListProgress',...a) }
+function zoomTimeline(...a){ return callBlock('queue-view','zoomTimeline',...a) }
+function listLayout(...a){ return callBlock('queue-view','listLayout',...a) }
+function listCurrentHeight(...a){ return callBlock('queue-view','listCurrentHeight',...a) }
+function orientCard(...a){ return callBlock('queue-view','orientCard',...a) }
 // The queue line in the top left corner: what waits, or, with nothing waiting, what happens to the one track there
 // is. "Now playing" is said only while that track has really started. The listener's pause makes it "Paused"; a wait
 // for audio or another window playing make it "Not playing", and the status line gives the reason. Called again
@@ -674,8 +669,8 @@ function showQueueLine(){
   $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
     picking||trackWait?pickingText():!cur?'Queue empty':started?'Now playing':pausedByListener()?'Paused':'Not playing';
 }
-function showTrackArtwork(...a){ return blocks['queue-view']?.showTrackArtwork(...a) }
-function trackCardShape(...a){ return blocks['queue-view']?.trackCardShape(...a) }
+function showTrackArtwork(...a){ return callBlock('queue-view','showTrackArtwork',...a) }
+function trackCardShape(...a){ return callBlock('queue-view','trackCardShape',...a) }
 let devRefreshPending=false, downloadState=null;
 async function refreshDev(){
   if(GUEST || $('dev').hidden || devRefreshPending) return;
@@ -689,7 +684,6 @@ async function refreshDev(){
     if(details){
       S=await api('/api/stats');
       downloadState=null;
-      N=await api('/api/feedback');
     }else if(track && queueVisible()){
       const progress=await api('/api/downloads');
       if(Array.isArray(progress?.download_progress)) downloadState=progress;
@@ -699,21 +693,22 @@ async function refreshDev(){
     // Keep the last displayed information until the next diagnostics refresh.
   }finally{ devRefreshPending=false }
 }
-function renderResources(data){ return blocks['usage-rows']?.renderResources(data) }
-function refreshResources(){ return blocks['usage-rows']?.refreshResources() }
-function renderCodexUsage(data){ return blocks['usage-rows']?.renderCodexUsage(data) }
-function renderJevUsage(data){ return blocks['usage-rows']?.renderJevUsage(data) }
-function renderDriveTracks(count,archive){ return blocks['usage-rows']?.renderDriveTracks(count,archive) }
-function renderFfmpeg(tool){ return blocks['usage-rows']?.renderFfmpeg(tool) }
-function refreshJevUsage(){ return blocks['usage-rows']?.refreshJevUsage() }
-function renderSelectionLab(){ blocks['selection-lab']?.render() }
+function renderResources(data){ return callBlock('usage-rows','renderResources',data) }
+function refreshResources(){ return callBlock('usage-rows','refreshResources') }
+function renderCodexUsage(data){ return callBlock('usage-rows','renderCodexUsage',data) }
+function renderJevUsage(data){ return callBlock('usage-rows','renderJevUsage',data) }
+function renderDriveTracks(count,archive){ return callBlock('usage-rows','renderDriveTracks',count,archive) }
+function renderFfmpeg(tool){ return callBlock('usage-rows','renderFfmpeg',tool) }
+function refreshJevUsage(){ return callBlock('usage-rows','refreshJevUsage') }
+function renderSelectionLab(){ callBlock('selection-lab','render') }
 /* ---- UI blocks (ui/*.js): parts of the page that are replaced on their own. When a block's file changes, the page
    loads the new version and mounts it with the state of the old one; the rest of the page code does not run again.
    BLOCK_HOSTS says what each block gets from the page. A block that fails to load leaves its part empty and the
    player playing. ui/README.md lists the blocks. The functions that moved into a block keep a thin wrapper here
-   under their old name. ---- */
+   under their old name; each goes through callBlock(), so an error inside a block is logged and play(), the pause and
+   the refill around it carry on (issue #168). ---- */
 const BLOCK_HOSTS={
-  'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
+  'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
     cur:()=>shownTrack(), selection:()=>selection}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>X, selection:()=>selection,
@@ -725,14 +720,30 @@ const BLOCK_HOSTS={
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
 };
 const blocks={}, blockVersions={};
+let blockMounting=null;   // the block whose new version mountBlock() is drawing: its errors go back to mountBlock()
+// A block's error stays in the block: it is logged and the call gives nothing back, as when the block is not loaded.
+function callBlock(name,fn,...a){
+  try{ return blocks[name]?.[fn](...a) }
+  catch(error){ if(name===blockMounting) throw error; console.error('UI block '+name+' failed in '+fn,error) }
+}
 function mountBlock(name,module){
   const old=blocks[name], handed=LIVE.prev?.blocks?.[name]??(name==='algo-panel'&&LIVE.prev?.algoStats?{stats:LIVE.prev.algoStats}:undefined);
+  let next=null;
   try{
     const saved=old?old.state?.():handed;
     old?.dispose?.();
-    const next=module.mount(BLOCK_HOSTS[name](),saved);
-    blocks[name]=next; next.render?.(); if(old) next.remounted?.();
-  }catch(error){ console.error('UI block '+name+' failed to mount',error) }   // the previous version stays
+    next=module.mount(BLOCK_HOSTS[name](),saved);
+    blocks[name]=next; blockMounting=name;
+    next.render?.(); if(old) next.remounted?.();
+    blockMounting=null;
+  }catch(error){
+    blockMounting=null;
+    console.error('UI block '+name+' failed to mount',error);
+    // The previous version stays: the new one removes what it built, and the previous one draws again.
+    try{ next?.dispose?.() }catch{}
+    if(old) blocks[name]=old; else delete blocks[name];
+    try{ old?.render?.(); old?.remounted?.() }catch(error){ console.error('UI block '+name+' failed to draw again',error) }
+  }
 }
 const blockLoading=new Set();
 async function loadBlock(name,version){
@@ -759,8 +770,8 @@ async function checkBlocks(){
 if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(playerBlocks[name]) mountBlock(name,playerBlocks[name]) }   // tests hand the modules in
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
-function renderAlgoPanel(){ blocks['algo-panel']?.render() }
-function refreshAlgoStats(){ return blocks['algo-panel']?.refresh() }
+function renderAlgoPanel(){ callBlock('algo-panel','render') }
+function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshJevUsage(); setInterval(refreshJevUsage,3000) } });
@@ -798,7 +809,6 @@ function render(){
     const H=S.health||{};
     $('health').textContent=H.state==='struggling' ? '⚠ Выдача пока не улучшилась: последние ходы '+H.recent+' против '+H.before : '';
   }
-  $('notes').innerHTML = N.slice(0,LIM.notes).map(x=>`${esc(x.at)} · ${esc(cut(x.title||'',40))} · ${esc(x.tags||'')} ${x.text?'— '+esc(cut(x.text,80)):''}`).join('<br>');
   showQueueLine();
   renderChart();
   finishAltxTransition();
@@ -1122,7 +1132,6 @@ async function play(){
   if(version!==playVersion||!LIVE.alive()) return;
   endTrackWait();
   cur=q.shift()??exploratoryChoice(cur); maxPos=0; dwell=0; lastPos=null; halfskip=false;
-  document.querySelectorAll('#tags button').forEach(b=>{ b.dataset.on=''; b.textContent=b.textContent.replace(/^✓ /,'') });
   clearTimeout(gate); $('startbtn').hidden=true; W=null; $('why').textContent='—'; $('platform-feedback').textContent='';
   if(!cur){
     X?.pause(); started=false; started_=false;
@@ -1218,7 +1227,7 @@ function altx(){
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft) return;   // no track is on show: the one that was left is not started again
-  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); blocks['algo-panel']?.recheckSoon(); refill();
+  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); callBlock('algo-panel','recheckSoon'); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
@@ -1431,10 +1440,11 @@ LIVE.handover=()=>{
   // The host tries again a second later.
   if(altxGesture||altxTransition||volumeSetting) return null;
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
-  return {PID,P,q:[...q],cur,maxPos,devForced,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
+  return {PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,trackDetailId,timelineZoom,downloadState,
-    selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
+    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
+    N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
@@ -1442,8 +1452,10 @@ LIVE.handover=()=>{
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
 };
 function liveAdopt(s){
-  ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
-    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,trackDetailId,timelineZoom,downloadState,
+  // A page from before issue #193 also hands over P, devForced, N and selectionLabSignature, and one from before
+  // issue #197 hands over LIM: nothing reads them now.
+  ({q,cur,maxPos,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
+    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.

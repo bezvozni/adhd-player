@@ -14,15 +14,9 @@ const ALGO_LABELS={experience:'Long-term listening',game:'This session',similari
 const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
 
 export function mount(host, saved){
-  const {$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
+  const {$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
          guest:GUEST, preview:PREVIEW}=host;
   let algoStats=saved?.stats??null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
-  function algoContributions(t){
-    if(t?.bet_contributions&&typeof t.bet_contributions==='object') return t.bet_contributions;
-    const saved=t?.bet_components||{};
-    return {experience:saved.experience,game:saved.game,similarity:saved.similarity,
-      prior:Number.isFinite(t?.bet_prior)?-t.bet_prior:undefined,account:Number.isFinite(saved.account)?saved.account+1:undefined};
-  }
   const algoPoints=v=>{ const n=v*50; return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(1) };
   function algoMode(sel){
     const trust=sel?.selection_trust;
@@ -67,7 +61,9 @@ export function mount(host, saved){
       now+='<p class="algo-line" title="'+attr(name)+'"><strong>'+esc(name)+'</strong></p>';
       now+='<p class="algo-line">'+(Number.isFinite(track.bet_score)?'Bet '+esc(stakeText(track.bet_score))+' of 100':
         'No bet: an exploration pick')+(typeof track.bet_mood==='string'?' · mood '+esc(track.bet_mood.replaceAll('_',' ')):'')+'</p>';
-      const parts=algoContributions(track);
+      // The page's betContributions, the same one the track card reads. A page older than this block has none (the
+      // block can load a moment before the page code is replaced): no breakdown then, until the newer page mounts it.
+      const parts=betContributions?.(track)??{};
       const shown=Object.entries(ALGO_LABELS).filter(([key])=>Number.isFinite(parts[key])&&parts[key]!==0)
         .sort(([a],[b])=>Math.abs(parts[b])-Math.abs(parts[a])).slice(0,6);
       const largest=Math.max(...shown.map(([key])=>Math.abs(parts[key])),0);   // bars are relative to the strongest signal
