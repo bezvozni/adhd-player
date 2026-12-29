@@ -247,6 +247,32 @@ class MusicRecoveryTests(unittest.TestCase):
             self.assertTrue(page_bus.commands_for("second").empty())
             self.assertEqual(page_bus.poll_command("first", timeout=0), "yield")
 
+    def test_next_polling_page_gets_commands_when_active_page_is_gone(self):
+        with patch.dict(page_bus._queues, {}, clear=True), patch.dict(page_bus._seen, {}, clear=True), patch.object(page_bus, "_active", [None]):
+            page_bus.poll_command("remaining", timeout=0)
+            page_bus.poll_command("old", timeout=0)
+            page_bus.set_active("old")   # the newer window starts a track and the other one pauses
+            self.assertEqual(page_bus.poll_command("remaining", timeout=0), "yield")
+            # The active window closes (/api/bye): the paused one takes the keys on its next poll, before any track.
+            page_bus.forget("old")
+            self.assertIsNone(page_bus.poll_command("remaining", timeout=0))
+            self.assertEqual(page_bus.alive(), {"pages": 1, "active": "remaining"})
+            self.assertTrue(page_bus.send("pausetoggle"))
+            self.assertEqual(page_bus.poll_command("remaining", timeout=0), "pausetoggle")
+            # A live active page keeps the keys; one silent past SEEN_FOR (no /api/bye) loses them to the next poll.
+            self.assertIsNone(page_bus.poll_command("new", timeout=0))
+            self.assertEqual(page_bus.alive()["active"], "remaining")
+            page_bus._seen["remaining"] -= page_bus.SEEN_FOR
+            self.assertIsNone(page_bus.poll_command("new", timeout=0))
+            self.assertEqual(page_bus.alive(), {"pages": 1, "active": "new"})
+            self.assertTrue(page_bus.send("next"))
+            self.assertEqual(page_bus.poll_command("new", timeout=0), "next")
+            # A page that starts a track before its first poll arrives is opening, not gone.
+            page_bus.set_active("opening")
+            self.assertEqual(page_bus.poll_command("new", timeout=0), "yield")
+            self.assertIsNone(page_bus.poll_command("opening", timeout=0))
+            self.assertEqual(page_bus.alive()["active"], "opening")
+
     def test_spotify_rating_uses_uri_library_endpoint(self):
         import spotify
         with patch.object(spotify, 'call') as send, patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube,spotify'}):
