@@ -479,6 +479,24 @@ class RecommendationArchiveTests(unittest.TestCase):
             self.assertIsNone(archive.archive_one(self.con))
             download.assert_not_called()
 
+    def test_idle_archive_poll_reads_pending_rows_through_an_index(self):
+        # Issue #187: idle workers poll every 2 s under music._lock and the archive only grows,
+        # so the candidate query must neither step over archived rows nor sort them.
+        self.con.executemany("insert into recommendation_audio(videoId,state,updated,priority) values(?,'archived',?,?)",
+                             [(f'Archived{index:04d}', index, index % 4) for index in range(2000)])
+        self.con.execute("insert into recommendation_audio(videoId,state,updated,priority,next_attempt) "
+                         "values('RetryLater1','retry',0,0,9999999999)")
+        self.con.commit()
+        con = Mock(wraps=self.con)
+        with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory), \
+             patch.object(archive, 'client', return_value=Mock()):
+            self.assertIsNone(archive.archive_one(con))
+        sql, params = con.execute.call_args.args
+        self.assertIn('from recommendation_audio', sql)
+        plan = ' '.join(row[3] for row in self.con.execute('explain query plan ' + sql, params))
+        self.assertIn('recommendation_audio_pending', plan)
+        self.assertNotIn('TEMP B-TREE', plan)
+
 
 if __name__ == '__main__':
     unittest.main()

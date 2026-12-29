@@ -398,6 +398,10 @@ def ensure(con):
         con.execute('alter table recommendation_audio add column priority integer not null default 3')
         _backfill_priority(con)
     con.execute('create index if not exists recommendation_audio_order on recommendation_audio(priority, updated)')
+    # archive_one's candidate query reads only rows not yet archived, in this order. Without this partial
+    # index every idle poll steps over the whole archive, which only grows, while holding music._lock.
+    con.execute("create index if not exists recommendation_audio_pending on recommendation_audio"
+                "(priority, updated, videoId) where state<>'archived'")
     root = frontier(con, 'home', 'home', {'title': 'YouTube Music Home'})
     for kind, title in SURFACES:
         frontier(con, kind, kind, {'title': title})
