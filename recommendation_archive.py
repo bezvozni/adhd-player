@@ -611,15 +611,24 @@ def _collect_surface(con, y, sid, kind, now):
             ingest(con, shelf_id, kind, key, key, rows, {})
 
 
+def _active_platform_sql():
+    """SQL condition and parameters keeping only ids of active platforms, mapped as platform_scope.of_video does."""
+    cases = ' '.join(f"when '{prefix}' then '{name}'" for prefix, name in platform_scope.VIDEO_PREFIXES.items())
+    active = sorted(platform_scope.active_platforms())
+    return f"(case substr(videoId,1,3) {cases} else 'youtube' end) in ({','.join('?' * len(active))})", active
+
+
 def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
     drive_audio._check_rate_limit()
     hub = client()  # Missing routing is a failure, never permission for direct download.
     max_priority = 4 if settings().get('archive_deep_sources') else MAX_AUDIO_PRIORITY
+    platforms_sql, platforms = _active_platform_sql()
     with music._lock:
-        candidates = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
-                                 'and priority<=? and next_attempt<=? order by priority,updated,videoId limit 25',
-                                 (max_priority, time.time())).fetchall()
-        row = next((r for r in candidates if platform_scope.active(platform_scope.of_video(r[0]))), None)
+        # Switched-off platforms are excluded in the query itself, so their queued backlog cannot block the rest.
+        row = con.execute("select videoId,request_id from recommendation_audio where state<>'archived' "
+                          f'and priority<=? and next_attempt<=? and {platforms_sql} '
+                          'order by priority,updated,videoId limit 1',
+                          (max_priority, time.time(), *platforms)).fetchone()
         if not row:
             return None
         vid, request_id = row

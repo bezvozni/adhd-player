@@ -423,6 +423,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 - 4–48 concurrent archive workers (default 24), scaled by free RAM and upload rate, with a 256 MB in-flight byte
   budget (`adaptive_controller_scales_up_down_and_enforces_ram_byte_budget`).
 - An unavailable video does not starve other candidates and is retried after an hour.
+- Queued rows of a switched-off platform are left out by the query itself, so their backlog never blocks rows of
+  active platforms (`queued_rows_of_a_switched_off_platform_do_not_starve_active_ones`).
 
 ### 7.4 Catalogue (catalog.py, catalog_sync.py, source_graph.py, recording_identity.py)
 
