@@ -1372,6 +1372,34 @@ async function testAlgorithmPanel(){
   assert.equal(guest.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),0);
 }
 
+// #201: what moved a bet is worked out once, by the page's betContributions. The track card's reasons (choiceReasons)
+// and the algorithm panel read the same values, also for an older pick that has only the saved components and prior.
+async function testBetContributionsWorkedOutOnce(){
+  assert(!blockSources['algo-panel'].includes('bet_prior'),'The panel keeps no copy of the fallback');
+  const page=gestureHarness(); await page.start();
+  assert.equal(page.run("BLOCK_HOSTS['algo-panel']().betContributions"),page.run('betContributions'),
+    'The panel gets the page\'s betContributions through its host');
+  page.run(`cur={queue_id:'q-old',videoId:'old',title:'Older pick',bet_score:.3,bet_prior:.06,
+    bet_components:{experience:.2,game:-.1,similarity:.05,account:-.4}}; blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  assert.deepEqual(JSON.parse(page.run('JSON.stringify(betContributions(cur))')),
+    {experience:.2,game:-.1,similarity:.05,prior:-.06,account:.6});
+  assert.equal(page.run('choiceReasons(cur)'),
+    'Past listening ↑ · This session ↓ · Similar tracks ↑ · Initial rank ↓ · Personal library ↑','Card reasons as before');
+  const rows=()=>[...page.dom.get('algo-current').innerHTML.matchAll(/data-signal="(\w+)".*?<\/td><td>([^<]*)<\/td><\/tr>/g)]
+    .map(([,key,points])=>key+' '+points);
+  assert.deepEqual(rows(),['account +30.0','experience +10.0','game −5.0','prior −3.0','similarity +2.5'],
+    'The panel shows the same signals, strongest first, as before');
+  // The panel draws what the host's function returns, not a calculation of its own.
+  page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
+    betContributions:()=>({calibration:-.2})}); blocks['algo-panel'].render()`);
+  assert.deepEqual(rows(),['calibration −10.0']);
+  // A page older than the block passes no betContributions (the block can load a moment before the page code is
+  // replaced): the panel draws without a breakdown instead of throwing.
+  assert.doesNotThrow(()=>page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
+    betContributions:undefined}); blocks['algo-panel'].render()`));
+  assert(page.dom.get('algo-current').innerHTML.includes('No signal breakdown recorded'));
+}
+
 // The stats read must not pile onto a busy worker: the wait between reads counts from the end of the previous one,
 // whether it was answered or failed. Before the first track the panel reads too; the worker holds the collection back
 // while it picks its first track after a start (player.stats).
@@ -2228,6 +2256,7 @@ return vm.runInContext('pendingRefill',context);
   await testDiagnosticsRequests();
   await testOldDevUiIsGone();
   await testAlgorithmPanel();
+  await testBetContributionsWorkedOutOnce();
   await testAlgorithmPanelStatsCadence();
   await testReplacedPageKeepsWhatTheWindowShowed();
   await testReplacedPageStartsMusicWhenNothingPlays();

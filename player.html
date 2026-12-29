@@ -591,6 +591,15 @@ const componentText=(t,labels=[['experience','Опыт'],['game','Трек'],['s
 function trackComponents(t){
   return componentText(t,[['experience','Past listening'],['game','Track'],['similarity','Similarity'],['account','Library']]);
 }
+// What moved a track's bet, signal by signal: the worker's exact record, or for a pick without one the saved
+// components and prior. choiceReasons reads it, and the algorithm panel gets it through its host.
+function betContributions(track){
+  if(track?.bet_contributions&&typeof track.bet_contributions==='object') return track.bet_contributions;
+  const saved=track?.bet_components||{};
+  return {experience:saved.experience,game:saved.game,similarity:saved.similarity,
+    prior:Number.isFinite(track?.bet_prior)?-track.bet_prior:undefined,
+    account:Number.isFinite(saved.account)?saved.account+1:undefined};
+}
 function choiceReasons(track){
   const trait={timbre:'Timbre',dynamics:'Dynamics',pulse:'Rhythm'}[track.bet_intro];
   const segment=track.start_fraction>0?'Excerpt':'Opening';
@@ -599,10 +608,7 @@ function choiceReasons(track){
   const labels={experience:'Past listening',game:'This session',similarity:'Similar tracks',novelty:'Novelty',
     prior:'Initial rank',account:'Personal library',intro:trait?segment+' · '+trait:segment,
     jev:'Jev'+(mood?' · '+mood:''),session_mood:'Current session mood'};
-  const exact=track.bet_contributions, saved=track.bet_components||{};
-  const contributions=exact||{experience:saved.experience,game:saved.game,similarity:saved.similarity,
-    prior:Number.isFinite(track.bet_prior)?-track.bet_prior:undefined,
-    account:Number.isFinite(saved.account)?saved.account+1:undefined};
+  const contributions=betContributions(track), exact=contributions===track.bet_contributions;
   const known=Object.entries(labels).filter(([key])=>Number.isFinite(contributions[key])&&contributions[key]!==0);
   if(exact) known.sort(([a],[b])=>Math.abs(contributions[b])-Math.abs(contributions[a]));
   return known.map(([key,label])=>label+' '+(contributions[key]>0?'↑':'↓')).join(' · ');
@@ -704,7 +710,7 @@ function renderSelectionLab(){ callBlock('selection-lab','render') }
    under their old name; each goes through callBlock(), so an error inside a block is logged and play(), the pause and
    the refill around it carry on (issue #168). ---- */
 const BLOCK_HOSTS={
-  'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
+  'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
     cur:()=>shownTrack(), selection:()=>selection}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>X, selection:()=>selection,
