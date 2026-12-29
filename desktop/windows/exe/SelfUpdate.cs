@@ -2,8 +2,8 @@
 // files (Python, the page) update separately from main through updates.py; this is only for the exe.
 //
 // CI publishes a release "exe-<commit>" with ADHDPlayer.exe whenever a main commit changes the shell
-// (.github/workflows/windows-exe.yml). The repository is private: the same read-only token as the file updates is
-// used (github-token.txt beside the exe, or player\state\github-token.txt).
+// (.github/workflows/windows-exe.yml); a release under any other name is not taken. The repository is private: the
+// same read-only token as the file updates is used (github-token.txt beside the exe, or player\state\github-token.txt).
 //
 // Swapping: the new exe is downloaded into the player folder as cache\exe-update.part (never under an exe name and not
 // beside the running exe: a download that was cut off must not look like the program) and checked against the release
@@ -102,7 +102,9 @@ namespace AdhdPlayer
                     if (asset.TryGetValue("size", out value) && value != null) size = Convert.ToInt64(value);
                     if (asset.TryGetValue("digest", out value) && value != null) digest = Convert.ToString(value);
                 }
-                if (url == "" || !tag.StartsWith("exe-", StringComparison.Ordinal)) { Error = "в релизе нет exe"; return; }
+                // Only a release named like Current ("exe-" and 12 hex digits of a commit) is a shell build. Any other
+                // name (a tag exe-v*) never equals Current, so that release would be offered again after it was installed.
+                if (url == "" || !System.Text.RegularExpressions.Regex.IsMatch(tag, "^exe-[0-9a-f]{12}$")) { Error = "в релизе нет exe"; return; }
                 LatestTag = tag;
                 assetUrl = url;
                 assetSize = size;

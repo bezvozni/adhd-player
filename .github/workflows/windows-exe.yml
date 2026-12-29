@@ -1,5 +1,5 @@
 # M58: build ADHDPlayer.exe on Windows, check that it unpacks and starts the player, and keep the exe as an artifact.
-# A tag exe-v* also publishes it as a GitHub Release.
+# A tag exe-v* also publishes it as a GitHub Release, which the exe's self-update does not take (only exe-<commit>).
 name: Windows exe
 
 on:
@@ -18,6 +18,12 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 30
+    # Issue #107. Pushes to main run one at a time, so an older shell cannot be published as the latest release after a
+    # newer one. GitHub keeps one waiting run per group: a newer push replaces one that waits. Other runs (pull
+    # requests, tags, manual runs) get a group of their own and are not held up.
+    concurrency:
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'windows-exe-main' || format('windows-exe-{0}', github.run_id) }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
@@ -187,10 +193,15 @@ jobs:
         run: |
           $changed = git diff --name-only HEAD~1 HEAD -- desktop/windows/exe .github/workflows/windows-exe.yml
           if (-not $changed) { 'shell unchanged: no exe release'; exit 0 }
+          # The same 12 digits as the exe's payload id (build.py), so the exe built here calls itself by this tag.
+          # --target: GitHub makes the tag at the commit that was built, not at wherever main is by the time the build ends.
+          $commit = git rev-parse HEAD
           $tag = 'exe-' + (git rev-parse --short=12 HEAD)
-          gh release create $tag desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player $tag" --notes "Shell build from $(git rev-parse HEAD). The running exe updates itself from the latest release." --latest
+          gh release create $tag desktop/windows/exe/dist/ADHDPlayer.exe --target $commit --title "ADHD Player $tag" --notes "Shell build from $commit. The running exe updates itself from the latest release." --latest
+      # A release to download by hand. The running exe does not take it as an update (SelfUpdate.cs accepts only
+      # exe-<12 hex digits of a commit>); while it is the latest release, the exe does not look past it to the others.
       - name: Release
         if: startsWith(github.ref, 'refs/tags/exe-v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" desktop/windows/exe/dist/ADHDPlayer.exe --target $(git rev-parse HEAD) --title "ADHD Player ${{ github.ref_name }}" --generate-notes

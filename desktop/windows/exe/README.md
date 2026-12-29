@@ -27,7 +27,8 @@ On Windows with any Python 3:
     python desktop/windows/exe/build.py --lock   # after a change of runtime-requirements.txt (any OS, needs pip)
 
 CI (`.github/workflows/windows-exe.yml`) builds it on every PR that touches the player, smoke-tests it and keeps the exe
-as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release.
+as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release to download by hand; the
+running exe does not take that release as an update (it takes only `exe-<commit>`, see below).
 
 ## Layout after the first launch
 

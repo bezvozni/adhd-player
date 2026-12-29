@@ -1,5 +1,6 @@
 """M58: the pieces of the Windows .exe build that can be checked on any OS (the build itself runs in CI on Windows)."""
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -116,6 +117,62 @@ class ExeBuild(unittest.TestCase):
         out = subprocess.run([sys.executable, "-B", "-c", "import music; print(music.TOOLS)"], cwd=HERE, env=env,
                              capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(out, str(HERE / "some-tools"))
+
+
+class ExeRelease(unittest.TestCase):
+    """Issue #107: the exe calls itself "exe-<12 hex digits of its commit>" (build.payload_id) and offers a release whose
+    name differs from that and that came out after it was built. A release named otherwise (a tag exe-v*) would be
+    offered again after it was installed, so the exe takes only commit-named releases; those are tagged at the commit
+    that was built, and builds from main publish one at a time."""
+
+    def setUp(self):
+        self.workflow = (HERE / ".github/workflows/windows-exe.yml").read_text(encoding="utf-8")
+        source = (HERE / "desktop/windows/exe/SelfUpdate.cs").read_text(encoding="utf-8")
+        self.check = source[source.index("public static void Check("):source.index("public static bool Apply(")]
+
+    def jobs(self):
+        """{job name: its text} of the workflow."""
+        section = self.workflow[self.workflow.index("\njobs:\n"):]
+        heads = list(re.finditer(r"^  ([\w-]+):[ \t]*$", section, re.M))
+        return {head.group(1): section[head.start():heads[i + 1].start() if i + 1 < len(heads) else len(section)]
+                for i, head in enumerate(heads)}
+
+    def test_the_exe_takes_only_a_release_named_by_a_commit(self):
+        guard = re.search(r'if \(url == "" \|\| !System\.Text\.RegularExpressions\.Regex\.IsMatch\(tag, "([^"]+)"\)\)'
+                          r' \{ Error = "[^"]*"; return; \}', self.check)
+        self.assertIsNotNone(guard, "SelfUpdate.Check must refuse a release whose tag is not exe-<12 hex digits>")
+        self.assertLess(guard.start(), self.check.index("LatestTag = tag;"), "the tag is checked before it is taken")
+        self.assertNotIn('StartsWith("exe-"', self.check)
+        pattern = guard.group(1)
+        self.assertEqual(pattern, "^exe-[0-9a-f]{12}$")
+        for tag in ("exe-4be8a17e5acf", "exe-0123456789ab"):
+            self.assertRegex(tag, pattern)
+        for tag in ("exe-v1.0", "exe-v1.2.3", "exe-v4be8a17e5ac", "exe-4be8a17e5ac", "exe-4be8a17e5acf0",
+                    "exe-4BE8A17E5ACF", "exe-4be8a17e5acf-dirty-20261229120000", "v1.0", "4be8a17e5acf"):
+            self.assertNotRegex(tag, pattern)
+        # The exe's own name has the same 12 digits as the tag the workflow publishes.
+        self.assertIn('"--short=12"', inspect.getsource(build.payload_id))
+        self.assertIn("$tag = 'exe-' + (git rev-parse --short=12 HEAD)", self.workflow)
+
+    def test_every_release_is_tagged_at_the_commit_that_was_built(self):
+        creates = [line for line in self.workflow.splitlines() if "gh release create" in line]
+        self.assertTrue(creates)
+        for line in creates:
+            self.assertIn(" --target ", line, "without --target GitHub tags the head of main at that moment: " + line)
+        publish = next(line for line in creates if "$tag" in line)
+        self.assertIn(" --target $commit ", publish)
+        self.assertIn("$commit = git rev-parse HEAD", self.workflow)
+
+    def test_builds_from_main_publish_one_at_a_time(self):
+        jobs = self.jobs()
+        releasing = [name for name, text in jobs.items() if "gh release create" in text]
+        self.assertTrue(releasing)
+        for name in releasing:
+            head = jobs[name][:jobs[name].index("\n    steps:\n") + 1]
+            group = re.search(r"\n    concurrency:\n      group: ([^\n]+)\n      cancel-in-progress: false\n", head)
+            self.assertIsNotNone(group, f"job {name} publishes releases without a concurrency group that waits")
+            self.assertIn("github.event_name == 'push'", group.group(1))
+            self.assertIn("github.ref == 'refs/heads/main'", group.group(1))
 
 
 if __name__ == "__main__":
