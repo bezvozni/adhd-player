@@ -92,6 +92,11 @@ Behaviour:
 | `/api/track` | details of one track |
 | `/api/audio` | the audio bytes, with Range |
 
+Only the player itself may call the API: its page (its own Origin on this server's port, `Sec-Fetch-Site: same-origin`)
+and programs on this machine that send no Origin (the exe, the keys). A foreign or `null` Origin, a cross-site or
+same-site `Sec-Fetch-Site` and a Host other than 127.0.0.1, localhost or [::1] get 403 before any route acts. Only
+opening the page itself in a window may come from a link on another site (`test_foreign_pages.py`).
+
 `/api/stats` answers at once with the last collected snapshot (`null` before the first one exists) and never makes
 the request wait. A missing or expired snapshot (5 s) starts one collection on a background thread; its own reads
 use a read-only connection without `music._lock` (`test_stats_refresh.py`). `?fresh=1` starts a collection even
