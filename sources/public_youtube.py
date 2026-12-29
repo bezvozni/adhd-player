@@ -14,7 +14,7 @@ Which sources need what (recorded for M09):
     YouTube Music home / mixes       the listener's YouTube Music sign-in recommendations, youtube_home
     Spotify search / recommendations Spotify app credentials (client id) + user sign-in for saved/playlists
     SoundCloud search                a SoundCloud client id (app credential)
-    TikTok For You                   the listener's TikTok session (shelved by M50)
+    TikTok For You                   the listener's TikTok session (opt-in since M66)
 """
 import os
 import threading

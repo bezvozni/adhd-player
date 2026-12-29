@@ -18,6 +18,8 @@ Its move (pick): for each ready candidate
     memory     look-alikes of every track he ever held long / dropped fast (k nearest by embedding);
     rank       the quality / taste order of the ready pool (a small tie-breaker).
 After fast skips in a row it gets bolder (more exploration); after a long hold it stays close.
+Since M69 the live player ranks by source instead: player.selection_mode() is 'source_only' unless
+MUSIC_SELECTION_MODE names another mode (e.g. full), and in source_only pick() hands over to pick_by_source().
 """
 import json
 import math

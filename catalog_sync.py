@@ -191,7 +191,7 @@ ACCOUNTS = (("youtube", collect_youtube), ("spotify", collect_spotify), ("soundc
 
 
 def active_accounts():
-    """M50: only platforms in scope are synced; stored metadata of shelved ones stays untouched."""
+    """Only platforms in scope (platform_scope, M66) are synced; stored metadata of shelved ones stays untouched."""
     import platform_scope
     return tuple((platform, operation) for platform, operation in ACCOUNTS if platform_scope.active(platform))
 

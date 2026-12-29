@@ -47,7 +47,7 @@ PYTHON_SIZE = 11249023
 WEBVIEW = "1.0.2792.45"
 WEBVIEW_URL = f"https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/{WEBVIEW}"
 
-# Never in the payload: CI, the tests, this build, the Electron prototype (#68) and anything private (those are git-ignored anyway).
+# Never in the payload: CI, the tests, this build, the Electron prototype and anything private (those are git-ignored anyway).
 SKIP_PREFIXES = (".github/", "tests/", "desktop/windows/exe/", "desktop/main.js", "desktop/backend.js", "desktop/test-backend.js",
                  "desktop/package.json")
 

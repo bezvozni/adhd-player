@@ -7,7 +7,9 @@ by the user-playlist search, the modernity rules and everything else).
   artist_id(name)            — channel id of an artist by exact name             -> rules/evidence.artist_id, singer checks
   versions(artist, title, n) — the same title by this artist across albums       -> rules/modernity (earlier releases)
   title_elsewhere(title, n)  — the same title by anyone                          -> rules/modernity (covers)
-  resolve(artist, title)     — one song for "artist — title"                      -> seeds, Alt+C like
+  resolve(artist, title)     — one song for "artist — title"                      -> YouTube twins (sources/foreign,
+                                                                                   sources/tiktok, local_audio), seeds
+search_tracks, user_playlists and seeds get no source turns now (sources/__init__.py).
 
 Logged-out client (public data; no account load), retries, a small gap between calls, and a cache in table
 search_cache (results kept SEARCH_TTL_H hours) so the same query is not repeated by different modules.

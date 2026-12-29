@@ -34,9 +34,12 @@ MODERN_FROM = 2022            # The owner: modern = earliest known release 2022+
 # Any lyrics text on YT Music = vocals.
 WORKERS = 12
 
-# Title rules live in rules/titles.py; music.title_rules_fail stays for the selection code in player.py.
+# Title rules live in rules/titles.py. music.py itself uses CALM_TITLE, CLASSICAL, COVER, FARM, OFFICIAL and REISSUE;
+# player.py calls music.title_rules_fail; sources/user_playlists.py reads CALM_TITLE and NO_VOCALS_TITLE through
+# `from music import *` (sources/seeds.py does the same import and uses none of them). Only tests read music.FEAT
+# and music.REISSUE, and nothing reads VARIANT through music.
 from rules.titles import (CALM_TITLE, CLASSICAL, COVER, FARM, FEAT, NO_VOCALS_TITLE, OFFICIAL,  # noqa: E402,F401
-                          REISSUE, VARIANT, title_rules_fail)  # noqa: F401  (player.py and sources/* read these from music)
+                          REISSUE, VARIANT, title_rules_fail)  # noqa: F401
 
 _lock = threading.Lock()
 NO_WINDOW = desktop.NO_WINDOW  # hidden worker: ffmpeg must not flash console windows
@@ -156,8 +159,9 @@ def disliked(con, t):
 
 # Switch for listening candidates (whole-track check). History: off/on 2026-10-23; OFF again 2026-10-24: listening to
 # candidates is postponed until there are enough Alt+C likes to learn from. So candidates pass by
-# year / lyrics / title / singer / cover / official release / farm rules only; audio is used just to fingerprint the
-# tracks he 👍 (taste). Verdicts made by ear earlier stay remembered (vocal / calm stay out).
+# year / lyrics / title / singer / cover / official release / farm rules only. With AUDIO off nothing is listened to,
+# the tracks he 👍 included: taste_refresh() fingerprints no new track, so taste_scores() works only with the
+# fingerprints made while AUDIO was on. Verdicts made by ear earlier stay remembered (vocal / calm stay out).
 AUDIO = False
 
 
@@ -299,10 +303,10 @@ MAX_PER_ARTIST = 3  # no "12 tracks of one improviser" among the ready tracks
 
 # ---------------- what the owner actually listens to ----------------
 # 2026-10-24: a track listened to the end is already a big plus for it and for similar tracks, before any Alt+C.
-# A thread of the worker looks every LISTEN_POLL_S at Chrome's Windows media session (title, artist, position,
-# length). When the track changes: listened to the end (>= 80 % or within the last 20 s) -> 'done' (strong plus);
-# changed early without Alt+X -> 'early' (weak minus, never a ban). Table `plays`; per artist and per source the
-# counts feed the playlist order (`affinity`), and done tracks become seeds (radio + related artists).
+# The player page reports how each track ended, and player.on_event writes it to table `plays`: played to its end
+# or >= 80 % of it really heard -> 'done' (strong plus); skipped earlier -> 'early' / 'alt_x' (weak minus, never a
+# ban); skipped before anything was heard -> 'unheard'. Per artist and per source the done counts feed the playlist
+# order (`affinity`), and tracks heard in full seed the radio and related-track feeds (sources/feeds.py `_seeds`).
 
 
 def plays_table(con):
@@ -393,7 +397,7 @@ def taste_sets(con, y=None):
         likes |= {r[0] for r in con.execute("select videoId from liked")}
         likes |= {r[0] for r in con.execute("select videoId from seeds where origin='Ars reference'")}
         dis = {r[0] for r in con.execute("select videoId from disliked where videoId<>''")}
-        if not AUDIO:  # audio only for Alt+C 👍 tracks (The owner 2026-10-24); other taste tracks are not listened to
+        if not AUDIO:  # only Alt+C 👍 tracks stay taste tracks (The owner 2026-10-24); none is listened to now
             likes = {r[0] for r in con.execute("select videoId from liked")}
             dis = set()
         # a 👍 on Spotify / SoundCloud is listened to through its YouTube Music twin (same song, found when it was

@@ -14,10 +14,11 @@ A thin C# WinForms + WebView2 shell, compiled by the `csc.exe` that ships with W
 - **No new toolchain**: no Node, Rust or .NET SDK. Local build and CI build take about a minute after the first download.
 - **Small shell**: the window is the WebView2 runtime already in Windows 10/11; the exe's size is the player's own
   code. Python, ffmpeg and rclone are not in it: see "Python", "ffmpeg" and "Google Drive sign-in" below.
-- **Least rewrite**: the worker, `desktop/` adapter, pycaw volume and the player keys (`hotkeys/keys.py`, Python,
-  Raw Input; AutoHotkey was dropped on 2026-12-08) run unchanged on the player's own Python.
+- **Least rewrite**: the worker, `desktop/` adapter, pycaw volume and the player keys
+  (`desktop/windows/hotkeys/keys.py`, Python, Raw Input; AutoHotkey was dropped on 2026-12-08) run unchanged on the
+  player's own Python.
 
-Alternatives stay available: the Electron shell (#68, `desktop/main.js`) and the Chrome PWA window (#79).
+Alternatives stay available: the Electron shell (`desktop/main.js`) and the Chrome PWA window (`music.py player`).
 
 ## Build
 
@@ -40,7 +41,9 @@ marked as the latest; the running exe does not take that release as an update (i
     player\window.txt         where the window was left (x,y,width,height,maximized)
     player\shell.log          what the shell did
 
-A newer exe unpacks its code over `player\`; data folders are never in the payload and are never touched.
+A different exe always writes `player\runtime\`, and the player files only when it is newer than the files already
+there (see "What a different exe writes into `player\`" below); data folders are never in the payload and are never
+touched.
 
 ## Python
 
