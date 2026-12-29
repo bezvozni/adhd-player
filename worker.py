@@ -20,6 +20,7 @@ import music
 
 LOCK = os.path.join(music.HERE, "cache", "worker.lock")
 PASS_PAUSE_S = 10   # between two upkeep passes
+KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each check lists every process
 
 
 def _prepare_process():
@@ -82,11 +83,13 @@ def _start_background_jobs():
     _thread(recommendation_archive.maintain, 'music-recommendation-archive')
 
 
-def _warm_up_style_model():
+def _warm_up_style_model(check_keys):
     """The style model (torch + sentence_transformers) loads in the main thread, before any other heavy work: loading
-    it in a side thread while the main one was busy crashed the whole process (access violation, 25.10)."""
+    it in a side thread while the main one was busy crashed the whole process (access violation, 25.10). While a
+    player page keeps it waiting, the keys stay watched."""
     import diversity
     while not music.preparation_allowed():
+        check_keys()
         time.sleep(1)
     try:
         music.log("worker: loading local style model")
@@ -94,6 +97,21 @@ def _warm_up_style_model():
         music.log("worker: style model ready")
     except Exception as e:
         music.log(f"worker: style model failed to load: {str(e)[:150]}")
+
+
+def _keys_watch():
+    """A check that the keys run (desktop.ensure_hotkeys) for loops that tick about once a second: it looks at most
+    every KEYS_CHECK_S, and at once when an update changed the keys' code, so the old copy is replaced without delay."""
+    checked_at = code_at = None
+
+    def check_keys():
+        nonlocal checked_at, code_at
+        code, now = desktop.keys_code_time(), time.monotonic()
+        if code == code_at and now - checked_at < KEYS_CHECK_S:
+            return
+        checked_at, code_at = now, code
+        desktop.ensure_hotkeys(music.log)
+    return check_keys
 
 
 def _upkeep_pass():
@@ -143,12 +161,13 @@ def run():
     updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
     _prepare_database()
     _start_background_jobs()
-    desktop.ensure_hotkeys(music.log)
-    _warm_up_style_model()
+    check_keys = _keys_watch()
+    check_keys()
+    _warm_up_style_model(check_keys)
     import intro
     _thread(intro.maintain, 'music-intro-upgrade')
     while True:
-        desktop.ensure_hotkeys(music.log)
+        check_keys()
         if not music.preparation_allowed():
             time.sleep(1)
             continue

@@ -521,6 +521,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
   their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
+- The worker checks that the keys run at most every 30 s, also while an open page keeps the style model waiting,
+  and at once when their code changed: each check lists every process on the PC (`test_worker_keys.py`).
 - **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
   Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
 
@@ -579,7 +581,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 12.1 Desktop adapter (desktop/)
 
 - Interface: `NO_WINDOW`, `hide_child_consoles`, `single_instance`, `is_locked`, `lock_handle`/`unlock_handle`,
-  `spawn_detached`, `open_player`, `ensure_hotkeys`, `system_volume`, `set_system_volume`, `system_volume_db`,
+  `spawn_detached`, `open_player`, `ensure_hotkeys`, `keys_code_time`, `system_volume`, `set_system_volume`, `system_volume_db`,
   `set_system_volume_db`, `chrome_path`, `firefox_path`, `open_signin`, `system_programs`, `system_install`. Every backend offers all of them. OS-specific
   code lives only in the adapter. The portable backend has no global keys or volume (`test_desktop.py`).
 - Autostart: `desktop/windows/install-startup.ps1` registers the Task Scheduler task "ADHD Player"
@@ -691,7 +693,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
 | Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
-| Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_windows_exe.py`, `test_updates.py` |
+| Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |
 | Tooling | `test_project_board.py` |
