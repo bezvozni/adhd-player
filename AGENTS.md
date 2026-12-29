@@ -112,6 +112,11 @@ Agents that have `project_board.py` also read the `wip:` labels and draft PRs be
 
 ## Continuing in another coding agent
 
+Any agent, in any harness and without chat history, starts from [docs/HANDOFF.md](docs/HANDOFF.md): the current state
+of the work, the open work in order, the questions waiting for the owner, and how changes reach GitHub and the live
+player. PROJECT-CONTEXT.md and HISTORY.md, linked below and above, live in the owner's PC workspace, not in this
+repository.
+
 Before continuing through Antigravity or another harness, read the current
 [technical handoff in PROJECT-CONTEXT.md](PROJECT-CONTEXT.md#resume-in-another-coding-agent-on-this-pc--december-2-2026)
 and the latest live GitHub continuation. Use this same working tree, preserve its
