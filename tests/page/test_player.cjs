@@ -2085,6 +2085,78 @@ async function testBetGraphRescalesOnQueueGrowth(){
   assert.equal(graph.run("chartNodes.get('q:q-b').row.getAttribute('data-inside')"),'','Next track keeps its info card inside the column');
 }
 
+// #264 (the owner 2026-12-29): the current track's card takes its background from the track. A blurred copy of its own
+// cover tinted with a colour from that cover; without a cover, a colour from the track's name. The same track always
+// looks the same, two tracks look different even when they come from one platform.
+async function testTrackCardBackgroundFollowsTheTrack(){
+  const page=gestureHarness(); await page.start();
+  const stage=()=>page.run("blocks['track-stage']"), ambient=page.dom.get('track-ambient'), row=page.dom.get('track-current');
+  const accent=()=>row.style.setProperty?null:row.style['--track-accent'];
+  // Pure colour rules.
+  const a={artists:'Northern Relay',title:'Amber Lines'}, b={artists:'Mira Holt Trio',title:'Basalt'};
+  assert.equal(stage().nameColor(a),stage().nameColor({...a}),'The same name always gives the same colour');
+  assert.notEqual(stage().nameColor(a),stage().nameColor(b),'Two names give two colours');
+  assert.match(stage().nameColor(a),/^hsl\(\d+ 52% 62%\)$/);
+  const pixels=(...rgb)=>{ const data=[]; for(let i=0;i<64;i++){ const [r,g,bb]=rgb[i%rgb.length]; data.push(r,g,bb,255) } return data };
+  assert.match(stage().coverColor(pixels([20,60,200],[20,60,200],[230,230,230])),/^hsl\(22[0-9] /,'A blue cover gives a blue accent');
+  assert.match(stage().coverColor(pixels([200,40,30])),/^hsl\((?:[0-9]|[12][0-9]) /,'A red cover gives a red accent');
+  assert.equal(stage().coverColor(pixels([40,40,40],[200,200,200])),null,'A grey cover leaves the colour to the name');
+
+  // A track with a cover: the cover is asked for with CORS (so its colour can be read), shown behind the text.
+  page.run("cur.artists='Northern Relay'; cur.title='Amber Lines'; cur.artwork_urls=['https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg']; fit()");
+  let image=ambient.children[0];
+  assert.equal(row.dataset.ambient,'','The card shows the track behind its text');
+  assert.equal(ambient.children.length,0,'The cover appears once it has loaded');
+  const loading=page.run("blocks['track-stage']").shownColor();
+  assert.equal(loading,stage().nameColor(a),'Until the cover is read the name gives the colour');
+  assert.equal(accent(),stage().nameColor(a));
+  // The image the block asked for is not in the DOM yet: reach it through the next load (onload is its own property).
+  const created=[]; const realCreate=page.run('document.createElement');
+  page.run('document').createElement=tag=>{ const e=realCreate(tag); if(tag==='img') created.push(e); return e };
+  page.run("cur.videoId='other-cover'; cur.artwork_urls=['https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg']; fit()");
+  assert.equal(created.length,1); image=created[0];
+  assert.equal(image.crossOrigin,'anonymous','The cover is asked for with CORS first');
+  assert.equal(image.getAttribute('referrerpolicy'),'no-referrer');
+  assert.equal(image.getAttribute('src'),'https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg');
+  image.onerror();   // a cover host without CORS
+  assert.equal(created.length,2,'Without CORS the cover is asked for again as a plain picture');
+  assert.equal(created[1].crossOrigin,undefined);
+  created[1].onload();
+  assert.deepEqual(ambient.children,[created[1]],'The cover fills the background');
+  assert.equal(ambient.dataset.cover,'shown');
+  assert.equal(ambient.dataset.source,'name','A cover that cannot be read leaves the colour to the name');
+  // Another track replaces the picture and the colour; a late answer about the old track changes nothing.
+  page.run("cur.videoId='third'; cur.artists='Mira Holt Trio'; cur.title='Basalt'; cur.artwork_urls=['https://i.scdn.co/image/basalt']; fit()");
+  const third=created.at(-1);
+  created[1].onload(); created[0].onload();
+  assert.deepEqual(ambient.children,[created[1]],'Until the new cover loads the old one stays, a late answer changes nothing');
+  assert.equal(accent(),stage().nameColor(b),'The new track has its own colour at once');
+  third.onload();
+  assert.deepEqual(ambient.children,[third],'The new cover replaces the old one');
+  // A cover that fails both ways leaves only the colour.
+  page.run("cur.videoId='broken'; cur.artwork_urls=['https://i.scdn.co/image/broken']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(ambient.children.length,0,'A cover that does not load leaves the tinted colour alone');
+  assert.equal(ambient.dataset.cover,'failed');
+  const asked=created.length; page.run('fit(); fit()');
+  assert.equal(created.length,asked,'A cover that failed is not asked for again on every redraw');
+  // No cover at all: the colour of the name, nothing loaded.
+  const before=created.length;
+  page.run("cur.videoId='bare'; cur.artwork_urls=[]; fit()");
+  assert.equal(created.length,before,'A track without a cover loads nothing');
+  assert.equal(ambient.dataset.cover,'none');
+  assert.equal(accent(),stage().nameColor(b));
+  // A colour read from a cover is kept for the track and handed to the next version of the block.
+  const saved={covers:{bare:'hsl(200 60% 62%)'}};
+  page.run(`blocks['track-stage'].dispose(); blocks['track-stage']=playerBlocks['track-stage'].mount(BLOCK_HOSTS['track-stage'](),${JSON.stringify(saved)}); blocks['track-stage'].render()`);
+  assert.equal(accent(),'hsl(200 60% 62%)','A new version keeps the colours read from covers');
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify(blocks['track-stage'].state())")),saved);
+  // No track on show: the background goes.
+  page.run('(()=>{ const playing=cur; cur=null; fit(); cur=playing })()');
+  assert.equal(row.dataset.ambient,undefined,'Without a track the card has no track background');
+  page.run('document').createElement=realCreate;
+}
+
 // Issue #141: a block reads the page only through its host. After an in-place update the newer page code runs inside
 // new Function(), so its state no longer has global names, and a block that names page state reads the state of the
 // first page code that ran in the window. Here every block is mounted in a world with the page's browser objects and
@@ -2292,6 +2364,7 @@ return vm.runInContext('pendingRefill',context);
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
+  await testTrackCardBackgroundFollowsTheTrack();
   await testBrokenBlockKeepsTheMusic();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);

@@ -139,6 +139,17 @@
 .track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
 .track-row[data-inside] .track-details{block-size:100%}
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
+/* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
+   of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
+   colour from the track's name. Only plain colours and a blur filter. */
+#track-current[data-ambient]{background:#090909;contain:paint}   /* paint containment: the card holds its background also where it is not positioned (the playlist) */
+#track-current[data-ambient]>.track-ambient{display:block}
+.track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
+  background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
+.track-ambient-image{position:absolute;inset:-15%;inline-size:130%;block-size:130%;max-inline-size:none;object-fit:cover;
+  filter:blur(28px) saturate(1.8);opacity:.9}
+.track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
+#track-current>.track-info{position:relative}
 .track-info{display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-block-size:100%}
 .track-secondary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:6px 10px;align-items:start}
 .track-info>*,.track-secondary>*{min-inline-size:0}
@@ -299,6 +310,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <ol id="track-list" role="list">
 <!-- The track card: the current track's is this markup; buildTrackCard() makes the same one for every other track. -->
 <li id="track-current" class="track-row" data-inside>
+<div id="track-ambient" class="track-ambient" aria-hidden="true"></div>
 <div class="track-info">
 <div class="track-identity">
 <div id="track-line" class="track-line"><strong id="title" class="track-title">…</strong><span id="artist" class="track-artist"></span></div>
@@ -718,6 +730,8 @@ const BLOCK_HOSTS={
   'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
+  'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
+    reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};
 let blockMounting=null;   // the block whose new version mountBlock() is drawing: its errors go back to mountBlock()
@@ -771,6 +785,7 @@ if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(play
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
+function renderTrackStage(){ callBlock('track-stage','render') }
 function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});
@@ -811,6 +826,7 @@ function render(){
   }
   showQueueLine();
   renderChart();
+  renderTrackStage();
   finishAltxTransition();
   const progress=downloadState??S;
   const downloads=queueVisible()?progress?.download_progress||[]:[];
