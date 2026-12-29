@@ -193,9 +193,11 @@ def check(root=HERE):
     m = mode(root)
     with _lock:
         _state["mode"] = m
-        if _state["busy"]:
-            return dict(_state)
-        _state["busy"] = "check"
+        busy = _state["busy"]
+        if not busy:
+            _state["busy"] = "check"
+    if busy:   # still status(): the exe keeps this reply as its update state, and its menu reads the settings from it
+        return status()
     try:
         found = check_git(root) if m == "git" else check_token(root) if m == "token" else {}
         error = "" if m != "none" else "нет входа в GitHub (кнопка в меню обновлений)"
@@ -238,9 +240,11 @@ def track_boundary(root=HERE):
 def apply(root=HERE, restart=None):
     """restart None: restart the worker only when the update changes code it runs."""
     with _lock:
-        if _state["busy"]:
-            return dict(_state)
-        _state["busy"] = "apply"
+        busy = _state["busy"]
+        if not busy:
+            _state["busy"] = "apply"
+    if busy:
+        return status()
     try:
         m = mode(root)
         if m == "git":
