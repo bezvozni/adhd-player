@@ -3,7 +3,8 @@
     python desktop/windows/exe/build.py            # -> desktop/windows/exe/dist/ADHDPlayer.exe
     python desktop/windows/exe/build.py --lock     # rewrite desktop/windows/runtime-lock.json (any OS, needs pip)
 
-Needs only Windows (the .NET Framework csc.exe that ships with it) and any Python to run this file. The WebView2 SDK
+Needs only Windows (the .NET Framework csc.exe that ships with it) and any Python to run this file; without Visual
+Studio's C compiler the exe has no helper for the keys over administrator windows (admin_keys_helper). The WebView2 SDK
 (the window; the WebView2 runtime itself is part of Windows 10/11) is downloaded into desktop/windows/exe/vendor/
 (git-ignored) at a pinned version.
 
@@ -142,7 +143,7 @@ def admin_keys_helper(work):
     script, helper = work / "helper.cmd", work / "ADHDPlayerKeys.exe"
     script.write_text(f'@call "{Path(found, "VC", "Auxiliary", "Build", "vcvars64.bat")}" >nul || exit /b 1\n'
                       f'@cl /nologo /O1 /GS- /W4 /WX /Fo"{work}\\\\" "{HERE / "admin_keys_helper.c"}" /link /NODEFAULTLIB '
-                      f'/ENTRY:start /SUBSYSTEM:WINDOWS /DEPENDENTLOADFLAG:0x800 /MANIFEST:NO /OUT:"{helper}" '
+                      f'/ENTRY:start /SUBSYSTEM:WINDOWS /MANIFEST:NO /OUT:"{helper}" '
                       'kernel32.lib user32.lib advapi32.lib\n', encoding="mbcs")
     subprocess.run(["cmd.exe", "/d", "/c", str(script)], check=True)
     return helper

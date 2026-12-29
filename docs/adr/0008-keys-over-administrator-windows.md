@@ -52,6 +52,8 @@ anything that can change those files.
   helper changes, `AdminKeys.Version` rises and the listener confirms once more. A player key that types something
   (a letter) stays silent over administrator windows. A listener whose account is not an administrator gains nothing.
   A local build without Visual Studio's C compiler has no helper and no menu item for it.
+- **Accepted:** a program that poses as `keys.py` and keeps a player key pressed can count and time the keys typed over
+  an administrator window. It never learns which ones.
 - **Not proven by CI:** the runner is an administrator account whose processes only get a lower integrity level. That
   an everyday account with Windows' split administrator token can start the task, cannot change it, and gets through
   the consent window has to be seen once on a real PC.

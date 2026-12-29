@@ -16,7 +16,8 @@
 //   player\runtime\webview2 WebView2Loader.dll
 //   player\webview          the window's own browser profile (autoplay allowed)
 //
-// Written for the C# 5 compiler that ships with Windows (.NET Framework 4.x csc.exe), so no SDK is needed to build.
+// Written for the C# 5 compiler that ships with Windows (.NET Framework 4.x csc.exe), so no SDK is needed to build
+// (but for admin_keys_helper.c, which build.py leaves out when there is no C compiler).
 using System;
 using System.Diagnostics;
 using System.Drawing;

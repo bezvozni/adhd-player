@@ -11,7 +11,7 @@ A thin C# WinForms + WebView2 shell, compiled by the `csc.exe` that ships with W
 
 - **One exe that unpacks once beside itself** (the listener's December 5 requirement). Electron's portable target and
   PyInstaller/Nuitka one-file builds unpack into a temp folder on every start.
-- **No new toolchain**: no Node, Rust or .NET SDK. Local build and CI build take about a minute after the first download.
+- **No new toolchain**: no Node, Rust or .NET SDK. Only the helper for the keys over administrator windows ([ADR-0008](../../../docs/adr/0008-keys-over-administrator-windows.md)) needs Visual Studio's C compiler; a build without it has no such menu item. Local build and CI build take about a minute after the first download.
 - **Small shell**: the window is the WebView2 runtime already in Windows 10/11; the exe's size is the player's own
   code. Python, ffmpeg and rclone are not in it: see "Python", "ffmpeg" and "Google Drive sign-in" below.
 - **Least rewrite**: the worker, `desktop/` adapter, pycaw volume and the player keys

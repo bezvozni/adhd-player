@@ -1,4 +1,5 @@
 """Player keys without AutoHotkey (desktop/windows/hotkeys/keys.py): the key logic, driven by fake key events."""
+import itertools
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,14 +83,19 @@ class KeyLogic(unittest.TestCase):
 
     def test_holding_both_keys_over_an_administrator_window_assigns_nothing(self):
         """The new keys could not be heard there; the next letters typed elsewhere would become the player keys."""
-        for first, second in ((True, True), (True, False), (False, True)):
+        for first, second, released in itertools.product((True, False), (True, False), ((Q, P), (P, Q))):
+            if not (first or second):
+                continue
             r = Rig()
             for vk, handed in ((Q, first), (P, second)):
                 K.handed_over(r.k, vk, False, 0) if handed else r.k.key_down(vk, 0)
             r.run(4000)
             self.assertFalse(r.k.assigning)
             self.assertEqual(r.window, ["peek"])
-            K.handed_over(r.k, Q, True, r.now), K.handed_over(r.k, P, True, r.now)
+            for vk in released:
+                K.handed_over(r.k, vk, True, r.now)
+                r.run(60)
+                self.assertFalse(r.k.assigning, (first, second, released))
             self.assertEqual(r.window, ["peek", "unpeek"])
             r.press(0x48), r.press(0x45)
             self.assertEqual((r.saved, r.sent), ([], []))

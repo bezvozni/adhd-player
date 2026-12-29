@@ -42,7 +42,8 @@ alone: Ctrl+C never touches the player.
 
 Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so
 the keys are silent there until you turn on **Клавиши поверх окон администратора** in the tray menu. Windows asks for
-consent once; after that a small helper hands over the two player keys, and nothing else, from such windows
+consent once; after that a small helper hands over the two player keys from such windows. Of the other keys it tells
+only that one went down while a player key is held, never which
 ([ADR-0008](docs/adr/0008-keys-over-administrator-windows.md)). It covers keys that type nothing: Ctrl, Alt, Shift, F1-F24,
 arrows, media keys. New keys can be assigned only over an ordinary window. The helper lies in Program Files: turn the
 menu item off before you delete the player, and it is gone too.

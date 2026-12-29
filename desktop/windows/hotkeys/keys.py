@@ -159,7 +159,7 @@ class Keys:
         self.lowering, self.last_lower = False, 0
         self.paused_by_hold = False
         self.assigning, self.assigned = False, []
-        self.handed = set()                     # held keys whose press came from the administrator helper
+        self.handed = set()                     # presses from the administrator helper, until both keys are up
 
     def key_down(self, vk, now, handed=False):
         if vk in self.down:                     # auto-repeat while held
@@ -188,7 +188,8 @@ class Keys:
 
     def key_up(self, vk, now):
         self.down.discard(vk)
-        self.handed.discard(vk)
+        if not self.down & {self.vol, self.skip}:
+            self.handed.clear()
         if self.assigning or vk not in (self.vol, self.skip):
             return
         if vk == self.vol and self.lowering:

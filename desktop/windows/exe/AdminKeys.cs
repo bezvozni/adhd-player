@@ -94,6 +94,7 @@ namespace AdhdPlayer
             catch (Exception ex)
             {
                 Console.Error.WriteLine(ex);
+                try { Remove(); } catch (Exception) { }       // no tick in the menu without a task
                 return 6;
             }
         }
