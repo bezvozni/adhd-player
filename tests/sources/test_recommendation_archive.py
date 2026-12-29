@@ -36,6 +36,31 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertEqual([c.args[0].split('=')[-1] for c in download.call_args_list],
                          ['unavailable', 'fresh-track'])
 
+    def test_queued_rows_of_a_switched_off_platform_do_not_starve_active_ones(self):
+        # Issue #163: older rows of a switched-off platform headed the queue on every poll and blocked the rest.
+        @contextmanager
+        def session(**kwargs):
+            yield {'local_proxy_url': 'http://synthetic:synthetic@127.0.0.1:18888'}
+        hub = Mock(new_request_id=lambda: 'synthetic-request', session=session)
+        cases = (('youtube', [f'sp:{i}' for i in range(15)] + [f'sc:{i}' for i in range(15)], 'AbCdEf123_-'),
+                 ('spotify', [f'Yt{i:09d}' for i in range(30)], 'sp:active'))
+        for platforms, backlog, wanted in cases:
+            with self.subTest(platforms=platforms):
+                self.con.execute('delete from recommendation_audio')
+                self.con.executemany('insert into recommendation_audio(videoId,updated,priority) values(?,?,1)',
+                                     [(vid, index) for index, vid in enumerate(backlog)] + [(wanted, 100)])
+                self.con.commit()
+                with patch.dict('os.environ', {'MUSIC_PLATFORMS': platforms}), \
+                     patch.object(archive, 'client', return_value=hub), \
+                     patch.object(archive.local_audio, 'audio_sources', return_value=['https://soundcloud.com/a/b']), \
+                     patch.object(archive.local_audio, 'download_bytes', side_effect=RuntimeError('stop')) as download:
+                    archive.archive_one(self.con)
+                download.assert_called_once()
+                # Only the active row was tried; the switched-off backlog stays queued and untouched.
+                self.assertEqual(self.con.execute("select videoId,state from recommendation_audio "
+                                                  "where state<>'queued' or request_id is not null").fetchall(),
+                                 [(wanted, 'retry')])
+
     def test_http_client_needs_no_provider_source_tree(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory):
             self.assertEqual(archive.client().api_url, 'http://127.0.0.1:18889')
