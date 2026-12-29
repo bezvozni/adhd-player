@@ -19,7 +19,11 @@ code does not run again and the music carries on. This works in the shipped play
 - `refresh()`, when a block has one, reads the block's data from the worker; the page calls it after loading the block.
 - A block owns no timers or listeners: the page calls into it.
 - `dispose()`, when a block has one, runs before a new version is mounted: the block removes what it built.
-  `remounted()` then runs on the new version, to draw again.
+  `remounted()` then runs on the new version, to draw again. A new version that throws while it mounts or draws is
+  disposed, and the previous version stays and draws again (`render()`, `remounted()`), so a block must be able to
+  draw again after its own `dispose()`.
+- An error inside a block is logged by the page, and the call returns nothing, as when the block is not loaded yet:
+  playback around it carries on (issue #168).
 - State that tests or other parts of the page read can stay in the page and come in through `host` (the queue view
   does this with `host.view` and `host.chartNodes`); values of the page that change are read through functions
   (`host.cur()`), never copied at mount.
