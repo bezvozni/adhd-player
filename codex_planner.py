@@ -216,7 +216,8 @@ def monitor_quota():
 def usage(con):
     """What /api/jev-usage shows. Asking for it also asks monitor_quota for a new read when the last one is
     older than QUOTA_MAX_AGE, so an open page keeps the quota about a minute old."""
-    if _quota_read is None or time.monotonic() - _quota_read >= QUOTA_MAX_AGE:
+    read = _quota_read   # one look: plan_batch on another thread may set it to None at any moment
+    if read is None or time.monotonic() - read >= QUOTA_MAX_AGE:
         QUOTA_REFRESH.set()
     runs, unknown, tokens_in, cached, tokens_out = (0,) * 5
     if con.execute("select 1 from sqlite_master where type='table' and name='codex_jev_plan'").fetchone():

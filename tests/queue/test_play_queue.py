@@ -234,6 +234,17 @@ class CommittedQueueTests(unittest.TestCase):
             monitor()
             self.assertEqual(len(reads), 3)   # but the next request reads the quota it spent at once
 
+    def test_codex_usage_survives_a_plan_marking_the_quota_stale_during_its_check(self):
+        class Clock:   # plan_batch on the Jev thread marks the quota stale between usage()'s two looks at it
+            def monotonic(self):
+                codex_planner._quota_read = None
+                return 1000.0
+
+        with patch.object(codex_planner, 'QUOTA_REFRESH') as refresh, \
+             patch.object(codex_planner, '_quota_read', 0.0), patch.object(codex_planner, 'time', Clock()):
+            codex_planner.usage(self.con)
+        refresh.set.assert_called_once_with()
+
     def test_only_actual_start_or_explicit_failure_consumes_matching_occurrence(self):
         first = self.commit(self.tracks[:2], 2)[0]
         for kind in ('early', 'end', 'like'):
