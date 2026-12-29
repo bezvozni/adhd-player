@@ -903,6 +903,39 @@ class LocalAudioTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
         self.assertTrue(jobs.empty())
 
+    def test_one_list_of_audio_extensions_decides_download_stream_and_prune(self):
+        # Issue #200: a format added to ALLOWED_AUDIO_EXTS alone is accepted everywhere local_audio checks one.
+        url = 'https://soundcloud.com/fixture/track'
+        with patch.object(local_audio, 'ALLOWED_AUDIO_EXTS', local_audio.ALLOWED_AUDIO_EXTS + ('.aac',)):
+            folder = self.home / 'download-aac'
+            folder.mkdir()
+            (folder / 'audio.aac').write_bytes(b'a' * 2048)
+            with patch('yt_dlp.YoutubeDL') as downloader, \
+                 patch.object(local_audio.subprocess, 'run', return_value=SimpleNamespace(stdout=b'{"format":{"duration":"100"}}')):
+                downloader.return_value.__enter__.return_value.extract_info.return_value = {'duration': 100, 'id': 'fixture'}
+                path, _ = local_audio.download(url, folder)
+            self.assertEqual(path, folder / 'audio.aac')
+
+            with patch('yt_dlp.YoutubeDL') as downloader, \
+                 patch.object(local_audio, '_fetch_stream_bytes', return_value=self.data) as fetch:
+                downloader.return_value.__enter__.return_value.extract_info.return_value = {
+                    'duration': 100, 'id': 'fixture', 'ext': 'aac', 'protocol': 'https', 'url': 'https://media.example/a.aac'}
+                data, ext, _ = local_audio.download_bytes(url, probe=False)
+            self.assertEqual((data, ext), (self.data, '.aac'))
+            fetch.assert_called_once()
+
+            draft = self.path.with_suffix('.aac')
+            self.path.rename(draft)
+            self.con.execute("update local_audio set path=? where videoId='sc:fixture'", (str(draft),))
+            self.con.commit()
+            with patch.object(local_audio, '_pending', set()), patch.object(local_audio, '_jobs', queue.Queue()), \
+                 patch.object(local_audio, '_progress', {}), patch.object(local_audio, '_runners', []), \
+                 patch.object(local_audio.threading, 'Thread'):
+                local_audio.prepare(self.con, [dict(videoId='sc:new', title='New', artists='Fixture')],
+                                    reserve_target=1, prune=True)
+            self.assertFalse(draft.exists())
+            self.assertEqual(self.con.execute("select state from local_audio where videoId='sc:fixture'").fetchone()[0], 'evicted')
+
 
 if __name__ == '__main__':
     unittest.main()
