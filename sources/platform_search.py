@@ -4,7 +4,7 @@
 Queries are shared with the YouTube search source (st_q: genres + years, artists he listened through / 👍'd,
 names of user playlists); each platform keeps its own record of what each query gave (table fq), so a query
 that works on SoundCloud but not on Spotify is repeated only there.
-  Spotify: "<query without years> year:2022-2026" — the year filter is Spotify's own (release date), 10 per page
+  Spotify: "<query without years> year:2022-<this year>" — the year filter is Spotify's own (release date), 10 per page
            (development-mode limit), 3 pages.
   SoundCloud: the query, 2–10 min tracks only (no DJ sets), 50 per page.
 Every candidate goes through sources/foreign.py (platform facts + the same song on YouTube Music).
@@ -67,12 +67,13 @@ def spotify_step(con):
         return {"skipped": "Spotify search is cooling down"}
     _tables(con, "spotify")
     res = {}
+    years = f"year:{music.MODERN_FROM}-{time.gmtime().tm_year}"  # up to this year, so new releases are found
     for q in _pick(con, "spotify"):
         base = re.sub(r"\b20\d\d\b", "", q).strip() or q
         items = []
         for off in (0,):
             try:
-                items += spotify.get("search", q=f"{base} year:2022-2026", type="track", limit=10,
+                items += spotify.get("search", q=f"{base} {years}", type="track", limit=10,
                                      offset=off)["tracks"]["items"]
             except Exception as e:
                 if isinstance(e, HTTPError) and e.code == 429:
