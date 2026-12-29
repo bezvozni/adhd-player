@@ -122,8 +122,9 @@ class ExeBuild(unittest.TestCase):
 class ExeRelease(unittest.TestCase):
     """Issue #107: the exe calls itself "exe-<12 hex digits of its commit>" (build.payload_id) and offers a release whose
     name differs from that and that came out after it was built. A release named otherwise (a tag exe-v*) would be
-    offered again after it was installed, so the exe takes only commit-named releases; those are tagged at the commit
-    that was built, and builds from main publish one at a time."""
+    offered again after it was installed, so the exe takes only commit-named releases, and a hand release never becomes
+    the latest. Commit-named releases are tagged at the commit that was built and published only for a commit newer
+    than the newest one, whose shell differs from it; builds from main publish one at a time."""
 
     def setUp(self):
         self.workflow = (HERE / ".github/workflows/windows-exe.yml").read_text(encoding="utf-8")
@@ -137,11 +138,20 @@ class ExeRelease(unittest.TestCase):
         return {head.group(1): section[head.start():heads[i + 1].start() if i + 1 < len(heads) else len(section)]
                 for i, head in enumerate(heads)}
 
+    def step(self, name):
+        """The text of the step whose name starts with name, up to the next step."""
+        start = self.workflow.index("\n      - name: " + name)
+        end = self.workflow.find("\n      - ", start + 1)
+        return self.workflow[start:end if end != -1 else len(self.workflow)]
+
     def test_the_exe_takes_only_a_release_named_by_a_commit(self):
-        guard = re.search(r'if \(url == "" \|\| !System\.Text\.RegularExpressions\.Regex\.IsMatch\(tag, "([^"]+)"\)\)'
-                          r' \{ Error = "[^"]*"; return; \}', self.check)
+        guard = re.search(r'if \(!System\.Text\.RegularExpressions\.Regex\.IsMatch\(tag, "([^"]+)"\)\)'
+                          r' \{ Error = ([^;]+); return; \}', self.check)
         self.assertIsNotNone(guard, "SelfUpdate.Check must refuse a release whose tag is not exe-<12 hex digits>")
-        self.assertLess(guard.start(), self.check.index("LatestTag = tag;"), "the tag is checked before it is taken")
+        taken = self.check.index("LatestTag = tag;")
+        self.assertLess(guard.start(), taken, "the tag is checked before it is taken")
+        self.assertIn("+ tag +", guard.group(2), "the menu names the release it does not take")
+        self.assertLess(self.check.index('if (url == "") { Error = "в релизе нет exe"; return; }'), taken)
         self.assertNotIn('StartsWith("exe-"', self.check)
         pattern = guard.group(1)
         self.assertEqual(pattern, "^exe-[0-9a-f]{12}$")
@@ -152,16 +162,50 @@ class ExeRelease(unittest.TestCase):
             self.assertNotRegex(tag, pattern)
         # The exe's own name has the same 12 digits as the tag the workflow publishes.
         self.assertIn('"--short=12"', inspect.getsource(build.payload_id))
-        self.assertIn("$tag = 'exe-' + (git rev-parse --short=12 HEAD)", self.workflow)
+        self.assertIn("$tag = 'exe-' + (git rev-parse --short=12 HEAD)", self.step("Publish the exe for self-update"))
 
-    def test_every_release_is_tagged_at_the_commit_that_was_built(self):
+    def test_a_new_tag_is_made_at_the_commit_that_was_built(self):
+        publish = self.step("Publish the exe for self-update")
+        self.assertIn("$commit = git rev-parse HEAD", publish)
         creates = [line for line in self.workflow.splitlines() if "gh release create" in line]
-        self.assertTrue(creates)
+        self.assertEqual(len(creates), 2, creates)
         for line in creates:
-            self.assertIn(" --target ", line, "without --target GitHub tags the head of main at that moment: " + line)
-        publish = next(line for line in creates if "$tag" in line)
-        self.assertIn(" --target $commit ", publish)
-        self.assertIn("$commit = git rev-parse HEAD", self.workflow)
+            if '"${{ github.ref_name }}"' in line:
+                continue   # the release of a pushed tag: the tag is there already, and GitHub ignores --target for it
+            self.assertIn(" --target $commit ", line, "without --target GitHub tags the head of main at that moment")
+            self.assertIn(line, publish)
+
+    def test_a_hand_release_never_becomes_the_latest(self):
+        release = self.step("Release\n")
+        self.assertIn("if: startsWith(github.ref, 'refs/tags/exe-v')", release)
+        create = next(line for line in release.splitlines() if "gh release create" in line)
+        self.assertIn('gh release create "${{ github.ref_name }}" ', create)
+        self.assertTrue(create.rstrip().endswith(" --latest=false"),
+                        "the exe looks only at the latest release: an exe-v* release there stops every self-update")
+
+    def test_publishing_is_decided_against_the_newest_exe_release(self):
+        run = self.step("Publish the exe for self-update")
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", run)
+        code = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("HEAD~1", code, "a run that GitHub dropped while it waited would take its shell change along")
+        # The newest commit-named release: drafts and exe-v* releases do not count.
+        newest = run.index('gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json')
+        self.assertIn("Where-Object { -not $_.draft -and $_.tag_name -cmatch '^exe-[0-9a-f]{12}$' }", run)
+        self.assertIn("Sort-Object published_at | Select-Object -Last 1", run)
+        # Compared with the commit that release was built from: a commit at it or behind it publishes nothing.
+        compare = run.index('gh api "repos/$env:GITHUB_REPOSITORY/compare/$($last.tag_name.Substring(4))...$commit"')
+        skip = run.index("if ($cmp.status -in 'behind', 'identical') {")
+        self.assertIn("; exit 0 }", run[skip:run.index("\n", skip)])
+        # The shell counts as changed when it differs from that build, not from the commit before this one.
+        fetch = run.index("git fetch -q --no-tags --depth=1 origin $base")
+        diff = run.index("$changed = git diff --name-only $base HEAD -- desktop/windows/exe .github/workflows/windows-exe.yml")
+        unchanged = run.index("if (-not $changed) {")
+        create = run.index("gh release create $tag ")
+        self.assertEqual([newest, compare, skip, fetch, diff, unchanged, create],
+                         sorted([newest, compare, skip, fetch, diff, unchanged, create]))
+        self.assertIn("$base = $cmp.base_commit.sha", run[skip:fetch])
+        # A failed call stops the step instead of publishing or skipping on a guess; the next push tries again.
+        self.assertEqual(run.count("if ($LASTEXITCODE -ne 0) { throw "), 3)
 
     def test_builds_from_main_publish_one_at_a_time(self):
         jobs = self.jobs()
