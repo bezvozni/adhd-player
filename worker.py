@@ -156,19 +156,30 @@ def run():
         time.sleep(PASS_PAUSE_S)
 
 
+VTYPE_RETRY_S = 24 * 3600   # an id whose release type YT could not give is asked again a day later
+_vtype_waiting = {}         # videoId -> time.monotonic() after which fill_vtypes asks it again
+
+
 def fill_vtypes(con, limit=150):
-    """Pool tracks taken before 2026-10-24 have no release type: ask YT (anonymous watch playlist) once."""
+    """Pool tracks taken before 2026-10-24 have no release type: ask YT (anonymous watch playlist), one request per
+    id and pass. Ids of other services (sp:, sc:, tt:) are not YT's to answer and are left out. An id whose request
+    fails waits a day, so ids that keep failing neither cost every pass nor hold back the pool tracks after them."""
+    now = time.monotonic()
+    for vid in [v for v, after in _vtype_waiting.items() if after <= now]:
+        del _vtype_waiting[vid]
     with music._lock:
-        todo = [r[0] for r in con.execute("select p.videoId from pool p left join tracks t on t.videoId=p.videoId "
-                                          "where t.vtype is null limit ?", (limit,))]
+        rows = con.execute("select p.videoId from pool p left join tracks t on t.videoId=p.videoId "
+                           "where t.vtype is null and instr(p.videoId, ':') = 0").fetchall()
+    todo = [r[0] for r in rows if r[0] not in _vtype_waiting][:limit]
 
     def one(vid):
         if not music.preparation_allowed():
-            return vid, None
+            return vid, None   # yielded to an open page: not a failure, asked again next pass
         try:
-            tr = (music.retry(music.anon().get_watch_playlist, videoId=vid, limit=1).get("tracks") or [{}])[0]
+            tr = (music.anon().get_watch_playlist(videoId=vid, limit=1).get("tracks") or [{}])[0]
             return vid, tr.get("videoType") or "?"
         except Exception:
+            _vtype_waiting[vid] = now + VTYPE_RETRY_S
             return vid, None
     with ThreadPoolExecutor(6) as ex:
         res = [r for r in ex.map(one, todo) if r[1]]
