@@ -32,6 +32,7 @@ def task_exists():
     return subprocess.run(["schtasks", "/query", "/tn", "ADHD Player keys"], capture_output=True).returncode == 0
 
 
+@live.ONLY_ON_CI
 class Rig(unittest.TestCase):
     """The stand-in worker, ordinary keys, and a key pressed over a window of either kind."""
 

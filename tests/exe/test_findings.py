@@ -123,6 +123,13 @@ class Retries(unittest.TestCase):
         self.assertIn("attempt 3", full)
         self.assertEqual(run.details({"tests": self.run_sample(Samples.BrokenSetup)}).count("--- "), 1 + run.RETRIES)
 
+    def test_a_failure_is_one_annotation_on_one_line(self):
+        tests = {"passes": {"outcome": "passed", "attempts": [{"error": None}]},
+                 "a.failed": {"outcome": "failed", "attempts": [{"error": "first"}, {"error": "50% of\nit"}]},
+                 "b.unsteady": {"outcome": "unsteady", "attempts": [{"error": "once"}, {"error": None}]}}
+        self.assertEqual(run.annotations({"tests": tests}),
+                         ["::error title=a.failed::50%25 of%0Ait", "::warning title=b.unsteady::once"])
+
     def test_a_failing_subtest_is_a_failure_of_its_test(self):
         tests = self.run_sample(Samples.SubtestFails)
         (test,) = tests.values()
