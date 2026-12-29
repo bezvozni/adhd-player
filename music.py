@@ -310,24 +310,30 @@ def plays_table(con):
                 "artists text, length_s real, heard_s real, outcome text, at text)")
 
 
+def _first_artist(arts):
+    """The first artist of an artist string, Unicode-normalized: 'A, B', 'A & B' and 'A і B' all give 'a'."""
+    return _nt((arts or "").replace(" і ", ",").replace(" & ", ",").split(",")[0])
+
+
 def affinity(con):
-    """Lasting preference: +1 for a completed artist, +0.5 for its source, +3 for a liked artist."""
+    """Lasting preference: +1 for a completed artist, +0.5 for its source, +3 for a liked artist. Plays, likes and
+    pool rows are matched by the same first-artist key (_first_artist), so finishing 'A & B' lifts 'A & B' too."""
     with _lock:
         rows = con.execute("select artists, videoId from plays where outcome='done'").fetchall()
         src_of = dict(con.execute("select videoId, coalesce(src_pl, source) from pool").fetchall())
         liked_arts = [r[0] for r in con.execute("select artists from liked")]
     art, src = {}, {}
     for arts, vid in rows:
-        a0 = _nt((arts or "").replace(" і ", ",").replace(" & ", ",").split(",")[0])
+        a0 = _first_artist(arts)
         art[a0] = art.get(a0, 0) + 1
         if vid and src_of.get(vid):
             src[src_of[vid]] = src.get(src_of[vid], 0) + 0.5
     for arts in liked_arts:
-        a0 = _nt((arts or "").split(",")[0])
+        a0 = _first_artist(arts)
         art[a0] = art.get(a0, 0) + 3
     with _lock:
         pool = con.execute("select videoId, artists, coalesce(src_pl, source) from pool").fetchall()
-    return {vid: art.get(_nt((a or "").split(",")[0]), 0) + src.get(s, 0) for vid, a, s in pool}
+    return {vid: art.get(_first_artist(a), 0) + src.get(s, 0) for vid, a, s in pool}
 
 
 # ---------------- taste: what hooks the owner ----------------

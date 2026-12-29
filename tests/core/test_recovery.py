@@ -222,6 +222,19 @@ class MusicRecoveryTests(unittest.TestCase):
         self.assertTrue(music.disliked(con, {"videoId": "new-id", "title": "Momentum", "artists": "Fixture Artist"}))
         self.assertFalse(music.disliked(con, {"videoId": "other-id", "title": "Different Track", "artists": "Fixture Artist"}))
 
+    def test_finished_collaboration_lifts_its_own_artists(self):
+        con = music.db()
+        for vid, arts in (("solo", "Alpha"), ("duo", "Alpha & Beta"), ("ua", "Гурт і Друзі"),
+                          ("pair", "Delta, Echo"), ("other", "Gamma")):
+            con.execute("insert into pool(videoId,title,artists,added_at,source) values(?,'Momentum',?,datetime('now'),'')",
+                        (vid, arts))
+        # finished under other uploads, as the page reports them
+        for vid, arts in (("duo-upload", "Alpha & Beta"), ("ua-upload", "Гурт і Друзі")):
+            con.execute("insert into plays(videoId,artists,outcome,at) values(?,?,'done',datetime('now'))", (vid, arts))
+        con.execute("insert into liked values('pair-upload','Momentum','Delta & Echo','2026-12-29')")
+        con.commit()
+        self.assertEqual(music.affinity(con), {"solo": 1, "duo": 1, "ua": 1, "pair": 3, "other": 0})
+
     def test_dwell_reward_ignores_seek_position(self):
         con = music.db()
         self.addCleanup(con.close)
