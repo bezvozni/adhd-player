@@ -30,12 +30,20 @@ class Sampler:
 
     def _owns_window(self, process, info):
         name = (info["name"] or "").casefold()
-        if name not in ("chrome.exe", "firefox.exe"):
+        if name not in ("chrome.exe", "firefox.exe", "msedgewebview2.exe"):
             return False
         try:
             args = [_path(arg) for arg in process.cmdline()]
         except psutil.Error:
             return False
+        if name == "msedgewebview2.exe":
+            # The exe's window (Shell.cs) and its YouTube sign-in (Accounts.cs) are WebView2 with the profiles
+            # <exe folder>/player/webview and webview-signin, which WebView2 extends with a folder (EBWebView).
+            # <exe folder>/player is this root unless the exe runs the worker from another folder (--root or
+            # ADHD_PLAYER_ROOT); the window's processes are then not counted.
+            folders = (f"{self.root}/webview", f"{self.root}/webview-signin")
+            data = [arg.removeprefix("--user-data-dir=") for arg in args if arg.startswith("--user-data-dir=")]
+            return any(value == folder or value.startswith(folder + "/") for value in data for folder in folders)
         return (f"--user-data-dir={self.root}/browser/chrome-player" in args
                 or f"{self.root}/browser/firefox-profile" in args)
 
