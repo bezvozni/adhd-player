@@ -397,6 +397,45 @@ class LocalAudioTests(unittest.TestCase):
             jobs.put.assert_not_called()
         self.assertEqual(self.path.read_bytes(), self.data, 'Draft cache cleanup must preserve the pending full listen')
 
+    def test_stuck_retention_is_retried_from_reads_at_most_once_per_period(self):
+        folder = self.home / 'library' / ('Fixture Artist — Momentum [' + local_audio._key('sc:fixture')[:12] + ']')
+        folder.mkdir(parents=True)
+        target = folder / self.path.name
+        target.write_bytes(b'other recording' * 300)   # another recording holds the library name
+        logged = []
+        def attempts():
+            return [line for line in logged if line[0].startswith(('audio: retention', 'audio: retained'))]
+        def reads(rounds):
+            for _ in range(rounds):   # what the reserve upkeep does every 2 s
+                local_audio.ready_tracks(self.con, [{'videoId': 'sc:fixture'}])
+                local_audio.status(self.con)
+        def period_passes():
+            for key in retried:
+                retried[key] -= local_audio.RETENTION_RETRY_S
+        pending = ('audio: retention pending', 'sc:fixture', 'FileExistsError')
+        with patch.object(local_audio, '_retention_retried', {}) as retried, \
+             patch.object(music, 'log', side_effect=lambda *line: logged.append(line)):
+            local_audio.finish(self.con, self.event())
+            self.assertEqual(attempts(), [pending], 'The listen that ends tries the move at once')
+            local_audio.status(self.con)   # the first read of a fresh worker tries once
+            self.assertEqual(attempts(), [pending] * 2)
+            changes = self.con.total_changes
+            reads(10)
+            self.assertEqual(attempts(), [pending] * 2, 'Repeated reads must not retry or log a stuck retention')
+            self.assertEqual(self.con.total_changes, changes, 'Repeated reads must not write a stuck retention')
+            period_passes()
+            reads(10)
+            self.assertEqual(attempts(), [pending] * 3, 'After the period one read retries once')
+            target.unlink()   # the conflict is cleared
+            period_passes()
+            reads(1)
+        self.assertEqual(attempts()[-1], ('audio: retained full listen', 'sc:fixture'))
+        saved = self.con.execute("select retained,error from local_audio where videoId='sc:fixture'").fetchone()
+        self.assertEqual(saved, (1, None))
+        self.assertEqual(self.con.execute('select count(*) from audio_retention').fetchone(), (0,))
+        self.assertEqual(target.read_bytes(), self.data)
+        self.assertEqual(retried, {}, 'A completed retention leaves no retry mark behind')
+
     def test_retention_preserves_conflicting_recording_metadata(self):
         folder = self.home / 'library' / ('Fixture Artist — Momentum [' + local_audio._key('sc:fixture')[:12] + ']')
         folder.mkdir(parents=True)
