@@ -1,5 +1,5 @@
 # M58: build ADHDPlayer.exe on Windows, check that it unpacks and starts the player, and keep the exe as an artifact.
-# A tag exe-v* also publishes it as a GitHub Release.
+# A tag exe-v* also publishes it as a GitHub Release, which the exe's self-update does not take (only exe-<commit>).
 name: Windows exe
 
 on:
@@ -18,6 +18,13 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 30
+    # Issue #107. Pushes to main run one at a time, so two runs never look for the newest release and publish at once.
+    # GitHub keeps one waiting run per group and drops it when a newer push comes; the publish step compares with the
+    # newest exe release, so the next run publishes a shell change of the dropped one. Other runs (pull requests,
+    # tags, manual runs) get a group of their own and are not held up.
+    concurrency:
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'windows-exe-main' || format('windows-exe-{0}', github.run_id) }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
@@ -179,18 +186,41 @@ jobs:
           if (Test-Path $loader) { throw 'an older exe unpacked over a newer one' }
           Get-Content (Join-Path $player 'shell.log') -Tail 1
           if ((Get-Content (Join-Path $player '.payload-id') -Raw) -ne 'a-later-exe') { throw 'an older exe changed the marker' }
-      - name: Publish the exe for self-update (main commits that change the shell)
+      - name: Publish the exe for self-update (main commits whose shell differs from the newest exe release)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $changed = git diff --name-only HEAD~1 HEAD -- desktop/windows/exe .github/workflows/windows-exe.yml
-          if (-not $changed) { 'shell unchanged: no exe release'; exit 0 }
+          $commit = git rev-parse HEAD
+          # The same 12 digits as the exe's payload id (build.py), so the exe built here calls itself by this tag.
           $tag = 'exe-' + (git rev-parse --short=12 HEAD)
-          gh release create $tag desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player $tag" --notes "Shell build from $(git rev-parse HEAD). The running exe updates itself from the latest release." --latest
+          # Issue #107. Decided against the newest exe-<commit> release, not against HEAD~1. GitHub drops a run that
+          # waits in the concurrency group when a newer push comes: the run after it still finds that shell change. And
+          # a run of an older commit, whatever order the runs come in, finds the newer release and publishes nothing.
+          $last = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json |
+            Where-Object { -not $_.draft -and $_.tag_name -cmatch '^exe-[0-9a-f]{12}$' } |
+            Sort-Object published_at | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw 'could not read the releases' }
+          if ($last) {
+            # The tag's 12 digits name the commit that release was built from (older tags point a little later).
+            $cmp = gh api "repos/$env:GITHUB_REPOSITORY/compare/$($last.tag_name.Substring(4))...$commit" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "could not compare $($last.tag_name) with $commit" }
+            if ($cmp.status -in 'behind', 'identical') { "$($last.tag_name) is this commit or a later one: no exe release"; exit 0 }
+            # 'ahead', or 'diverged' after main's history was rewritten: publish when the shell differs from that build.
+            $base = $cmp.base_commit.sha
+            git fetch -q --no-tags --depth=1 origin $base
+            if ($LASTEXITCODE -ne 0) { throw "could not fetch $base" }
+            $changed = git diff --name-only $base HEAD -- desktop/windows/exe .github/workflows/windows-exe.yml
+            if (-not $changed) { "shell unchanged since $($last.tag_name): no exe release"; exit 0 }
+          }
+          # --target: GitHub makes the tag at the commit that was built, not at wherever main is by the time the build ends.
+          gh release create $tag desktop/windows/exe/dist/ADHDPlayer.exe --target $commit --title "ADHD Player $tag" --notes "Shell build from $commit. The running exe updates itself from the latest release." --latest
+      # A release to download by hand, at the pushed tag. The running exe does not take it as an update (SelfUpdate.cs
+      # accepts only exe-<12 hex digits of a commit>). --latest=false: the exe looks only at the latest release, and an
+      # exe built before issue #107 would install this one again at every track end.
       - name: Release
         if: startsWith(github.ref, 'refs/tags/exe-v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" desktop/windows/exe/dist/ADHDPlayer.exe --title "ADHD Player ${{ github.ref_name }}" --generate-notes --latest=false

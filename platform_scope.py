@@ -7,6 +7,7 @@ import os
 
 KNOWN = ('youtube', 'spotify', 'soundcloud', 'tiktok')
 DEFAULT = frozenset({'youtube', 'spotify', 'soundcloud'})
+VIDEO_PREFIXES = {'sp:': 'spotify', 'sc:': 'soundcloud', 'tt:': 'tiktok'}  # any other player id is YouTube
 
 
 def active_platforms():
@@ -24,7 +25,7 @@ def active(platform):
 def of_video(video_id):
     """Catalog platform of a player id: sp:/sc:/tt: prefixes, otherwise YouTube."""
     video_id = video_id or ''
-    return {'sp:': 'spotify', 'sc:': 'soundcloud', 'tt:': 'tiktok'}.get(video_id[:3], 'youtube')
+    return VIDEO_PREFIXES.get(video_id[:3], 'youtube')
 
 
 def of_job(job):

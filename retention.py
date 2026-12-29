@@ -139,29 +139,6 @@ def _stored_vectors(con, ids, lock=None):
     return out
 
 
-def backfill(con, lock):
-    """plays from before the game (25.10) get a reward from what was stored (heard seconds, outcome), and their
-    tracks' arms learn from them once — so the system does not start from zero"""
-    with lock:
-        table(con)
-        rows = con.execute("select p.rowid, p.videoId, coalesce(p.title,t.title), coalesce(p.artists,t.artists), "
-                           "p.outcome, p.heard_s, p.length_s, po.source from plays p "
-                           "left join tracks t on t.videoId=p.videoId left join pool po on po.videoId=p.videoId "
-                           "where p.reward is null and p.outcome in ('alt_x','early','end','done')").fetchall()
-    ups, arm_rows = [], []
-    for rid, vid, title, arts, outcome, heard, length, src in rows:
-        r = reward("end" if outcome == "done" else outcome, heard or 0, length or 0)
-        ups.append((r, heard, rid))
-        if outcome in ('done', 'end'):
-            arm_rows += [(k, r) for k in arms({"videoId": vid, "title": title, "artists": arts, "source": src})]
-    with lock:
-        con.executemany("update plays set reward=?, dwell_s=? where rowid=?", ups)
-        con.executemany("insert into arm(key, n, sum_r, last) values(?, 1, ?, datetime('now')) on conflict(key) do "
-                        "update set n=n+1, sum_r=sum_r+excluded.sum_r", arm_rows)
-        con.commit()
-    return len(ups)
-
-
 _GENERIC_SOURCES = {"", "youtube_recommendations"}
 
 

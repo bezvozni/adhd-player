@@ -68,6 +68,8 @@ Behaviour:
   `test_recommendation_archive.py::open_player_keeps_audio_archiving_running_while_pausing_metadata`).
 - Only one page receives commands. A newer page takes over and the older one pauses itself with
   "Playing in another window" (`player.html` `yieldToActivePage`; `test_recovery.py::page_commands_have_single_active_recipient`).
+  When the active page closes or stops polling for 40 s, the next page to poll receives the commands at once, before
+  it plays a track (`page_bus.py`; `test_recovery.py::next_polling_page_gets_commands_when_active_page_is_gone`).
 
 ### HTTP API (player.py)
 
@@ -76,7 +78,7 @@ Behaviour:
 | `GET /` | the page (served uncached) |
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
-| `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); see 5.2 |
+| `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
 | `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
 | `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level |
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
@@ -91,6 +93,11 @@ Behaviour:
 | `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
 | `/api/track` | details of one track |
 | `/api/audio` | the audio bytes, with Range |
+
+Only the player itself may call the API: its page (its own Origin on this server's port, `Sec-Fetch-Site: same-origin`)
+and programs on this machine that send no Origin (the exe, the keys). A foreign or `null` Origin, a cross-site or
+same-site `Sec-Fetch-Site` and a Host other than 127.0.0.1, localhost or [::1] get 403 before any route acts. Only
+opening the page itself in a window may come from a link on another site (`test_foreign_pages.py`).
 
 `/api/stats` answers at once with the last collected snapshot (`null` before the first one exists) and never makes
 the request wait. A missing or expired snapshot (5 s) starts one collection on a background thread; its own reads
@@ -188,8 +195,6 @@ previous one (`test_player.cjs`).
 
 - `?preview` lays out without playing or taking commands. `?guest` is guest mode (14.3). `?dev` shows the
   diagnostics panels: selection lab, resources, Codex/Jev usage, Drive tracks, recent events.
-- **Gap:** the tag buttons (`vocal`, `old`, `cover`, …) and the note box still have handlers but sit in a
-  hidden `div`. A tag of `vocal`, `old` or `cover` would also skip. Today they are unreachable.
 
 ---
 
@@ -339,7 +344,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 - Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
   its staging copy is removed. Submission never blocks and counts dropped work. Missing models disable the module
-  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive.
+  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
+  at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
 
 ### 4.9 Jev labelling (jev_mood.py, jev_tasks.py, codex_planner.py)
 
@@ -372,8 +378,13 @@ database starts with two tracks (README "Постоянная очередь"; `
   - opening/intro similarity, session mood, Jev mood, forecast calibration;
   - a small tie-breaker from pool rank.
   After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
-- After a skip, `diversity.away()` prefers tracks farthest from the skipped ones within the best-ranked part of the
-  pool (`diversity.py`).
+- `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
+  cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
+  for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
+  between the prepared next tracks and the current one, and `/api/next` sends them to the page. With no committed
+  track next, while the queue is hidden or in a skip burst, the page prefers the prepared track farthest from the
+  current one (`test_player.cjs` "Immediate choice maximizes difference";
+  `test_diversity.py::every_function_has_a_caller`).
 - Personal libraries (likes and saves weigh more than playlists and history) guide stakes without creating plays
   (`personal_library_guides_bets_without_creating_plays`; README "Каталог метаданных").
 - Content filters (`music.py`): earliest known release 2022 or later (any earlier evidence excludes), no
@@ -409,7 +420,9 @@ database starts with two tracks (README "Постоянная очередь"; `
   (`test_source_choose.py`).
 - A feed answered 401, 403 or 404 cools down for an hour, 429 for its Retry-After (else 5 min), any other HTTP
   error for 5 min and any other error for a minute; after the cooldown it is tried again (`sources/feeds.py`
-  `Job.step`). A missing seed skips without a request.
+  `Job.step`). A SoundCloud bot check counts as a 403. SoundCloud search also cools down: an hour on 403 or a bot
+  check, 429 for its Retry-After (else 5 min) (`sources/platform_search.py` `soundcloud_step`). A missing seed
+  skips without a request.
 - Public YouTube Music charts, moods and releases work anonymously (`test_public_youtube.py`).
 
 ### 7.3 Recommendation archive (recommendation_archive.py, route_gateway.py)
@@ -423,14 +436,17 @@ database starts with two tracks (README "Постоянная очередь"; `
 - 4–48 concurrent archive workers (default 24), scaled by free RAM and upload rate, with a 256 MB in-flight byte
   budget (`adaptive_controller_scales_up_down_and_enforces_ram_byte_budget`).
 - An unavailable video does not starve other candidates and is retried after an hour.
+- Queued rows of a switched-off platform are left out by the query itself, so their backlog never blocks rows of
+  active platforms (`queued_rows_of_a_switched_off_platform_do_not_starve_active_ones`).
 
 ### 7.4 Catalogue (catalog.py, catalog_sync.py, source_graph.py, recording_identity.py)
 
 - `catalog_entity`, `catalog_observation`, `catalog_relation`, `catalog_latest`, `catalog_refresh`. Playlist
   versions keep exact order and repeats. Tracks share ISRC but keep provider identities. An empty refresh updates
   membership. Artwork uses the largest trusted image (`test_catalog.py`).
-- Source graph keeps every discovery edge, history labels and likes; skips demote repeated sources but keep
-  unexplored ones (`test_source_graph.py`).
+- Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). The source scheduler
+  reads that feedback: skips demote repeated sources but keep unexplored ones
+  (`test_source_choose.py::skips_demote_a_feed_but_an_unexplored_feed_is_kept`).
 - Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails
   even on equal names (`test_recording_identity.py`).
 
@@ -476,6 +492,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   (`test_local_audio.py::80_percent_or_seek_gap_does_not_count_as_whole_listen`).
 - The move is journaled and retried on start. Existing library files and metadata are never overwritten
   (`retention_recovers_after_file_move_before_database_update`, `retention_never_overwrites_an_existing_library_file`).
+  A move that cannot complete yet is retried from reads of the reserve at most once every 5 minutes, and completes
+  once the obstacle is gone (`stuck_retention_is_retried_from_reads_at_most_once_per_period`).
 - Pruning never deletes the queue, the current file, the library, explicit files or pending full listens
   (`prune_preserves_fifo_current_library_explicit_and_pending_files`).
 
@@ -528,6 +546,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
   their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
+- The worker checks that the keys run at most every 30 s, also while an open page keeps the style model waiting,
+  and at once when their code changed: each check lists every process on the PC (`test_worker_keys.py`).
 - **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
   Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
 
@@ -586,7 +606,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 12.1 Desktop adapter (desktop/)
 
 - Interface: `NO_WINDOW`, `hide_child_consoles`, `single_instance`, `is_locked`, `lock_handle`/`unlock_handle`,
-  `spawn_detached`, `open_player`, `ensure_hotkeys`, `system_volume`, `set_system_volume`, `system_volume_db`,
+  `spawn_detached`, `open_player`, `ensure_hotkeys`, `keys_code_time`, `system_volume`, `set_system_volume`, `system_volume_db`,
   `set_system_volume_db`, `chrome_path`, `firefox_path`, `open_signin`, `system_programs`, `system_install`. Every backend offers all of them. OS-specific
   code lives only in the adapter. The portable backend has no global keys or volume (`test_desktop.py`).
 - Autostart: `desktop/windows/install-startup.ps1` registers the Task Scheduler task "ADHD Player"
@@ -630,7 +650,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ## 13. Updates (updates.py)
 
 - Two kinds of folder: a git checkout (`git fetch` every 10 min, `merge --ff-only`) and an unpacked exe folder
-  (GitHub API with a read-only token from "Войти через GitHub", main as a zip written over the folder).
+  (GitHub API with a read-only token from "Войти через GitHub"). A token update writes the commit of main the last
+  check saw as a zip over the folder, so that check's restart decision fits what is written; a newer main waits for
+  its own check, and an update asked for before the first check checks first (`test_updates.py::TokenUpdates`).
 - `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
   written (`test_updates.py::data_folders_are_never_written`).
 - The other writer of that folder is a new exe. It always writes `runtime/`, and the player's own files only when
@@ -657,8 +679,9 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 
 ### 14.2 Scopes (data_scopes.py, M37/M38)
 
-- Every table has a scope: catalogue, private (listener) or machine-local. `report`, `export-private OUT.json`,
-  `forget-private --yes` (writes a full backup first), and a depersonalised catalogue copy (`test_data_scopes.py`).
+- Every table has a scope: catalogue, private (listener) or machine-local; the test finds every `create table` in the
+  sources and fails on a table without one. `report`, `export-private OUT.json`, `forget-private --yes` (writes a
+  full backup first; the Drive audio index stays), and a depersonalised catalogue copy (`test_data_scopes.py`).
 - `dev/fork_check.py` recognises private files and blocks a fork that would track them (`test_fork_check.py`).
 
 ### 14.3 Guest mode (`?guest`, guest_catalog.py)
@@ -698,7 +721,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
 | Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
-| Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_windows_exe.py`, `test_updates.py` |
+| Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |
 | Tooling | `test_project_board.py` |
@@ -720,7 +743,7 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
 4. *(fixed in the public snapshot: `keys.py` wording of the volume key)*
 5. *(fixed in the public snapshot: exe README on its own worker and self-update)*
 6. *(fixed: README and section 7.1 describe the platform scope of M66, #196)*
-7. **Hidden tags and notes.** Track tags and the note box have handlers but no visible controls.
+7. *(fixed in #193: the hidden tag buttons and note box are gone from the page)*
 8. **Dead player-backend code.** The page still carries comments and leftovers of the Spotify SDK, SoundCloud
    widget and YouTube IFrame backends (tests assert their scripts are not loaded); only local audio plays.
 9. **M60 volume boost** above Windows 100 % (#25) and **M64 scale design** (#24) are open.

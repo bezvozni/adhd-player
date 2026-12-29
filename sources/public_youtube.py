@@ -19,7 +19,9 @@ Which sources need what (recorded for M09):
 import os
 import threading
 
+import catalog
 import music
+import source_graph
 from .common import to_pool
 
 NAME = "youtube_public"
@@ -64,12 +66,27 @@ def _mark(con, item_id):
         con.commit()
 
 
+def _pool(con, tracks, detail):
+    """Pool one portion under this job's own source: platform 'youtube', kind 'public', one key per surface.
+    sources.choose learns a job from the sources of its platform and kind, so likes and full plays of these
+    tracks count for youtube_public. Without source_id, to_pool would register kind 'youtube_public'."""
+    page = {}
+    for t in tracks:
+        if t.get('videoId'):
+            page.setdefault(t['videoId'], t)
+    with music._lock:
+        sid = source_graph.register(con, platform, kind, detail, detail)
+        catalog.capture_page(con, platform, [t for t in page.values() if ':' not in t['videoId']], sid)
+        con.commit()
+    return to_pool(con, tracks, NAME, detail, source_id=sid)
+
+
 def _charts(con, y):
     charts = music.retry(y.get_charts, COUNTRY) or {}
     songs = (charts.get('songs') or {}).get('items') or []
     videos = (charts.get('videos') or {}).get('items') or []
     tracks = [t for t in songs + videos if t.get('videoId')]
-    return {'charts ' + COUNTRY: to_pool(con, tracks, NAME, 'charts ' + COUNTRY)} if tracks else {}
+    return {'charts ' + COUNTRY: _pool(con, tracks, 'charts ' + COUNTRY)} if tracks else {}
 
 
 def _moods(con, y):
@@ -83,7 +100,7 @@ def _moods(con, y):
     for p in _unseen(con, [pl.get('playlistId') for pl in playlists])[:1]:
         tracks = (music.retry(y.get_playlist, p, limit=100) or {}).get('tracks') or []
         _mark(con, p)
-        return {f'{group} · {title}': to_pool(con, tracks, NAME, f'mood {title}')}
+        return {f'{group} · {title}': _pool(con, tracks, f'mood {title}')}
     return {}
 
 
@@ -95,7 +112,7 @@ def _releases(con, y):
         year = int(album['year']) if str(album.get('year') or '').isdigit() else None
         tracks = [dict(t, album={'id': bid, 'name': album.get('title')}, album_year=year) for t in album.get('tracks') or []]
         _mark(con, bid)
-        return {'release ' + str(album.get('title') or bid)[:60]: to_pool(con, tracks, NAME, 'new release')}
+        return {'release ' + str(album.get('title') or bid)[:60]: _pool(con, tracks, 'new release')}
     return {}
 
 

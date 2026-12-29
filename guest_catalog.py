@@ -53,9 +53,10 @@ def _track_fields(con, track, tables):
                 track.setdefault('energy', energy)
     if {'catalog_entity','catalog_observation'} <= tables:
         platform, identifier = catalog.player_identity(vid)
+        # catalog.capture_page writes 'discovery:<kind>' for every source page (search, related, playlist, ...);
+        # the account library sync ('api:...') and player pages ('player:...') stay out of guest mode.
         rows = con.execute("""select o.metadata_json from catalog_entity e join catalog_observation o on o.entity_id=e.id
-            where e.platform=? and e.kind='track' and e.external_id=?
-            and o.source in ('discovery:search','soundcloud_search','spotify_search','youtube_search','tiktok_search','platform_search')
+            where e.platform=? and e.kind='track' and e.external_id=? and o.source like 'discovery:%'
             order by o.last_seen desc limit 3""", (platform, identifier))
         for (raw,) in rows:
             data = json.loads(raw)

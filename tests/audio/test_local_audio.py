@@ -397,6 +397,45 @@ class LocalAudioTests(unittest.TestCase):
             jobs.put.assert_not_called()
         self.assertEqual(self.path.read_bytes(), self.data, 'Draft cache cleanup must preserve the pending full listen')
 
+    def test_stuck_retention_is_retried_from_reads_at_most_once_per_period(self):
+        folder = self.home / 'library' / ('Fixture Artist — Momentum [' + local_audio._key('sc:fixture')[:12] + ']')
+        folder.mkdir(parents=True)
+        target = folder / self.path.name
+        target.write_bytes(b'other recording' * 300)   # another recording holds the library name
+        logged = []
+        def attempts():
+            return [line for line in logged if line[0].startswith(('audio: retention', 'audio: retained'))]
+        def reads(rounds):
+            for _ in range(rounds):   # what the reserve upkeep does every 2 s
+                local_audio.ready_tracks(self.con, [{'videoId': 'sc:fixture'}])
+                local_audio.status(self.con)
+        def period_passes():
+            for key in retried:
+                retried[key] -= local_audio.RETENTION_RETRY_S
+        pending = ('audio: retention pending', 'sc:fixture', 'FileExistsError')
+        with patch.object(local_audio, '_retention_retried', {}) as retried, \
+             patch.object(music, 'log', side_effect=lambda *line: logged.append(line)):
+            local_audio.finish(self.con, self.event())
+            self.assertEqual(attempts(), [pending], 'The listen that ends tries the move at once')
+            local_audio.status(self.con)   # the first read of a fresh worker tries once
+            self.assertEqual(attempts(), [pending] * 2)
+            changes = self.con.total_changes
+            reads(10)
+            self.assertEqual(attempts(), [pending] * 2, 'Repeated reads must not retry or log a stuck retention')
+            self.assertEqual(self.con.total_changes, changes, 'Repeated reads must not write a stuck retention')
+            period_passes()
+            reads(10)
+            self.assertEqual(attempts(), [pending] * 3, 'After the period one read retries once')
+            target.unlink()   # the conflict is cleared
+            period_passes()
+            reads(1)
+        self.assertEqual(attempts()[-1], ('audio: retained full listen', 'sc:fixture'))
+        saved = self.con.execute("select retained,error from local_audio where videoId='sc:fixture'").fetchone()
+        self.assertEqual(saved, (1, None))
+        self.assertEqual(self.con.execute('select count(*) from audio_retention').fetchone(), (0,))
+        self.assertEqual(target.read_bytes(), self.data)
+        self.assertEqual(retried, {}, 'A completed retention leaves no retry mark behind')
+
     def test_retention_preserves_conflicting_recording_metadata(self):
         folder = self.home / 'library' / ('Fixture Artist — Momentum [' + local_audio._key('sc:fixture')[:12] + ']')
         folder.mkdir(parents=True)
@@ -469,6 +508,43 @@ class LocalAudioTests(unittest.TestCase):
         self.con.execute('update local_audio set path=?', (str(self.home / 'auth/token.json'),)); self.con.commit()
         with self.assertRaises(ValueError):
             local_audio.audio_path(self.con, 'sc:fixture')
+
+    def test_ready_row_stored_outside_the_player_folder_is_not_ready_and_left_alone(self):
+        # Issue 152: a database copied from another install keeps that install's absolute paths.
+        other = tempfile.TemporaryDirectory(prefix='other-install-', dir=ROOT / 'cache')
+        self.addCleanup(other.cleanup)
+        outside = Path(other.name, 'cache/audio/moved/audio.m4a')
+        outside.parent.mkdir(parents=True)
+        outside.write_bytes(self.data)
+        self.con.execute("insert into local_audio(videoId,state,path,title,artists) "
+                         "values('sc:moved','ready',?,'Moved','Fixture Artist')", (str(outside),))
+        self.con.commit()
+        row = "select state,path,retained,error from local_audio where videoId='sc:moved'"
+        stored = self.con.execute(row).fetchone()
+        moved = dict(videoId='sc:moved', title='Moved', artists='Fixture Artist')
+
+        self.assertEqual(local_audio.availability(self.con)['complete'], [('sc:fixture', 0)])
+        self.assertEqual(local_audio.status(self.con)['available'], 1)
+        self.assertEqual(local_audio.ready_tracks(self.con, [moved]), [])
+        self.assertEqual(player.next_tracks(0), [])
+        for event in (self.event(videoId='sc:moved'), self.event(videoId='sc:moved', kind='early', played=[[0, 2]])):
+            with self.subTest(kind=event['kind']):
+                local_audio.finish(self.con, event)
+                self.assertEqual(self.con.execute(row).fetchone(), stored)
+        self.assertFalse((self.home / 'library').exists())
+        self.assertIsNone(self.con.execute('select 1 from audio_retention').fetchone())
+        with patch.object(local_audio, '_pending', set()), patch.object(local_audio, '_jobs', queue.Queue()) as jobs, \
+             patch.object(local_audio, '_progress', {}), patch.object(local_audio, '_runners', []), \
+             patch.object(local_audio.threading, 'Thread'):
+            local_audio.prepare(self.con, [dict(videoId='sc:new', title='New', artists='Fixture')],
+                                reserve_target=1, preserve_ids=['sc:moved'], prune=True)
+            self.assertEqual([jobs.get()['videoId'] for _ in range(jobs.qsize())], ['sc:new'])
+            self.assertFalse(self.path.exists())  # the draft inside this folder is still reclaimed
+            self.assertEqual(self.con.execute(row).fetchone(), stored)
+            # Not ready here, so a wanted track is fetched again into this folder, like a missing file.
+            local_audio.prepare(self.con, [moved], reserve_target=5)
+            self.assertEqual([jobs.get()['videoId'] for _ in range(jobs.qsize())], ['sc:moved'])
+        self.assertEqual(outside.read_bytes(), self.data)
 
     def test_different_mix_is_not_a_source_match(self):
         self.assertNotEqual(local_audio._normal('Momentum (Instrumental)'), local_audio._normal('Momentum (Vocal Mix)'))
@@ -826,6 +902,39 @@ class LocalAudioTests(unittest.TestCase):
         self.assertEqual(provenance.read_text(encoding='utf-8'), '{"source":"fixture"}')
         self.assertTrue(self.path.exists())
         self.assertTrue(jobs.empty())
+
+    def test_one_list_of_audio_extensions_decides_download_stream_and_prune(self):
+        # Issue #200: a format added to ALLOWED_AUDIO_EXTS alone is accepted everywhere local_audio checks one.
+        url = 'https://soundcloud.com/fixture/track'
+        with patch.object(local_audio, 'ALLOWED_AUDIO_EXTS', local_audio.ALLOWED_AUDIO_EXTS + ('.aac',)):
+            folder = self.home / 'download-aac'
+            folder.mkdir()
+            (folder / 'audio.aac').write_bytes(b'a' * 2048)
+            with patch('yt_dlp.YoutubeDL') as downloader, \
+                 patch.object(local_audio.subprocess, 'run', return_value=SimpleNamespace(stdout=b'{"format":{"duration":"100"}}')):
+                downloader.return_value.__enter__.return_value.extract_info.return_value = {'duration': 100, 'id': 'fixture'}
+                path, _ = local_audio.download(url, folder)
+            self.assertEqual(path, folder / 'audio.aac')
+
+            with patch('yt_dlp.YoutubeDL') as downloader, \
+                 patch.object(local_audio, '_fetch_stream_bytes', return_value=self.data) as fetch:
+                downloader.return_value.__enter__.return_value.extract_info.return_value = {
+                    'duration': 100, 'id': 'fixture', 'ext': 'aac', 'protocol': 'https', 'url': 'https://media.example/a.aac'}
+                data, ext, _ = local_audio.download_bytes(url, probe=False)
+            self.assertEqual((data, ext), (self.data, '.aac'))
+            fetch.assert_called_once()
+
+            draft = self.path.with_suffix('.aac')
+            self.path.rename(draft)
+            self.con.execute("update local_audio set path=? where videoId='sc:fixture'", (str(draft),))
+            self.con.commit()
+            with patch.object(local_audio, '_pending', set()), patch.object(local_audio, '_jobs', queue.Queue()), \
+                 patch.object(local_audio, '_progress', {}), patch.object(local_audio, '_runners', []), \
+                 patch.object(local_audio.threading, 'Thread'):
+                local_audio.prepare(self.con, [dict(videoId='sc:new', title='New', artists='Fixture')],
+                                    reserve_target=1, prune=True)
+            self.assertFalse(draft.exists())
+            self.assertEqual(self.con.execute("select state from local_audio where videoId='sc:fixture'").fetchone()[0], 'evicted')
 
 
 if __name__ == '__main__':

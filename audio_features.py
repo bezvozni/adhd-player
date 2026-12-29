@@ -223,7 +223,11 @@ def analyze(data):
 
 
 def backfill(limit=None, workers=4):
-    """Measure archived recordings that have no features yet (Drive archive, then local files)."""
+    """Measure the Drive archive's recordings that have no features yet.
+
+    The analysis is slower than the downloads and every download is a whole recording in RAM, so at most
+    workers*2 downloads run or wait ahead of the analysis; the next one starts when the analysis takes one.
+    """
     import drive_audio
     con = music.db()
     ensure(con)
@@ -232,7 +236,9 @@ def backfill(limit=None, workers=4):
         order by d.verified_at desc""", (RECIPE,)).fetchall()
     if limit:
         rows = rows[:limit]
+    from collections import deque
     from concurrent.futures import ThreadPoolExecutor
+    from itertools import islice
     started, done = time.time(), 0
 
     def fetch(r):
@@ -242,21 +248,31 @@ def backfill(limit=None, workers=4):
             music.log('audio features: backfill read failed', r[0], type(e).__name__)
             return r[0], None
 
+    todo = iter(rows)
     with ThreadPoolExecutor(workers) as pool:
-        for vid, data in pool.map(fetch, rows):
-            if data is None:
-                continue
-            row = analyze(data)
-            if row is None and _state['disabled']:
-                print('disabled:', _state['disabled'])
-                break
-            if row is not None:
-                store(con, vid, row)
-                done += 1
-            if done and done % 50 == 0:
-                rate = (time.time() - started) / done
-                print(f'{done}/{len(rows)} tracks, {rate:.2f} s per track, ~{rate * (len(rows) - done) / 3600:.1f} h left',
-                      flush=True)
+        ahead = deque(pool.submit(fetch, r) for r in islice(todo, workers * 2))
+        try:
+            while ahead:
+                vid, data = ahead.popleft().result()
+                nxt = next(todo, None)
+                if nxt is not None:
+                    ahead.append(pool.submit(fetch, nxt))
+                if data is None:
+                    continue
+                row = analyze(data)
+                if row is None and _state['disabled']:
+                    print('disabled:', _state['disabled'])
+                    break
+                if row is not None:
+                    store(con, vid, row)
+                    done += 1
+                if done and done % 50 == 0:
+                    rate = (time.time() - started) / done
+                    print(f'{done}/{len(rows)} tracks, {rate:.2f} s per track, ~{rate * (len(rows) - done) / 3600:.1f} h left',
+                          flush=True)
+        finally:  # stopping early: downloads that have not started are dropped, not waited for
+            for future in ahead:
+                future.cancel()
     con.close()
     print(f'done: {done} of {len(rows)} in {(time.time() - started) / 60:.1f} min')
 
