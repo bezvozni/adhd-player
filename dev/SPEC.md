@@ -664,8 +664,9 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 
 ### 14.2 Scopes (data_scopes.py, M37/M38)
 
-- Every table has a scope: catalogue, private (listener) or machine-local. `report`, `export-private OUT.json`,
-  `forget-private --yes` (writes a full backup first), and a depersonalised catalogue copy (`test_data_scopes.py`).
+- Every table has a scope: catalogue, private (listener) or machine-local; the test finds every `create table` in the
+  sources and fails on a table without one. `report`, `export-private OUT.json`, `forget-private --yes` (writes a
+  full backup first; the Drive audio index stays), and a depersonalised catalogue copy (`test_data_scopes.py`).
 - `dev/fork_check.py` recognises private files and blocks a fork that would track them (`test_fork_check.py`).
 
 ### 14.3 Guest mode (`?guest`, guest_catalog.py)

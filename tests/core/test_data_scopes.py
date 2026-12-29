@@ -2,18 +2,38 @@
 import json
 from contextlib import closing
 from pathlib import Path
+import re
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import audio_features
 import catalog
 import data_scopes
+import drive_audio
 import intro
+import local_audio
 import music
 import player
+import recommendation_archive
 from tests.paths import ROOT
 
+CREATE_TABLE = re.compile(r'\bcreate\s+(?:virtual\s+)?table\s+(?:if\s+not\s+exists\s+)?["`\[]?([A-Za-z_]\w*)', re.I)
+
+
+def created_tables():
+    """{table: files} for every `create table` in the player's Python sources; tests build their own scratch tables."""
+    listed = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.py'],
+                            cwd=ROOT, capture_output=True, check=True).stdout.decode('utf-8').split('\0')
+    found = {}
+    for name in listed:
+        if not name or name.startswith('tests/') or not (ROOT / name).is_file():
+            continue
+        for match in CREATE_TABLE.finditer((ROOT / name).read_text(encoding='utf-8')):
+            found.setdefault(match.group(1), set()).add(name)
+    return found
 
 
 class DataScopeTests(unittest.TestCase):
@@ -46,6 +66,13 @@ class DataScopeTests(unittest.TestCase):
         self.con.commit()
 
     def test_every_table_the_code_creates_has_a_scope(self):
+        created = created_tables()
+        unscoped = {table: sorted(files) for table, files in created.items()
+                    if data_scopes.scope(table) == 'unclassified'}
+        self.assertEqual(unscoped, {}, 'a new table needs a scope in data_scopes.py')
+        scoped = data_scopes.CATALOG | data_scopes.PRIVATE | data_scopes.LOCAL
+        self.assertEqual(scoped - set(created), data_scopes.LEGACY,
+                         'the sources create every scoped table except the legacy names (the scan sees them all)')
         report = data_scopes.report(self.con)
         self.assertEqual(report['unclassified'], {}, 'a new table needs a scope in data_scopes.py')
         self.assertIn('tracks', report['catalog'])
@@ -70,6 +97,31 @@ class DataScopeTests(unittest.TestCase):
         self.assertEqual(self.con.execute('select count(*) from catalog_entity').fetchone()[0], 2)
         with closing(sqlite3.connect(backup)) as old:
             self.assertEqual(old.execute('select count(*) from liked').fetchone()[0], 1, 'the backup can restore it')
+
+    def test_forget_private_drops_recommendation_history_and_keeps_the_audio_archive(self):
+        local_audio.table(self.con)
+        audio_features.ensure(self.con)
+        recommendation_archive.ensure(self.con)
+        music.emb_table(self.con)
+        drive_audio.register_verified(self.con, 'v1', dict(name='Artist - Momentum.m4a', file_id='f1', size=1000,
+                                                           sha256='0' * 64, duration=180.0))
+        drive_audio.enable(self.con)
+        self.con.execute("insert into recommendation_seen values('home','v1',1,0)")
+        self.con.execute("insert into recommendation_source_edges values('home','mix',1,1)")
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('v1',1)")
+        self.con.execute("insert into audio_retention values('v1','cache/audio/v1.m4a','library/v1/audio.m4a')")
+        self.con.execute("insert into audio_features(videoId,recipe,created) values('v1','synthetic',1)")
+        self.con.execute("insert into emb values('v1',x'00',datetime('now'))")
+        self.con.commit()
+        removed = data_scopes.forget_private(self.con, self.home / 'backup.sqlite')
+        count = lambda table: self.con.execute(f'select count(*) from {table}').fetchone()[0]
+        for table in ('recommendation_frontier', 'recommendation_seen', 'recommendation_source_edges',
+                      'recommendation_audio'):
+            self.assertIn(table, removed)
+            self.assertEqual(count(table), 0, f"{table} is the listener's recommendation history")
+        for table in ('drive_audio', 'audio_storage', 'audio_retention', 'audio_features', 'emb'):
+            self.assertNotIn(table, removed)
+            self.assertEqual(count(table), 1, f'forget-private keeps {table}')
 
     def test_catalog_copy_is_depersonalized(self):
         out = self.home / 'catalog.sqlite'

@@ -11,9 +11,12 @@ reversible separation first); it gives every table an explicit scope and the saf
 
 Scopes:
     catalog   musical facts and identities: recordings, artists, releases, sound/section features, catalog graph
-    private   the listener: plays, likes, dislikes, taste, bets, moods, queue, feedback, reactions, own libraries
-    local     machine-local working state: search cursors, cooldowns, crawl queues (neither shared nor personal)
+    private   the listener: plays, likes, dislikes, taste, bets, moods, queue, feedback, reactions, own libraries,
+              recommendation history
+    local     machine-local working state: search cursors, cooldowns, crawl queues, where the audio is stored
+              (never exported; forget-private keeps it)
 A table not listed here is reported as "unclassified" and treated as private for export; forget never touches it.
+tests/core/test_data_scopes.py finds every `create table` in the sources and fails on a table without a scope.
 """
 import argparse
 import json
@@ -26,16 +29,22 @@ from pathlib import Path
 CATALOG = frozenset({
     'tracks', 'artists', 'albums', 'artist_debut', 'catalog_entity', 'catalog_observation', 'catalog_relation',
     'emb', 'temb', 'intro_signature', 'intro_moment', 'intro_onset', 'intro_track', 'section_index', 'track_section',
-    'pl', 'pl_tr',
+    'pl', 'pl_tr', 'audio_features',
 })
 PRIVATE = frozenset({
     'plays', 'liked', 'disliked', 'taste', 'arm', 'bet_forecast', 'bet_correction', 'intro_exposure', 'section_listen',
     'served', 'feedback', 'platform_feedback', 'jev_mood', 'play_queue', 'queue_policy', 'queue_transitions',
     'exploratory_starts', 'seeds', 'seed_artists', 'lib_artists', 'rec_seen', 'rec_state', 'volume_burst',
     'volume_changes', 'motif_skip', 'codex_jev_plan', 'local_audio', 'tiktok_audio', 'pool', 'sources', 'track_sources',
-    'catalog_refresh',
+    'catalog_refresh', 'recommendation_frontier', 'recommendation_source_edges', 'recommendation_seen',
+    'recommendation_audio',
 })
-LOCAL = frozenset({'search_cache', 'q', 'q_pl', 'fq', 'st_q', 'feed_state', 'source_stats', 'unplayable'})
+# drive_audio maps each archived recording to its Drive file. forget-private keeps it: without it the recordings
+# stay on Drive unreachable, and the archive would upload them again.
+LOCAL = frozenset({'search_cache', 'q', 'q_pl', 'fq', 'st_q', 'feed_state', 'source_stats', 'unplayable',
+                   'drive_audio', 'audio_storage', 'audio_retention'})
+# No current code creates these; older databases may still hold them, so they keep their scope.
+LEGACY = frozenset({'motif_skip', 'volume_burst'})
 
 # Personal judgements stored next to musical facts (e.g. a dev-mode tag sets tracks.verdict/reason).
 PERSONAL_COLUMNS = {'tracks': {'verdict', 'reason', 'checked_at'}}
