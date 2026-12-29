@@ -109,6 +109,9 @@ def ensure(con):
         for name, declaration in columns:
             if name not in existing:
                 con.execute('alter table '+table+' add column '+name+' '+declaration)
+    # Transitions are never pruned. trust_profile, read_policy and discovery_workload read only the latest ones, the
+    # first two under music._lock on every selection, so they reach them through `at` instead of the whole history.
+    con.execute('create index if not exists queue_transitions_at on queue_transitions(at)')
 
 
 def stake_key(track):
@@ -269,7 +272,8 @@ def read_policy(con, now):
     weights = [.65 ** i for i in range(len(rows))]
     cadence = (sum(max(0, float(row[0])) * w for row, w in zip(rows, weights)) /
                sum(weights)) if weights else 30.0
-    started = con.execute("select max(cast(strftime('%s',at) as real)) from served").fetchone()[0]
+    # served.at is always datetime('now') text, so its text maximum is the latest start: convert that one value only.
+    started = con.execute("select cast(strftime('%s',max(at)) as real) from served").fetchone()[0]
     if started is not None:
         cadence = max(cadence, max(0, now - started))
     depth = 400 if cadence >= 30 else 240 if cadence > 8 else 80

@@ -1,5 +1,6 @@
 """FIFO invariants and listening-paced planning, without accounts or models."""
 import concurrent.futures
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -294,6 +295,61 @@ class CommittedQueueTests(unittest.TestCase):
         self.assertGreater(longer_listening['selection_trust'], better_bets['selection_trust'])
         self.con.execute('update plays set bet_score=null')
         self.assertIsNone(profile(1200)['selection_metrics']['bet_accuracy_percent'])
+
+    def test_selection_reads_recent_history_without_scanning_it(self):
+        """Selection runs under the main lock: it reaches the latest skips and ends through the index on `at` and
+        converts only the latest start time, with the same results as a full scan (issue #189)."""
+        for queue_id in range(1, 61):
+            at = self.now - 2 * ((60 - queue_id) // 2)   # pairs share a time; the play id orders such ties
+            kind = 'end' if queue_id % 3 else 'early'
+            self.con.execute('insert into queue_transitions(token,kind,at,dwell_s) values(?,?,?,?)',
+                             ('q:' + str(queue_id), kind, at, queue_id % 7))
+            self.con.execute("""insert into plays(videoId,outcome,dwell_s,length_s,queue_id,bet_score,reward)
+                             values('sc:fixture',?,?,120,?,.5,?)""",
+                             ('done' if kind == 'end' else 'early', 10 * (queue_id % 12), queue_id,
+                              1 if kind == 'end' else -.5))
+        for i in range(50):   # inserted out of order; the latest start was 100 s ago
+            self.con.execute("insert into served values(?,datetime(?,'unixepoch'))",
+                             ('served' + str(i), self.now - 100 - 10 * ((37 * i + 11) % 50)))
+        play_queue.policy(self.con, self.now)   # writes the policy row
+        self.con.commit()
+        reader = music.db(); self.addCleanup(reader.close)
+        converted = []
+
+        def strftime(fmt, value):   # a connection may replace a built-in SQL function; this one counts its calls
+            converted.append(value)
+            return value and str(int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp()))
+
+        reader.create_function('strftime', 2, strftime)   # before the reader prepares any statement that uses it
+
+        class Recorder:
+            def __init__(self, con):
+                self.con, self.queries = con, []
+
+            def execute(self, sql, params=()):
+                self.queries.append((sql, params))
+                return self.con.execute(sql, params)
+
+        def read():
+            recorder = Recorder(reader)
+            results = (play_queue.trust_profile(recorder, self.now, 12, 12, 400),
+                       play_queue.read_policy(recorder, self.now), play_queue.discovery_workload(recorder, self.now))
+            return results, recorder.queries
+
+        indexed, queries = read()
+        self.assertEqual(len(converted), 1)   # the latest start only, not each of the 50
+        self.assertEqual(indexed[1]['cadence_seconds'], 100)
+        self.assertEqual(indexed[0]['selection_metrics']['listen_count'], 24)   # the 24 latest transitions
+        history = [(sql, params) for sql, params in queries
+                   if 'queue_transitions' in sql and sql.lstrip().lower().startswith('select')]
+        self.assertEqual(len(history), 3)   # trust_profile, read_policy and discovery_workload
+        for sql, params in history:
+            plan = [row[3] for row in reader.execute('explain query plan ' + sql, params)]
+            self.assertTrue(any('USING INDEX queue_transitions_at' in step for step in plan), plan)
+            self.assertFalse([step for step in plan if step.startswith('SCAN') or step == 'USE TEMP B-TREE FOR ORDER BY'],
+                             plan)
+        self.con.execute('drop index queue_transitions_at')
+        self.assertEqual(read()[0], indexed)
 
     def test_acquaintance_gives_unexplored_styles_a_chance(self):
         self.con.execute("INSERT INTO arm(key,n,sum_r) VALUES('fam:techno', 100, 0)")
