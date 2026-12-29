@@ -12,6 +12,7 @@ Order, cheapest first, every step can only take a track OUT:
     signs to be clean (no vocal words, not a sung genre).
 Good ones go to the pool as "sp:<id>" / "sc:<id>" with a tracks row (scores + evidence) like YouTube tracks.
 """
+import json
 import re
 
 import music
@@ -94,7 +95,8 @@ def to_pool(con, facts_list, source, detail="", source_id=None):
             con.execute('insert or ignore into tracks(videoId,title,artists) values(?,?,?)', (f['id'], f['title'], f['artists']))
             source_graph.link(con, f['id'], sid)
         con.commit()
-        have = {r[0] for r in con.execute("select videoId from pool")}
+        have = {r[0] for r in con.execute("select videoId from pool where videoId in (select value from json_each(?))",
+                                          (json.dumps([f["id"] for f in facts_list]),))}
     seen, cand = set(), []
     for f in facts_list:
         if f["id"] not in have and f["id"] not in seen:

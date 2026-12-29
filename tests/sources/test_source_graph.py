@@ -1,4 +1,5 @@
 """Provenance migration and feedback contracts, isolated from live music DB."""
+import random
 import sqlite3
 import tempfile
 import unittest
@@ -73,6 +74,37 @@ class SourceGraphTests(unittest.TestCase):
                              [1, 1, 1, 1, 1, 2, 1, 1])
         self.con.execute("delete from liked where videoId='one'")
         self.assertTrue(all(r['liked'] == 0 for r in graph.report(self.con)))
+
+    def test_kind_totals_equal_the_report_summed_per_platform_and_kind(self):
+        # The source choice reads kind_totals instead of summing report rows itself (#188).
+        rng = random.Random(188)
+        kinds = [('spotify', 'saved'), ('spotify', 'search'), ('soundcloud', 'related'), ('youtube', 'home')]
+        sids = [graph.register(self.con, platform, kind, f'{kind}-{i}') for i in range(5) for platform, kind in kinds]
+        graph.register(self.con, 'tiktok', 'feed', 'no tracks yet')
+        vids = [f'track-{i}' for i in range(60)]
+        for vid in vids:
+            self.track(vid)
+            for sid in rng.sample(sids, rng.randint(0, 4)):
+                graph.link(self.con, vid, sid)
+        self.track('unlinked')
+        self.con.executemany("insert into pool(videoId) values(?)", [(v,) for v in vids[::2]])
+        self.con.executemany("insert into liked(videoId) values(?)", [(v,) for v in rng.sample(vids, 15)])
+        # A dislike can be stored under several titles; it still counts once per track.
+        self.con.executemany("insert into disliked(videoId,title) values(?,?)",
+                             [(v, t) for v in rng.sample(vids + ['unlinked'], 15) for t in ('One', 'Alias')])
+        outcomes = ['done', 'alt_x', 'early', 'skip', 'stopped', None]
+        self.con.executemany("insert into plays(videoId,length_s,heard_s,outcome) values(?,?,?,?)",
+                             [(rng.choice(vids + ['unlinked', None]), 200, rng.randint(0, 200), rng.choice(outcomes))
+                              for _ in range(400)])
+        fields = ('liked', 'skipped', 'played', 'done', 'skip_events')
+        expected = {}
+        for r in graph.report(self.con):
+            totals = expected.setdefault((r['platform'], r['kind']), dict.fromkeys(fields, 0))
+            for k in fields:
+                totals[k] += r[k]
+        self.assertEqual(graph.kind_totals(self.con), expected)
+        self.assertEqual(expected[('tiktok', 'feed')], dict.fromkeys(fields, 0))
+        self.assertTrue(all(expected[k]['played'] and expected[k]['skipped'] and expected[k]['liked'] for k in kinds))
 
     def test_operations_preserve_callers_transaction_and_reject_orphans(self):
         self.track('owned')

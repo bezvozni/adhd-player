@@ -62,7 +62,6 @@ def choose(con, now=None):
             rapid_skips = con.execute("""select 1 from plays where outcome in ('early','alt_x')
                 and at>=datetime(?,'unixepoch','-45 seconds')
                 and at<=datetime(?,'unixepoch') limit 1""", (now, now)).fetchone() is not None
-        feedback = source_graph.report(con)
     for job in available:
         if not stats.get(job.NAME):
             return job
@@ -88,15 +87,16 @@ def choose(con, now=None):
     if len(available) > 1 and last_job is not None:
         available = [job for job in available if job.NAME != last_job.NAME]
     total = sum(stats.values())
+    # Only this learned choice reads the feedback: one grouped query, not the full per-source report.
+    with music._lock:
+        feedback = source_graph.kind_totals(con)
+    no_feedback = dict(liked=0, played=0, done=0, skipped=0, skip_events=0)
     def score(job):
         platform = getattr(job, 'platform', job.NAME.split('_')[0])
         kind = getattr(job, 'kind', 'search')
-        rows = [r for r in feedback if r['platform'] == platform and r['kind'] == kind]
-        liked = sum(r['liked'] for r in rows)
-        played = sum(r['played'] for r in rows)
-        skipped = sum(r['skip_events'] + r['skipped'] * .5 for r in rows)
-        done = sum(r['done'] for r in rows)
-        quality = (3*liked + done - skipped) / (2 + liked + played)
+        r = feedback.get((platform, kind), no_feedback)
+        skipped = r['skip_events'] + r['skipped'] * .5
+        quality = (3*r['liked'] + r['done'] - skipped) / (2 + r['liked'] + r['played'])
         return quality + .8 * math.sqrt(math.log(total + 2) / (stats[job.NAME] + 1))
     return max(available, key=score)
 

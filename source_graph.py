@@ -143,3 +143,32 @@ def report(con, ready_ids=()):
                         ready=ready_counts.get(sid, 0), liked=liked, skipped=skipped,
                         played=played, done=done, skip_events=skips, listened=listened))
     return out
+
+
+def kind_totals(con):
+    """report()'s liked, skipped, played, done and skip_events summed per (platform, kind), in one query.
+
+    The source choice needs only these totals, so it skips the per-source rows,
+    the pool and ready counts and the listened shares. pool is not joined:
+    videoId is its primary key, so it never changed these counts.
+    """
+    ensure(con)
+    rows = con.execute("""
+        select s.platform,s.kind,
+          sum(case when l.videoId is not null then 1 else 0 end),
+          sum(case when d.videoId is not null then 1 else 0 end),
+          coalesce(sum(h.played),0),coalesce(sum(h.done),0),coalesce(sum(h.skip_events),0)
+        from sources s left join track_sources ts on ts.source_id=s.source_id
+        left join liked l on l.videoId=ts.videoId
+        left join (select distinct videoId from disliked) d on d.videoId=ts.videoId
+        left join (
+          select videoId,count(*) played,
+            sum(case when outcome='done' then 1 else 0 end) done,
+            sum(case when outcome in ('alt_x','early','skip') then 1 else 0 end) skip_events
+          from plays group by videoId
+        ) h on h.videoId=ts.videoId
+        group by s.platform,s.kind
+    """)
+    return {(platform, kind): dict(liked=liked, skipped=skipped, played=played, done=done, skip_events=skips)
+            for platform, kind, liked, skipped, played, done, skips in rows}
+

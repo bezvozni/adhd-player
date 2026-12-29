@@ -46,7 +46,7 @@ class ShelvedPlatformsAreNotContactedTests(unittest.TestCase):
         jobs = [SimpleNamespace(NAME=n, platform=p, kind='k') for n, p in
                 (('spotify_saved', 'spotify'), ('soundcloud_related', 'soundcloud'), ('tiktok_foryou', 'tiktok'),
                  ('youtube_home', 'youtube'))]
-        with patch.object(sources, 'ALL', jobs), patch.object(sources.source_graph, 'report', return_value=[]):
+        with patch.object(sources, 'ALL', jobs), patch.object(sources.source_graph, 'kind_totals', return_value={}):
             self.assertEqual(sources.choose(con, now=1000).NAME, 'youtube_home')
             con.execute('create table feed_state(k text primary key,v text)')
             con.execute("insert into feed_state values('youtube_home:cooldown','5000')")
