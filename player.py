@@ -675,6 +675,7 @@ _STATS_TTL = 5.0  # Diagnostics poll every five seconds.
 _first_pick = threading.Event()     # set once /api/next has answered: the worker's first pick is over
 _worker_started = time.monotonic()
 _FIRST_PICK_WAIT = 90.0             # after this, collect even if no /api/next has answered
+_LOG_TAIL_BYTES = 64 * 1024         # the end of worker.log a collection reads for the log's last lines
 
 
 def first_pick_answered():
@@ -719,6 +720,22 @@ def _refresh_stats(database):
         _stats_refresh.release()
 
 
+def _log_tail(path, count=25):
+    """The last count lines of a log, read from its last _LOG_TAIL_BYTES only; [] when there is no log.
+
+    worker.log only grows (nothing rotates it), and a collection runs every few seconds while a panel is open: a whole
+    read would cost more time and memory as the log grows (issue #185). A window that starts inside the log starts
+    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character."""
+    try:
+        with open(path, "rb") as log_file:
+            start = max(0, log_file.seek(0, os.SEEK_END) - _LOG_TAIL_BYTES)
+            log_file.seek(start)
+            lines = log_file.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return (lines[1:] if start else lines)[-count:]
+
+
 def _collect_stats():
     """One scan of the library for the diagnostics and the algorithm panel; slow on a big library.
 
@@ -734,11 +751,7 @@ def _collect_stats():
             counts = {"pool": reader.execute("select count(*) from pool").fetchone()[0],
                       "liked": reader.execute("select count(*) from liked").fetchone()[0],
                       "disliked": reader.execute("select count(*) from disliked").fetchone()[0]}
-            try:
-                with open(music.os.path.join(music.HERE, "cache", "worker.log"), encoding="utf-8") as log_file:
-                    tail = log_file.read().splitlines()[-25:]
-            except OSError:
-                tail = []
+            tail = _log_tail(music.os.path.join(music.HERE, "cache", "worker.log"))
             qualified = music.pool_ready(con)
             blocked = _blocked(reader)
             ready = local_audio.ready_tracks(con, [t for t in qualified if t['videoId'] not in blocked])
