@@ -377,8 +377,13 @@ database starts with two tracks (README "Постоянная очередь"; `
   - opening/intro similarity, session mood, Jev mood, forecast calibration;
   - a small tie-breaker from pool rank.
   After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
-- After a skip, `diversity.away()` prefers tracks farthest from the skipped ones within the best-ranked part of the
-  pool (`diversity.py`).
+- `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
+  cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
+  for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
+  between the prepared next tracks and the current one, and `/api/next` sends them to the page. With no committed
+  track next, while the queue is hidden or in a skip burst, the page prefers the prepared track farthest from the
+  current one (`test_player.cjs` "Immediate choice maximizes difference";
+  `test_diversity.py::every_function_has_a_caller`).
 - Personal libraries (likes and saves weigh more than playlists and history) guide stakes without creating plays
   (`personal_library_guides_bets_without_creating_plays`; README "Каталог метаданных").
 - Content filters (`music.py`): earliest known release 2022 or later (any earlier evidence excludes), no
