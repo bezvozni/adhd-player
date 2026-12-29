@@ -104,6 +104,23 @@ def _safe_path(value):
     return p
 
 
+def _stored_path(value):
+    """The stored path in music storage, or None when it lies outside.
+
+    local_audio keeps absolute paths, so a database copied from another folder still points into that folder.
+    Such a row counts as not ready and is left alone, as complete_path() treats it, instead of failing the request.
+    """
+    try:
+        return _safe_path(value)
+    except ValueError:
+        return None
+
+
+def _stored_file(value):
+    path = _stored_path(value) if value else None
+    return path is not None and path.is_file()
+
+
 def complete_path(value):
     if not value:
         return None
@@ -146,7 +163,7 @@ def availability(con):
                             if con.execute("select 1 from sqlite_master where name='drive_audio'").fetchone() else '')
             files = con.execute("select a.videoId,a.path,a.retained from local_audio a "
                                 "where a.state='ready'" + unregistered).fetchall()
-    complete += [(vid, keep) for vid, p, keep in files if p and _safe_path(p).is_file()]
+    complete += [(vid, keep) for vid, p, keep in files if _stored_file(p)]
     return {'cloud': cloud, 'cloud_primary': cloud_primary, 'complete': complete}
 
 
@@ -715,7 +732,7 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
             if con.execute("select 1 from sqlite_master where name='play_queue'").fetchone():
                 protected.update(r[0] for r in con.execute('select videoId from play_queue'))
             ready = {v for v, (s, p, _) in known.items()
-                     if v not in cloud and s == 'ready' and p and _safe_path(p).is_file()}
+                     if v not in cloud and s == 'ready' and _stored_file(p)}
             cached = sum(not known[v][2] for v in ready if v not in blocked)
             # Acquisition counts durable cloud drafts, independently of RAM eviction.
             # Otherwise a small RAM cache could trigger endless new downloads.
@@ -726,8 +743,8 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
                        and known.get(t['videoId'], (None,))[0] not in ('error', 'unavailable', 'discarded')}
                 slots = min(len(new), max(0, count - len(_pending)), max(0, target))
                 remove = max(0, cached + len(_pending) + slots - target) if slots else 0
-                protected_paths = {_safe_path(p) for v, (_, p, keep) in known.items()
-                                   if p and (v in protected or keep)}
+                protected_paths = {_stored_path(p) for v, (_, p, keep) in known.items()
+                                   if p and (v in protected or keep)} - {None}
                 draft_root = Path(music.HERE, 'cache', 'audio').resolve()
                 for vid in sorted(ready):
                     if not remove:
@@ -755,7 +772,7 @@ def prepare(con, tracks, count=8, reserve_target=None, preserve_ids=(), prune=Fa
                 break
             old = known.get(vid)
             if vid in _pending or (old and (old[0] in ('error', 'unavailable', 'discarded') or
-                                   old[0] == 'ready' and old[1] and _safe_path(old[1]).is_file())):
+                                   old[0] == 'ready' and _stored_file(old[1]))):
                 continue
             with music._lock:
                 con.execute("insert or replace into local_audio(videoId,state,title,artists,updated) values(?,'downloading',?,?,?)",
@@ -849,7 +866,9 @@ def finish(con, e):
                 con.execute('update local_audio set retained=1 where videoId=?', (e['videoId'],))
                 con.commit()
             return
-        p = _safe_path(r[0])
+        p = _stored_path(r[0])
+        if p is None:
+            return  # stored outside this folder: not ready here, and its file is not ours to move or delete
         if complete:
             name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', f'{r[2]} — {r[1]}').strip(' .')[:80]
             folder = Path(music.HERE, 'library', name + ' [' + _key(e['videoId'])[:12] + ']')
