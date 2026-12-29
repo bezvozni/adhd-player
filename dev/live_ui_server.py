@@ -1,4 +1,4 @@
-# Mock player server for dev/live_ui_check.js: serves a copy of player.html, three generated tones and stub APIs.
+# Mock player server for dev/vite/check.mjs, which starts it: serves a copy of player.html, three generated tones and stub APIs.
 import json, math, os, struct, sys, time, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
