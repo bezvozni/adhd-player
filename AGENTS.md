@@ -62,18 +62,22 @@
 
 This file is the one document an agent reads to work here, in any harness and without chat history. Keep it that
 way: do not start a handoff, context or notes file for agents; change this one in the same PR as the change that
-makes it out of date.
+makes it out of date. A new standing decision from the owner goes in here with its date, in the PR it belongs to or a
+small PR of its own; until that merges, record it on its issue.
 
-- **This file**: the rules, how a change reaches GitHub and the live player, the checks, and what each area of the code
-  must keep.
 - **The issues and the todo board** (section 3): what is open, who has taken what, what waits for the owner, and in
   which order. Nothing that changes from day to day goes into a file.
 - [README.md](README.md): what the player is, the code layout, how to run it. [tests/README.md](tests/README.md):
   where a test goes. [dev/SPEC.md](dev/SPEC.md): how the player behaves (hard rules H1-H9 in section 0, open
-  contradictions in section 17). [docs/adr/](docs/adr/README.md): decisions that tests enforce. An area's own README
-  for that area (section 7).
+  contradictions in section 17; some PR references in it are stale, #272). [docs/adr/](docs/adr/README.md): decisions
+  that tests enforce. An area's own README for that area (section 7).
 
 "The owner" is the GitHub account `bezvozni`, who owns the repository and listens to the player.
+
+**In someone else's fork.** CONTRIBUTING.md sends contributors' agents here. In a fork, "the owner" is the fork's
+owner, and sections 3, 4 ("Who writes to GitHub", "Who may merge", "A merge to `main`") and 9 apply to
+`bezvozni/adhd-player` only. Make one change per branch, open the PR into `bezvozni/adhd-player` only when the
+contributor asks, return its link, and keep the contributor's accounts, history and media local.
 
 ## 1. Start a session
 
@@ -83,83 +87,123 @@ makes it out of date.
 
    ```
    gh api 'repos/bezvozni/adhd-player/pulls?state=open' --jq '.[] | [.number,.draft,.head.ref,.title] | @tsv'
-   gh api 'repos/bezvozni/adhd-player/issues?state=open&per_page=100&page=1' \
-     --jq '.[] | select(.pull_request|not) | [.number,([.labels[].name]|join(",")),.title] | @tsv'   # then page=2
+   gh api --paginate 'repos/bezvozni/adhd-player/issues?state=open&per_page=100' \
+     --jq '.[] | select(.pull_request|not) | [.number,([.labels[].name]|join(",")),.title] | @tsv'
    gh api 'repos/bezvozni/adhd-player/commits/main/check-runs?per_page=50' --jq '.check_runs[] | [.name,.conclusion] | @tsv'
    ```
 
-3. Read the issue you take, all its comments, and the files its area names (section 7).
+3. On the PC, also run `python -B project_board.py list` (section 3), and read
+   `<project>/private/adhd-player.AGENTS.md` if it exists.
+4. Read the issue you take, all its comments, and the files its area names (section 7).
 
 ## 2. How the owner wants the work organised
 
-- **One topic, one chat.** Each separate topic the owner raises gets its own chat, thread or session, so topics run in
-  parallel and each keeps its own history. A session busy with one topic does not take on another because it is
-  already open or already reaches the owner's PC; it hands the new topic on. (2026-12-29)
-- **One change, one issue, one branch, one PR.** Never commit to `main`. A request that splits into independent
-  changes gets one issue, branch and PR for each. A change that needs another unmerged one branches from it and says
-  so in its PR. (2026-12-04, and the carousel block)
-- **Capture first.** The owner sends ideas in any order and mixes topics in one message (the "developer with ADHD"
-  mode, 2026-11-26). Read each message in full. Put every distinct request on its issue before you implement
-  anything: a new wish gets a new issue with a short concrete title, a clarification becomes a comment on its issue,
-  and a superseded wish is linked to what replaced it, with the reason. Answer simple questions directly.
-- **Keep the active task.** A new idea goes to the issues and does not displace what you are doing. Switch only when
-  the owner changes the priority or says stop, or on a real blocker, and first leave the last verified result and the
-  next step in a comment on the issue you leave. A stop pauses implementation, delegated work included; capture goes
-  on. When the owner asks "where were we?", give the current task, the next step and what needs their decision.
+- **One topic, one chat** (2026-12-29). A topic is one thing the owner wants: one issue, or the few issues they raised
+  as one. Each topic gets its own chat, thread or session, so topics run in parallel and each keeps its own history.
+  A session busy with one topic does not take on another because it is already open or already reaches the owner's
+  PC. It captures the new topic (below) and hands it on: where the harness has a coordinator, ask it for a new
+  thread; otherwise give the owner a brief to paste into a new chat, as the carousel block says, starting with
+  «Сначала прочитай AGENTS.md репозитория и следуй блоку carousel-core-rules», then the issue link and what to
+  return. These rules are for the player: a topic about anything else never becomes an issue, comment or commit here
+  (section 8); tell the owner where it belongs.
+- **One change, one issue, one branch, one PR** (2026-12-04, and the carousel block). A request that splits into
+  independent changes gets one of each per change. A change that needs another unmerged one branches from it and says
+  so in its PR. GitHub reads `Closes #n` only on a PR into `main`, so retarget a stacked PR to `main` before it
+  merges. When the lower PR squash-merges, merge `origin/main` into the next branch before squashing that one; in
+  add/add conflicts keep the branch side (`git merge -X ours origin/main`), and a fresh reviewer checks the result.
+- **Capture first** (the "developer with ADHD" mode, 2026-11-26). The owner sends ideas in any order and mixes topics
+  in one message. Read each message in full and put every distinct request on its issue before you implement
+  anything. Search the issues first, closed ones included
+  (`gh api -X GET search/issues -f q='repo:bezvozni/adhd-player <words>'`): a repeat or a clarification becomes a
+  comment on the existing issue (ask the owner before reopening a closed one, unless a fixed bug came back), and a new
+  wish gets a new issue with a short concrete title and no M-number. A superseded or cancelled wish keeps the reason on
+  its issue, with a link to what replaced it. Then say in a line or two what you captured, with links, and what is
+  still active. Answer simple questions directly.
+- **Keep the active task.** You own capture, order and continuity: keep the issue numbers and links yourself and never
+  ask the owner to track them. Work on one change at a time; a new idea goes to the issues and does not displace it.
+  Switch only when the owner changes the priority or says stop, or on a real blocker, and first leave the last
+  verified result and the next step in a comment on the issue you leave. A stop pauses implementation, delegated work
+  included; capture goes on. Before you close a task, read the owner's new messages and check each against the issues.
+  When the owner asks "where were we?", answer from GitHub, not memory: the open draft PRs and `wip:` labels with the
+  last checkpoint comment on each issue, the `waiting-for-owner` issues, and the next issue by "What to take next".
 - **From a wish to a result.** Record on the issue one thing the listener could see or hear when it works, and keep
-  apart a draft, a passing test, a merged change and a result the listener has heard. Ask one concrete question only
-  when two plausible readings would give the listener different experiences; settle routine implementation choices
-  yourself. Turn the wish into a test when it can be measured, for example "small covers look blurry on my big screen"
-  became "a 48×32 image occupies at most 48×32 physical pixels at 1× and 2× density" in the page tests. For a question
-  of taste, give the listener a short example to try.
+  apart a draft, a passing test, a merged change, a change the live player has picked up (section 4) and a result the
+  listener has heard. Ask one concrete question only when two plausible readings would give the listener different
+  experiences; settle routine implementation choices yourself. Turn the wish into a test when it can be measured, for
+  example "small covers look blurry on my big screen" became "a 48×32 image occupies at most 48×32 physical pixels at
+  1× and 2× density" in the page tests. For a question of taste, give the listener a short example to try.
 - Code, docs, issues and PRs are in English; the owner writes in any language.
 
 ## 3. The todo board
 
-The owner's todo list is the GitHub Project <https://github.com/users/bezvozni/projects/3>. It is private: only the
-owner's login opens it. The player's cards are this repository's issues (Repository `bezvozni/adhd-player`, the
-"Player" view); the board also holds cards of another of the owner's repositories, which agents here leave alone.
-The statuses are Todo, In Progress and Done. The issues hold the details and the continuation checkpoints.
+The owner's todo list is a private GitHub Project that only the owner's login opens; on the PC the git-ignored
+`cache/project-board.json` names it. The player's cards are this repository's issues, in a view filtered to this
+repository; leave alone any card that is not an issue of `bezvozni/adhd-player`. The statuses are Todo, In Progress
+and Done. The issues hold the details and the continuation checkpoints. Write issue titles and bodies so the owner
+understands them on the board.
 
-**Agents do not edit the board.** Its own automations move the cards from what happens on the issues and pull
-requests:
+**Agents do not edit the board.** Its own workflows, set up with the owner's login on 2026-12-29, move the cards from what
+happens on the issues and pull requests:
 
-| An agent | The board |
+| On GitHub | On the board |
 |---|---|
-| opens an issue | adds it as Todo |
-| opens a draft PR whose body says `Closes #<n>` | moves #n to In Progress |
-| merges that PR, or closes the issue | moves the card to Done |
+| an issue is opened (or reopened) | it is added as Todo (reopened: back to Todo) |
+| a PR whose body says `Closes #<n>` is opened into `main` | #n moves to In Progress |
+| that PR merges, or the issue is closed | the card moves to Done |
+| the owner drags a card to Done | its issue is closed |
+
+The auto-add workflow takes the one auto-add slot of the owner's plan. A PR that links an issue that is already
+closed moves its card back to In Progress; tell the owner when that happens. The owner may also edit an issue,
+comment or drag its card: read the issue again, with its state, labels and comments, before you resume and before you
+merge, and carry their changes into your next step.
 
 So any agent, a cloud session that cannot open the board included, moves its card by working in this order:
 
 1. Before you take an issue, read the open draft PRs, the files each one changes
    (`gh api repos/bezvozni/adhd-player/pulls/<n>/files`) and the issues labelled `wip:*`. If another agent's PR or
-   `wip:` issue covers the same files, do not take the task; tell the owner which PR or issue holds them.
+   `wip:` issue covers the same files, do not take the task; tell the owner which PR or issue holds them. A `wip:`
+   label with no open PR or pushed branch for more than 14 days is stale: ask the owner on the issue whether to drop it.
 2. Take it: put the label `wip:<agent>/<issue>` on it, with the agent and issue of your branch, for example
-   `wip:claude/259` for `claude/259-one-agents-file`:
-   `gh api -X POST repos/bezvozni/adhd-player/issues/259/labels -f 'labels[]=wip:claude/259'`. Work without a PR
-   (research, a review) takes the label too and ends with its result in a comment.
+   `wip:claude/259` for `claude/259-one-agents-file` (GitHub creates a missing label):
+   `gh api -X POST repos/bezvozni/adhd-player/issues/259/labels -f 'labels[]=wip:claude/259'`. A PC agent sets it
+   through the bot if the bot can; if not, the draft PR alone marks the issue as taken, and the PR says so in
+   `## Отклонения`. Do not change an issue's assignees. Research with no branch takes the label too, ends with its
+   result in a comment on the issue, and then removes the label. A reviewer takes no label.
 3. Open the draft PR right away, before the work is done, with `Closes #<issue>` and the files you plan to change.
+   Update the file list when the plan changes.
 4. Interrupted, blocked or switching: comment the last verified result and the next step on the issue, remove your
-   label, and write in the PR that the issue is free again. No automation moves a card back to Todo, so tell the owner
+   label, and write in the PR that the issue is free again. No workflow moves a card back to Todo, so tell the owner
    when one should go back.
 5. After the merge or rejection, remove the label:
    `gh api -X DELETE 'repos/bezvozni/adhd-player/issues/259/labels/wip:claude%2F259'`.
 
-**Waiting for the owner.** Ask the question in a comment on the issue and add the label `waiting-for-owner`. Remove
-it when the owner answers, and record the answer on the issue. The board's "Waiting for you" view lists these
-issues. Do not take the part of an issue that waits.
+**Waiting for the owner.** Ask the question in a comment on the issue and add the label `waiting-for-owner`; the
+owner finds these issues by that label. Remove it when the owner answers, and record the answer on the issue. Do not
+take the part of an issue that waits. A question still open when its PR merges goes on a `waiting-for-owner` issue
+(add it to #270 or open one) and is linked from the PR's `Left for the owner:` line, because the merge closes the PR's
+issue.
 
-**What to take next.** Issues labelled `urgent` first. Then issues that need no answer from the owner, bugs before
-ideas; an index issue (such as #110) gives the order inside its group. The owner may reorder Todo on the board, and
-an agent that can read the board follows that order. The owner's idea cards, #14-#32 with an M-number in the title,
-stay open until the owner closes them (2026-12-06).
+**When GitHub is out of reach.** If an issue, comment or label cannot be written (GitHub down, access refused, the bot
+failing), tell the owner at once and list the wishes not captured yet. They stay pending in the chat until their
+issues exist; keep no local task list. When GitHub is back, read the issues again and capture them.
 
-**Reading the board on the PC.** `python -B project_board.py list` reads it through the login the owner put into
-`cache/project-board.json` (git-ignored; a new worktree copies it from the main checkout), and that read is the only
-use of that login. `list` shows the plain issues under `inbox`. Every write command is refused for this public
-repository; they manage only the M-numbered draft cards of a private fork's board. If an open issue is missing from
-the board, tell the owner.
+**What to take next.** Issues labelled `urgent` first; an agent adds `urgent` when an issue breaks on a date or keeps
+the music from playing, and says why on the issue. Then the board's Todo order, if you can read it. Otherwise issues
+that need no answer from the owner, defects before ideas, with an index issue (such as #110) giving the order inside
+its group. The cards #14-#32 came from the old repository (#15-#32 carry an M-number in the title) and stay open until
+the owner closes them: the owner asked this for the recommendation cards on 2026-12-06, and the others are not closed
+or rewritten without the owner either.
+
+**Reading the board on the PC.** Run `python -B project_board.py list` at the start of a session and again before you
+take an issue. It reads the board through the `gh` login that the binding `cache/project-board.json` names
+(`gh_config_dir`), and that read is the only use of that login. If the binding names no `gh_config_dir`, do not run
+it: `gh` would use the owner's personal login. The file is git-ignored, so a new worktree has none: copy it from the
+main checkout. `list` refuses a project without a text field named `Agent` or with another title than the binding's,
+although nothing here writes the field. It shows the plain issues under `inbox`; an issue whose body holds the marker
+`<!-- music-that-works:` is listed under `cards`, or not at all when the marker is only quoted, so check such an issue
+on GitHub before you report it missing from the board. With `repository: bezvozni/adhd-player` in the binding every
+write command is refused, because the repository is public; they write M-numbered cards only for a private repository
+or a `drafts: true` binding, as on a fork's own board.
 
 ## 4. From an issue to a merge
 
@@ -167,71 +211,82 @@ the board, tell the owner.
 
 - **Cloud sessions** push branches, open draft PRs, set labels, comment, mark PRs ready and squash-merge through the
   Claude GitHub App. GitHub shows this work as the owner's login `bezvozni`, so GitHub review approvals are impossible
-  (author and reviewer are one account); the review goes into the PR body.
+  (author and reviewer are one account); the review goes into the PR body. A cloud session cannot open the board
+  (GraphQL is refused), download Actions artifacts (read the job logs instead) or push tags.
 - **PC agents** write only through the workspace bot, as the carousel block says. Run it with `--help` first; its last
   known forms are `push <owner/repo> --dir <checkout> --branch <b>`, `pr <owner/repo> --head <b> --base main --title
-  "..." --body-file <md> --session withheld` and `issue <owner/repo> --file <md>` (first line is the title). It cannot
-  delete a branch, close a PR or set an assignee.
-- **The owner's own login** only for a step neither can do, with the owner's yes for that step, said in the PR.
-- A cloud session cannot open the board (GraphQL is refused), download Actions artifacts (read the job logs instead)
-  or push tags.
+  "..." --body-file <md> --session withheld` and `issue <owner/repo> --file <md>` (first line is the title). If
+  `--help` shows no `issue` command, opening an issue is a step the bot cannot do (carousel block). The bot cannot
+  delete a branch, close a PR or set an assignee. The last time it merged, it needed the PR marked ready by the owner,
+  green checks, and an approval from the bot's reviewer app sent by a session other than the author's.
+- The owner's agents push branches to `bezvozni/adhd-player` itself, not to a fork. CONTRIBUTING.md is for outside
+  contributors: its branch `my-change` and a body without `Closes #n` and the version line fail
+  `Carousel core rules`, and `visual:update` does not run for fork branches.
 
 ### Steps
 
 1. The issue exists and you have taken it (section 3).
 2. Branch `<agent>/<issue>-<what>` from a fresh `origin/main`, with at least two words after the number:
    `claude/247-current-year-seeds`. If the platform names the branch, keep its name and say so in `## Отклонения`.
-3. Open a draft PR at once. Body, in this order: `Closes #<issue>`, `Правила: carousel-core-rules v<version>`,
-   `## What the listener wanted`, `## What changed` (with the files), `## How to check it` (each command with the
-   expected and the observed result, then a `Still for a listener:` line and a `Left for the owner:` line),
-   `## Review`, `## Who did what`, `## Отклонения`. [The template](.github/PULL_REQUEST_TEMPLATE.md) has only the
-   first three sections.
+3. Open a draft PR with your first commit, or say in `## Отклонения` why it came later. Body, in this order:
+   `Closes #<issue>`, `Правила: carousel-core-rules v<version>`, `## What the listener wanted`, `## What changed`
+   (with the files), `## How to check it` (each command with the expected and the observed result, then a
+   `Still for a listener:` line and a `Left for the owner:` line), `## Review`, `## Who did what`, `## Отклонения`.
+   [The template](.github/PULL_REQUEST_TEMPLATE.md) has only the first three sections.
 4. `## Who did what` is a table `Step | Who | Harness | Model | Effort | Session`, one row each for writing, review,
-   every fix or merge of `main`, re-review and merge. Session is `withheld`.
-5. Every commit ends with `Harness: ...`, `Model: ...`, `Effort: ...` and `Session: withheld`, and `## Отклонения`
-   says why: the privacy rule keeps agent session ids off GitHub. Drop any `Claude-Session:` trailer and any
-   agent-session link a harness adds to a body or comment; a plain "Generated with Claude Code" line is enough.
-   Author and committer emails are noreply addresses.
+   every fix or merge of `main`, re-review and merge.
+5. Every commit ends with `Harness: ...`, `Model: ...` (`unknown` when you do not know it), `Effort: ...` and
+   `Session: withheld`, and `## Отклонения` says why the session is withheld (section 8). Author and committer
+   emails are noreply addresses.
 6. A separate, fresh session reviews: a subagent with no context, or a review prompt you give the owner (PR link,
    what to check, what to return). The verdict goes into `## Review` as `First review: ...`, `Second review: ...` after
    fixes, and `Nits left as they are: ...`. After you merge `main` into a branch to resolve a conflict, a fresh
    reviewer compares the resolution with both parents and reruns every suite.
-7. Squash-merge with an explicit message: the PR title plus ` (#<PR>)`, and a body of `Closes #<issue>` followed by
-   the merging agent's own `Harness:`, `Model:`, `Effort:` and `Session: withheld` lines (the merge API takes
-   `commit_message`). If you cannot set it, say so in `## Отклонения`.
-8. Remove your `wip:` label. The board moves the card itself.
+7. Mark the PR ready, then squash-merge with an explicit message: the PR title plus ` (#<PR>)`, and a body of
+   `Closes #<issue>` followed by the merging agent's own `Harness:`, `Model:`, `Effort:` and `Session: withheld`
+   lines (the merge API takes `commit_message`). No check reads this message, so keep any `Claude-Session:` trailer
+   or session link out of it yourself. If you cannot set it, say so in `## Отклонения`.
+8. Remove your `wip:` label, and comment the result on the issue or link the PR's `## How to check it`, so the issue
+   alone tells a later agent what was done.
 
 ### What the CI checks reject
 
 - `Carousel core rules` (`.github/scripts/check_agent_rules.py`): a branch that is not `<agent>/<issue>-<word>-<word>...`;
-  a PR not opened as draft; no `Closes #n`, or one that names another issue than the branch; a version line older
-  than the marker in this file. `## Отклонения` turns only the branch and draft failures into warnings. Try a branch
-  name and body before opening the PR:
+  a PR opened as ready instead of draft (checked only on the `opened` event); no `Closes #n`, or one that names
+  another issue than the branch; no `Правила: carousel-core-rules v<version>` line, or one older than the marker in
+  this file. `## Отклонения` turns only the branch and draft failures into warnings. Try a branch name and body before
+  opening the PR:
 
   ```
-  echo '{"action":"opened","pull_request":{"head":{"ref":"claude/247-current-year-seeds"},"draft":true,
-   "body":"Closes #247\nПравила: carousel-core-rules v2026-12-09b"}}' > /tmp/event.json
+  cat > /tmp/event.json <<'EOF'
+  {"action": "opened", "pull_request": {"head": {"ref": "claude/247-current-year-seeds"}, "draft": true,
+   "body": "Closes #247\nПравила: carousel-core-rules v2026-12-09b"}}
+  EOF
   python .github/scripts/check_agent_rules.py /tmp/event.json AGENTS.md    # "Carousel core rules: OK"
   ```
 
-- `No personal data` (`.github/workflows/privacy.yml`) reads commits and added lines only, never PR bodies, issues or
-  comments, and an edited body does not rerun it: check those yourself.
+- `No personal data` (`.github/workflows/privacy.yml`) reads the PR's commits and added lines only, never PR bodies,
+  issues, comments or the squash message, and an edited body does not rerun it: check those yourself.
 
 ### Who may merge
 
 - The carousel block: a PR merges only after the owner's explicit yes, with no auto-merge.
-- On 2026-12-15 the owner gave a standing yes: a session merges its own PR once a fresh review has passed and every
-  check is green, without asking each time. Ask first anyway before a merge that changes the exe shell or the worker
-  in a big way.
+- On 2026-12-15 the owner allowed cloud sessions to merge their own PRs once a fresh review has passed and every check
+  is green, without asking each time (recorded in #234 `## Отклонения`). A PC agent merges only on the owner's yes for
+  that PR. Ask first anyway before a merge that changes the exe shell or the worker in a big way.
 - `main` has no branch protection, so GitHub enforces neither review nor green checks: the merging agent checks both.
 
 ### A merge to `main` reaches the owner's live player
 
-- The live player is `ADHDPlayer.exe` with its data in the `player\` folder the exe unpacked beside itself (since
-  2026-12-08). [updates.py](updates.py) checks `main` every 10 minutes (`EVERY`). `auto_web` is on by default and
-  applies at once every commit that needs no worker restart (`needs_restart()`): `player.html`, `ui/`, `app/`, docs,
-  `dev/`, tests, `.github`, this file. The open page swaps itself in place. `auto_core` (worker Python, restart
-  between tracks) and `auto_exe` are off by default; the owner's own settings live on the PC.
+- As of 2026-12-29 the live player is `ADHDPlayer.exe`, with its data in the `player\` folder the exe unpacked beside
+  itself. [updates.py](updates.py) checks `main` every 10 minutes (`EVERY`); in a git checkout it fast-forwards, and
+  in the exe's folder it needs a read-only token (`github-token.txt`; without one nothing updates, #176).
+- It looks at everything between the player's commit and `main` at once. When none of it needs a worker restart
+  (`needs_restart()`: `player.html`, `ui/`, `app/`, docs, `dev/`, tests, `.github`, `experiments/`, this file),
+  `auto_web`, on by default, applies it and the open page swaps itself in place. Once any pending commit needs a
+  restart (worker Python, `.json`/`.txt`, `rules/`, `sources/`, `platforms/`, `desktop/`), nothing applies by itself,
+  later page commits included, unless `auto_core` is on; it then applies everything between tracks. `auto_core` and
+  `auto_exe` are off by default; the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
   comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest, and every running exe with
   `auto_exe` on swaps itself to it between tracks. Hand-made `exe-v*` releases use `--latest=false`, and the exe
@@ -241,8 +296,9 @@ the board, tell the owner.
 
 ## 5. Checks
 
-Run the check of the area before you edit, record a failure that is already there, and run it again after. CI uses
-Python 3.11, the version the exe ships.
+Before you edit, run the tests of what you change (tests/README.md maps modules to `tests/<area>/`, for example
+`~/venv-adhd/bin/python -B -m unittest discover -s tests/sources -t .`) and record a failure that is already there.
+Before the PR, run everything below. CI uses Python 3.11, the version the exe ships.
 
 ```
 python3.11 -m venv ~/venv-adhd
@@ -250,13 +306,14 @@ grep -v '^sentence-transformers' requirements.txt > ~/req-ci.txt   # torch is gi
 ~/venv-adhd/bin/pip install -r ~/req-ci.txt
 ~/venv-adhd/bin/python -B -m unittest discover -s tests -t . -p "test_*.py"
 ~/venv-adhd/bin/python -B -m unittest discover -s .github/scripts -p "test_*.py"
-node tests/page/test_player.cjs              # must print "Browser contracts passed"
+node tests/page/test_player.cjs              # Node 22, as CI; must print "Browser contracts passed"
 python .github/scripts/check_adr.py
 python .github/scripts/check_privacy.py origin/main HEAD    # sees only committed lines
 cd tests/visual && npm ci && npx playwright test             # how the window looks; about 3 min
 ```
 
-- Run the Python suite inside a git checkout: several tests call `git ls-files`.
+- Run the Python suite inside a git checkout: several tests call `git ls-files` (in a plain export, run
+  `git init && git add -A && git commit` first).
 - On Linux the skips are Windows-only tests: the exe live tests, the tests that need the Windows `csc.exe`, and
   `tests/desktop/test_exe_unpack.py`, which needs `csc.exe` or `mcs` and `mono`. `windows-exe.yml` runs the C# tests.
 - `@playwright/test` is pinned to 1.63.0 to match the Chromium the cloud container ships; skip `npx playwright install`
@@ -274,12 +331,12 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
 | Python unittests, Player page contracts (node) | `tests.yml` | every PR, push to `main` |
-| States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push, every 3 h, manual |
-| ADR verification links | `adr.yml` | every PR, push |
+| States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
+| ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
-| build | `windows-exe.yml` | PRs touching the player, push to `main`, `exe-v*` tags, manual |
-| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `tests/exe/**`; 4 times a day; manual |
+| build | `windows-exe.yml` | PRs and pushes to `main` touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**` (not `ui/`); `exe-v*` tags; manual |
+| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
 ## 6. Continuous tests and the task loop
@@ -293,9 +350,10 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
   issues labelled `exe-finding` and `agent-ready`.
 - **The task loop** is a scheduled agent run, set up by the owner outside this repository, that turns open
   `agent-ready` issues into draft PRs and never merges. Its labels are `agent-loop`, `agent-reviewed` and
-  `agent-changes`; its instructions are `github-workflow/LOOP.md` in `bezvozni/agentic-carousel`. When a finding does
-  not reproduce on current `main`, comment on the issue and remove `agent-ready`, or the loop takes it again every
-  run.
+  `agent-changes`; its reviews are COMMENT reviews, with the verdict in those labels and `Who did what`. Its
+  instructions are `github-workflow/LOOP.md` in `bezvozni/agentic-carousel`; if you cannot read it, ask the owner.
+  Whether it keeps running is the owner's call. When a finding does not reproduce on current `main`, comment on the
+  issue and remove `agent-ready`, or the loop takes it again every run.
 
 ## 7. Area rules
 
@@ -304,45 +362,56 @@ Read the listed files before you change an area. A rule with a date is the owner
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
   A module that `music.py` imports at load time must not `import music` (`music.py` runs as `__main__`).
-- **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). Never edit the
+- **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
+  listener controls the player with the two keys and config files, not by clicking in the window; layout and design
+  stay in code, not in config, and agents make the design choices themselves (2026-12-30). Never edit the
   `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the
   music. No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
-  (dev/SPEC.md H6, 11.1-11.5). Agree animations with the owner first. Web plus Vite for live editing (2026-12-13).
+  (dev/SPEC.md H6, 11.1-11.5). Agree animations with the owner first. The current-track card drops its lines as the
+  track plays, by design (2026-12-08; `tests/visual/support/truth.mjs` `KEPT_UNTIL`). Web plus Vite for live editing
+  (2026-12-13).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md) and the volume-flow block in `player.html`. Every automatic
   change is inaudible, and the player is never louder than the listener's level (2026-12-04). Windows returns to
   `WINDOWS_HOME` = 50%.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl louder, right Ctrl skip. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped
-  2026-12-08); the name "Alt+X" lives on in the skip gesture (`altxGesture`, `commitAltx`).
+  Ctrl is volume (tap louder, hold quieter), right Ctrl skips (a quick second tap restores the previous track). Notes
+  about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name "Alt+X" lives on in
+  the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
 - **Exe, runtime and updates.** [desktop/windows/exe/README.md](desktop/windows/exe/README.md), `updates.py`, ADR-0002,
   -0003, -0005. Windows only, no Mac or Linux builds (2026-12-07). One exe that unpacks once beside itself
-  (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The shell is C# 5, built by Windows'
-  `csc.exe`. CI fails an exe over 5 MB. Packages change through `desktop/windows/exe/runtime-requirements.txt` and
-  `python desktop/windows/exe/build.py --lock`. Every non-page control lives in the tray menu (2026-12-08).
+  (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
+  PC (2026-12-07). The shell is C# 5, built by Windows' `csc.exe`. CI fails an exe over 5 MB. Packages change through
+  `desktop/windows/exe/runtime-requirements.txt` and `python desktop/windows/exe/build.py --lock`. Every non-page
+  control lives in the tray menu (2026-12-08).
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
-  keeps downloading while the page is open (2026-12-02). Audio comes only through a separate local route service that
-  is not in this repository: never restart, reconfigure or import it. Never publish or reconfigure the player's
-  Google OAuth app; that is the owner's call. [dev/drive-pilot.md](dev/drive-pilot.md) and
+  keeps downloading while the page is open; only metadata collection (`collect_loop`) yields to listening
+  (2026-12-02). Audio comes only through a separate local route service that `route_gateway.py` calls over HTTP:
+  never restart or reconfigure that service or import its code. Never publish or reconfigure the player's Google
+  OAuth app; that is the owner's call (#270). [dev/drive-pilot.md](dev/drive-pilot.md) and
   [dev/recommendation-preparation.md](dev/recommendation-preparation.md) are dated history.
 - **Data.** `data_scopes.py`, dev/SPEC.md section 14. Every new table needs a scope, or
   `tests/core/test_data_scopes.py` fails. Read a copy of a live database with `file:<path>?immutable=1`; never test
   against it.
+- **Sources.** `sources/`, `worker.py`, dev/SPEC.md section 7; tests in `tests/sources/`. Retired modules stay in
+  `sources/` without a schedule until the owner decides (#171).
 - **Selection and recommendations.** `player.py` `selection_mode()`, `retention.py` `pick_by_source`, `play_queue.py`,
   [experiments/2026-12-recommendations/README.md](experiments/2026-12-recommendations/README.md), `selection/bench.py`.
-  Live selection is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only
-  the owner changes this. H1: a track shown in the queue will play. Judge variants on the offline bench before they
-  touch `retention.py` (2026-12-06). Never use "this track has audio" as a feature: audio is kept mostly for tracks
-  listened through, so it leaks the answer. Do not redo [dev/local-model-trials.md](dev/local-model-trials.md). ML
-  models cannot be downloaded in the cloud; audio models run on the owner's PC.
+  Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
+  is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
+  changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
+  bench before they touch `retention.py` (2026-12-06). Never use "this track has audio" as a feature: audio is kept
+  mostly for tracks listened through, so it leaks the answer. Do not redo
+  [dev/local-model-trials.md](dev/local-model-trials.md). ML models cannot be downloaded in the cloud; audio models
+  run on the owner's PC. The algorithm panel's wished-for backend fields are #271.
 - **Platforms.** `platform_scope.py` and the README "Sources" paragraph, kept in step by
   `tests/repo/test_docs_match_code.py`. YouTube Music, Spotify and SoundCloud are on by default (2026-12-08). A
   Spotify track plays only through an exact, verified twin recording (dev/SPEC.md 8.1).
 - **Experiments.** [experiments/README.md](experiments/README.md). One experiment is one branch and PR; keep rejected
   variants, use synthetic data, keep media over 1 MB out of git. `experiments/lab/index.py` generates the index table.
-- **Big changes.** No big-bang rewrite: spec first, then module by module (2026-12-08). The next ADR number is 0008
-  (0004 was reserved by work that was never published).
+- **Big changes.** No big-bang rewrite: spec first, then module by module (2026-12-08). A new ADR takes the next
+  number after the highest in docs/adr/; 0004 is kept free, probably for the unpublished #66 work (see #66).
 - **Old numbers.** This repository was recreated clean on 2026-12-09. Issue and PR numbers in older text point to the
   deleted repository and collide with unrelated items here. M-numbers (M01, M54 ...) without an issue here are
   explained by the code comment, dev/SPEC.md and [docs/notes-2026.md](docs/notes-2026.md).
@@ -369,12 +438,20 @@ goes to GitHub.
 - **Never touch the live player.** Do not restart, stop or reconfigure the owner's player or its archive, use its
   accounts or database for tests, or put changes into its files. Develop in an isolated copy with synthetic state,
   synthetic media and separate test ports and profiles (2026-12-02). A merge to `main` is the only way a change
-  reaches the player (section 4). Never touch the `<repo>.run/` copies the carousel block describes.
-- **The live player's data** (`auth/`, `browser/`, `cache/`, `state/`, `library/`, runtime folders) never goes into
-  git (`.gitignore`, `dev/fork_check.py`), and neither do the owner's update settings, tokens or listening history.
+  reaches the player (section 4). Never touch the `<repo>.run/` copies the carousel block describes, or the Task
+  Scheduler task `ADHD Player` that `desktop/windows/install-startup.ps1` registers (disabled, as last known).
+- **The live player's data** (`auth/`, `browser/`, `cache/`, `state/`, `library/`, `dev/INBOX.md`, runtime folders)
+  never goes into git (`.gitignore`, `dev/fork_check.py`). On the PC, never discard another session's uncommitted or
+  untracked work, and never delete the git-ignored runtime of a checkout (no `git clean -x`).
+- **`dev/INBOX.md`** is written by the running player into its own folder (`player.py` `on_feedback`, `retention.py`
+  `health`): a time, an artist and title, tags and the listener's words on each line. It is listening history: never
+  quote it, its track names or its times on GitHub; restate a wish from it in your own words on its issue. A cloud
+  agent cannot see it.
 - **The owner's PC workspace** may hold private instructions in `<project>/private/adhd-player.AGENTS.md` (the carousel
-  block), `dev/INBOX.md` (private feedback the player writes) and the bot. A cloud agent cannot see them and does not
-  need them.
+  block), the older `PROJECT-CONTEXT.md` and `HISTORY.md`, and the bot. A cloud agent cannot see them. Where they
+  disagree with this file or an issue, ask the owner.
+- **Work that exists only on the PC.** Some tested work was never pushed, for example a Drive library module and an ADR
+  for #66 (2026-12-14). Before you redo an issue whose `wip:` label has no branch or PR, ask the owner.
 - **`bezvozni/agentic-carousel`** is the source of the carousel block (`protocols/CORE_RULES.md`), the collaboration
   rule and the task loop. A cloud session may have no access to it; the block in this file is the binding copy.
 - **The old repository's history** and the experiment media are in the owner's private archive. Ask the owner if
