@@ -1,5 +1,6 @@
 """Tests live in tests/<area>/ (tests/README.md), so one discover command finds every one of them."""
 
+import ast
 import re
 import subprocess
 import unittest
@@ -28,6 +29,19 @@ class TestLayout(unittest.TestCase):
             if any(folder.glob("test_*.py")):
                 with self.subTest(folder=folder.relative_to(ROOT).as_posix()):
                     self.assertTrue((folder / "__init__.py").is_file())
+
+    def test_a_test_file_run_directly_runs_all_its_tests(self):
+        # unittest.main() collects only the classes defined above it: a mid-file __main__ block made
+        # `python tests/audio/test_drive_audio.py` report OK on 20 of its 32 tests.
+        for name in tracked():
+            if not (name.startswith("tests/") and name.rsplit("/", 1)[-1].startswith("test_") and name.endswith(".py")):
+                continue
+            body = ast.parse((ROOT / name).read_text(encoding="utf-8")).body
+            main = [index for index, node in enumerate(body)
+                    if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test)]
+            if main:
+                with self.subTest(file=name):
+                    self.assertEqual(main, [len(body) - 1], "move the __main__ block to the end of the file")
 
     def test_ci_runs_the_tests_folder(self):
         workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
