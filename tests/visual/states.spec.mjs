@@ -27,6 +27,16 @@ test.describe('sound', () => {
     expect(facts.sound.volume, 'the saved gain is the gain of the sound').toBeCloseTo(10 ** (-25 / 20), 3);
   });
 
+  // Issue #112: with 43% of the track left the playlist card is lower than two lines. It keeps the title's line, whole.
+  test('a track plays past its middle', async ({ player, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(104));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(104);
+    await player.check('past-the-middle', { hold: 104 });
+  });
+
   test('the next track after a skip', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');
