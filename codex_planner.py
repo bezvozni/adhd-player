@@ -18,7 +18,9 @@ ROOT = Path(__file__).resolve().parent
 USAGE_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
 WINDOWS = ('primary', 'secondary')
 QUOTA_REFRESH = threading.Event()
+QUOTA_MAX_AGE = 60   # seconds: /api/jev-usage asks for a new quota read when the last one is older
 _quota = None
+_quota_read = None   # time.monotonic() of the last read; None: not read yet, or a plan has spent quota since
 
 
 def _cli():
@@ -100,6 +102,7 @@ def _table(con):
 
 
 def plan_batch(con, rows, workload):
+    global _quota_read
     command = _cli()
     if not command or len(rows) < 2:
         return rows
@@ -126,7 +129,7 @@ def plan_batch(con, rows, workload):
     with con:
         con.execute("""update codex_jev_plan set finished=?,schedule=?,input_tokens=?,cached_input_tokens=?,
                        output_tokens=? where batch=?""", (time.time(), json.dumps(order), *usage, batch))
-    QUOTA_REFRESH.set()
+    _quota_read = None   # this plan spent quota: the next /api/jev-usage reads it again
     return [sample[i] for i in order] + rows[len(sample):] if order else rows
 
 
@@ -197,18 +200,24 @@ def read_quota(command):
 
 
 def monitor_quota():
-    global _quota
+    """Read the quota each time usage() asks for it, and only then: while no page asks, no app-server starts."""
+    global _quota, _quota_read
     while True:
+        QUOTA_REFRESH.wait()
+        _quota_read = time.monotonic()   # requests during the read see it as fresh and do not ask again
+        QUOTA_REFRESH.clear()
         command = _cli()
         try:
             _quota = read_quota(command) if command else None
         except OSError:
             _quota = None
-        QUOTA_REFRESH.wait(60)
-        QUOTA_REFRESH.clear()
 
 
 def usage(con):
+    """What /api/jev-usage shows. Asking for it also asks monitor_quota for a new read when the last one is
+    older than QUOTA_MAX_AGE, so an open page keeps the quota about a minute old."""
+    if _quota_read is None or time.monotonic() - _quota_read >= QUOTA_MAX_AGE:
+        QUOTA_REFRESH.set()
     runs, unknown, tokens_in, cached, tokens_out = (0,) * 5
     if con.execute("select 1 from sqlite_master where type='table' and name='codex_jev_plan'").fetchone():
         runs, unknown, tokens_in, cached, tokens_out = con.execute("""select
