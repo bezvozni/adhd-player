@@ -4,6 +4,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+// The tests run as one promise chain on fake timers. When a test awaits a promise that never settles, node runs out
+// of work and would exit 0 without running the rest; a run that did not reach the last line fails instead (issue #154).
+let finished = false;
+process.on('exit', code => {
+  if (finished || code !== 0) return;
+  console.error('Browser contracts did not finish: a test awaited a promise that never settled, so the tests after it did not run');
+  process.exitCode = 1;
+});
+
 const html = fs.readFileSync(path.join(__dirname, '..', '..', 'player.html'), 'utf8');
 const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 // UI blocks (ui/*.js) are ES modules the page imports; here each one is evaluated inside the page's own context.
@@ -2291,5 +2300,6 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
   assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});
