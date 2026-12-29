@@ -154,6 +154,9 @@ def main():
     ident.write_text(payload_id())
     built = work / "build-time.txt"   # SelfUpdate.cs: only a release published after this build is newer
     built.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    helper = work / "ADHDPlayerKeys.exe"   # AdminKeys.cs puts it into Program Files (docs/adr/0008)
+    subprocess.run([str(CSC), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{helper}",
+                    "/reference:System.dll", "/reference:System.Windows.Forms.dll", str(HERE / "AdminKeysHelper.cs")], check=True)
     DIST.mkdir(exist_ok=True)
     out = DIST / "ADHDPlayer.exe"
     subprocess.run([str(CSC), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{out}",
@@ -167,6 +170,7 @@ def main():
                     f"/resource:{ident},AdhdPlayer.payload-id.txt",
                     str(HERE / "Payload.cs"),   # a source file; the others are at the end of this list
                     f"/resource:{built},AdhdPlayer.build-time.txt",
+                    f"/resource:{helper},AdhdPlayer.AdminKeysHelper.exe", str(HERE / "AdminKeys.cs"),
                     f"/resource:{core},AdhdPlayer.Microsoft.Web.WebView2.Core.dll",
                     f"/resource:{winforms},AdhdPlayer.Microsoft.Web.WebView2.WinForms.dll",
                     str(HERE / "Shell.cs"), str(HERE / "Frame.cs"), str(HERE / "SelfUpdate.cs"), str(HERE / "Download.cs"), str(HERE / "Migrate.cs"),

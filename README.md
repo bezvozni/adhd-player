@@ -40,6 +40,12 @@ alone: Ctrl+C never touches the player.
 | Left Ctrl | louder by a third of what is left up to your level; counts as a like | 300 ms: Windows volume down |
 | Both together | show the player window; keep holding to assign new keys | |
 
+Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so
+the keys are silent there until you turn on **Клавиши поверх окон администратора** in the tray menu. Windows asks for
+consent once; after that a small helper hands over the two player keys, and nothing else, from such windows
+([ADR-0008](docs/adr/0008-keys-over-administrator-windows.md)). It covers keys that type nothing: Ctrl, Alt, Shift, F1-F24,
+arrows, media keys. New keys can be assigned only over an ordinary window.
+
 Your level is set with the Windows volume; the player then quietly brings Windows back to 50% and adjusts its own
 gain ([dev/volume-flow.md](dev/volume-flow.md)).
 

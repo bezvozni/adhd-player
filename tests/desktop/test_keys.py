@@ -66,6 +66,27 @@ class KeyLogic(unittest.TestCase):
         r.k.key_up(P, 60)
         self.assertEqual(r.sent, ["altx"])
 
+    def test_the_helper_hands_over_a_tap_a_hold_and_a_shortcut(self):
+        """docs/adr/0008: over an administrator window the presses come from the helper instead of Raw Input."""
+        r = Rig()
+        def key(vk, up=False):
+            K.handed_over(r.k, vk, up, r.now)
+        key(P), r.run(60), key(P, up=True)
+        self.assertEqual(r.sent, ["altx"])
+        key(P), r.run(700), key(P, up=True)
+        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        for _ in range(2):                              # twice: "another key" must not stay held in between
+            key(P), r.run(60), key(0), key(P, up=True)
+        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        self.assertEqual(r.k.down, set())
+
+    def test_the_helper_cannot_assign_new_keys(self):
+        r = Rig()
+        r.k.key_down(Q, 0), r.k.key_down(P, 0), r.run(1600)
+        self.assertTrue(r.k.assigning)
+        K.handed_over(r.k, 0, False, r.now), K.handed_over(r.k, P, False, r.now)
+        self.assertEqual((r.k.assigned, r.saved), ([], []))
+
     def test_other_keys_do_nothing(self):
         r = Rig()
         r.press(A)

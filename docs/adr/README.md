@@ -12,6 +12,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [0005](0005-exe-carries-no-python.md) | Accepted | The exe carries no Python: the first start downloads the official embeddable Python and the locked wheels into the player's folder, each checked by SHA-256; a system Python is never used | `tests/desktop/test_runtime_packages.py` |
 | [0006](0006-visual-tests-in-a-real-browser.md) | Accepted | The player window is tested in a real browser against a stand-in worker: baseline pictures on Linux, and what the window shows checked against the sound that is measured | `tests/visual/states.spec.mjs`, `tests/repo/test_layout.py` |
 | [0007](0007-exe-live-tests-on-a-windows-runner.md) | Accepted | The exe's keys and volume are tested live on a CI Windows runner only; a repeated failure opens an issue | `tests/exe/test_findings.py` |
+| [0008](0008-keys-over-administrator-windows.md) | Accepted | The player keys stay an ordinary program; over administrator windows a separate minimal helper, turned on by the listener, hands over the two player keys and nothing else | `tests/exe/test_keys_admin_live.py`, `tests/desktop/test_windows_exe.py`, `tests/desktop/test_keys.py` |
 
 ## Rules
 

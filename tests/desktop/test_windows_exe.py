@@ -26,6 +26,33 @@ class ExeBuild(unittest.TestCase):
         self.assertFalse([n for n in names if n.startswith((".github/", "tests/", "desktop/windows/exe/"))])
         self.assertNotIn("desktop/main.js", names)
 
+    def test_the_administrator_helper_and_the_keys_use_the_same_names(self):
+        """ADR-0008: three programs that never share code have to agree on these."""
+        folder = HERE / "desktop/windows"
+        helper, switch, keys = ((folder / name).read_text(encoding="utf-8") for name in
+                                ("exe/AdminKeysHelper.cs", "exe/AdminKeys.cs", "hotkeys/keys.py"))
+        self.assertEqual(re.search(r'AssemblyFileVersion\("([^"]+)"', helper).group(1),
+                         re.search(r'Version = "([^"]+)"', switch).group(1))
+        self.assertEqual(re.search(r'TaskName = "([^"]+)"', switch).group(1),
+                         re.search(r'HELPER_TASK, HELPER_TITLE, HELPER_EVERY_MS = "([^"]+)"', keys).group(1))
+        self.assertIn('Title = "ADHD Player keys helper"', helper)
+        for name in ("ADHDPlayerKeyEvent", "ADHDPlayerVolumeKey", "ADHDPlayerSkipKey", "ADHDPlayerKeys"):
+            self.assertIn(f'"{name}"', helper)
+            self.assertIn(f'"{name}"', keys)
+        for name in ("ADHD Player keys", "ADHDPlayerKeys.exe", "ADHD Player keys helper"):
+            self.assertIn(f'"{name}"', keys)
+
+    def test_the_administrator_helper_stays_small_and_closed(self):
+        """ADR-0008: what runs as administrator takes no arguments, opens no files and has no network."""
+        helper = (HERE / "desktop/windows/exe/AdminKeysHelper.cs").read_text(encoding="utf-8")
+        self.assertIn("static void Main()", helper)
+        for word in ("System.IO", "System.Net", "Process.Start", "Registry", "args"):
+            self.assertNotIn(word, helper)
+        listed = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"vk >= (0x\w+) && vk <= (0x\w+)", helper)]
+        self.assertGreater(len(listed), 4)
+        for vk in [*range(0x30, 0x5B), 0x20, 0x0D, 0x08, 0x09, *range(0x60, 0x70), *range(0xBA, 0xE3)]:
+            self.assertFalse(any(a <= vk <= b for a, b in listed), f"{vk:#x} types something")
+
     def test_icon_wraps_the_png(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = build.icon(Path(tmp, "x.ico")).read_bytes()

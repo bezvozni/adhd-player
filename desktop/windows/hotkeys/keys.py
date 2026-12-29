@@ -21,6 +21,7 @@ a change to that file applies within two seconds, without a restart. Run by the 
 """
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +35,11 @@ DEFAULTS = (0xA2, 0xA3)                # left Ctrl, right Ctrl
 ASSIGN_AFTER_MS, SHOW_AFTER_MS, PAUSE_HOLD_MS = 1500, 0, 600
 LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 300, 75, 2
 ESC = 0x1B
+OTHER_KEY = 0xFF                       # "some other key", when only that much is known
+# While a program started as administrator is active, Windows gives this one no keys. When the listener has turned it on
+# (docs/adr/0008), a helper with administrator rights hands over the two player keys; keys.py starts it.
+HELPER = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ADHD Player keys" / "ADHDPlayerKeys.exe"
+HELPER_TASK, HELPER_TITLE, HELPER_EVERY_MS = "ADHD Player keys", "ADHD Player keys helper", 15000
 
 
 def settings_path():
@@ -105,6 +111,19 @@ def reload_if_changed(keys, keys_file, log=lambda line: None):
     keys.vol, keys.skip = keys_file.load()
     log(f"keys reloaded: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
     return True
+
+
+def handed_over(keys, vk, up, now):
+    """A key event from the administrator helper: one of the player keys, or 0 for "another key went down"."""
+    if up:
+        keys.key_up(vk, now)
+    elif keys.assigning:                   # new keys are taken only from a press this process heard itself
+        return
+    elif vk in (keys.vol, keys.skip):
+        keys.key_down(vk, now)
+    else:                                  # never kept as held: its release is not reported
+        keys.key_down(OTHER_KEY, now)
+        keys.key_up(OTHER_KEY, now)
 
 
 class Keys:
@@ -350,7 +369,24 @@ def run():  # pragma: no cover - Windows only
                 show=show, hide=hide, save=keys_file.save, indicator=indicator,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
-    watch = {"next": 0}
+    watch = {"next": 0, "helper": 0, "told": None}
+
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.SetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.HANDLE]
+    handed = user32.RegisterWindowMessageW("ADHDPlayerKeyEvent")
+
+    def helper(hwnd, now):
+        """Tell the administrator helper which keys are the player's, and start it when it is turned on and not there."""
+        if watch["told"] != (keys.vol, keys.skip):
+            watch["told"] = (keys.vol, keys.skip)
+            user32.SetPropW(hwnd, "ADHDPlayerVolumeKey", keys.vol)
+            user32.SetPropW(hwnd, "ADHDPlayerSkipKey", keys.skip)
+        if now >= watch["helper"]:
+            watch["helper"] = now + HELPER_EVERY_MS
+            if HELPER.is_file() and not user32.FindWindowW(None, HELPER_TITLE):
+                log("starting the administrator helper")
+                schtasks = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "schtasks.exe"
+                subprocess.Popen([str(schtasks), "/Run", "/TN", HELPER_TASK], creationflags=0x08000000)   # no console
 
     own = {0xAF, 0xAE}                         # our own indicator taps are not the listener's keys
     buffer = ctypes.create_string_buffer(256)
@@ -369,9 +405,12 @@ def run():  # pragma: no cover - Windows only
                             keys.key_up(vk, now)
                         else:
                             keys.key_down(vk, now)
+            elif msg == handed:
+                handed_over(keys, wparam, bool(lparam), time.monotonic() * 1000)
             elif msg == WM_TIMER:
                 now = time.monotonic() * 1000
                 keys.tick(now)
+                helper(hwnd, now)
                 if now >= watch["next"]:
                     watch["next"] = now + 2000
                     reload_if_changed(keys, keys_file, log)
