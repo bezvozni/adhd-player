@@ -13,6 +13,7 @@ Interface (every backend provides the same names):
   spawn_detached(argv, cwd)  start a background process that outlives the caller, without a window
   open_player(url)           show the player as its own app window (no tabs, no address bar)
   ensure_hotkeys(log)        keep the two global keys (volume / skip) running; True when they had to be started
+  keys_code_time()           when the keys' code last changed (file time), 0 without global keys
   system_volume()            system master volume 0..100, or None when unavailable
   set_system_volume(level)   set it; returns the new level (or None)
   system_volume_db() / set_system_volume_db(db)  the same volume in decibels (the volume flow's unit), or None
@@ -45,14 +46,14 @@ def app_window_args(chrome, url, profile):
 
 if sys.platform == "win32":
     from .windows import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
-                          lock_handle, open_player, set_system_volume, set_system_volume_db, single_instance,
-                          spawn_detached, system_install, system_programs, system_volume, system_volume_db,
-                          unlock_handle, wait_volume_event)
+                          keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
+                          single_instance, spawn_detached, system_install, system_programs, system_volume,
+                          system_volume_db, unlock_handle, wait_volume_event)
 else:
     from .portable import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
-                           lock_handle, open_player, set_system_volume, set_system_volume_db, single_instance,
-                           spawn_detached, system_install, system_programs, system_volume, system_volume_db,
-                           unlock_handle, wait_volume_event)
+                           keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
+                           single_instance, spawn_detached, system_install, system_programs, system_volume,
+                           system_volume_db, unlock_handle, wait_volume_event)
 
 
 def open_signin(url, profile, fallback=True, separate=True):
@@ -72,5 +73,6 @@ def open_signin(url, profile, fallback=True, separate=True):
 
 
 __all__ = ["PLAYER_URL", "NO_WINDOW", "chrome_path", "ensure_hotkeys", "firefox_path", "hide_child_consoles",
-           "is_locked", "open_player", "open_signin", "set_system_volume", "set_system_volume_db", "single_instance", "spawn_detached",
+           "is_locked", "keys_code_time", "open_player", "open_signin", "set_system_volume", "set_system_volume_db",
+           "single_instance", "spawn_detached",
            "system_install", "system_programs", "system_volume", "system_volume_db", "lock_handle", "unlock_handle", "wait_volume_event"]
