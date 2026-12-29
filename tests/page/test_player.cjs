@@ -325,6 +325,23 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   await replace(olderYielded,{older:true});
   assert.deepEqual(now(olderYielded),{track:null,heard:false,playing:'false',asked:false},'An older page that gave way stays quiet');
 }
+// Issue #197: the diagnostics' limits (LIM) are a constant of the page code, so the newer page does not take them
+// from the old one. A page from before still hands them over, here shrunk: the newer page takes over everything
+// else and draws the diagnostics at its own limits.
+async function testReplacedPageKeepsItsOwnDiagnosticsLimits(){
+  const page=gestureHarness('?dev'); await page.start();
+  page.run("W={modern_score:.5,modern_evidence:'e'.repeat(200),vocal_score:0,vocal_evidence:'',sources:[]}");
+  assert.equal(page.run("'LIM' in LIVE.handover()"),false,'The handover carries no diagnostics limits');
+  page.run(`
+    var older=LIVE.handover(); older.LIM={queue:1,log:1,src:1,ev:4,notes:1,srcw:4,wide:0};
+    poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
+    liveAdopt(older); render();
+  `);
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify({track:cur.videoId, heard:!X.audio.paused})")),{track:'a',heard:true},
+    'An older handover with LIM is taken over');
+  const why=page.dom.get('why').innerHTML;
+  assert(why.includes('e'.repeat(170)+'…')&&!why.includes('e'.repeat(171)),'The diagnostics keep the page\'s own limit');
+}
 async function testSkipBeforeSoundReportsNavigationEvidence(){
   const page=gestureHarness();
   page.run('Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }');
@@ -1722,7 +1739,9 @@ async function testPriorityChartAndStartPolicy(){
   assert.equal(nonblocking.run('draws'),0,'Audio control cannot wait for chart/layout animation');
   nonblocking.flushFrames();
   assert.equal(nonblocking.run('draws'),1);
-  assert(html.includes('@media(prefers-reduced-motion:reduce)'));
+  // CSS turns every animation and transition off. The only motion is element.animate() in the code (the page flip and
+  // the Alt+X transition), and it is left out under reduced motion.
+  assert(script.includes("matchMedia?.('(prefers-reduced-motion: reduce)').matches"));
 }
 
 async function testColoredTrackList(){
@@ -2152,6 +2171,7 @@ return vm.runInContext('pendingRefill',context);
   await testAlgorithmPanelStatsCadence();
   await testReplacedPageKeepsWhatTheWindowShowed();
   await testReplacedPageStartsMusicWhenNothingPlays();
+  await testReplacedPageKeepsItsOwnDiagnosticsLimits();
   await testManualSwitchFlags();
   await testOrderedEventDelivery();
   await testFailedPreloadRecovery();

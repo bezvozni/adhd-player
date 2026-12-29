@@ -17,7 +17,9 @@ code does not run again and the music carries on. This works in the shipped play
 - `saved` is what the previous version's `state()` returned, or nothing on the first mount.
 - `render()` draws the block; the page calls it after mounting and whenever its own data changes.
 - `refresh()`, when a block has one, reads the block's data from the worker; the page calls it after loading the block.
-- A block owns no timers or listeners: the page calls into it.
+- A block starts no timers and calls no `addEventListener`: the page calls into it. It may set an event property
+  (`onclick`, `onwheel`, `onload`) on a node of its own part: a property holds one handler, so a newer version
+  replaces it instead of adding a second.
 - `dispose()`, when a block has one, runs before a new version is mounted: the block removes what it built.
   `remounted()` then runs on the new version, to draw again.
 - State that tests or other parts of the page read can stay in the page and come in through `host` (the queue view
@@ -29,7 +31,7 @@ code does not run again and the music carries on. This works in the shipped play
 | File | Part of the page |
 |---|---|
 | `algo-panel.js` | How the player picks: the panel under the timeline |
-| `usage-rows.js` | Status rows in the diagnostics header: resources, Jev and Codex usage, the Drive archive |
+| `usage-rows.js` | Status rows: the Drive archive, ffmpeg when it needs the listener, Jev and Codex usage in the queue's top line; the player's resources in the diagnostics (`?dev`) |
 | `selection-lab.js` | The selection lab in the diagnostics (`?dev`) |
 | `queue-view.js` | The queue: the timeline chart with its track cards, and the vertical list of the same queue |
 

@@ -1,5 +1,5 @@
-// UI block: the status rows in the diagnostics header — player resources, Jev and Codex usage, the Drive archive,
-// and ffmpeg when it needs the listener. They only show what /api/resources and /api/jev-usage return. The page calls refreshResources and
+// UI block: the status rows — the Drive archive, ffmpeg when it needs the listener, Jev and Codex usage in the queue's
+// top line, and the player's resources in the diagnostics. They only show what /api/resources and /api/jev-usage return. The page calls refreshResources and
 // refreshJevUsage on its timers. See ui/README.md for what a block is.
 const JEV_USD_PER_MILLION_INPUT_TOKENS=.042;
 

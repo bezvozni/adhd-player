@@ -7,12 +7,11 @@
 <link rel="manifest" href="/app/manifest.webmanifest">
 <meta name="theme-color" content="#090909">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090909'/%3E%3Cpath d='M26 17v27M26 21l22-5v23M26 29l22-5' fill='none' stroke='%23bdbdbd' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cellipse cx='19' cy='45' rx='9' ry='7' fill='%23bdbdbd'/%3E%3Cellipse cx='41' cy='40' rx='9' ry='7' fill='%23bdbdbd'/%3E%3C/svg%3E">
-<!-- The owner 24.10: plain HTML look, no CSS at all; must fit the window without scrolling and adapt to any width
-     (the script keeps every list short, so the page stays within one screen).
-     25.10: "нажать вообще ничего должно быть нельзя, только Alt+X и Alt+C" — the whole page is `inert` (plain
-     HTML): no buttons, no fields, nothing reacts to the mouse or keyboard; control is only the two hotkeys.
-     The platforms' players sit in a labelled block at the bottom: a forced block (YouTube requires its player to
-     be visible, at least 200x200), not for the owner. -->
+<!-- The player window. It fits the window at any size and never scrolls (the owner, 24.10 and 2026-12-08): the CSS
+     below does the layout, and a tall, narrow window shows the queue as a vertical list. The music starts by itself;
+     the listener skips and raises the volume with the two global keys (desktop/windows/hotkeys/keys.py), not in the
+     page. The few things to click are Play/Resume music, the timeline zoom, a track card's details, the Drive
+     sign-in and the ffmpeg choice. The diagnostics and the selection lab show only with ?dev. -->
 <!-- 24.11: the owner explicitly chose a separate modern player with CSS, animation and a stake chart. -->
 <!-- 24.11 correction: no animation without reviewing it with the owner; keep this interface static. -->
 <script id="live-host">
@@ -210,7 +209,7 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 .volume-scale.ours{bottom:15px;right:auto;width:0;background:#3a2616}
 #volume-heard,#volume-windows{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
 #volume-heard{background:#ffad74}#volume-windows{background:#3a7fa3}
-#volume-mine{position:absolute;top:13px;bottom:3px;width:2px;margin-left:-1px;background:#fff;transition:left .6s}
+#volume-mine{position:absolute;top:13px;bottom:3px;width:2px;margin-left:-1px;background:#fff}
 #volume-mine::before{content:"";position:absolute;left:-4px;top:-5px;border:5px solid transparent;border-top-color:#fff;border-bottom:0}
 #volume-mine[hidden]{display:none}
 #volume-track{position:absolute;inset:0 12px}
@@ -262,9 +261,9 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 summary{cursor:pointer}details p{margin:8px 0 3px}table{border-collapse:collapse;width:100%;font-size:10px}
 th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow-wrap:anywhere}
 #wlog{font:9px/1.5 Consolas,monospace;overflow-wrap:anywhere}#platform-feedback{line-height:1.7}[hidden]{display:none!important}
-/* Only the Alt+X chart transition uses motion. */
+/* No CSS animation or transition anywhere. The only motion is made in the code with element.animate(): the page flip
+   of the track title and the Alt+X fade and slide of the queue, both left out under prefers-reduced-motion. */
 *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .bet-segment{fill-opacity:.3;stroke-opacity:.55}.bet-segment[data-phase="current"]{fill-opacity:.55}.bet-segment[data-duration="unknown"]{stroke-dasharray:3 3}
 /* Platform styles */
 [data-platform="youtube"]{--platform-accent:#ff0033;--platform-ink:#ff778b;--platform-fill:#71303e;--platform-panel:#211317e8;--platform-radius:5px}
@@ -283,7 +282,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <body>
 <!-- Playback is complete local audio files (since 24.11.2026); platforms are only where a track was found, credited
      with a visible link where their terms ask for one. Playback is driven by the keys. -->
-<!-- elements the code still touches; not shown (there is nothing to click anymore) -->
+<!-- Along the window's edges, to look at only: the playback progress at the top, the volume scale at the bottom. -->
 <div id="playback-bar" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><div id="progress-fill"></div></div>
 <div id="volume-meter" role="meter" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div id="volume-track"><div id="volume-ruler"></div><div class="volume-scale ours" id="volume-ours"><div id="volume-heard"></div></div><div class="volume-scale windows" id="volume-windows-scale"><div id="volume-windows"></div></div><div id="volume-mine" hidden></div></div></div>
 <main id="player-shell">
@@ -587,11 +586,10 @@ function refill(){
   return refillPending;
 }
 if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
-/* No CSS, so the page is fitted by content: after every render fit() shortens lists and texts until the page is
-   no taller than the window (adaptive to any size; nothing scrolls). Data is cached, rendering is separate. */
+/* Data is cached, rendering is separate: fit() draws the page again from the cache, and the CSS fits it into the
+   window. LIM caps the lists and texts of the diagnostics (?dev); it is part of the code and is not handed over. */
 let W=null, S=null, N=[];
-const FULL={queue:5, log:8, src:8, ev:170, notes:3, srcw:40, wide:1};
-let LIM={...FULL};
+const LIM={log:8, src:8, ev:170, notes:3, srcw:40, wide:1};
 const stakePoints=v=>Number.isFinite(v)?(Math.max(-1,Math.min(1,v))+1)*50:null;
 function stakeText(v){
   const points=stakePoints(v);
@@ -810,8 +808,8 @@ function render(){
     downloads.slice(0,3).map(t=>'<br>'+esc(cut(t.title||t.videoId,65))+(Number.isFinite(t.percent)?' · '+Math.round(t.percent)+'%':'')).join('');
 }
 function fit(){
-  // 24.11: CSS now owns layout; one stable render replaces historical repeated shrinking above.
-  LIM={...FULL}; render();
+  // 24.11: CSS owns the layout, so fitting the page is drawing it once; nothing is shortened to fit.
+  render();
 }
 addEventListener('resize',fit);
 document.addEventListener('toggle',fit,true);
@@ -1435,7 +1433,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   return {PID,P,q:[...q],cur,maxPos,devForced,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,N,trackDetailId,timelineZoom,downloadState,
     selectionLabSignature:null,algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
@@ -1445,7 +1443,7 @@ LIVE.handover=()=>{
 };
 function liveAdopt(s){
   ({P,q,cur,maxPos,devForced,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
-    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,LIM,trackDetailId,timelineZoom,downloadState,
+    guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,N,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
