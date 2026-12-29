@@ -72,6 +72,10 @@ def ensure_hotkeys(log=print):
     return False
 
 
+def keys_code_time():
+    return 0
+
+
 def system_volume():
     return None
 

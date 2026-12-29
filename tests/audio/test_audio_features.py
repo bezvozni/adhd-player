@@ -1,7 +1,11 @@
+from contextlib import redirect_stdout
 import hashlib
+import io
 from pathlib import Path
 import queue
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -9,6 +13,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import audio_features
+import drive_audio
 import local_audio
 import music
 from tests.paths import ROOT
@@ -82,6 +87,35 @@ class AudioFeatureTests(unittest.TestCase):
                 audio_features._run()
         self.assertEqual(calls, [b'one'])
         self.assertTrue(audio_features.has(self.con, 'abc'))
+
+    def test_backfill_downloads_at_most_twice_the_workers_ahead_of_the_analysis(self):
+        drive_audio.table(self.con)
+        names = [f'{i:02d}.m4a' for i in range(30)]
+        self.con.executemany('insert into drive_audio(videoId,name,file_id,size,sha256,duration,verified_at) '
+                             'values(?,?,?,10,?,180,?)',
+                             [(f'v{i:02d}', name, f'f{i}', 'sha', 1000 - i) for i, name in enumerate(names)])
+        self.con.commit()
+        lock, fetched, analysed, ahead = threading.Lock(), [], [], []
+        def remote_bytes(name, file_id, size, sha256):  # a download that is much faster than the analysis
+            with lock:
+                fetched.append(name)
+            if name == '05.m4a':
+                raise ConnectionError('read failed')
+            return name.encode()
+        def analyze(data):
+            time.sleep(.005)
+            with lock:
+                analysed.append(data.decode())
+                # downloads started beyond this recording, which is the (index+1)-th the analysis takes
+                ahead.append(len(fetched) - names.index(data.decode()) - 1)
+            return fake_row()
+        with patch.object(drive_audio, 'remote_bytes', side_effect=remote_bytes), \
+             patch.object(audio_features, 'analyze', side_effect=analyze), patch.object(music, 'log'), \
+             redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=2)
+        self.assertLessEqual(max(ahead), 4)
+        self.assertEqual(analysed, [n for n in names if n != '05.m4a'])  # newest first, the failed read skipped
+        self.assertEqual(len(audio_features.load(self.con, [f'v{i:02d}' for i in range(30)])), 29)
 
 
 class DownloadWorkerHandsAudioToFeatures(unittest.TestCase):

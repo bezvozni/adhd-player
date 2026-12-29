@@ -94,6 +94,44 @@ class SelectionBenchTests(unittest.TestCase):
             self.assertIn("source_only", text)
             self.assertIn("Good Mix", text)
 
+    def test_load_history_reads_float16_text_vectors_and_float32_intro_signatures(self):
+        # Blobs are written the way the player writes them: diversity.vectors stores temb
+        # as float16, intro.cache stores intro signatures as float32.
+        rng = np.random.default_rng(11)
+        first = rng.normal(size=384)
+        second = 0.7 * first + rng.normal(size=384)
+        temb = {"yt000000001": first / np.linalg.norm(first),
+                "yt000000002": second / np.linalg.norm(second)}
+        intro = rng.normal(size=84)
+        intro /= np.linalg.norm(intro)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "synthetic.sqlite"
+            con = _make_db(db)
+            for i, (vid, vec) in enumerate(temb.items()):
+                con.execute("insert into plays(videoId,title,artists,outcome,at,reward,bet_score) values(?,?,?,?,?,?,?)",
+                            (vid, f"T{i}", "Artist", "done", f"2026-12-01 12:00:0{i}", 1.0, 0.0))
+                con.execute("insert into temb values(?,?)", (vid, vec.astype(np.float16).tobytes()))
+            con.execute("insert into intro_track values(?,?)", ("yt000000001", "ak1"))
+            con.execute("insert into intro_signature values(?,?,?)", ("ak1", 3, intro.astype("<f4").tobytes()))
+            con.commit()
+            con.close()
+
+            events = {e.video_id: e for e in bench.load_history(db)}
+
+        self.assertEqual(set(events), set(temb))
+        for vid, vec in temb.items():
+            got = events[vid].temb
+            self.assertIsNotNone(got, vid)
+            self.assertEqual(got.shape, (384,))
+            self.assertGreater(float(got @ vec), 0.999)
+        a, b = (events[vid].temb for vid in temb)
+        self.assertAlmostEqual(float(a @ b), float(temb["yt000000001"] @ temb["yt000000002"]), places=2)
+        got_intro = events["yt000000001"].intro
+        self.assertIsNotNone(got_intro)
+        self.assertEqual(got_intro.shape, (84,))
+        self.assertGreater(float(got_intro @ intro), 0.999999)
+        self.assertIsNone(events["yt000000002"].intro)
+
     def test_online_ridge_weights_informative_signal_above_noise(self):
         rng = np.random.default_rng(42)
 

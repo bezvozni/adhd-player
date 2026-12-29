@@ -20,6 +20,7 @@ import music
 
 LOCK = os.path.join(music.HERE, "cache", "worker.lock")
 PASS_PAUSE_S = 10   # between two upkeep passes
+KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each check lists every process
 
 
 def _prepare_process():
@@ -82,11 +83,13 @@ def _start_background_jobs():
     _thread(recommendation_archive.maintain, 'music-recommendation-archive')
 
 
-def _warm_up_style_model():
+def _warm_up_style_model(check_keys):
     """The style model (torch + sentence_transformers) loads in the main thread, before any other heavy work: loading
-    it in a side thread while the main one was busy crashed the whole process (access violation, 25.10)."""
+    it in a side thread while the main one was busy crashed the whole process (access violation, 25.10). While a
+    player page keeps it waiting, the keys stay watched."""
     import diversity
     while not music.preparation_allowed():
+        check_keys()
         time.sleep(1)
     try:
         music.log("worker: loading local style model")
@@ -94,6 +97,21 @@ def _warm_up_style_model():
         music.log("worker: style model ready")
     except Exception as e:
         music.log(f"worker: style model failed to load: {str(e)[:150]}")
+
+
+def _keys_watch():
+    """A check that the keys run (desktop.ensure_hotkeys) for loops that tick about once a second: it looks at most
+    every KEYS_CHECK_S, and at once when an update changed the keys' code, so the old copy is replaced without delay."""
+    checked_at = code_at = None
+
+    def check_keys():
+        nonlocal checked_at, code_at
+        code, now = desktop.keys_code_time(), time.monotonic()
+        if code == code_at and now - checked_at < KEYS_CHECK_S:
+            return
+        checked_at, code_at = now, code
+        desktop.ensure_hotkeys(music.log)
+    return check_keys
 
 
 def _upkeep_pass():
@@ -143,12 +161,13 @@ def run():
     updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
     _prepare_database()
     _start_background_jobs()
-    desktop.ensure_hotkeys(music.log)
-    _warm_up_style_model()
+    check_keys = _keys_watch()
+    check_keys()
+    _warm_up_style_model(check_keys)
     import intro
     _thread(intro.maintain, 'music-intro-upgrade')
     while True:
-        desktop.ensure_hotkeys(music.log)
+        check_keys()
         if not music.preparation_allowed():
             time.sleep(1)
             continue
@@ -156,19 +175,30 @@ def run():
         time.sleep(PASS_PAUSE_S)
 
 
+VTYPE_RETRY_S = 24 * 3600   # an id whose release type YT could not give is asked again a day later
+_vtype_waiting = {}         # videoId -> time.monotonic() after which fill_vtypes asks it again
+
+
 def fill_vtypes(con, limit=150):
-    """Pool tracks taken before 2026-10-24 have no release type: ask YT (anonymous watch playlist) once."""
+    """Pool tracks taken before 2026-10-24 have no release type: ask YT (anonymous watch playlist), one request per
+    id and pass. Ids of other services (sp:, sc:, tt:) are not YT's to answer and are left out. An id whose request
+    fails waits a day, so ids that keep failing neither cost every pass nor hold back the pool tracks after them."""
+    now = time.monotonic()
+    for vid in [v for v, after in _vtype_waiting.items() if after <= now]:
+        del _vtype_waiting[vid]
     with music._lock:
-        todo = [r[0] for r in con.execute("select p.videoId from pool p left join tracks t on t.videoId=p.videoId "
-                                          "where t.vtype is null limit ?", (limit,))]
+        rows = con.execute("select p.videoId from pool p left join tracks t on t.videoId=p.videoId "
+                           "where t.vtype is null and instr(p.videoId, ':') = 0").fetchall()
+    todo = [r[0] for r in rows if r[0] not in _vtype_waiting][:limit]
 
     def one(vid):
         if not music.preparation_allowed():
-            return vid, None
+            return vid, None   # yielded to an open page: not a failure, asked again next pass
         try:
-            tr = (music.retry(music.anon().get_watch_playlist, videoId=vid, limit=1).get("tracks") or [{}])[0]
+            tr = (music.anon().get_watch_playlist(videoId=vid, limit=1).get("tracks") or [{}])[0]
             return vid, tr.get("videoType") or "?"
         except Exception:
+            _vtype_waiting[vid] = now + VTYPE_RETRY_S
             return vid, None
     with ThreadPoolExecutor(6) as ex:
         res = [r for r in ex.map(one, todo) if r[1]]
@@ -181,10 +211,13 @@ def fill_vtypes(con, limit=150):
 
 
 def reassess_pool(con, limit=60):
-    """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them."""
+    """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them.
+    Tracks music.verdict already settled without the modules (disliked, ugc, farm) are left out, so they do not
+    hold back the tracks behind them pass after pass."""
     with music._lock:
         rows = con.execute("select p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
-                           "on t.videoId=p.videoId where t.modern_score is null limit ?", (limit,)).fetchall()
+                           "on t.videoId=p.videoId where t.modern_score is null "
+                           "and coalesce(t.verdict,'') not in ('ugc','farm','disliked') limit ?", (limit,)).fetchall()
     count = 0
     for vid, title, arts, vt, src in rows:
         if not music.preparation_allowed():

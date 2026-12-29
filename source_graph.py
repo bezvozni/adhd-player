@@ -143,16 +143,3 @@ def report(con, ready_ids=()):
                         ready=ready_counts.get(sid, 0), liked=liked, skipped=skipped,
                         played=played, done=done, skip_events=skips, listened=listened))
     return out
-
-
-def scores(con):
-    """Smoothed feedback: retain exploration; repeated skips lower priority."""
-    return {r["id"]: (3*r["liked"] + r["done"] + .25*r["listened"]
-                       - r["skip_events"] - .5*r["skipped"])
-            / (2 + r["liked"] + r["played"] + r["skipped"]) for r in report(con)}
-
-
-def select_order(con, source_ids):
-    """Order source IDs by feedback, preserving input order for ties/unknowns."""
-    score = scores(con)
-    return sorted(source_ids, key=lambda sid: -score.get(sid, 0.0))

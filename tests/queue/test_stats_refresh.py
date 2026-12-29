@@ -246,6 +246,44 @@ class StatsCollectionTests(StatsCase):
         self.assertEqual(held, [False], 'The slowest query of the collection must not hold music._lock')
         self.assertEqual(len(snapshot['sources']), 2)
 
+    def test_a_large_worker_log_is_read_from_its_end_only(self):
+        """The log only grows: the stats show its last 25 lines from its last 64 KiB, not from the whole file (#185)."""
+        log = Path(music.HERE) / 'cache' / 'worker.log'
+        lines = [f'2026-12-29 10:{i // 60 % 60:02d}:{i % 60:02d} upkeep: проход {i} — done' for i in range(100_000)]
+        log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        self.assertGreater(log.stat().st_size, 50 * player._LOG_TAIL_BYTES)
+        read = []
+        real_open = open
+
+        class Counted:
+            """The log file, counting what is read from it."""
+            def __init__(self, handle):
+                self.handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                self.handle.close()
+
+            def __getattr__(self, name):
+                return getattr(self.handle, name)
+
+            def read(self, *size):
+                data = self.handle.read(*size)
+                read.append(len(data))
+                return data
+
+        def counted_open(path, *args, **kwargs):
+            handle = real_open(path, *args, **kwargs)
+            return Counted(handle) if Path(path) == log else handle
+
+        with patch('player.open', counted_open, create=True):
+            snapshot = player._collect_stats()
+        self.assertEqual(snapshot['worker_log'], lines[-25:], 'The same tail as a read of the whole log')
+        self.assertTrue(read, 'The collection reads the log')
+        self.assertLessEqual(sum(read), player._LOG_TAIL_BYTES, 'Only the end of the log is read')
+
     def test_cold_request_answers_while_another_thread_holds_the_lock(self):
         holding, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
@@ -263,3 +301,30 @@ class StatsCollectionTests(StatsCase):
         wait_for_refresh()
         self.assertEqual(self.at_once()['counts'], {'pool': 4, 'liked': 1, 'disliked': 1},
                          'A later call returns the collected numbers')
+
+
+class LogTailTests(unittest.TestCase):
+    """player._log_tail: the last lines of a log, read from its end (issue #185)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='log-tail-', dir=ROOT / 'cache')
+        self.addCleanup(self.tmp.cleanup)
+        self.log = Path(self.tmp.name) / 'worker.log'
+
+    def test_no_log_shows_nothing(self):
+        self.assertEqual(player._log_tail(self.log), [])
+
+    def test_a_short_log_shows_every_line_from_its_first(self):
+        self.log.write_bytes('first\r\nвторой\r\nthird\r\n'.encode('utf-8'))   # Windows line ends
+        self.assertEqual(player._log_tail(self.log), ['first', 'второй', 'third'])
+
+    def test_a_window_inside_the_log_shows_no_cut_line(self):
+        lines = [f'{i:04d} ' + 'x' * 2995 for i in range(100)]   # 3001 bytes a line with its line end
+        self.log.write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
+        tail = player._log_tail(self.log)
+        self.assertEqual(len(tail), player._LOG_TAIL_BYTES // 3001, 'Every whole line of the window')
+        self.assertEqual(tail, lines[-len(tail):])
+
+    def test_a_byte_that_is_not_utf8_does_not_lose_the_tail(self):
+        self.log.write_bytes(b'one\nbroken \xff byte\nthree\n')
+        self.assertEqual(player._log_tail(self.log), ['one', 'broken \ufffd byte', 'three'])

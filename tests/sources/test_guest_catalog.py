@@ -54,6 +54,31 @@ class GuestCatalogTests(unittest.TestCase):
             for track in tracks.values():
                 self.assertTrue(set(track) <= {'videoId','title','artists','platform','audio_url','audio_platform','mood','energy'})
 
+    def test_genre_comes_from_any_discovery_page_but_not_from_the_account_library(self):
+        # #166: capture_page writes 'discovery:<kind>'; SoundCloud related tracks and playlists carry a genre too.
+        import catalog
+        with tempfile.TemporaryDirectory(dir=ROOT / 'cache') as folder:
+            root = Path(folder)
+            db = root / 'index.sqlite'
+            audio = root / 'cache/audio/ready.m4a'
+            audio.parent.mkdir(parents=True)
+            audio.write_bytes(b'x' * local_audio.MIN_AUDIO_BYTES)
+            observed = {'21': ('discovery:related', 'Drum & Bass'), '22': ('discovery:playlist', 'Techno'),
+                        '23': ('discovery:search', 'House'), '24': ('api:liked:track', 'Ambient')}
+            with closing(sqlite3.connect(db)) as con:
+                local_audio.table(con)
+                catalog.ensure(con)
+                for identifier, (source, genre) in observed.items():
+                    con.execute("insert into local_audio(videoId,state,path,source_url,title,artists) "
+                                "values(?,'ready',?,?,'Title','Artist')",
+                                ('sc:' + identifier, str(audio), f'https://soundcloud.com/artist/track-{identifier}'))
+                    catalog.capture_track(con, 'soundcloud', {'id': int(identifier), 'title': 'Title', 'genre': genre}, source)
+                con.commit()
+            with patch.object(music, 'HERE', str(root)), patch.object(music, 'DB', str(db)):
+                result = guest_catalog.tracks()
+        genres = {t['videoId']: t.get('genre') for t in result}
+        self.assertEqual(genres, {'sc:21': 'Drum & Bass', 'sc:22': 'Techno', 'sc:23': 'House', 'sc:24': None})
+
     def test_drive_archived_recordings_reach_the_guest_without_disk_paths(self):
         # M03: with the Drive backend every ready row has path=null; the guest still gets playable choices.
         import drive_audio

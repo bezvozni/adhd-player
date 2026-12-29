@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import source_graph
-from sources import feeds
+from sources import feeds, platform_search
 from tests.paths import ROOT
 
 
@@ -190,6 +190,39 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
         self.assertIn('403', a['skipped'])
         self.assertIn('403', b['skipped'])
+        self.assertEqual(self.deliveries, [])
+
+    def test_soundcloud_bot_check_cools_a_feed_for_an_hour_like_http_403(self):
+        self.like('sc:1')
+        clock = [1000]
+        with patch.object(feeds.sc, 'related', side_effect=feeds.sc.SoundCloudChallenge()) as related, \
+                patch.object(feeds.time, 'time', side_effect=lambda: clock[0]):
+            a = self.job('soundcloud_related').step(self.con)
+            clock[0] += 61  # past the generic one-minute retry
+            b = self.job('soundcloud_related').step(self.con)
+        self.assertEqual(related.call_count, 1)
+        self.assertIn('HTTP 403', a['skipped'])
+        self.assertIn('HTTP 403', b['skipped'])
+        self.assertEqual(float(feeds._get(self.con, 'soundcloud_related:cooldown')), 1000 + 3600)
+        self.assertEqual(self.deliveries, [])
+
+    def test_soundcloud_search_cools_down_after_bot_check_forbidden_or_rate_limit(self):
+        cases = ((feeds.sc.SoundCloudChallenge(), 3600),
+                 (HTTPError('https://example.test/private', 403, 'Denied', {}, None), 3600),
+                 (HTTPError('https://example.test/private', 429, 'Limit', {'Retry-After': '120'}, None), 120))
+        for error, delay in cases:
+            with self.subTest(error=type(error).__name__, code=error.code):
+                self.con.execute("drop table if exists feed_state")
+                clock = [1000]
+                with patch.object(feeds.sc, 'call', side_effect=error) as call, \
+                        patch.object(feeds.time, 'time', side_effect=lambda: clock[0]):
+                    first = platform_search.soundcloud_step(self.con)
+                    clock[0] += 61
+                    second = platform_search.soundcloud_step(self.con)
+                self.assertEqual(call.call_count, 1)
+                self.assertIn(f'HTTP {error.code}', first['skipped'])
+                self.assertIn('cooling down', second['skipped'])
+                self.assertEqual(float(feeds._get(self.con, 'soundcloud_search:cooldown')), 1000 + delay)
         self.assertEqual(self.deliveries, [])
 
     def test_missing_seed_skips_without_provider_request(self):

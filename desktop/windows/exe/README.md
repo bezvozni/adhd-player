@@ -27,7 +27,8 @@ On Windows with any Python 3:
     python desktop/windows/exe/build.py --lock   # after a change of runtime-requirements.txt (any OS, needs pip)
 
 CI (`.github/workflows/windows-exe.yml`) builds it on every PR that touches the player, smoke-tests it and keeps the exe
-as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release.
+as the `ADHDPlayer-exe` artifact. Pushing a tag `exe-v*` publishes it as a GitHub Release to download by hand, never
+marked as the latest; the running exe does not take that release as an update (it takes only `exe-<commit>`, see below).
 
 ## Layout after the first launch
 
@@ -138,7 +139,8 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
 - **web part** (on by default): commits that change only the page are applied at once; the open page swaps itself.
 - **worker logic** (off by default): commits that change Python are applied right after a track ends or is skipped,
   then the worker restarts.
-- **the exe itself** from Releases: CI publishes `exe-<commit>` when the shell changes; the exe downloads it to
+- **the exe itself** from Releases: CI publishes `exe-<commit>` when the shell on main differs from the newest such
+  release (an older commit never replaces a newer release); the exe downloads it to
   `player\cache\exe-update.part` (never under an exe name: a download that was cut off must not look like the
   program), checks the file against the release's size and SHA-256 (`Download.cs`: a short or different download is
   deleted and the running exe stays), swaps itself between tracks and the new one starts with `--replace`

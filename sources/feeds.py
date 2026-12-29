@@ -6,7 +6,6 @@ capabilities cool down instead of retrying in a tight loop. No account writes.
 from dataclasses import dataclass
 import re
 import time
-from urllib.error import HTTPError
 
 import catalog
 import music
@@ -285,13 +284,15 @@ class Job:
             return {'skipped': 'HTTP ' + _get(con, self.NAME + ':status', '?') + ': источник временно недоступен'}
         try:
             return self.run(con, self)
-        except HTTPError as e:
-            retry = (e.headers or {}).get("Retry-After", "")
-            delay = int(retry) if e.code == 429 and retry.isdecimal() else 3600 if e.code in (401,403,404) else 300
-            _put(con, self.NAME + ':status', e.code)
-            _put(con, self.NAME + ':cooldown', time.time() + delay)
-            return {'skipped': 'HTTP ' + str(e.code) + ': возможность платформы недоступна'}
         except Exception as e:
+            # HTTPError, or a provider refusal that carries its HTTP status (sc.SoundCloudChallenge is 403).
+            code = getattr(e, 'code', None)
+            if isinstance(code, int):
+                retry = (getattr(e, 'headers', None) or {}).get("Retry-After", "")
+                delay = int(retry) if code == 429 and retry.isdecimal() else 3600 if code in (401,403,404) else 300
+                _put(con, self.NAME + ':status', code)
+                _put(con, self.NAME + ':cooldown', time.time() + delay)
+                return {'skipped': 'HTTP ' + str(code) + ': возможность платформы недоступна'}
             # Never expose request URLs/authorization or immediately retry.
             _put(con, self.NAME + ':status', type(e).__name__)
             _put(con, self.NAME + ':cooldown', time.time() + 60)
