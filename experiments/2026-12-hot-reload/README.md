@@ -4,7 +4,7 @@ question: Какой инструмент даёт живую правку ин�
 variants: web-vite, qt-qml, godot, flutter
 status: в работе
 verdict: Веб и Qt/QML прошли все 6 правок без сброса состояния; Godot и Flutter снимаются
-issue: https://github.com/bezvozni/adhd-player/issues/83
+issue: https://github.com/bezvozni/adhd-player/issues/29
 media: файлы проекта, папка hot-reload/
 ---
 
@@ -15,7 +15,7 @@ media: файлы проекта, папка hot-reload/
 Арс хочет видеть правки интерфейса на рабочем столе сразу, почти поблочно, до
 совсем другого интерфейса, и чтобы музыка при этом не сбрасывалась. Интерфейс
 должен со временем дорасти до игрового (шейдеры, частицы, физика). Требования
-собраны в [issue #83 (M58)](https://github.com/bezvozni/adhd-player/issues/83).
+собраны в [issue #29 (M58)](https://github.com/bezvozni/adhd-player/issues/29).
 
 ## Условия
 

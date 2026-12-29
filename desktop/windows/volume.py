@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Windows system (master endpoint) volume as 0..100, via pycaw.
 
-SoundGetVolume/SoundSetVolume in the AutoHotkey script address the same master
-endpoint, so this module's values track the volume the hotkey sees.
+The player keys (desktop/windows/hotkeys/keys.py) read and set the volume through this module too, so the
+worker and the volume key see the same master endpoint.
 
 COM is per thread: the player's HTTP server answers each request on its own thread, and a thread that never
 initialized COM gets "CoInitialize has not been called" (/api/volume returned null after 04.12).

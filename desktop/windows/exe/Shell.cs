@@ -2,9 +2,10 @@
 //
 // The exe is the shell: window, tray and autostart. The "brains" (player.html, the Python worker, the player keys)
 // are plain files that the exe unpacks once into a "player" folder beside itself, so editing them needs no rebuild.
-// A new exe version re-unpacks the code over that folder; the listener's data folders (cache, auth, state, library,
-// browser) are never in the payload and are never touched. No program is in the payload: Python, ffmpeg and the
-// rest are found on the PC or downloaded from their official sources (docs/adr/0002, 0003, 0005).
+// A different exe version always writes runtime\ there, and the player files only when it is newer than the files
+// already there (Payload.cs); the listener's data folders (cache, auth, state, library, browser) are never in the
+// payload and are never touched. No program is in the payload: Python, ffmpeg and the rest are found on the PC or
+// downloaded from their official sources (docs/adr/0002, 0003, 0005).
 //
 //   ADHDPlayer.exe
 //   player\                 the player source (music.py, player.html, desktop\, sources\ ...)

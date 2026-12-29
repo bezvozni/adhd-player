@@ -108,7 +108,8 @@ def lyrics_chars(vid):
 
 ARTIST_TOP = 5   # popular songs of the artist checked for lyrics
 # 2026-10-20: best when the artist works without vocals at all -> keep only artists whose popular songs are
-# (almost) all lyric-free: 2+ of the top 5 with lyrics = a singing artist, all his tracks out
+# (almost) all lyric-free: 2+ of the top 5 with lyrics = a singing artist, all his tracks out.
+# 2026-10-24: raised to 4+ of the top 5 (singer() below).
 
 
 def artist_id(a):
@@ -138,8 +139,9 @@ def mark_singer(con, a, why):
 
 
 def singer(con, a):
-    """Is this artist a singer? = 2+ of the top ARTIST_TOP songs on the artist page have lyrics on YT Music.
-    Catches songs whose own lyrics YT lacks (Rammstein, Shortparis, KAYA...). Cached per artist."""
+    """Is this artist a singer? = 4+ of the top ARTIST_TOP songs on the artist page have lyrics on YT Music, or
+    every song when the page lists only one or two. Catches songs whose own lyrics YT lacks (Rammstein, Shortparis,
+    KAYA...). Cached per artist."""
     aid, name = artist_id(a), a.get("name") or ""
     if not aid:
         return False
@@ -181,7 +183,7 @@ def heard(con, t):
 # throws out anything with singing; every few hours it takes new tracks from the search source into the pool.
 # Whole-track calibration (seconds with vocals-stem/mix > 0.4): Strobe 31, Persona 2, Anyma Syren 17, Bicep Glue 10
 # (instrumental / chops) vs Charlotte de Witte Overdrive 66, Kavinsky Nightcall 75, Adele Hello 228 (sung).
-FULL_LEVEL, FULL_SECONDS, FULL_SHARE = "0.4", 10 ** 9, voice_audio.FAST_SHARE  # since PANNs: share of voiced 5 s windows only
+FULL_SECONDS, FULL_SHARE = 10 ** 9, voice_audio.FAST_SHARE  # since PANNs: share of voiced 5 s windows only
 
 
 def cover_check(con, vid, title, artists):

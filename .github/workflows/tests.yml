@@ -1,4 +1,4 @@
-# Unit tests on every pull request (issue #164): the Python suite and the offline browser contracts.
+# Unit tests on every pull request: the Python suite and the offline browser contracts.
 # They need no network, accounts or secrets. Windows-only code is tested through mocks and passes on Linux;
 # a test that truly needs the owner's PC must call unittest.skip with the reason instead of being left out here.
 name: Tests

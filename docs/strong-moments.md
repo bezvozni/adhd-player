@@ -26,7 +26,7 @@ audio file (`audio_key`), not to a title, so two uploads of one song do not shar
 1. Each kind has its own strength scale; nothing says **which evidence class** a moment rests on, so an
    acoustic guess and a real replay peak look alike to the selector.
 2. There is no listener evidence for the **opening** itself beyond skip time. M54 (misskip) and M55 (motif
-   change) in #59 / #62 add the first pieces; M17 (#66) adds a volume burst at the exact position.
+   change) add the first pieces; M17 adds a volume burst at the exact position.
 3. Nothing has been checked against known timestamps of real tracks.
 
 ## Proposal

@@ -26,7 +26,7 @@ One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
 | `exe/` | the exe live on a CI Windows machine: real key presses, the Windows volume, the worker it starts ([tests/exe/README.md](exe/README.md)) | `desktop/windows/`, `server.py`, `page_bus.py`, `volume_events.py` |
 | `page/` | the player page `player.html` in node, without a browser | `player.html` |
 | `visual/` | the player window in a real browser: baseline pictures of its states, and what it shows checked against the sound that is measured ([README](visual/README.md)) | `player.html`, `ui/` |
-| `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), this layout | `project_board.py`, `dev/fork_check.py`, `.github/scripts/` |
+| `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), this layout, docs that state values of the code | `project_board.py`, `dev/fork_check.py`, `.github/scripts/`, `README.md`, `dev/` |
 
 ## Adding a test
 

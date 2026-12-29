@@ -2,8 +2,9 @@
 
 The global keys (volume / next track, left Ctrl / right Ctrl by default; hold next to pause; hold both to reassign) live in
 hotkeys/keys.py, a separate pythonw process that listens through Raw Input and lets every key type as usual.
-Master volume is read and set through pycaw (volume.py). Autostart is the Task Scheduler entry registered by
-install-startup.ps1.
+Master volume is read and set through pycaw (volume.py). Autostart: the exe writes its own HKCU Run key entry
+(exe/Shell.cs) and turns the old Task Scheduler entry off (exe/Migrate.cs); install-startup.ps1 registers that
+Task Scheduler entry for running the worker from a checkout.
 """
 import os
 import shutil

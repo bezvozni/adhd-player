@@ -13,9 +13,13 @@ the global keys and system volume. Selection is still being tuned.
 
 ## How it works
 
-- **Sources.** A background worker (`worker.py`) collects candidates from YouTube Music: its recommendations, search,
-  user playlists, new releases and your references (`sources/`). Spotify, SoundCloud and TikTok support is kept but
-  off by default; `MUSIC_PLATFORMS=youtube,soundcloud` turns a platform back on (`platform_scope.py`).
+- **Sources.** A background worker (`worker.py`) takes turns between source jobs (`sources/`): YouTube Music home
+  shelves and radio, and its public charts, moods and new releases; Spotify search, recommendations, saved and top
+  tracks, recently played, playlists and artist catalogues; SoundCloud search, related tracks and playlists.
+  YouTube Music, Spotify and SoundCloud are on by default; TikTok is opt-in. `MUSIC_PLATFORMS` picks the platforms,
+  e.g. `MUSIC_PLATFORMS=youtube` or `MUSIC_PLATFORMS=youtube,spotify,soundcloud,tiktok` (`platform_scope.py`). The
+  older YouTube Music sources (recommendations, search, user playlists, references, library, new releases) stay in
+  `sources/` but get no turns.
 - **Rules.** Every candidate is judged by `music.verdict()`: official release, no content farm, modern original
   (`rules/modernity.py`) and no distracting vocals (`rules/vocal.py`), from release years, lyrics, titles and the
   artist's other songs.

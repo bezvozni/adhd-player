@@ -387,22 +387,29 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 ## 7. Sources and catalogue
 
-### 7.1 Platform scope (M50)
+### 7.1 Platform scope (M66, supersedes M50)
 
-- Default is **YouTube Music only**. Spotify, SoundCloud and TikTok are shelved, not deleted: their history, likes,
-  metadata and code stay, but no background source, account sync, download or feedback contacts them.
-  `MUSIC_PLATFORMS=youtube,soundcloud` revives one (`platform_scope.py`; `test_platform_scope.py`).
-- **Gap:** README still describes Spotify, SoundCloud and TikTok as active sources. Issues #12, #13 plan to revive them.
+- YouTube Music, Spotify and SoundCloud are on by default; TikTok is opt-in. A platform that is off is shelved, not
+  deleted: its history, likes, metadata and code stay, but no background source, account sync, download or feedback
+  contacts it. `MUSIC_PLATFORMS` picks the platforms, e.g. `MUSIC_PLATFORMS=youtube` or
+  `MUSIC_PLATFORMS=youtube,spotify,soundcloud,tiktok`; an empty or unknown value means the default
+  (`platform_scope.py`; `test_platform_scope.py`).
 
 ### 7.2 Feeds and channels
 
-- Channels: Spotify search, saved tracks, playlists, artist catalogue, recommendations; SoundCloud search, related,
-  playlists; YouTube Music home, radio, charts, moods, explore; TikTok library sounds (`test_feeds.py`,
-  `test_public_youtube.py`, `test_tiktok.py`).
-- Scheduler (`music.py` source choice): a cooled favourite cannot starve an available feed; an untried feed waits
-  for its cooldown; after recent skips it rotates to the oldest available channel; it never repeats the last job
-  when an alternative exists; frequent skips try TikTok early (`test_source_choose.py`).
-- 403 is an explicit persistent cooldown with no retry. A missing seed skips without a request.
+- Jobs that get turns (`sources/__init__.py` `ALL`): Spotify search, recommendations, saved tracks, top tracks,
+  recently played, own and public playlists, artist catalogue; SoundCloud search, related, playlists; YouTube Music
+  home and radio (`sources/feeds.py` `JOBS`); public YouTube Music charts, moods and releases; TikTok For You
+  library sounds (`test_feeds.py`, `test_public_youtube.py`, `test_tiktok.py`). Only jobs of active platforms
+  (7.1) run. The older YouTube Music modules (`sources/__init__.py` `YOUTUBE`: recommendations, user playlists,
+  seeds, library, new releases, search tracks) stay importable but get no turns.
+- Scheduler (`sources/__init__.py` `choose`, run by `maintain` in the worker): a cooled favourite cannot starve an
+  available feed; an untried feed waits for its cooldown; after recent skips it rotates to the oldest available
+  channel; it never repeats the last job when an alternative exists; frequent skips try TikTok early
+  (`test_source_choose.py`).
+- A feed answered 401, 403 or 404 cools down for an hour, 429 for its Retry-After (else 5 min), any other HTTP
+  error for 5 min and any other error for a minute; after the cooldown it is tried again (`sources/feeds.py`
+  `Job.step`). A missing seed skips without a request.
 - Public YouTube Music charts, moods and releases work anonymously (`test_public_youtube.py`).
 
 ### 7.3 Recommendation archive (recommendation_archive.py, route_gateway.py)
@@ -712,8 +719,7 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
    Alt+V and AutoHotkey; the code uses left/right Ctrl, two keys and Raw Input (PR #51 rewrites the README).
 4. *(fixed in the public snapshot: `keys.py` wording of the volume key)*
 5. *(fixed in the public snapshot: exe README on its own worker and self-update)*
-6. **Platform scope.** README presents Spotify, SoundCloud and TikTok as active; code defaults to YouTube Music only.
-   Drafts #44, #45 revive them.
+6. *(fixed: README and section 7.1 describe the platform scope of M66, #196)*
 7. **Hidden tags and notes.** Track tags and the note box have handlers but no visible controls.
 8. **Dead player-backend code.** The page still carries comments and leftovers of the Spotify SDK, SoundCloud
    widget and YouTube IFrame backends (tests assert their scripts are not loaded); only local audio plays.

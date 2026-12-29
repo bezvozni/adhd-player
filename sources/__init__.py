@@ -29,8 +29,9 @@ import music
 import platform_scope
 import source_graph
 
-# 25.10: YouTube is not played anymore, so only the Spotify / SoundCloud sources run; the YouTube modules stay
-# (and YouTube Music still checks year / vocals of Spotify and SoundCloud tracks through their twins there)
+# The older YouTube Music modules get no turns since 25.10 and stay importable. YouTube Music comes through the feeds
+# youtube_home and youtube_radio (feeds.JOBS) and public_youtube, and it still checks year / vocals of Spotify and
+# SoundCloud tracks through their twins there. platform_scope decides which platforms run (M66).
 YOUTUBE = [recommendations, user_playlists, seeds, library, new_releases, search_tracks]
 ALL = [spotify_search, soundcloud_search, *JOBS, tiktok, public_youtube]  # public_youtube: M09, no sign-in
 WAKE = threading.Event()
@@ -52,7 +53,7 @@ def choose(con, now=None):
                     cooldowns[key.removesuffix(':cooldown')] = float(value)
                 except (ValueError, TypeError):
                     continue
-        # M50: shelved platforms (everything but YouTube Music by default) get no turns at all.
+        # Shelved platforms (M66: TikTok unless MUSIC_PLATFORMS turns it on) get no turns at all.
         available = [job for job in ALL if cooldowns.get(job.NAME, 0) <= now
                      and platform_scope.active(platform_scope.of_job(job))]
         if not available:

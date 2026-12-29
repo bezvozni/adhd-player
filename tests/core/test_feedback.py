@@ -15,7 +15,7 @@ from tests.paths import ROOT
 
 class PlatformFeedbackTests(unittest.TestCase):
     def setUp(self):
-        # M50 shelves non-YouTube platforms by default; these tests keep the multi-platform contract for revival.
+        # TikTok is opt-in (M66); every platform is turned on so these tests see all four.
         scope = patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube,spotify,soundcloud,tiktok'})
         scope.start(); self.addCleanup(scope.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix='feedback-', dir=ROOT/'cache')

@@ -4,8 +4,8 @@
 Queries are shared with the YouTube search source (st_q: genres + years, artists he listened through / 👍'd,
 names of user playlists); each platform keeps its own record of what each query gave (table fq), so a query
 that works on SoundCloud but not on Spotify is repeated only there.
-  Spotify: "<query without years> year:2022-2026" — the year filter is Spotify's own (release date), 10 per page
-           (development-mode limit), 3 pages.
+  Spotify: "<query without years> year:2022-2026" — the year filter is Spotify's own (release date), one page
+           of 10 (development-mode limit).
   SoundCloud: the query, 2–10 min tracks only (no DJ sets), 50 per page.
 Every candidate goes through sources/foreign.py (platform facts + the same song on YouTube Music).
 """
