@@ -409,7 +409,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 - Scheduler (`music.py` source choice): a cooled favourite cannot starve an available feed; an untried feed waits
   for its cooldown; after recent skips it rotates to the oldest available channel; it never repeats the last job
   when an alternative exists; frequent skips try TikTok early (`test_source_choose.py`).
-- 403 is an explicit persistent cooldown with no retry. A missing seed skips without a request.
+- 403 is an explicit persistent cooldown with no retry, a SoundCloud bot check included; SoundCloud search also
+  cools down on 403 or 429. A missing seed skips without a request.
 - Public YouTube Music charts, moods and releases work anonymously (`test_public_youtube.py`).
 
 ### 7.3 Recommendation archive (recommendation_archive.py, route_gateway.py)

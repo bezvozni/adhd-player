@@ -92,12 +92,22 @@ def spotify_step(con):
 
 def soundcloud_step(con):
     import sc
+    cooldown = "soundcloud_search:cooldown"
+    if float(_get(con, cooldown)) > time.time():
+        return {"skipped": "SoundCloud search is cooling down"}
     _tables(con, "soundcloud")
     res = {}
     for q in _pick(con, "soundcloud"):
         try:
             items = sc.call("search/tracks", auth=False, q=q, limit=50, **{"filter.duration": "medium"}).get("collection", [])
         except Exception as e:
+            # HTTPError, or sc.SoundCloudChallenge (a bot check, 403): cool down like the feeds instead of retrying.
+            code = getattr(e, "code", None)
+            if code in (403, 429):
+                retry = (getattr(e, "headers", None) or {}).get("Retry-After", "")
+                _put(con, cooldown, time.time() + (int(retry) if code == 429 and retry.isdecimal()
+                                                   else 3600 if code == 403 else 300))
+                return {"skipped": f"SoundCloud search refused (HTTP {code})"}
             music.log(f"soundcloud search '{q}' failed: {str(e)[:80]}")
             items = []
         sid = _capture(con, "soundcloud", q, items)
