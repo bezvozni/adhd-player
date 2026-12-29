@@ -1,5 +1,6 @@
-"""Updates from main shown in the exe's title bar: git checkout mode, settings, auto-apply rules, zipball writing."""
-import io, json, subprocess, tempfile, unittest, zipfile
+"""Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, zipball
+writing."""
+import io, json, subprocess, tempfile, threading, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -93,6 +94,109 @@ class GitUpdates(unittest.TestCase):
                 self.assertEqual(reply["busy"], "check")
                 self.assertEqual(reply["settings"], {"auto_web": True, "auto_core": True, "auto_exe": False})
                 self.assertNotIn("files", reply)
+
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40   # commits of main, oldest first
+
+
+class TokenUpdates(unittest.TestCase):
+    """The folder the exe unpacked, updated through the GitHub API (issue #147). api() stands in for GitHub: no network."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.root = base / "player"
+        self.root.mkdir()
+        (base / "github-token.txt").write_text("github_pat_test", encoding="utf-8")
+        self.commits = []       # (sha, subject, {file: text it writes})
+        self.after_read = []    # main moves on right after GitHub answered commits/main
+        self.offline = False
+        self.push(A, "first", {"player.html": "A", "music.py": "A"})
+        for name, text in self.commits[0][2].items():
+            (self.root / name).write_text(text, encoding="utf-8")
+        (self.root / ".source-sha").write_text(A, encoding="utf-8")
+        self.restarted = threading.Event()
+        patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
+                   mock.patch.object(updates, "restart_worker", self.restarted.set),
+                   mock.patch.object(updates, "_log"),
+                   mock.patch.object(updates, "api", side_effect=self.github)]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+        fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
+        updates._state.update(fresh)
+        self.addCleanup(updates._state.update, fresh)
+
+    def push(self, sha, subject, changed):
+        self.commits.append((sha, subject, changed))
+        self.main = sha
+
+    def github(self, path, token, raw=False):
+        if self.offline:
+            raise OSError("offline")
+        self.assertEqual(token, "github_pat_test")
+        shas = [sha for sha, _, _ in self.commits]
+        if path == "commits/main":
+            head = self.main
+            while self.after_read:
+                self.after_read.pop(0)()
+            return {"sha": head, "commit": {"message": self.commits[shas.index(head)][1]}}
+        if path.startswith("compare/"):
+            old, new = path[len("compare/"):].split("...")
+            ahead = self.commits[shas.index(old) + 1:shas.index(new) + 1]
+            return {"ahead_by": len(ahead), "commits": [{"commit": {"message": subject}} for _, subject, _ in ahead],
+                    "files": [{"filename": name} for name in sorted({name for _, _, changed in ahead for name in changed})]}
+        if path.startswith("zipball/") and raw:
+            sha = path[len("zipball/"):]
+            tree = {}
+            for _, _, changed in self.commits[:shas.index(sha) + 1]:
+                tree.update(changed)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                for name, text in tree.items():
+                    z.writestr(f"bezvozni-adhd-player-{sha[:7]}/{name}", text)
+            return buf.getvalue()
+        raise AssertionError("unexpected GitHub request " + path)
+
+    def read(self, name):
+        return (self.root / name).read_text(encoding="utf-8")
+
+    def test_the_button_writes_the_commit_the_check_saw(self):
+        updates.save_settings({"auto_web": False})
+        self.push(B, "new look", {"player.html": "B"})
+        s = updates.check(self.root)
+        self.assertEqual((s["mode"], s["behind"], s["latest"], s["restart"]), ("token", 1, B[:7], False))
+        self.push(C, "faster start", {"music.py": "C"})   # main moves on before the listener clicks the button
+        s = updates.apply(self.root)
+        self.assertEqual((self.read("player.html"), self.read("music.py"), self.read(".source-sha")), ("B", "A", B))
+        self.assertEqual((s["behind"], s["busy"]), (0, ""))   # the page-only commit the check saw: no restart
+        s = updates.check(self.root)   # the worker commit gets a check of its own, and with it a restart
+        self.assertEqual((s["behind"], s["subjects"], s["restart"]), (1, ["faster start"], True))
+        s = updates.apply(self.root)
+        self.assertEqual((self.read("music.py"), self.read(".source-sha"), s["busy"]), ("C", C, "restart"))
+        self.assertTrue(self.restarted.wait(5))
+
+    def test_auto_web_writes_the_commit_the_check_saw(self):
+        self.push(B, "new look", {"player.html": "B"})
+        self.after_read.append(lambda: self.push(C, "faster start", {"music.py": "C"}))   # lands seconds after the check
+        s = updates.check(self.root)   # auto_web is on by default: the page-only commit applies at once
+        self.assertEqual((self.read("player.html"), self.read("music.py"), self.read(".source-sha")), ("B", "A", B))
+        self.assertEqual((s["behind"], s["busy"]), (0, ""))
+        s = updates.check(self.root)
+        self.assertEqual((s["behind"], s["restart"]), (1, True))
+        self.assertEqual(self.read("music.py"), "A")   # auto_core is off: the worker commit waits for the button
+
+    def test_an_apply_before_the_first_check_checks_first(self):
+        # After a worker restart the exe's menu still shows the old worker's "Обновить сейчас" for a few seconds.
+        self.push(B, "faster start", {"music.py": "B"})
+        self.offline = True
+        s = updates.apply(self.root)
+        self.assertEqual((s["error"], s["busy"]), ("OSError: offline", ""))
+        self.assertEqual((self.read("music.py"), self.read(".source-sha")), ("A", A))
+        self.offline = False
+        s = updates.apply(self.root)
+        self.assertEqual((self.read("music.py"), self.read(".source-sha"), s["busy"]), ("B", B, "restart"))
+        self.assertTrue(self.restarted.wait(5))
 
 
 class Classify(unittest.TestCase):

@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
@@ -109,6 +110,15 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("429", result["skipped"])
         until, = self.con.execute("select v from feed_state where k='spotify_search:cooldown'").fetchone()
         self.assertEqual(float(until), 1120)
+
+    def test_spotify_search_year_range_ends_at_the_current_year(self):
+        new_year_2027 = time.gmtime(1798761600)  # 2027-01-01 00:00 UTC
+        search = Mock(return_value={"tracks": {"items": []}})
+        with patch("spotify.connected", return_value=True), patch("spotify.get", search), \
+                patch("sources.platform_search.foreign.to_pool", return_value={"candidates": 0, "passed": 0}), \
+                patch("sources.platform_search.time.gmtime", return_value=new_year_2027):
+            platform_search.spotify_step(self.con)
+        self.assertTrue(search.call_args.kwargs["q"].endswith(" year:2022-2027"), search.call_args.kwargs["q"])
 
 
 if __name__ == "__main__":

@@ -432,10 +432,6 @@ class RAMTests(unittest.TestCase):
             ram.put(dict(name='b.m4a', file_id='big', size=len(big), sha256=hashlib.sha256(big).hexdigest()), big)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class LoginExpired(unittest.TestCase):
     """2026-12-08: an expired Google login emptied the queue with no sign in the page."""
 
@@ -682,3 +678,7 @@ class SignIn(unittest.TestCase):
         source = Path(drive_audio.__file__).read_text(encoding='utf-8')
         self.assertNotIn('subprocess', source)
         self.assertFalse(hasattr(drive_audio, 'RCLONE'))
+
+
+if __name__ == '__main__':
+    unittest.main()

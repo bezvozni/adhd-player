@@ -12,7 +12,7 @@ The HTTP server is server.py, commands from the keys to the page go through page
 records live in volume_events.py.
 The server runs as a thread of the worker (music.py worker), so it is always up.
 """
-import json, mimetypes, os, queue, random, secrets, sqlite3, subprocess, threading, time
+import json, os, random, secrets, sqlite3, threading, time
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from itertools import islice, zip_longest
@@ -76,23 +76,6 @@ def _already_unheard(con, event):
                        (event.get('queue_id'), event.get('videoId'))).fetchone() is not None
 
 
-def soundcloud_url(con, vid):
-    with music._lock:
-        if "url" not in [r[1] for r in con.execute("pragma table_info(tracks)")]:
-            con.execute("alter table tracks add column url text")
-        r = con.execute("select url from tracks where videoId=?", (vid,)).fetchone()
-    if r and r[0]:
-        return r[0]
-    try:
-        import sc
-        url = sc.call(f"tracks/{vid[3:]}", auth=False).get("permalink_url") or ""
-    except Exception:
-        return ""
-    with music._lock:
-        con.execute("update tracks set url=? where videoId=?", (url, vid)); con.commit()
-    return url
-
-
 _selection_lock = threading.Lock()
 # The page's events do not wait for a selection in flight, which can take minutes. A selection that read the
 # exclusions before a start was committed learns about that start here and leaves the track out.
@@ -141,10 +124,6 @@ def _open_view():
 def selection_mode():
     """Active live selection algorithm (M69: source_only by default; MUSIC_SELECTION_MODE=full restores all signals)."""
     return (os.environ.get('MUSIC_SELECTION_MODE') or 'source_only').strip().lower()
-
-
-_EXPLORATION_POOL = 96
-_GENERIC_SOURCES = {'', 'youtube_recommendations'}
 
 
 def _interleave(groups):
@@ -551,7 +530,6 @@ def on_event(e):
     # music._lock too, so neither sees half of the other's step.
     con = music.db()
     _tables(con)
-    music.plays_table(con)
     kind, vid = e.get("kind"), e.get("videoId") or ""
     with music._lock:
         if _already_unheard(con, e):
@@ -634,9 +612,6 @@ def on_event(e):
                      suspect or None, played_segments(e.get("played"))))
     if suspect >= misskip.SUSPECT:
         music.log(f"player: suspected misskip {suspect:.2f} ({why})  {e.get('artists')} — {e.get('title')}")
-        if outcome == "done":  # a listened-through track grows the search like a reference does
-            con.execute("insert or ignore into seeds(videoId,title,artists,origin) values(?,?,?,'listened')",
-                        (vid, e.get("title"), e.get("artists")))
     music.log(f"player: {outcome} heard {round(dwell)} of {round(dur)} s, reward {r:+.2f}  {e.get('artists')} — {e.get('title')}")
     if kind in ('end', 'early', 'alt_x') and dwell >= 1:
         feedback.submit(vid, e.get('queue_id'))
@@ -675,6 +650,7 @@ _STATS_TTL = 5.0  # Diagnostics poll every five seconds.
 _first_pick = threading.Event()     # set once /api/next has answered: the worker's first pick is over
 _worker_started = time.monotonic()
 _FIRST_PICK_WAIT = 90.0             # after this, collect even if no /api/next has answered
+_LOG_TAIL_BYTES = 64 * 1024         # the end of worker.log a collection reads for the log's last lines
 
 
 def first_pick_answered():
@@ -719,6 +695,22 @@ def _refresh_stats(database):
         _stats_refresh.release()
 
 
+def _log_tail(path, count=25):
+    """The last count lines of a log, read from its last _LOG_TAIL_BYTES only; [] when there is no log.
+
+    worker.log only grows (nothing rotates it), and a collection runs every few seconds while a panel is open: a whole
+    read would cost more time and memory as the log grows (issue #185). A window that starts inside the log starts
+    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character."""
+    try:
+        with open(path, "rb") as log_file:
+            start = max(0, log_file.seek(0, os.SEEK_END) - _LOG_TAIL_BYTES)
+            log_file.seek(start)
+            lines = log_file.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return (lines[1:] if start else lines)[-count:]
+
+
 def _collect_stats():
     """One scan of the library for the diagnostics and the algorithm panel; slow on a big library.
 
@@ -734,11 +726,7 @@ def _collect_stats():
             counts = {"pool": reader.execute("select count(*) from pool").fetchone()[0],
                       "liked": reader.execute("select count(*) from liked").fetchone()[0],
                       "disliked": reader.execute("select count(*) from disliked").fetchone()[0]}
-            try:
-                with open(music.os.path.join(music.HERE, "cache", "worker.log"), encoding="utf-8") as log_file:
-                    tail = log_file.read().splitlines()[-25:]
-            except OSError:
-                tail = []
+            tail = _log_tail(music.os.path.join(music.HERE, "cache", "worker.log"))
             qualified = music.pool_ready(con)
             blocked = _blocked(reader)
             ready = local_audio.ready_tracks(con, [t for t in qualified if t['videoId'] not in blocked])
@@ -802,8 +790,12 @@ def recent_feedback():
 
 
 def on_rate(e):
-    con = music.db()
     vid, rating = e.get("videoId"), e.get("rating")
+    if rating not in ("LIKE", "DISLIKE"):
+        # A missing or unknown rating is not a dislike: it changes nothing here or on the platforms.
+        music.log(f"player: rating {repr(rating)[:40]} ignored, not LIKE or DISLIKE {e.get('artists')} — {e.get('title')}")
+        return
+    con = music.db()
     table = "liked" if rating == "LIKE" else "disliked"
     if rating == 'DISLIKE':
         with music._lock:

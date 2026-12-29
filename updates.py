@@ -7,8 +7,9 @@ Two kinds of player folder:
   token  the folder the exe unpacked (no .git): the GitHub API with a read-only token (2026-12-07: the token
          is read-only and kept locally): github-token.txt beside ADHDPlayer.exe, or state/github-token.txt. The commit the
          folder holds is in .source-sha (written here after an update) or .payload-id (written by the exe build).
-         Updating = download main as a zip and write its files over the folder. The listener's data folders are
-         never in the zip, so they are never touched.
+         Updating = download the commit of main the last check saw (latest_sha) as a zip and write its files over the
+         folder, so the restart decision of that check fits what is written. The listener's data folders are never in
+         the zip, so they are never touched.
 
 After an update the worker restarts itself (a detached helper waits for its lock to free and starts it again);
 player.html changes reach the open page by themselves (live UI, /api/ui-version). When the update changed the exe's
@@ -30,8 +31,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
 
 _lock = threading.Lock()
-_state = {"mode": "", "current": "", "latest": "", "behind": 0, "subjects": [], "files": [], "restart": False,
-          "error": "", "checked": 0, "busy": "", "waiting": False, "boundary_at": 0.0}
+_state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
+          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "boundary_at": 0.0}
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
 #   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
@@ -144,20 +145,20 @@ def check_token(root):
     current = source_sha(root)
     latest = head["sha"]
     if not current:
-        return {"current": "?", "latest": latest[:7], "behind": 1, "subjects": [head["commit"]["message"].splitlines()[0]],
-                "files": ["?"]}
+        return {"current": "?", "latest": latest[:7], "latest_sha": latest, "behind": 1,
+                "subjects": [head["commit"]["message"].splitlines()[0]], "files": ["?"]}
     if latest.startswith(current):
-        return {"current": current[:7], "latest": latest[:7], "behind": 0, "subjects": [], "files": []}
+        return {"current": current[:7], "latest": latest[:7], "latest_sha": latest, "behind": 0, "subjects": [], "files": []}
     cmp = api(f"compare/{current}...{latest}", token)
     subjects = [c["commit"]["message"].splitlines()[0] for c in reversed(cmp.get("commits", []))][:8]
     files = [f["filename"] for f in cmp.get("files", [])] or ["?"]
-    return {"current": current[:7], "latest": latest[:7], "behind": int(cmp.get("ahead_by") or 0), "subjects": subjects,
-            "files": files}
+    return {"current": current[:7], "latest": latest[:7], "latest_sha": latest, "behind": int(cmp.get("ahead_by") or 0),
+            "subjects": subjects, "files": files}
 
 
-def apply_token(root):
+def apply_token(root, sha):
+    """Write the commit the check saw, not whatever main is now: a newer main gets its own check and restart decision."""
     token = token_file(root).read_text(encoding="utf-8-sig").strip()
-    sha = api(f"commits/{BRANCH}", token)["sha"]
     archive = zipfile.ZipFile(io.BytesIO(api(f"zipball/{sha}", token, raw=True)))
     write_tree(archive, root)
     (root / ".source-sha").write_text(sha, encoding="utf-8")
@@ -239,10 +240,15 @@ def track_boundary(root=HERE):
 
 def apply(root=HERE, restart=None):
     """restart None: restart the worker only when the update changes code it runs."""
+    if mode(root) == "token" and not _state["latest_sha"]:
+        check(root)   # no check since the worker started: learn which commit to write and whether it needs a restart
+        if not _state["latest_sha"] or not _state["behind"]:
+            return status()   # the check failed, found nothing new, or auto() has already applied it
     with _lock:
         busy = _state["busy"]
         if not busy:
             _state["busy"] = "apply"
+        sha = _state["latest_sha"]
     if busy:
         return status()
     try:
@@ -250,7 +256,7 @@ def apply(root=HERE, restart=None):
         if m == "git":
             apply_git(root)
         elif m == "token":
-            apply_token(root)
+            apply_token(root, sha)
         else:
             raise RuntimeError("no github-token.txt")
         _log(f"updated to {BRANCH} ({m})")
