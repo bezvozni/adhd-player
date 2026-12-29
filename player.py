@@ -12,7 +12,7 @@ The HTTP server is server.py, commands from the keys to the page go through page
 records live in volume_events.py.
 The server runs as a thread of the worker (music.py worker), so it is always up.
 """
-import json, mimetypes, os, queue, random, secrets, sqlite3, subprocess, threading, time
+import json, os, random, secrets, sqlite3, threading, time
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from itertools import islice, zip_longest
@@ -76,23 +76,6 @@ def _already_unheard(con, event):
                        (event.get('queue_id'), event.get('videoId'))).fetchone() is not None
 
 
-def soundcloud_url(con, vid):
-    with music._lock:
-        if "url" not in [r[1] for r in con.execute("pragma table_info(tracks)")]:
-            con.execute("alter table tracks add column url text")
-        r = con.execute("select url from tracks where videoId=?", (vid,)).fetchone()
-    if r and r[0]:
-        return r[0]
-    try:
-        import sc
-        url = sc.call(f"tracks/{vid[3:]}", auth=False).get("permalink_url") or ""
-    except Exception:
-        return ""
-    with music._lock:
-        con.execute("update tracks set url=? where videoId=?", (url, vid)); con.commit()
-    return url
-
-
 _selection_lock = threading.Lock()
 # The page's events do not wait for a selection in flight, which can take minutes. A selection that read the
 # exclusions before a start was committed learns about that start here and leaves the track out.
@@ -141,10 +124,6 @@ def _open_view():
 def selection_mode():
     """Active live selection algorithm (M69: source_only by default; MUSIC_SELECTION_MODE=full restores all signals)."""
     return (os.environ.get('MUSIC_SELECTION_MODE') or 'source_only').strip().lower()
-
-
-_EXPLORATION_POOL = 96
-_GENERIC_SOURCES = {'', 'youtube_recommendations'}
 
 
 def _interleave(groups):
@@ -551,7 +530,6 @@ def on_event(e):
     # music._lock too, so neither sees half of the other's step.
     con = music.db()
     _tables(con)
-    music.plays_table(con)
     kind, vid = e.get("kind"), e.get("videoId") or ""
     with music._lock:
         if _already_unheard(con, e):
@@ -634,9 +612,6 @@ def on_event(e):
                      suspect or None, played_segments(e.get("played"))))
     if suspect >= misskip.SUSPECT:
         music.log(f"player: suspected misskip {suspect:.2f} ({why})  {e.get('artists')} — {e.get('title')}")
-        if outcome == "done":  # a listened-through track grows the search like a reference does
-            con.execute("insert or ignore into seeds(videoId,title,artists,origin) values(?,?,?,'listened')",
-                        (vid, e.get("title"), e.get("artists")))
     music.log(f"player: {outcome} heard {round(dwell)} of {round(dur)} s, reward {r:+.2f}  {e.get('artists')} — {e.get('title')}")
     if kind in ('end', 'early', 'alt_x') and dwell >= 1:
         feedback.submit(vid, e.get('queue_id'))
