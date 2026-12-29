@@ -181,10 +181,13 @@ def fill_vtypes(con, limit=150):
 
 
 def reassess_pool(con, limit=60):
-    """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them."""
+    """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them.
+    Tracks music.verdict already settled without the modules (disliked, ugc, farm) are left out, so they do not
+    hold back the tracks behind them pass after pass."""
     with music._lock:
         rows = con.execute("select p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
-                           "on t.videoId=p.videoId where t.modern_score is null limit ?", (limit,)).fetchall()
+                           "on t.videoId=p.videoId where t.modern_score is null "
+                           "and coalesce(t.verdict,'') not in ('ugc','farm','disliked') limit ?", (limit,)).fetchall()
     count = 0
     for vid, title, arts, vt, src in rows:
         if not music.preparation_allowed():
