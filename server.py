@@ -220,7 +220,10 @@ def get_ping(h, qs):
 
 
 def get_next(h, qs):
-    n = int(qs['n'][0]) if 'n' in qs else None
+    try:
+        n = int(qs['n'][0]) if 'n' in qs else None
+    except ValueError:
+        return h._send(400, '{"error":"n must be a whole number"}')
     try:
         tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
                                     settled=qs.get('settled') == ['1'])
@@ -437,8 +440,20 @@ class Handler(BaseHTTPRequestHandler):
         return route(self, parse_qs(u.query))
 
     def do_POST(self):
+        # A malformed request gets a 400; an exception here would drop the connection without any answer.
         u = urlparse(self.path)
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:   # rfile.read(-1) would wait for the client to close the connection
+            return self._send(400, '{"error":"invalid Content-Length"}')
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
+            body = None
+        if not isinstance(body, dict):   # the handlers read its fields with body.get(...)
+            return self._send(400, '{"error":"body must be a JSON object"}')
         route = POST_ROUTES.get(u.path)
         if route is None:
             return self._send(404, '{"error":"not found"}')
