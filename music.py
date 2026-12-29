@@ -36,7 +36,7 @@ WORKERS = 12
 
 # Title rules live in rules/titles.py; music.title_rules_fail stays for the selection code in player.py.
 from rules.titles import (CALM_TITLE, CLASSICAL, COVER, FARM, FEAT, NO_VOCALS_TITLE, OFFICIAL,  # noqa: E402,F401
-                          VARIANT, title_rules_fail)  # noqa: F401  (player.py and sources/* read these from music)
+                          REISSUE, VARIANT, title_rules_fail)  # noqa: F401  (player.py and sources/* read these from music)
 
 _lock = threading.Lock()
 NO_WINDOW = desktop.NO_WINDOW  # hidden worker: ffmpeg must not flash console windows
@@ -191,8 +191,8 @@ def pool_ready(con):
             continue
         if COVER.search(title or "") or CLASSICAL.search(f"{title} {arts}"):  # rules added after it was checked
             continue
-        if re.search(r"\b(remaster\w*|anniversary|re-?recorded|redux|reissue)\b", title or "", re.I):
-            continue  # same reissue words as rules/modernity.py (for tracks judged before it existed)
+        if REISSUE.search(title or ""):
+            continue  # the reissue words of rules/titles.py (for tracks judged before the rule existed)
         if CALM_TITLE.search(f"{title} {arts}"):  # "Chill Beats Lofi — Coffee at Night", "Study Calm Sounds"…
             continue
         if FARM.search(arts or "") or vtypes.get(vid) not in OFFICIAL + ("SPOTIFY", "SOUNDCLOUD", "TIKTOK"):  # farms; uploads / type unknown
