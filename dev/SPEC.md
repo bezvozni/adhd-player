@@ -540,7 +540,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 |-----|-----|------|
 | Volume | `volup` to the worker → V4, and nothing else: no Windows volume key presses, so no Windows flyout (#278). The keys' corner label shows the answer's `said` for 0.6 s: `raised` «Громче», `at_level` «Это твой уровень», `silent` «Музыка не играет»; `no_level` «Это твой уровень» (the volume module leads and the music sounds, but it knows no level for this output yet: it raises nothing, and what plays now becomes the level, R8 of the volume flow); any other (`forward`), none (an older worker) «Громче»; an answer with an `error` and no `ok` (an older worker with no page open, 409) and no worker at all «Музыка не играет»; no answer, no label. | 500 ms (the owner 2026-12-30; a 0.4 s press is a tap): `voldown {hold, n}` every 75 ms while the key is down, `volcancel {hold}` when it ends; label «Тише» (V5). A shortcut does not lower. |
 | Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 % | 600 ms: `pausetoggle` (2.5) |
-| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc, or letting go of both keys early in either order (also after holding the skip key to pause), changes nothing. | |
+| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc, or letting go of either key early (also after holding the skip key to pause), changes nothing: a reassign follows only 1.5 s of both keys held without a break (#261). | |
 
 - The worker's volume module does the change (#280); its answer carries `"volume": "owner"`. When the answer lacks
   it (an older worker, whose page does not know `voldown`) or the connection is refused (no worker), the hold lowers
@@ -569,8 +569,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Every timer tick (about 30 ms) the keys check the keys they think are down against the real keyboard
   (`GetAsyncKeyState`). A key the keyboard has shown down and then shows up on two ticks in a row, without its
   release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
-  stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261). A key the
-  keyboard never showed down works as before. A key the administrator helper hands over (ADR-0008) is checked only
+  stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261), and the
+  reassign does not start on a tick where the keyboard shows a player key up (the next tick has it held again, or
+  forgets it). A player key that is left or right Ctrl counts as shown down from the press Raw Input hears, since the
+  keyboard state knows both by those codes: so one let go within a tick of an administrator window or a secure
+  desktop coming up is forgotten too. Any other key the keyboard never showed down (a reassigned key it may know by
+  another code) works as before. A key the administrator helper hands over (ADR-0008) is checked only
   once the keyboard has shown it down while it is handed, or once Raw Input hears a key itself (then no administrator
   window is in front), since the keys may not be able to read the keyboard over an administrator window. On the CI
   runner they cannot: an ordinary program there sees neither a held key nor a held mouse button while such a window

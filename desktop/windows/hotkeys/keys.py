@@ -17,7 +17,8 @@ touch the player. Raw Input has no hook timeout either, so Windows cannot silent
                            30% on; hold 600 ms -> pause / resume ("pausetoggle")
   both keys together       the player window shows at once (to look); a countdown with a bar shows when reassigning
                            starts (1.5 s); then press the new volume key and the new next-track key in turn: the window
-                           hides again and the new keys work at once (Esc cancels). Only two keys, no separate pause key.
+                           hides again and the new keys work at once (Esc cancels). Letting go of either key before
+                           that ends the countdown. Only two keys, no separate pause key.
 
 Another key, a mouse button going down or up, or the mouse wheel while the volume key is down cancels its tap and
 stops a hold; what the hold lowered until then stays (Raw Input listens to the mouse while the volume key is down, and
@@ -27,10 +28,11 @@ administrator windows the helper hands over keys only, so Raw Input does not hea
 lowers after 0.5 s, and Ctrl+click still raises unless the keys can read the mouse buttons there and the click lasts a
 tick. A hold's commands go out in order from one thread, so a volcancel never overtakes the voldown before it. Every
 tick the keys check the keys they think are down against the real keyboard (GetAsyncKeyState): a key whose release
-never came is forgotten without a tap, so a hold never runs on by itself (#261). A key the administrator helper hands
-over (docs/adr/0008) is checked once the keyboard has shown it down while handed, or once Raw Input hears a key itself
-again (one the keyboard shows up then is forgotten before the heard key counts); until then a handed volume key that
-stops repeating for 1.1 s is forgotten, and taken up again, without a tap, if a slow repeat comes after all.
+never came is forgotten without a tap, so a hold never runs on by itself (#261). Left and right Ctrl as player keys are
+checked from the press Raw Input hears, other keys once the keyboard has shown them down. A key the administrator helper
+hands over (docs/adr/0008) is checked once the keyboard has shown it down while handed, or once Raw Input hears a key
+itself again (one the keyboard shows up then is forgotten before the heard key counts); until then a handed volume key
+that stops repeating for 1.1 s is forgotten, and taken up again, without a tap, if a slow repeat comes after all.
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
@@ -76,6 +78,9 @@ MOUSE_BUTTONS = (0x01, 0x02, 0x04, 0x05, 0x06)     # VK_LBUTTON, VK_RBUTTON, VK_
 IN_ORDER = ("voldown", "volcancel")                # a hold's commands, sent in order from one thread (Sender)
 ESC = 0x1B
 OTHER_KEY = 0xFF                       # "some other key", when only that much is known
+# The keyboard state (GetAsyncKeyState) knows left and right Ctrl by these codes, as Raw Input reports them (sided), so
+# a player key that is one of them is checked from the press Raw Input hears (_check_held).
+CTRL_KEYS = (0xA2, 0xA3)               # VK_LCONTROL, VK_RCONTROL
 # While a program started as administrator is active, Windows gives this one no keys. When the listener has turned it on
 # (docs/adr/0008), a helper with administrator rights hands over the two player keys; keys.py starts it.
 HELPER = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ADHD Player keys" / "ADHDPlayerKeys.exe"
@@ -235,6 +240,8 @@ class Keys:
             self.lost = None
         if not handed and vk < OTHER_KEY:
             self._heard(vk, now)
+            if vk in CTRL_KEYS and vk in (self.vol, self.skip) and self.held is not None:
+                self.misses.setdefault(vk, 0)   # checked at once, also if the keyboard never shows it down
         if handed:
             if vk not in self.handed:
                 # Before the auto-repeat return, so this also holds for a key held in an ordinary window whose repeats
@@ -292,10 +299,10 @@ class Keys:
         other = self.skip if vk == self.vol else self.vol
         if self.holding:
             # Let go before the countdown ended: nothing changes. Every release of a player key comes here, also the
-            # skip key's after a pause, so whichever key goes up last ends the countdown: no reassign starts from keys
-            # that are not held (#261). While one of the two is still held, the countdown goes on.
-            if other not in self.down:
-                self._cancel_hold()
+            # skip key's after a pause, and the first one, of either key, ends the countdown: a reassign follows only
+            # 1.5 s of both keys held without a break (#261). The key still held does nothing more: the pair took its
+            # tap.
+            self._cancel_hold()
             return
         if vk == self.vol and self.lowering:    # never during a countdown: both keys down stop a hold
             return self._stop_lowering()
@@ -358,7 +365,9 @@ class Keys:
             # Over an administrator window the new keys could not be heard: whatever is typed later in an ordinary
             # window would become the player keys.
             return self._show("Новые клавиши: сначала щёлкни по обычному окну", 0)
-        if elapsed >= ASSIGN_AFTER_MS:
+        if elapsed >= ASSIGN_AFTER_MS and not any(self.misses.get(vk) for vk in (self.vol, self.skip)):
+            # Not while the keyboard shows a player key up: on the next tick it is held again, or forgotten (which
+            # ends the countdown), so keys let go unheard in the countdown's last tick start no reassign.
             self._start_assign()
         elif elapsed >= SHOW_AFTER_MS:
             self._countdown(elapsed)
@@ -406,11 +415,13 @@ class Keys:
     def _check_held(self, now):
         """Windows delivers no release made over an administrator's window or on the secure desktop (#261). A key the
         real keyboard has shown down, and then shows up on MISSED_TICKS ticks in a row, is forgotten. Two ticks, not
-        one: a release can reach the keyboard state a moment before its event reaches the keys. A key the real
-        keyboard never showed down (one it knows by another code) works as it did before this check; so does a key
-        the administrator helper hands over, until the keyboard shows it down while it is handed or Raw Input hears a
-        key itself (_heard, which forgets at once one the keyboard shows up). The keys may not read the keyboard over
-        an administrator window: then _check_repeats watches it."""
+        one: a release can reach the keyboard state a moment before its event reaches the keys. A player key that is
+        left or right Ctrl counts as shown down from the press Raw Input hears (key_down, CTRL_KEYS), so one let go
+        within a tick of an administrator window or a secure desktop coming up, where nobody hears it, is forgotten
+        too. Another key the real keyboard never showed down (a reassigned one it may know by another code) works as
+        it did before this check; so does a key the administrator helper hands over, until the keyboard shows it down
+        while it is handed or Raw Input hears a key itself (_heard, which forgets at once one the keyboard shows up).
+        The keys may not read the keyboard over an administrator window: then _check_repeats watches it."""
         if self.held is None:
             return
         for vk in list(self.down):
@@ -540,7 +551,9 @@ class Keys:
         self.unpeek()
 
     def _start_assign(self):
-        self.holding = False
+        # The skip key's release while the prompt shows does not reach _release, so the pause is over here: else the
+        # next skip tap would only end it, and the answer to a volume tap would not show.
+        self.holding, self.paused_by_hold = False, False
         self.assigning, self.assigned = True, []
         self.tap.clear()
         self._show("Нажми новую клавишу громкости (Esc — отмена)", 1)
