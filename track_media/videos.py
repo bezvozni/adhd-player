@@ -2,9 +2,11 @@
 """The track's music video ("clip") and a live performance ("live") on YouTube, embeddable in the player page.
 
 clip: the song itself when YouTube Music calls it the official music video (MUSIC_VIDEO_TYPE_OMV), else its video
-      counterpart, else the best video search hit: song title and artist named, no lyric/audio/live/cover/remix...
+      counterpart, else the best video search hit: song title and artist named, no lyric/audio/live/cover/remix...,
+      and uploaded by the artist (their channel or VEVO), else marked official: anyone else's upload of the song is
+      too often a fan edit (war footage, a film cut, subtitles) or a cover to show as the song's video.
 live: a video search hit for "artist title live" that names the song, the artist and a live marker (concert,
-      festival, session, Tiny Desk...), preferring ones shorter than LIVE_MAX_RATIO × the song.
+      festival, session, Tiny Desk...), preferring ones shorter than LIVE_MAX_RATIO × the song, then the artist's own.
 Every chosen video must play inside another page (get_song: status OK and playableInEmbed); at most MAX_CHECKS
 videos are checked per part. A video chosen after a better candidate could not be had or checked is kept for now
 and looked for again later (http.Partial). Searches go through ytsearch (its cache), YouTube Music calls through
@@ -23,10 +25,12 @@ SEARCH_N = 10
 LIVE_MAX_RATIO = 3
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CLIP_SKIP = ("lyric", "lyrics", "audio", "visualizer", "visualiser", "live", "concert", "cover", "karaoke",
-             "reaction", "slowed", "sped up", "nightcore", "8d", "instrumental", "remix")
+             "reaction", "slowed", "sped up", "nightcore", "8d", "instrumental", "remix",
+             "текст", "кавер", "караоке", "минус", "концерт", "реакция", "разбор", "урок")
 LIVE_MARKS = ("live", "concert", "festival", "session", "sessions", "unplugged", "tour", "tiny desk", "kexp",
-              "glastonbury", "coachella", "fancam")
-LIVE_SKIP = ("lyric", "lyrics", "cover", "karaoke", "reaction", "tutorial", "remix")
+              "glastonbury", "coachella", "fancam", "концерт", "выступление", "квартирник", "живой звук")
+LIVE_SKIP = ("lyric", "lyrics", "cover", "karaoke", "reaction", "tutorial", "remix",
+             "текст", "кавер", "караоке", "реакция", "разбор", "урок", "tribute", "трибьют")
 
 
 def clip(song_id, artist, title, watch):
@@ -70,7 +74,10 @@ def clip_score(hit, artist, title):
     rest = match.without(name, title, artist, *match.artist_names(artist))
     if match.has_word(rest, CLIP_SKIP):
         return 0
-    score = 1 + (hit.get("videoType") == OMV)
+    own = own_channel(hit, artist)
+    if not (own or match.has_word(rest, ("official",))):   # another artist's official video is their cover
+        return 0
+    score = 1 + 4 * own + 2 * (own and hit.get("videoType") == OMV)   # the artist's own upload beats a re-upload
     if match.has_word(rest, ("official music video",)):
         score += 3
     elif match.has_word(rest, ("official video",)):
@@ -84,8 +91,8 @@ def live(song_id, artist, title, duration, exclude=()):
         return None
     hits = ytsearch.videos(f"{artist} {title} live", SEARCH_N)
     good = [h for h in hits if isinstance(h, dict) and live_ok(h, artist, title)]
-    if duration:
-        good.sort(key=lambda h: not _shorter(h, LIVE_MAX_RATIO * duration))
+    good.sort(key=lambda h: (bool(duration) and not _shorter(h, LIVE_MAX_RATIO * duration),
+                             not own_channel(h, artist)))
     return first_embeddable(good, [], seen={song_id, *exclude})
 
 
@@ -97,6 +104,15 @@ def live_ok(hit, artist, title):
         return False
     rest = match.without(name, title, artist, *match.artist_names(artist))
     return match.has_word(rest, LIVE_MARKS) and not match.has_word(rest, LIVE_SKIP)
+
+
+def own_channel(hit, artist):
+    """Was the video uploaded by one of the track's artists: their channel's name, or their VEVO channel?"""
+    channel = music.names(hit)
+    if match.any_artist_in(channel, artist):
+        return True
+    joined = match.loose(channel).replace(" ", "")
+    return any(joined == match.loose(name).replace(" ", "") + "vevo" for name in [artist, *match.artist_names(artist)])
 
 
 def _shorter(hit, limit):

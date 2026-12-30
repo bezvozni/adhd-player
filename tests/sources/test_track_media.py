@@ -331,6 +331,26 @@ class VideoTests(Base):
         self.assertTrue(videos.clip_score(hit("x", "Mira Vale - Live Forever (Official Video)"), ARTIST, song["title"]))
         self.assertFalse(videos.clip_score(hit("x", "Mira Vale - Live Forever (Live)"), ARTIST, song["title"]))
 
+    def test_a_searched_video_is_the_artists_own_upload_or_marked_official(self):
+        ugc = "MUSIC_VIDEO_TYPE_UGC"
+        for name, title, channel, good in (
+                ("warEdit", "Battle footage 2022 | Mira Vale - Liar", "Edits Channel", False),
+                ("subtitled", "Liar / Mira Vale 日本語字幕", "Subtitle Fan", False),
+                ("ruCover", "Mira Vale - Liar (кавер)", "Mira Vale", False),
+                ("ruLyrics", "Mira Vale - Liar (текст песни)", "Mira Vale", False),
+                ("ownUpload", "Mira Vale - Liar", ARTIST, True),
+                ("vevo", "Mira Vale - Liar", "MiraValeVEVO", True),
+                ("label", "Mira Vale - Liar (Official Video)", "Some Label Records", True)):
+            with self.subTest(name):
+                self.assertEqual(bool(videos.clip_score(hit(name, title, artist=channel, kind=ugc), ARTIST, TITLE)),
+                                 good)
+        piano_cover = hit("piano", "Liar (Mira Vale)", artist="Piano Player")   # the pianist's own official video
+        self.assertFalse(videos.clip_score(piano_cover, ARTIST, TITLE))
+        own = videos.clip_score(hit("own", "Liar"), ARTIST, TITLE)
+        reupload = videos.clip_score(hit("re", "Mira Vale - Liar (Official Video 4K)", artist="Fan", kind=ugc),
+                                     ARTIST, TITLE)
+        self.assertGreater(own, reupload)
+
     def test_an_unembeddable_candidate_is_skipped_for_the_next(self):
         self.watch(tracks=[track("liarSong", "Liar", OMV)])
         self.yt.blocked.add(SONG)
@@ -378,6 +398,17 @@ class VideoTests(Base):
         self.assertEqual(found, {"id": vid("glasto"), "title": "Mira Vale - Liar (Glastonbury 2025)",
                                  "channel": ARTIST})
         self.assertEqual(self.yt.checked(), [vid("glasto")])   # the full concert is longer than 3 × the song
+
+
+    def test_live_prefers_the_artists_own_video_and_knows_russian_words(self):
+        ugc = "MUSIC_VIDEO_TYPE_UGC"
+        self.yt.searches[("videos", f"{ARTIST} {TITLE} live")] = [
+            hit("ruCover", "Mira Vale - Liar (кавер, концерт)", artist="Pub Band", kind=ugc, seconds=240),
+            hit("fanCam", "Mira Vale - Liar (концерт в Уфе)", artist="Fan Cam", kind=ugc, seconds=240),
+            hit("ownLive", "Mira Vale - Liar (Live)", seconds=250)]
+        self.assertEqual(videos.live(SONG, ARTIST, TITLE, 200)["id"], vid("ownLive"))
+        self.assertTrue(videos.live_ok(self.yt.searches[("videos", f"{ARTIST} {TITLE} live")][1], ARTIST, TITLE))
+        self.assertFalse(videos.live_ok(self.yt.searches[("videos", f"{ARTIST} {TITLE} live")][0], ARTIST, TITLE))
 
 
 class TranslateTests(Base):
