@@ -179,13 +179,18 @@ class WindowsEndpoint(unittest.TestCase):
                 volume_events(events, 1.0)              # let the change from before settle and drop it
                 db, pct, muted = endpoint.read()
                 moved = endpoint.compare_and_set(db, db - 3.0)
+                again = endpoint.read()
                 after_own = volume_events(events)
                 legacy_set(60)
                 after_legacy = volume_events(events)
-                return {'moved': moved, 'after_own': after_own, 'after_legacy': after_legacy}
+                return {'db': db, 'moved': moved, 'again': again, 'after_own': after_own,
+                        'after_legacy': after_legacy}
             """)
-        moved = result["moved"]
+        moved, db = result["moved"], result["db"]
         self.assertEqual(moved[0], "moved", result)
+        # Snapped toward the basis: the card ends between the target and where it was, and says so when read again.
+        self.assertTrue(db - 3.0 - 1e-3 <= moved[1] <= db, f"the set ended outside [target, basis]: {result}")
+        self.assertEqual(result["again"], moved[1:], f"a read right after the set differs from its result: {result}")
         own = [event for event in result["after_own"] if abs(event[2] * 100 - moved[2]) < 1]
         self.assertTrue(own, f"no change event for the Endpoint's own set: {result}")
         self.assertEqual([event[1] for event in own], [True] * len(own), f"an own set came back foreign: {result}")
@@ -195,31 +200,40 @@ class WindowsEndpoint(unittest.TestCase):
                          f"a set with the old functions came back own: {result}")
 
     def test_a_set_from_a_stale_basis_finds_windows_changed_and_sets_nothing(self):
-        result = self.on_owner("""
+        # A big foreign move, and small ones of one and two points, up and down.
+        results = self.on_owner("""
             def work(endpoint, events):
-                legacy_set(30)
-                before = endpoint.read()
-                legacy_set(70)
-                after = endpoint.read()
-                answer = endpoint.compare_and_set(before[0], before[0] + 1.0)
-                return {'before': before, 'after': after, 'answer': answer, 'final': endpoint.read()}
+                out = {}
+                for foreign in (70, 31, 28):
+                    legacy_set(30)
+                    before = endpoint.read()
+                    legacy_set(foreign)
+                    after = endpoint.read()
+                    answer = endpoint.compare_and_set(before[0], before[0] + 1.0)
+                    out[str(foreign)] = {'before': before, 'after': after, 'answer': answer,
+                                         'final': endpoint.read()}
+                return out
             """)
-        self.assertNotEqual(result["before"][0], result["after"][0], result)
-        self.assertEqual(result["answer"][:2], ["changed", result["after"][0]], result)
-        self.assertEqual(result["final"], result["after"], f"the stale set moved Windows: {result}")
+        for foreign, result in results.items():
+            with self.subTest(foreign=foreign):
+                self.assertNotEqual(result["before"][0], result["after"][0], result)
+                self.assertEqual(result["answer"], ["changed"] + result["after"], result)
+                self.assertEqual(result["final"], result["after"], f"the stale set moved Windows: {result}")
 
     def test_the_sound_card_range_and_increment(self):
         result = self.on_owner("""
             def work(endpoint, events):
+                if endpoint.device_id() is None:
+                    return {'device': None, 'last_error': endpoint.last_error}
                 return {'device': endpoint.device_id(), 'range': endpoint.range_db, 'hardware': endpoint.hardware,
                         'steps': list(endpoint._volume.GetVolumeStepInfo()),
                         'browser': endpoint.browser_session_active()}
             """)
+        self.assertTrue(result["device"], f"the Endpoint found no output device on the runner: {result}")
         low, high, increment = result["range"]
         print(f"\nrunner sound card {result['device']}: {low} to {high} dB, increment {increment} dB, "
               f"hardware support mask {result['hardware']}, volume step {result['steps'][0]} of {result['steps'][1]}, "
               f"browser session active: {result['browser']}", flush=True)
-        self.assertTrue(result["device"])
         self.assertLess(low, high)
         self.assertGreaterEqual(increment, 0)
         self.assertIn(result["browser"], (True, False), "the audio sessions of the device could not be read")
