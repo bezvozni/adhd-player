@@ -972,6 +972,19 @@ class OwnerLead(unittest.TestCase):
         self.assertGreater(lead, level, "setUp must wait until the owner leads this page before the case begins")
 
 
+def old_keys():
+    """Whether desktop/windows/hotkeys/keys.py is still the keys from before #286: they press Windows' Volume keys for
+    the flyout after a tap (keybd_event) and start a hold at 300 ms. Cases b, c, h1 and h2 fail only with them."""
+    source = (ROOT / "desktop" / "windows" / "hotkeys" / "keys.py").read_text(encoding="utf-8")
+    lower_after = re.search(r"^LOWER_AFTER_MS\b[^=\n]*=\s*(\d+)", source, re.M)
+    return "keybd_event" in source or lower_after is None or int(lower_after.group(1)) < 500
+
+
+def no_volume_owner():
+    """Whether the worker has no volume owner yet (volume/owner.py, #285). Cases a2, d2 and e fail only without it."""
+    return not (ROOT / "volume" / "owner.py").exists()
+
+
 class KnownMarks(unittest.TestCase):
     """No case is marked as known: since #285 the volume owner keeps the rules that the page's flow broke (a2, d2, e),
     and since #286 the volume key only sends commands and a hold starts at 500 ms, which fixes what the old keys broke
@@ -981,6 +994,8 @@ class KnownMarks(unittest.TestCase):
              "h2": "H2_RULE"}
 
     def test_no_case_carries_a_mark(self):
+        # The tree has what every mark waited for: the volume owner (#285) and the keys that only send commands (#286).
+        self.assertEqual((no_volume_owner(), old_keys()), (False, False))
         cases_ = {name: method for name, method in vars(cases.VolumeRules).items() if name.startswith("test_")}
         self.assertTrue(cases_)
         for name, method in cases_.items():
