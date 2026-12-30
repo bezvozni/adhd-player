@@ -579,16 +579,15 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   length, in a waiting card), the explanation, the parts of the bet. Rows wrap; the title and the artist share two
   lines at most, and a longer name ends with an ellipsis. A row that does not fit above the card's bottom edge is
   hidden whole, never cut, and so is every row after it, so the title of the current track stays until the card is
-  lower than the title: about two thirds of a track for a title on one line, and never in the first quarter (the
-  title's font grows with the window, so a two-line name goes at about 37% of a track in a 400 px window and 30% in a
-  wider one). The title and the artist end 2 px below their text's box, where the tails of g, j, p, y and the marks
-  under ș, ţ, ç are drawn, so the edge never cuts them. The title's line goes with the title, ellipsis included, and
-  a name the clamp shortens (a long title, or a long list of artists) is one row: the title and the artist go
-  together, so the ellipsis never stays without its text. While the page flip turns the name in, the rows are read
-  as the line lies flat. The card that says there is no track is fitted the same way and grows to hold its row of
-  the clock, the status and the notice whole (#112;
-  `ui/queue-view.js` `cardRowEnds`, `fitCardRows`, `clockRowRoom`; `test_player.cjs`; visual claim "nothing in the
-  playlist is cut off").
+  lower than the title: after about 65% of a track for a title on one line in a 400 px window (61% in a wider one),
+  and never in the first quarter (the title's font grows with the window, so a two-line name goes at about 37% of a
+  track in a 400 px window and 30% in a wider one). The title and the artist end 2 px below their text's box, where
+  the tails of g, j, p, y and the marks under ș, ţ, ç are drawn, so the edge never cuts them. The title's line goes
+  with the title, ellipsis included, and a name the clamp shortens (a long title, or a long list of artists) is one
+  row: the title and the artist go together, so the ellipsis never stays without its text. While the page flip turns
+  the name in, the rows are read as the line lies flat. The card that says there is no track is fitted the same way
+  and grows to hold its row of the clock, the status and the notice whole (#112; `ui/queue-view.js` `cardRowEnds`,
+  `fitCardRows`, `clockRowRoom`; `test_player.cjs`; visual claim "nothing in the playlist is cut off").
 
 ### 11.4 Track card
 

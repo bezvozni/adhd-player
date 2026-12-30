@@ -12,7 +12,7 @@ const readable = (said) => said.text && said.seen === 'yes';
 // timeline: the title in the first half of a track, the status line and the notice in its first 30%. In the playlist
 // a row of a card goes as a whole when the card is lower than the row's end (#112): the title has to be readable
 // while the card is at least as tall as the title's row, the status and the notice while it holds the clock's row,
-// measured in the window. A title on one line goes at about two thirds of a track, one on two lines earlier, and
+// measured in the window. A title on one line goes at about 65% of a track (61% wider), one on two lines earlier, and
 // none in the first quarter: the title and the artist share two lines at most (a longer name ends with an ellipsis),
 // which end at about 53 px in a 400 px window and at most at about 59 px in a wider one (the title's font grows to
 // 18 px), and the card is taller than that until about 37% or, wider, 30% of a track. No text of the playlist is
