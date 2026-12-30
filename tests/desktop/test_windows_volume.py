@@ -724,7 +724,11 @@ class EndpointDeviceTests(EndpointCase):
         """The device rule (Endpoint): after every reacquire() the owner compares device_id() with the id before it.
         Here the speakers break, Windows makes the headphones the default, and the owner reacquires before Windows
         reports the switch. Windows then reports it to the old device client, which a reacquire after a failure has
-        replaced: nothing reaches the queue, and device_id() is the only sign of the new device."""
+        replaced: nothing reaches the queue, and device_id() is the only sign of the new device.
+
+        The rule holds only because the reacquire registers the new device client before it asks for the default: a
+        switch before the registration shows in the default it gets, and one after it reaches the new client. The
+        other order would lose a switch in between, and the Endpoint would stay on a device that no longer plays."""
         speakers = self.windows.add("speakers", db=-20.0)
         self.windows.add("headphones", db=-26.0)
         endpoint = volume.Endpoint(self.events)
@@ -734,7 +738,10 @@ class EndpointDeviceTests(EndpointCase):
         self.assertTrue(endpoint.needs_reacquire)
         self.windows.default = "headphones"
         before = endpoint.device_id()
+        mark = len(self.windows.calls)
         self.assertEqual(endpoint.reacquire(), (-26.0, pct(-26.0), False))
+        order = [call[1] for call in self.windows.calls[mark:]]
+        self.assertLess(order.index("RegisterEndpointNotificationCallback"), order.index("GetDefaultAudioEndpoint"))
         old_client.OnDefaultDeviceChanged(0, 1, "headphones")       # late, to the client the owner has left
         self.assertEqual(self.drain(), [], "the switch reached the queue after all")
         self.assertEqual((len(self.windows.enumerators), len(self.windows.clients)), (2, 1))
