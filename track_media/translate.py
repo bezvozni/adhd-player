@@ -28,7 +28,8 @@ def texts_of(lyrics, genius):
 
 
 def for_track(lines, notes, about):
-    """{"lines": [...], "notes": [...], "about": "..."}: the Russian of each, for what was not Russian already."""
+    """{"lines": [...], "notes": [...], "about": "..."}: the Russian of each, for what was not Russian already.
+    Raises http.Partial with it when some texts were left untranslated ("")."""
     out = {}
     if lines:
         ru = to_russian(lines)
@@ -41,6 +42,8 @@ def for_track(lines, notes, about):
             out["notes"] = ru[:len(notes)]
             if about:
                 out["about"] = ru[len(notes)]
+    if "" in [*out.get("lines", []), *out.get("notes", []), out.get("about")]:
+        raise http.Partial(out, "some lines came back joined")
     return out
 
 

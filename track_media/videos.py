@@ -28,7 +28,9 @@ SEARCH_N = 10
 LIVE_MAX_RATIO = 3
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CLIP_MAX_RATIO, CLIP_MIN_RATIO = 3, .5   # a clip's length against the song's
-SEQUEL = r"(part |pt |vol )?(ii|iii|iv|vi|vii|[2-9])"   # after the song's title: another song ("The Unforgiven II")
+# After the song's title, in the same part of the video's title: another song ("The Unforgiven II"), but not a date
+# ("My Generation, 8 June 1967").
+SEQUEL = r"(((part|pt|vol) )?(ii|iii|iv|vi|vii)( |$)|(part|pt|vol) [2-9]( |$)|[2-9]($| official| live))"
 CLIP_SKIP = ("lyric", "lyrics", "audio", "visualizer", "visualiser", "live", "concert", "cover", "karaoke",
              "reaction", "slowed", "sped up", "nightcore", "8d", "instrumental", "remix", "full album", "teaser", "trailer",
              "making of", "behind the scenes", "dance practice",
@@ -109,16 +111,19 @@ def names_artist(name, title, artist):
         bool(match.short_names(artist)) and match.any_artist_in(name, artist))
 
 
-def names_song(name, title, artist):
+def names_song(name, title, artist, own=False):
     """Does the video's title name this song, not its sequel, and not only the artist when the song is called like
-    them ("Rammstein - Deutschland" is not the song "Rammstein")?"""
+    them ("Rammstein - Deutschland" is not the song "Rammstein")? own: uploaded by the artist."""
     song = match.normalise(title)
-    if not match.contains(name, title) or re.search(rf"(^| ){re.escape(song)} {SEQUEL}( |$)", match.loose(name)):
+    if not match.contains(name, title):
+        return False
+    if any(re.search(rf"(^| ){re.escape(song)} {SEQUEL}", part) for part in match.parts(name)):
         return False
     if song not in map(match.normalise, match.name_forms(artist)):
         return True
     rest = match.without(name, title)
-    return match.contains(rest, title) or _only_plain(match.without(rest, *OFFICIAL))
+    return match.contains(rest, title) or _only_plain(match.without(rest, *OFFICIAL)) or (
+        own and any(rest.startswith(mark) for mark in LIVE_MARKS))   # "Iron Maiden (Live ...)" on their channel
 
 
 def live(song_id, artist, title, duration, exclude=(), artist_ids=()):
@@ -134,9 +139,10 @@ def live(song_id, artist, title, duration, exclude=(), artist_ids=()):
 
 def live_ok(hit, artist, title, artist_ids=()):
     name = hit.get("title") or ""
-    if not names_song(name, title, artist):
+    own = own_channel(hit, artist, artist_ids)
+    if not names_song(name, title, artist, own):
         return False
-    if not own_channel(hit, artist, artist_ids) and not names_artist(name, title, artist):
+    if not own and not names_artist(name, title, artist):
         return False
     rest = match.without(name, title, *match.name_forms(artist))
     return match.has_word(rest, LIVE_MARKS) and not match.has_word(rest, LIVE_SKIP)

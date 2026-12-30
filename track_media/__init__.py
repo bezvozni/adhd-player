@@ -427,6 +427,9 @@ def work(v, artist, title, duration):
         return
     try:
         parts["translation"] = {"value": clean(translate.for_track(*texts)), "found_at": time.time(), "of": key}
+    except http.Partial as e:
+        now = time.time()
+        parts["translation"] = {"value": clean(e.value), "found_at": now, "failed_at": now, "of": key}
     except Exception as e:
         parts["translation"] = dict(record if record.get("of") == key else {}, failed_at=time.time(), of=key)
         music.log(f"track media: translation for {v} failed: {type(e).__name__} {str(e)[:160]}")

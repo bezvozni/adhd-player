@@ -427,6 +427,16 @@ class VideoTests(Base):
             with self.subTest(title, song=song):
                 self.assertEqual(bool(videos.clip_score(hit("x", title, artist=artist), artist, song)), good)
         self.assertTrue(videos.live_ok(hit("x", "Live - Lightning Crashes (Live)", artist="Live"), "Live", "Lightning Crashes"))
+        for title, artist, song, channel, good in (
+                ("What's Up - 4 Non Blondes (Live)", "4 Non Blondes", "What's Up", "Someone", True),
+                ("The Who - My Generation, 8 June 1967 live", "The Who", "My Generation", "Someone", True),
+                ("Metallica - The Unforgiven III (Live)", "Metallica", "The Unforgiven", "Metallica", False),
+                ("Iron Maiden (Live Long Beach Arena)", "Iron Maiden", "Iron Maiden", "Iron Maiden", True),
+                ("Iron Maiden (Live Long Beach Arena)", "Iron Maiden", "Iron Maiden", "Someone", False)):
+            with self.subTest(title, channel=channel):
+                self.assertEqual(videos.live_ok(hit("x", title, artist=channel), artist, song), good)
+        self.assertTrue(videos.clip_score(hit("x", "Kryptonite - 3 Doors Down (Official Video)", artist="A Label"),
+                                          "3 Doors Down", "Kryptonite"))
         self.assertTrue(match.contains("Rock and Roll (Remaster)", "Rock & Roll"))
         self.assertTrue(match.contains("Liar (Official Video)", "Liar (Radio Edit)"))
 
@@ -556,6 +566,9 @@ class TranslateTests(Base):
         self.assertEqual(len(ru), 60)
         self.assertIn("", ru)
         self.assertLessEqual(len(self.web.calls), 1 + translate.MAX_SPLITS)
+        with self.assertRaises(web.Partial) as caught:   # shown, and tried again later
+            translate.for_track([f"line {i}" for i in range(60)], [], "")
+        self.assertEqual(len(caught.exception.value["lines"]), 60)
 
     def test_an_empty_translation_is_a_failure(self):
         self.web.google = [[], None, "en"]
