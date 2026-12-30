@@ -10,8 +10,9 @@ Two ways in, for two kinds of caller:
 - `Endpoint` (#284, step 3 of the volume module #280) is for the one thread that will own the Windows volume. It
   opens the default output device once, tells its own changes from everybody else's by a per-set event id, never
   overwrites a change the listener made a moment before (compare-and-set), snaps targets to the device's own
-  volume steps and says honestly when a set failed. The owner 2026-12-04: every automatic change is inaudible and
-  the player is never louder than the listener's level; that needs to know exactly what Windows did.
+  volume steps and says honestly when a set failed or could not be read back. The owner 2026-12-04: every
+  automatic change is inaudible and the player is never louder than the listener's level; that needs to know
+  exactly what Windows did.
 
 COM is per thread: the player's HTTP server answers each request on its own thread, and a thread that never
 initialized COM gets "CoInitialize has not been called" (/api/volume returned null after 04.12).
@@ -208,7 +209,8 @@ def _callback_classes(callbacks):
     rules for these interfaces, they never block, never call COM and never release an audio object; they also take
     no lock and log nothing (a lock there can deadlock an UnregisterControlChangeNotify on the owner thread). They
     copy their data into a tuple and put it on the owner's queue.SimpleQueue, whose put() is safe from any thread.
-    Setting `events` to None makes a callback inert, which is how the owner drops events from a device it left."""
+    Setting `events` to None makes a callback that starts after that put nothing. A callback that was already
+    running can still put its event, so an event of a device the owner has just left can reach the queue."""
 
     class VolumeCallback(callbacks.AudioEndpointVolumeCallback):
         def __init__(self, events, prefix):
@@ -258,6 +260,11 @@ class Endpoint:
 
         ("volume", own, scalar, muted)        own: the change came from a set of this Endpoint
         ("device", flow, role, device_id)     the default output device changed; device_id None: no device left
+
+    A "volume" event only says that the volume changed, maybe by this Endpoint's own set. The owner answers every
+    one with read() and uses that reading. It never takes the event's scalar as the reading: events can come late,
+    and one from a device the Endpoint has just left can still arrive after reacquire() (a callback that was
+    already running when the device was released). `own` tells whose change it was, for the log.
 
     After a "device" event, and whenever a call failed (`needs_reacquire`), the owner calls reacquire() on its own
     thread; Microsoft forbids releasing an endpoint or unregistering a callback inside a callback. Every method
@@ -355,7 +362,7 @@ class Endpoint:
         self._device = self._device_id = self._volume = self._callback = self._sessions = None
         self.range_db = self.hardware = None
         if callback is not None:
-            callback.events = None      # an event of the old device that is still on its way is dropped
+            callback.events = None      # a callback that starts from now on puts nothing (see Endpoint)
             try:
                 volume.UnregisterControlChangeNotify(callback)
             except Exception:
@@ -412,12 +419,16 @@ class Endpoint:
         if self._volume is None:
             return None
         try:
-            db = float(self._volume.GetMasterVolumeLevel())
-            scalar = float(self._volume.GetMasterVolumeLevelScalar())
-            muted = bool(self._volume.GetMute())
+            return self._get()
         except Exception as error:
             self._fail("reading the volume", error)
             return None
+
+    def _get(self):
+        """(db, pct, muted) from the open device; raises what COM raises."""
+        db = float(self._volume.GetMasterVolumeLevel())
+        scalar = float(self._volume.GetMasterVolumeLevelScalar())
+        muted = bool(self._volume.GetMute())
         return round(db, 3), round(scalar * 100, 3), muted
 
     def _snap(self, basis_db, target_db):
@@ -454,28 +465,39 @@ class Endpoint:
         if now is None:
             return None, ("failed", self.last_error or "no output device")
         if abs(now[0] - basis_db) > CHANGED_DB:
-            return now, ("changed", now[0], now[1])     # somebody moved Windows since the basis: never overwrite it
+            return now, ("changed",) + now      # somebody moved Windows since the basis: never overwrite it
         return now, None
 
     def _write(self, method, value):
-        """Set with a fresh own event id and read back what Windows has now."""
+        """Set with a fresh own event id and read back what Windows has now. The result is what Windows reports
+        after the set, not what was asked: another writer or the device itself may have put it elsewhere."""
         try:
             getattr(self._volume, method)(value, self._next_guid())
         except Exception as error:
             self._fail(method, error)
             return "failed", self.last_error
-        after = self.read()
-        if after is None:
-            return "failed", self.last_error
-        return "moved", after[0], after[1]
+        # Windows moved. A read-back that fails is tried once more; if it fails again the move stays unknown.
+        for _ in range(2):
+            try:
+                return ("moved",) + self._get()
+            except Exception as error:
+                failure = error
+        self._fail("reading the volume back after a set", failure)
+        return "unknown", self.last_error
 
     def compare_and_set(self, basis_db, target_db):
         """Move Windows from `basis_db` to `target_db` (dB), unless it is no longer at the basis.
 
-        ('changed', db, pct): Windows differs from the basis by more than CHANGED_DB; nothing was set.
-        ('moved', db, pct): set (clamped, snapped toward the basis) and read back; also when there was nothing to
-            set (no grid point between basis and target, or the basis already at the end of the range).
-        ('failed', text): no device, or the set or the read-back failed; then `needs_reacquire`.
+        ('changed', db, pct, muted): Windows differs from the basis by more than CHANGED_DB; nothing was set.
+        ('moved', db, pct, muted): set (clamped, snapped toward the basis) and read back; the reading is what
+            Windows has now, which can differ from the target. Also when there was nothing to set (no grid point
+            between basis and target, or the basis already at the end of the range).
+        ('failed', text): nothing was set: no device, a basis or target that is not a finite number, or Windows
+            failed the reading before the set or refused the set (these two set `needs_reacquire`).
+        ('unknown', text): the set went through, but Windows could not be read back, even on a second try; then
+            `needs_reacquire`. The owner calls reacquire() while `needs_reacquire` is set, reads Windows again
+            (reacquire() returns that reading; read() gives it otherwise) and passes that reading to the flow,
+            which treats it as this set's read-back (set_result outcome 'unknown').
         """
         self._check_thread()
         now, early = self._begin(basis_db, target_db)
@@ -483,16 +505,24 @@ class Endpoint:
             return early
         target = self._snap(basis_db, target_db)
         if target is None:
-            return "moved", now[0], now[1]
+            return ("moved",) + now
         return self._write("SetMasterVolumeLevel", float(target))
 
     def set_pct(self, basis_db, target_pct):
-        """Like compare_and_set, with the target as Windows' percent (0..100, clamped); the hold of the volume key
-        lowers Windows in points of this scale."""
+        """Like compare_and_set, with the target as Windows' percent (clamped to 0..100), for the hold of the
+        volume key, which lowers Windows in points of this scale. It only lowers: a target above the current
+        reading sets nothing and returns ('failed', text), so a slip in the caller can never make an automatic
+        raise.
+
+        The results and the rule after 'unknown' are those of compare_and_set. The target is not snapped to the
+        device's dB steps: Windows gives no percent-to-dB mapping before a set. On a device with hardware volume
+        steps the level heard can then sit up to half a step from the one read back (Microsoft, GetVolumeRange)."""
         self._check_thread()
         now, early = self._begin(basis_db, target_pct)
         if early is not None:
             return early
+        if target_pct > now[1]:
+            return "failed", f"set_pct only lowers: {target_pct:g}% is above Windows' {now[1]:g}%"
         return self._write("SetMasterVolumeLevelScalar", max(0.0, min(100.0, float(target_pct))) / 100.0)
 
     # ---- where the page's audio goes ----

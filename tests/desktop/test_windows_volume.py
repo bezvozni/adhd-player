@@ -129,12 +129,16 @@ class FakeCom:
 class FakeVolume(FakeCom):
     """IAudioEndpointVolume of one device. As Microsoft documents it, a dB level outside GetVolumeRange is refused
     with E_INVALIDARG, and GetMasterVolumeLevel returns the level that was asked even where a hardware device went to
-    its nearest step. The percent scale is linear here; Windows' own is a taper."""
+    its nearest step. The percent scale is linear here; Windows' own is a taper.
+
+    after_set(volume) runs right after a set that went through (another writer, or a device that lands elsewhere);
+    failing_reads is how many of the next GetMasterVolumeLevel calls fail."""
 
     def __init__(self, windows, db=-20.0, low=-65.25, high=0.0, inc=0.75, hardware=0):
         super().__init__(windows)
         self.db, self.low, self.high, self.inc, self.hardware = db, low, high, inc, hardware
         self.muted, self.refuse, self.broken, self.on_unregister = False, None, None, None
+        self.after_set, self.failing_reads = None, 0
         self.sets, self.callbacks = [], []
 
     def _alive(self):
@@ -153,6 +157,9 @@ class FakeVolume(FakeCom):
     def GetMasterVolumeLevel(self):
         self.note("GetMasterVolumeLevel")
         self._alive()
+        if self.failing_reads:
+            self.failing_reads -= 1
+            raise COMError(E_FAIL, "Unspecified error")
         return self.db
 
     def GetMasterVolumeLevelScalar(self):
@@ -177,10 +184,14 @@ class FakeVolume(FakeCom):
     def SetMasterVolumeLevel(self, db, guid):
         self._set("SetMasterVolumeLevel", db, guid, self.low <= db <= self.high)
         self.db = db
+        if self.after_set:
+            self.after_set(self)
 
     def SetMasterVolumeLevelScalar(self, scalar, guid):
         self._set("SetMasterVolumeLevelScalar", scalar, guid, 0.0 <= scalar <= 1.0)
         self.db = self.low + scalar * (self.high - self.low)
+        if self.after_set:
+            self.after_set(self)
 
     def RegisterControlChangeNotify(self, callback):
         self.note("RegisterControlChangeNotify")
@@ -372,6 +383,11 @@ def pct(db, low=-65.25, high=0.0):
     return round((db - low) / (high - low) * 100, 3)
 
 
+def pct_db(percent, low=-65.25, high=0.0):
+    """The fake's dB level for a percent, as Endpoint.read() rounds it."""
+    return round(low + percent / 100 * (high - low), 3)
+
+
 class EndpointCase(unittest.TestCase):
     def setUp(self):
         self.windows = FakeWindows()
@@ -395,11 +411,25 @@ class EndpointSetTests(EndpointCase):
         endpoint = volume.Endpoint(self.events)
         self.assertEqual(endpoint.read(), (-20.0, pct(-20.0), False))
         # The step was computed from -26 dB; the listener has moved Windows to -20 dB since.
-        self.assertEqual(endpoint.compare_and_set(-26.0, -25.25), ("changed", -20.0, pct(-20.0)))
-        self.assertEqual(endpoint.set_pct(-26.0, 10), ("changed", -20.0, pct(-20.0)))
+        self.assertEqual(endpoint.compare_and_set(-26.0, -25.25), ("changed", -20.0, pct(-20.0), False))
+        self.assertEqual(endpoint.set_pct(-26.0, 10), ("changed", -20.0, pct(-20.0), False))
         self.assertEqual(speakers.volume.sets, [])
+        # CHANGED_DB is 0.01 dB: a basis 0.02 dB off, on either side, is already somebody else's change.
+        for basis in (-20.02, -19.98):
+            with self.subTest(basis=basis):
+                self.assertEqual(endpoint.compare_and_set(basis, basis + 0.75), ("changed", -20.0, pct(-20.0), False))
+                self.assertEqual(endpoint.set_pct(basis, 50), ("changed", -20.0, pct(-20.0), False))
+        self.assertEqual(speakers.volume.sets, [])
+        # A change the listener makes with a mute comes back with the mute, and so does a set while muted.
+        speakers.volume.db, speakers.volume.muted = -24.0, True
+        self.assertEqual(endpoint.compare_and_set(-20.0, -19.25), ("changed", -24.0, pct(-24.0), True))
+        self.assertEqual(speakers.volume.sets, [])
+        self.assertEqual(endpoint.compare_and_set(-24.0, -23.25), ("moved", -23.25, pct(-23.25), True))
+        speakers.volume.db, speakers.volume.muted, speakers.volume.sets = -20.0, False, []
         # Within 0.01 dB of the basis it is the same reading, and the set goes ahead.
-        self.assertEqual(endpoint.compare_and_set(-20.005, -19.5), ("moved", -19.5, pct(-19.5)))
+        self.assertEqual(endpoint.compare_and_set(-20.005, -19.5), ("moved", -19.5, pct(-19.5), False))
+        self.assertEqual(endpoint.set_pct(-19.495, 50), ("moved", -32.625, 50.0, False))
+        self.assertEqual([s[1] for s in speakers.volume.sets], [-19.5, 0.5])
 
     def test_targets_snap_to_the_device_grid_toward_the_basis(self):
         """An up target rounds down and a down target rounds up, so neither ends beyond what was asked; with no
@@ -417,32 +447,31 @@ class EndpointSetTests(EndpointCase):
                     device.volume.db, device.volume.sets = -21.0, []
                     result = endpoint.compare_and_set(-21.0, target)
                     if expected is None:
-                        self.assertEqual(result, ("moved", -21.0, pct(-21.0, low)))
+                        self.assertEqual(result, ("moved", -21.0, pct(-21.0, low), False))
                         self.assertEqual(device.volume.sets, [])
                     else:
-                        self.assertEqual(result, ("moved", expected, pct(expected, low)))
+                        self.assertEqual(result, ("moved", expected, pct(expected, low), False))
                         self.assertEqual([s[1] for s in device.volume.sets], [expected])
 
     def test_targets_are_kept_inside_the_device_range(self):
         speakers = self.windows.add("speakers", db=-1.5)
         endpoint = volume.Endpoint(self.events)
-        self.assertEqual(endpoint.compare_and_set(-1.5, 4.0), ("moved", 0.0, 100.0))
+        self.assertEqual(endpoint.compare_and_set(-1.5, 4.0), ("moved", 0.0, 100.0, False))
         speakers.volume.db = -60.0
-        self.assertEqual(endpoint.compare_and_set(-60.0, -90.0), ("moved", -65.25, 0.0))
+        self.assertEqual(endpoint.compare_and_set(-60.0, -90.0), ("moved", -65.25, 0.0, False))
         speakers.volume.db, speakers.volume.sets = 0.0, []
-        self.assertEqual(endpoint.compare_and_set(0.0, 3.0), ("moved", 0.0, 100.0))     # already at the top
+        self.assertEqual(endpoint.compare_and_set(0.0, 3.0), ("moved", 0.0, 100.0, False))     # already at the top
         self.assertEqual(speakers.volume.sets, [])
-        self.assertEqual(endpoint.set_pct(0.0, 150), ("moved", 0.0, 100.0))
-        self.assertEqual(endpoint.set_pct(0.0, -5), ("moved", -65.25, 0.0))
-        self.assertEqual([s[1] for s in speakers.volume.sets], [1.0, 0.0])
+        self.assertEqual(endpoint.set_pct(0.0, -5), ("moved", -65.25, 0.0, False))
+        self.assertEqual([s[1] for s in speakers.volume.sets], [0.0])
         # A device that gives no increment has no grid, and the range still holds.
         gridless = self.windows.add("gridless", db=-1.5, inc=0.0)
         self.windows.default = "gridless"
         endpoint.reacquire()
         self.assertEqual(endpoint.inc_db, 0.0)
-        self.assertEqual(endpoint.compare_and_set(-1.5, 4.0), ("moved", 0.0, 100.0))
-        self.assertEqual(endpoint.compare_and_set(0.0, -70.0), ("moved", -65.25, 0.0))
-        self.assertEqual(endpoint.compare_and_set(-65.25, -65.0), ("moved", -65.0, pct(-65.0)))
+        self.assertEqual(endpoint.compare_and_set(-1.5, 4.0), ("moved", 0.0, 100.0, False))
+        self.assertEqual(endpoint.compare_and_set(0.0, -70.0), ("moved", -65.25, 0.0, False))
+        self.assertEqual(endpoint.compare_and_set(-65.25, -65.0), ("moved", -65.0, pct(-65.0), False))
         self.assertEqual([s[1] for s in gridless.volume.sets], [0.0, -65.25, -65.0])
 
     def test_each_set_carries_a_new_event_id_with_this_endpoints_prefix(self):
@@ -467,6 +496,59 @@ class EndpointSetTests(EndpointCase):
         self.assertTrue(endpoint.needs_reacquire)
         self.assertEqual(endpoint.set_pct(-20.0, 40)[0], "failed")
         self.assertEqual(endpoint.read(), (-20.0, pct(-20.0), False))
+
+    def test_the_result_is_what_windows_has_after_the_set_not_what_was_asked(self):
+        """The flow credits a step with what Windows did and counts the rest as the listener's change, so the result
+        is the read-back, even when another writer moved Windows right after the set or the device landed
+        elsewhere."""
+        speakers = self.windows.add("speakers", db=-20.0)
+        endpoint = volume.Endpoint(self.events)
+
+        def another_writer(v):
+            v.db = -12.0
+
+        def lands_lower(v):
+            v.db -= 0.25
+        cases = [(another_writer, lambda: endpoint.compare_and_set(-20.0, -19.5), -12.0),
+                 (another_writer, lambda: endpoint.set_pct(-20.0, 40.0), -12.0),
+                 (lands_lower, lambda: endpoint.compare_and_set(-20.0, -19.5), -19.75),
+                 (lands_lower, lambda: endpoint.set_pct(-20.0, 40.0), round(pct_db(40.0) - 0.25, 3))]
+        for index, (hook, set_one, landed) in enumerate(cases):
+            with self.subTest(case=index, hook=hook.__name__):
+                speakers.volume.db, speakers.volume.after_set = -20.0, hook
+                self.assertEqual(set_one(), ("moved", landed, pct(landed), False))
+
+    def test_a_set_whose_read_back_fails_is_unknown_not_failed(self):
+        """Windows moved, so 'failed' (nothing moved) would be a lie. A read-back that fails once is tried again;
+        one that keeps failing gives 'unknown', and the owner's next reading is the step's read-back."""
+        speakers = self.windows.add("speakers", db=-20.0)
+        endpoint = volume.Endpoint(self.events)
+        speakers.volume.after_set = lambda v: setattr(v, "failing_reads", 1)
+        self.assertEqual(endpoint.compare_and_set(-20.0, -19.5), ("moved", -19.5, pct(-19.5), False))
+        self.assertFalse(endpoint.needs_reacquire)
+        for set_one in (lambda: endpoint.compare_and_set(-19.5, -18.75), lambda: endpoint.set_pct(-18.75, 40.0)):
+            speakers.volume.after_set = lambda v: setattr(v, "failing_reads", 2)
+            result = set_one()
+            self.assertEqual(result[0], "unknown")
+            self.assertIn("0x80004005", result[1])
+            self.assertTrue(endpoint.needs_reacquire)
+            # What the owner does next: reacquire, which reads Windows again; the set had gone through.
+            self.assertEqual(endpoint.reacquire(), (speakers.volume.db, pct(speakers.volume.db), False))
+        self.assertEqual([s[1] for s in speakers.volume.sets], [-19.5, -18.75, 0.4])
+
+    def test_set_pct_only_lowers(self):
+        """The hold lowers Windows. A target above the current reading is a slip of the caller: nothing is set."""
+        speakers = self.windows.add("speakers", db=pct_db(40.0))
+        endpoint = volume.Endpoint(self.events)
+        for target in (40.5, 60, 150):
+            with self.subTest(target=target):
+                result = endpoint.set_pct(pct_db(40.0), target)
+                self.assertEqual(result[0], "failed")
+                self.assertIn("only lowers", result[1])
+        self.assertEqual(speakers.volume.sets, [])
+        self.assertFalse(endpoint.needs_reacquire)
+        self.assertEqual(endpoint.set_pct(pct_db(40.0), 40.0)[0], "moved")      # the same level is no raise
+        self.assertEqual(endpoint.set_pct(pct_db(40.0), 38.0), ("moved", pct_db(38.0), 38.0, False))
 
     def test_a_basis_or_target_that_is_not_a_number_sets_nothing(self):
         speakers = self.windows.add("speakers", db=-20.0)
@@ -567,7 +649,7 @@ class EndpointDeviceTests(EndpointCase):
         self.assertEqual(len(self.windows.enumerators), 1, "a plain device change made a new enumerator")
         notify(old, 0.9, False, bytes(16))
         self.assertEqual(self.drain(), [], "an event of the old device reached the queue")
-        self.assertEqual(endpoint.compare_and_set(-30.0, -28.0), ("moved", -28.5, pct(-28.5, -60.0)))
+        self.assertEqual(endpoint.compare_and_set(-30.0, -28.0), ("moved", -28.5, pct(-28.5, -60.0), False))
 
     def test_without_an_output_device_every_answer_says_so(self):
         endpoint = volume.Endpoint(self.events)
