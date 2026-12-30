@@ -115,7 +115,8 @@ R8  First look: no level known for this device and the music sounds with no gest
     (dev/SPEC.md V8).
 R9  One level per output device; '' holds a level set before the device was known. The gain is one value.
 R10 The keys' own label and the end of the flyout presses belong to keys.py (agent design choice 2026-12-30); here a
-    tap only answers what it did (`key_up` returns `said`).
+    tap only answers what it did (`key_up` returns `said`; the owner answers with `tap_said` once the actions are
+    done, so a Windows part that did not land is never called 'raised').
 """
 
 from __future__ import annotations
@@ -361,8 +362,12 @@ class Flow:
         silence (the second review of #285). The same holds for a clamp the earlier flow made within one delivery of
         the restart: published, but not yet played and reported by the page when the worker stopped, it is undone
         until the next silence, because the page reports the gain from before it (an accepted cost, the eleventh review
-        of #282). A Windows raise the earlier flow read in silence is not among them: it is clamped at its reading (see
-        reading()). Default False: lead entry as before."""
+        of #282): by however much that clamp took off (the walks found up to about 34 dB, a lead-entry cut the page
+        had not played yet), never louder than what the page was playing. A Windows raise the earlier flow read in
+        silence is not among them: it is clamped at its reading (see reading()). A gesture still open at the restart is
+        lost with the earlier flow: its raise stays heard until the next silence, then the stored level applies, with no
+        like (an accepted cost, the twelfth review of #282; a planned restart settles it first, #285). Default False:
+        lead entry as before."""
         before, out = self.state(), []
         reentry = self.lead
         # R7: a re-adopt while the music may sound keeps what is heard just before it (the eighth review of #282),

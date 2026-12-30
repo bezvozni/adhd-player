@@ -1005,11 +1005,13 @@ class Tap(unittest.TestCase):
         # asked; nothing raised in total: no like, no raise time, and tap_said says no_room. With 0.5 dB of the gain's
         # room, that part stays raised whatever the set does.
         db0 = db_of(40)
-        cases = ('moved', 'moved halfway', 'moved beyond', 'moved below the basis', 'failed', 'changed',
+        cases = ('moved', 'moved halfway', 'moved beyond', 'moved below the basis', 'moved a hair', 'failed', 'changed',
                  'unknown, read-back', 'unknown, read-back halfway', 'unknown, failed re-read', 'unknown, follow',
                  'unknown, device')
         for gain in (0.0, -0.5):
             for case in cases:
+                if case == 'moved a hair' and gain:
+                    continue                    # 0.005 dB landed matters only where it is all the tap raised
                 with self.subTest(gain=gain, case=case):
                     flow = leading(gain=gain, level=db0 + gain + 6.0, db=db0, pct=40.0)
                     actions, said = flow.key_up(T0 + 1_000)
@@ -1019,7 +1021,7 @@ class Tap(unittest.TestCase):
                     self.assertEqual((said, flow.tap_said, of(F.Like, actions), flow.raise_times),
                                      ('raised', 'raised', [], []), 'the like awaits the set')
                     moved = {'moved': part, 'moved halfway': part / 2, 'moved beyond': part + 0.3,
-                             'moved below the basis': -0.2, 'unknown, read-back': part,
+                             'moved below the basis': -0.2, 'moved a hair': 0.005, 'unknown, read-back': part,
                              'unknown, read-back halfway': part / 2}.get(case)
                     if case.startswith('moved'):
                         done = flow.set_result(tap, 'moved', db0 + moved, pct_of(db0 + moved), T0 + 1_010)
