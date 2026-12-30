@@ -17,6 +17,15 @@ class Failed(Exception):
     """The lookup could not be done now (network, HTTP error, bad answer); it is tried again later."""
 
 
+class Partial(Failed):
+    """A weaker answer was found while a better source could not be asked: value is shown now, and the lookup is
+    tried again later like a failure."""
+
+    def __init__(self, value, cause):
+        super().__init__(f"fallback kept while a better source failed: {cause}")
+        self.value = value
+
+
 def url_with(url, params=None):
     return url + ("?" + urlencode(params) if params else "")
 

@@ -10,7 +10,10 @@ next poll. The finders live in lyrics.py (YouTube Music, LRCLIB), videos.py (You
 (genius.com) and translate.py (Google Translate's keyless endpoint); http.py is their one HTTP helper.
 
 Cache: one JSON file per track in cache/track-media/ (sha1 of v), at most MAX_FILES files. A part found is kept
-FOUND_S, "not found" MISSING_S; a failed lookup answers null and is tried again after RETRY_S.
+FOUND_S, "not found" MISSING_S; a failed lookup answers null and is tried again after RETRY_S. So is a weaker answer
+found while a better source failed (plain lyrics while LRCLIB timed out): it is shown meanwhile. An entry that could
+not be saved (a read-only or full disk) is kept in memory, so the page still gets it and it is not looked up again
+on every poll.
 """
 import copy
 import hashlib
@@ -25,7 +28,7 @@ from pathlib import Path
 import music
 import ytsearch
 
-from . import genius, lyrics, translate, videos
+from . import genius, http, lyrics, match, translate, videos
 
 PARTS = ("lyrics", "clip", "live", "genius", "translation")
 FOUND_S = 30 * 86400
@@ -33,10 +36,14 @@ MISSING_S = 3 * 86400
 RETRY_S = 30 * 60
 MAX_FILES = 600
 MAX_QUEUE = 50
+MAX_UNSAVED = 50
+REPLACE_TRIES, REPLACE_GAP_S = 5, 0.05   # Windows refuses to replace a file another thread is reading; wait a moment
+STALE_TMP_S = 3600
 YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 BACKGROUND = True   # False: nothing starts a thread; run_queued() does the work (tests)
 
 _queue = OrderedDict()   # v -> (artist, title, duration), most recent request first
+_unsaved = OrderedDict()   # v -> entry that could not be written, newest last; read() prefers it to the file
 _running = set()
 _cond = threading.Condition()
 _thread = [None]
@@ -80,8 +87,9 @@ def status(record, now):
     """(value to show, needs a lookup, pending) of one cached part."""
     record = record or {}
     value = record.get("value")
-    if record.get("failed_at") and now - record["failed_at"] < RETRY_S:
-        return value, False, False
+    if record.get("failed_at"):   # the last lookup failed, or kept a fallback while a better source failed
+        due = now - record["failed_at"] >= RETRY_S
+        return value, due, due and value is None
     found_at = record.get("found_at")
     if found_at is not None and now - found_at < (FOUND_S if value is not None else MISSING_S):
         return value, False, False
@@ -126,6 +134,10 @@ def cache_path(v):
 
 
 def read(v):
+    with _cond:
+        unsaved = _unsaved.get(v)
+    if unsaved is not None:
+        return copy.deepcopy(unsaved)
     try:
         entry = json.loads(cache_path(v).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -133,19 +145,64 @@ def read(v):
     return entry if isinstance(entry, dict) and entry.get("v") == v else {}
 
 
+def save(entry):
+    """write() the entry; when it cannot be saved, keep it in memory (read() answers from there) and go on."""
+    v = entry["v"]
+    try:
+        write(entry)
+    except OSError as e:
+        with _cond:
+            _unsaved[v] = copy.deepcopy(entry)
+            _unsaved.move_to_end(v)
+            while len(_unsaved) > MAX_UNSAVED:
+                _unsaved.popitem(last=False)
+        music.log(f"track media: could not save {v}: {type(e).__name__} {str(e)[:160]}")
+        return
+    with _cond:
+        _unsaved.pop(v, None)
+
+
 def write(entry):
-    """Save atomically; a new file beyond MAX_FILES drops the oldest ones."""
+    """Save atomically; a new file beyond MAX_FILES drops the oldest ones. Raises OSError when it could not be saved,
+    leaving no tmp file behind."""
     path = cache_path(entry["v"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.exists()
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = not path.exists()
+        tmp.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+        _replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     if new:
         prune(keep=path)
 
 
+def _replace(tmp, path):
+    """os.replace, tried again for a moment while the file is open elsewhere (Windows refuses with PermissionError
+    while the HTTP handler reads it)."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_GAP_S)
+
+
 def prune(keep=None):
+    """Drop the oldest files beyond MAX_FILES, and tmp files left by a writer that stopped halfway."""
+    for path in cache_dir().glob("*.tmp"):
+        try:
+            if time.time() - path.stat().st_mtime > STALE_TMP_S:
+                path.unlink()
+        except OSError:
+            pass
     files = []
     for path in cache_dir().glob("*.json"):
         try:
@@ -227,16 +284,14 @@ class Track:
         self._song = self._watch = None
 
     def song_id(self):
-        """The YouTube Music id: v itself when it is one, else the song found for "artist — title". Raises when the
-        search could not be done."""
+        """The YouTube Music id: v itself when it is one, else the song found for "artist — title" when it is this
+        song (None otherwise). Raises when the search could not be done."""
         if self._song is None:
             try:
                 if YOUTUBE_ID.fullmatch(self.v):
                     self._song = (self.v, None)
                 elif self.artist and self.title:
-                    hit = ytsearch.resolve(self.artist, self.title) or {}
-                    vid = hit.get("videoId") if isinstance(hit, dict) else None
-                    self._song = (vid if YOUTUBE_ID.fullmatch(vid or "") else None, None)
+                    self._song = (same_song(ytsearch.resolve(self.artist, self.title), self.artist, self.title), None)
                 else:
                     self._song = (None, None)
             except Exception as e:
@@ -257,6 +312,19 @@ class Track:
         return self._watch[0]
 
 
+def same_song(hit, artist, title):
+    """The id of a song search hit when it names the track's title and one of its artists, else None. resolve()
+    falls back to its first hit, which may be another song; its lyrics and video must not be taken for this one."""
+    if not isinstance(hit, dict):
+        return None
+    vid = hit.get("videoId")
+    if not (isinstance(vid, str) and YOUTUBE_ID.fullmatch(vid)):
+        return None
+    if match.contains(hit.get("title"), title) and match.any_artist_in(music.names(hit), artist):
+        return vid
+    return None
+
+
 def _find(part, track, parts):
     try:
         song_id = track.song_id()
@@ -272,8 +340,13 @@ def _find(part, track, parts):
         found = videos.live(song_id, track.artist, track.title, track.duration, {track.v, clip.get("id")})
     else:
         found = genius.find(track.artist, track.title)
-    if found is None and song_error is not None and part in ("lyrics", "clip"):
-        raise song_error   # the song itself could not be found now: try again later, not "no lyrics"
+    if song_error is not None and part in ("lyrics", "clip"):
+        # The song itself could not be found now: nothing found is "try again later", not "no lyrics"; untimed
+        # lyrics or a searched video are kept meanwhile, as YouTube Music's own may be better.
+        if found is None:
+            raise song_error
+        if part == "clip" or not found.get("timed"):
+            raise http.Partial(found, song_error)
     return found
 
 
@@ -288,10 +361,14 @@ def work(v, artist, title, duration):
             continue
         try:
             parts[part] = {"value": _find(part, track, parts), "found_at": time.time()}
+        except http.Partial as e:   # shown now, looked up again after RETRY_S
+            now = time.time()
+            parts[part] = {"value": e.value, "found_at": now, "failed_at": now}
+            music.log(f"track media: {part} for {v} kept a fallback: {str(e)[:160]}")
         except Exception as e:
             parts[part] = dict(parts.get(part) or {}, failed_at=time.time())
             music.log(f"track media: {part} for {v} failed: {type(e).__name__} {str(e)[:160]}")
-        write(entry)
+        save(entry)
     texts = translate.texts_of(parts.get("lyrics", {}).get("value"), parts.get("genius", {}).get("value"))
     if not any(texts):
         return
@@ -304,4 +381,4 @@ def work(v, artist, title, duration):
     except Exception as e:
         parts["translation"] = dict(record if record.get("of") == key else {}, failed_at=time.time(), of=key)
         music.log(f"track media: translation for {v} failed: {type(e).__name__} {str(e)[:160]}")
-    write(entry)
+    save(entry)

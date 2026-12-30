@@ -6,7 +6,9 @@ clip: the song itself when YouTube Music calls it the official music video (MUSI
 live: a video search hit for "artist title live" that names the song, the artist and a live marker (concert,
       festival, session, Tiny Desk...), preferring ones shorter than LIVE_MAX_RATIO × the song.
 Every chosen video must play inside another page (get_song: status OK and playableInEmbed); at most MAX_CHECKS
-videos are checked per part. Searches go through ytsearch (its cache), YouTube Music calls through music.anon().
+videos are checked per part. A video chosen after a better candidate could not be had or checked is kept for now
+and looked for again later (http.Partial). Searches go through ytsearch (its cache), YouTube Music calls through
+music.anon().
 """
 import re
 
@@ -29,7 +31,7 @@ LIVE_SKIP = ("lyric", "lyrics", "cover", "karaoke", "reaction", "tutorial", "rem
 
 def clip(song_id, artist, title, watch):
     """{"id", "title", "channel"} of the music video, None when there is none. Raises when none was found and a
-    call failed."""
+    call failed, and http.Partial holding a search hit found after the official video could not be had or checked."""
     errors = []
 
     def candidates():
@@ -103,7 +105,9 @@ def _shorter(hit, limit):
 
 
 def first_embeddable(candidates, errors, seen=()):
-    """The first candidate that plays inside another page, as {"id", "title", "channel"}; at most MAX_CHECKS checks."""
+    """The first candidate that plays inside another page, as {"id", "title", "channel"}; at most MAX_CHECKS checks.
+    errors holds what failed so far; one that came before the chosen video makes it a Partial (a better one may exist),
+    and with no video found the first error is raised."""
     seen, checks = set(seen), 0
     for hit in candidates:
         vid = hit.get("videoId") or ""
@@ -114,10 +118,15 @@ def first_embeddable(candidates, errors, seen=()):
             break
         checks += 1
         try:
-            if embeddable(vid):
-                return {"id": vid, "title": hit.get("title") or "", "channel": music.names(hit)}
+            ok = embeddable(vid)
         except Exception as e:
             errors.append(e)
+            continue
+        if ok:
+            found = {"id": vid, "title": hit.get("title") or "", "channel": music.names(hit)}
+            if errors:
+                raise http.Partial(found, errors[0])
+            return found
     if errors:
         raise http.Failed(f"video lookup: {errors[0]}")
     return None

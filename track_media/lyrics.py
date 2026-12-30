@@ -26,7 +26,9 @@ CYRILLIC = re.compile(r"[\u0400-\u04FF]")
 
 def find(song_id, artist, title, duration, watch):
     """The lyrics block of the contract, or None when no source has lyrics. Raises when nothing was found and a
-    source could not be asked (the lookup is tried again later). watch() gives the song's watch playlist."""
+    source could not be asked (the lookup is tried again later), and http.Partial holding the untimed block when
+    only plain text was found while a source that may have had the times could not be asked. watch() gives the
+    song's watch playlist."""
     failures, plain = [], None
     if song_id:
         try:
@@ -46,8 +48,11 @@ def find(song_id, artist, title, duration, watch):
             return block(synced, duration)
         if plain is None and not instrumental:
             plain = lrclib_plain
-    if plain:
-        return block(plain, duration)
+    found = block(plain, duration) if plain else None
+    if found and failures:   # show the plain text now, look for the timed lyrics again later
+        raise http.Partial(found, failures[0])
+    if found:
+        return found
     if failures:
         raise http.Failed(f"lyrics: {failures[0]}")
     return None

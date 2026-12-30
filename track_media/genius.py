@@ -76,17 +76,19 @@ def matches(result, artist, title):
 
 
 def line_index(fragment, lines):
-    """Index of the lyric line the fragment starts in (equal, contained, or the line begins the fragment), or None."""
+    """Index of the lyric line the fragment starts in, or None: the first line equal to it, else the first that
+    contains it, else the longest line that begins it (Genius breaks lines differently; a short "Oh" must not win)."""
     first = next((part for part in str(fragment or "").split("\n") if match.loose(part)), "")
     frag = match.loose(first)
     if not frag:
         return None
     texts = [match.loose(line.get("text")) for line in lines or []]
-    for fits in (lambda t: t == frag, lambda t: f" {frag} " in f" {t} ", lambda t: frag.startswith(t + " ")):
+    for fits in (lambda t: t == frag, lambda t: f" {frag} " in f" {t} "):
         for i, text in enumerate(texts):
             if text and fits(text):
                 return i
-    return None
+    starts = [i for i, text in enumerate(texts) if text and frag.startswith(text + " ")]
+    return max(starts, key=lambda i: len(texts[i])) if starts else None   # max keeps the first of equals
 
 
 def cap(text, limit):

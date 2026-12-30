@@ -58,6 +58,7 @@ class FakeYouTubeMusic:
         self.watch = {}        # videoId -> watch playlist
         self.lyrics = {}       # browseId -> get_lyrics answer, or an exception
         self.blocked = set()   # videoIds that may not play inside another page
+        self.song_errors = {}  # videoId -> exception raised by its playability check
         self.searches = {}     # (filter, query) -> hits
         self.calls = []
 
@@ -77,6 +78,8 @@ class FakeYouTubeMusic:
 
     def get_song(self, videoId):
         self.calls.append(("song", videoId))
+        if videoId in self.song_errors:
+            raise self.song_errors[videoId]
         if videoId in self.blocked:
             return {"playabilityStatus": {"status": "OK", "playableInEmbed": False}}
         return {"playabilityStatus": dict(OK_EMBED)}
@@ -171,7 +174,9 @@ class Base(unittest.TestCase):
             self.addCleanup(p.stop)
         track_media._queue.clear()
         track_media._running.clear()
+        track_media._unsaved.clear()
         self.addCleanup(track_media._queue.clear)
+        self.addCleanup(track_media._unsaved.clear)
 
     def watch(self, song=SONG, tracks=(), browse_id=None):
         self.yt.watch[song] = {"tracks": list(tracks), "lyrics": browse_id}
@@ -267,6 +272,19 @@ class LyricsTests(Base):
         self.web.lrclib_get = {"trackName": TITLE, "duration": 200, "syncedLyrics": "[00:01.00]found anyway"}
         self.assertEqual(self.find_lyrics()["lines"][0]["text"], "found anyway")
 
+    def test_plain_text_found_while_a_better_source_failed_is_shown_but_tried_again(self):
+        self.watch(browse_id="MPLYt_plain")
+        self.yt.lyrics["MPLYt_plain"] = {"lyrics": "I was a liar", "source": None, "hasTimestamps": False}
+        self.web.lrclib_get = web.Failed("timed out")   # LRCLIB might have had the timed lyrics
+        with self.assertRaises(web.Partial) as caught:
+            self.find_lyrics()
+        self.assertEqual((caught.exception.value["source"], caught.exception.value["timed"]), ("YouTube Music", False))
+        self.yt.lyrics["MPLYt_plain"] = ConnectionError("offline")   # YouTube Music might have had them
+        self.web.lrclib_get = {"trackName": TITLE, "duration": 200, "plainLyrics": "I was a liar"}
+        with self.assertRaises(web.Partial) as caught:
+            self.find_lyrics()
+        self.assertEqual((caught.exception.value["source"], caught.exception.value["timed"]), ("LRCLIB", False))
+
 
 class WordTimeTests(unittest.TestCase):
     def test_each_word_gets_a_share_proportional_to_its_letters_plus_one(self):
@@ -320,6 +338,26 @@ class VideoTests(Base):
         found = videos.clip(SONG, ARTIST, TITLE, track_media.Track(SONG, ARTIST, TITLE, 200).watch)
         self.assertEqual(found["id"], vid("officVid"))
         self.assertEqual(self.yt.checked(), [SONG, vid("officVid")])
+
+    def test_a_search_hit_found_while_the_official_video_could_not_be_checked_is_tried_again(self):
+        self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [hit("plainVid", "Mira Vale - Liar")]
+        self.watch(tracks=[track("liarSong", "Liar", OMV)])
+        self.yt.song_errors[SONG] = ConnectionError("offline")
+        with self.assertRaises(web.Partial) as caught:
+            videos.clip(SONG, ARTIST, TITLE, track_media.Track(SONG, ARTIST, TITLE, 200).watch)
+        self.assertEqual(caught.exception.value["id"], vid("plainVid"))
+
+        def offline():
+            raise ConnectionError("offline")
+        with self.assertRaises(web.Partial) as caught:   # the watch playlist would have named the official video
+            videos.clip(SONG, ARTIST, TITLE, offline)
+        self.assertEqual(caught.exception.value["id"], vid("plainVid"))
+        self.yt.searches[("videos", f"{ARTIST} {TITLE} live")] = [
+            hit("glasto", "Mira Vale - Liar (Glastonbury 2025)"), hit("kexp", "Mira Vale - Liar (Live on KEXP)")]
+        self.yt.song_errors[vid("glasto")] = ConnectionError("offline")
+        with self.assertRaises(web.Partial) as caught:
+            videos.live(SONG, ARTIST, TITLE, 200)
+        self.assertEqual(caught.exception.value["id"], vid("kexp"))
 
     def test_at_most_four_videos_are_checked(self):
         self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [hit(f"blocked{i}", f"Mira Vale - Liar {i}")
@@ -424,6 +462,11 @@ class GeniusTests(Base):
         self.assertEqual([genius.line_index(f, lines) for f in (
             "I was a liar", "gave in to the fire", "Not a line of this song",
             "I know I should’ve fought it\nAt least", "I was a liar I gave in")], [0, 1, None, 2, 0])
+
+    def test_a_short_line_that_begins_the_fragment_loses_to_the_longer_one(self):
+        lines = [{"text": t} for t in ("Oh", "I was a liar", "Oh my god what a day", "said the man", "Oh my god")]
+        self.assertEqual(genius.line_index("Oh my god what a day, said the man", lines), 2)
+        self.assertEqual(genius.line_index("Oh, she left", lines), 0)
 
     def test_no_matching_song_is_null(self):
         self.web.genius_search["response"]["sections"][0]["hits"] = [genius_hit(11, "Liar", "Someone Else"),
@@ -551,13 +594,96 @@ class LookupTests(Base):
         self.assertEqual(track_media.status({"failed_at": now - 31 * 60}, now), (None, True, True))
 
     def test_another_platforms_track_is_found_on_youtube_music_by_artist_and_title(self):
-        self.yt.searches[("songs", f"{ARTIST} {TITLE}")] = [{"videoId": SONG, "title": "Liar", "resultType": "song"}]
+        self.yt.searches[("songs", f"{ARTIST} {TITLE}")] = [{"videoId": SONG, "title": "Liar", "resultType": "song",
+                                                             "artists": [{"name": ARTIST, "id": "UC1"}]}]
         track_media.lookup("sp:4uLU6hMCjMI75M1A2tKUQC", ARTIST, TITLE, 200)
         track_media.run_queued()
         answer = track_media.lookup("sp:4uLU6hMCjMI75M1A2tKUQC", ARTIST, TITLE, 200)
         self.assertEqual((answer["v"], answer["clip"]["id"], answer["lyrics"]["source"]),
                          ("sp:4uLU6hMCjMI75M1A2tKUQC", SONG, "YouTube Music"))
         self.assertIn(("watch", SONG), self.yt.calls)
+
+    def test_a_song_search_hit_of_another_song_is_not_taken_for_another_platforms_track(self):
+        other = vid("otherSong")
+        self.watch(song=other, tracks=[track("otherSong", "Kukushka", OMV)], browse_id="MPLYt_other")
+        self.yt.lyrics["MPLYt_other"] = TIMED
+        for n, hits in enumerate((
+                [{"videoId": other, "title": "Kukushka", "resultType": "song", "artists": [{"name": ARTIST}]}],
+                [{"videoId": other, "title": "Liar", "resultType": "song", "artists": [{"name": "Other Band"}]}])):
+            with self.subTest(hits=hits):
+                v = f"sp:track{n}"
+                self.yt.searches[("songs", f"{ARTIST} {TITLE}")] = hits
+                track_media.lookup(v, ARTIST, TITLE, 200)
+                track_media.run_queued()
+                answer = track_media.lookup(v, ARTIST, TITLE, 200)
+                self.assertEqual((answer["pending"], answer["clip"], answer["lyrics"]), ([], None, None))
+                self.assertNotIn(("watch", other), self.yt.calls)
+                self.assertIn(lyrics.LRCLIB + "/search", self.web.urls())   # LRCLIB was asked instead
+
+    def test_plain_lyrics_found_while_lrclib_failed_are_shown_and_tried_again_later(self):
+        self.yt.lyrics["MPLYt_liar"] = {"lyrics": "I was a liar\nI gave in to the fire", "source": None,
+                                        "hasTimestamps": False}
+        self.web.lrclib_get = web.Failed("timed out")
+        track_media.lookup(SONG, ARTIST, TITLE, 200)
+        track_media.run_queued()
+        answer = track_media.lookup(SONG, ARTIST, TITLE, 200)
+        self.assertEqual((answer["pending"], answer["lyrics"]["timed"]), ([], False))
+        self.assertEqual(list(track_media._queue), [])   # not again before the retry time
+
+        entry = track_media.read(SONG)
+        entry["parts"]["lyrics"]["failed_at"] -= track_media.RETRY_S + 1
+        track_media.write(entry)
+        self.web.lrclib_get = {"trackName": TITLE, "duration": 200, "syncedLyrics": LRC}
+        answer = track_media.lookup(SONG, ARTIST, TITLE, 200)
+        self.assertEqual((answer["pending"], answer["lyrics"]["timed"]), ([], False))   # shown while looked up
+        self.assertEqual(list(track_media._queue), [SONG])
+        track_media.run_queued()
+        answer = track_media.lookup(SONG, ARTIST, TITLE, 200)
+        self.assertEqual((answer["lyrics"]["source"], answer["lyrics"]["timed"]), ("LRCLIB", True))
+        self.assertEqual(answer["lyrics"]["lines"][0]["ru"], "RU I was a liar")
+
+    def test_a_save_refused_for_a_moment_is_tried_again(self):
+        real, refusals = os.replace, []
+
+        def busy(src, dst):   # Windows refuses to replace a file that another thread is reading
+            if len(refusals) < 2:
+                refusals.append(dst)
+                raise PermissionError(13, "in use")
+            real(src, dst)
+        with patch.object(track_media.os, "replace", busy), patch.object(track_media, "REPLACE_GAP_S", 0):
+            track_media.write({"v": SONG, "parts": {}})
+        self.assertEqual(len(refusals), 2)
+        self.assertEqual(track_media.read(SONG), {"v": SONG, "parts": {}})
+        self.assertFalse(list(track_media.cache_dir().glob("*.tmp")))
+
+    def test_a_cache_that_cannot_be_saved_still_answers_and_is_not_looked_up_on_every_poll(self):
+        def refused(src, dst):
+            raise PermissionError(13, "read-only")
+        with patch.object(track_media.os, "replace", refused), patch.object(track_media, "REPLACE_GAP_S", 0):
+            track_media.lookup(SONG, ARTIST, TITLE, 200)
+            track_media.run_queued()
+            asked = len(self.web.calls) + len(self.yt.calls)
+            self.assertIn(genius.API + "/search/song", self.web.urls())   # every part was tried in that one run
+            answer = track_media.lookup(SONG, ARTIST, TITLE, 200)   # the page's next poll
+            self.assertEqual(list(track_media._queue), [])
+            track_media.run_queued()
+        self.assertEqual(answer["pending"], [])
+        self.assertEqual(answer["lyrics"]["lines"][0]["ru"], "RU I was a liar")
+        self.assertEqual(len(self.web.calls) + len(self.yt.calls), asked)   # nothing was looked up again
+        self.assertFalse(track_media.cache_path(SONG).exists())
+        self.assertFalse(list(track_media.cache_dir().glob("*.tmp")))
+        track_media.save(track_media.read(SONG))   # saved once the folder takes it again
+        self.assertTrue(track_media.cache_path(SONG).exists())
+        self.assertEqual(track_media._unsaved, {})
+
+    def test_a_stale_tmp_file_is_removed_when_the_cache_is_pruned(self):
+        track_media.cache_dir().mkdir(parents=True)
+        stale, fresh = (track_media.cache_dir() / f"{name}.json.1.2.tmp" for name in ("stale", "fresh"))
+        for path in (stale, fresh):
+            path.write_text("{", encoding="utf-8")
+        os.utime(stale, (time.time() - 2 * 3600,) * 2)
+        track_media.write({"v": "newest", "parts": {}})
+        self.assertEqual((stale.exists(), fresh.exists()), (False, True))
 
     def test_the_cache_keeps_at_most_its_limit_dropping_the_oldest(self):
         with patch.object(track_media, "MAX_FILES", 3):
