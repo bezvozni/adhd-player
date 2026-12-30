@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""How long the listener heard silence before each track start, and where the time went (issue #287).
+
+The page keeps one record per silence. It opens when the listener leaves a track (or the page opens) and closes when
+the next track sounds, or when a pause, another window or closing the page ends it first. The page sends it with
+navigator.sendBeacon to POST /api/start-timing, never through its event chain. The worker notes how long its own
+/api/next and /api/audio answers take (begin and end below), joins the ones whose time overlaps the silence by the
+clock the page and the worker share on this machine, and writes one line to the worker log:
+
+  player: start silence_ms=... cause=... ended=... (the tokens of LINE, in that order, '-' for an empty value)
+
+dev/SPEC.md 2.1 says how to read the line and grep for it. The line carries ids and numbers only, never a title or an
+artist, because worker log lines get quoted in issues. Nothing here opens the database or takes music._lock.
+"""
+import collections
+import math
+import re
+import threading
+import time
+
+CAUSES = ("first", "end", "early", "alt_x", "unplayable", "undo", "resume", "swap", "retry")
+ENDINGS = ("playing", "paused", "yielded", "closed")
+PENDING = ("event", "next")
+LIMIT = 1e8   # milliseconds (27 hours): a page number above it, or below 0, is not a measurement
+SLACK = 0.2   # seconds: a request that reached the worker this close to the silence still belongs to it
+SAFE = re.compile(r"[^A-Za-z0-9:._-]+")   # whatever else is in an id or a failure code becomes '_'
+
+# The page's numbers, in milliseconds or counts.
+NUMBERS = ("silence_ms", "named_ms", "worker_ms", "event_ms", "next_ms", "next_calls", "load_ms", "audio_ms",
+           "primed_ms", "tries", "empty", "failed", "skips", "page_ms")
+# The tokens of the line, in their fixed order.
+LINE = ("silence_ms", "cause", "ended", "named_ms", "worker_ms", "event_ms", "next_ms", "next_calls", "pending",
+        "srv_next_ms", "srv_next_calls", "srv_next_open", "load_ms", "audio_ms", "preloaded", "ready", "primed_ms",
+        "storage", "seek", "served", "arrived_ms", "tries", "empty", "failed", "fail", "skips", "page_ms", "late_ms",
+        "up_s", "v")
+
+_notes = collections.deque(maxlen=128)   # the worker's latest /api/next and /api/audio answers
+_notes_lock = threading.Lock()           # guards the deque only; never music._lock
+
+
+def begin(kind, video_id="", source=""):
+    """A request of `kind` ('next' or 'audio') reached the worker; end() marks when its answer was ready."""
+    note = {"kind": kind, "v": str(video_id or ""), "started": time.time(), "ms": None, "source": source}
+    with _notes_lock:
+        _notes.append(note)
+    return note
+
+
+def end(note, source=None):
+    """The answer is ready (for audio: the bytes, before they are sent). `source` says where the bytes came from."""
+    note["ms"] = (time.time() - note["started"]) * 1000
+    if source is not None:
+        note["source"] = source
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(round(value)) if 0 <= value <= LIMIT else None
+
+
+def _choice(value, allowed):
+    return value if isinstance(value, str) and value in allowed else None
+
+
+def _flag(value):
+    return ("true" if value else "false") if isinstance(value, bool) else None
+
+
+def _token(value, size):
+    return (SAFE.sub("_", value)[:size] or None) if isinstance(value, str) else None
+
+
+def _ready(value):
+    """HTMLMediaElement.readyState: 0 (nothing) to 4 (enough to play through)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 4 else None
+
+
+def _joined(kind, began, ended, now, video_id=None):
+    """(note, ms of it inside [began, ended]) for each noted request of `kind` whose time overlaps the silence,
+    oldest first. A request that began before the leave and was answered inside the silence counts too."""
+    with _notes_lock:
+        notes = list(_notes)
+    found = []
+    for note in notes:
+        if note["kind"] != kind or (video_id is not None and _token(note["v"], 40) != video_id):
+            continue
+        stop = now if note["ms"] is None else note["started"] + note["ms"] / 1000
+        if note["started"] > ended + SLACK or stop < began - SLACK:
+            continue
+        found.append((note, max(0.0, min(stop, ended) - max(note["started"], began)) * 1000))
+    return found
+
+
+def record(body, now=None, up_s=None):
+    """The worker log line for one start record from the page, or None when the body is not such a record.
+    `now` is when the record arrived (time.time()); `up_s` is how long the worker has run."""
+    if not isinstance(body, dict):
+        return None
+    values = {key: _number(body.get(key)) for key in NUMBERS}
+    silence = values["silence_ms"]
+    if silence is None:
+        return None
+    now = time.time() if now is None else now
+    left_at = body.get("left_at")
+    # The page's Date.now() at the leave. The arrival time would be wrong when the beacon itself waited in the
+    # browser's connection queue, which is one of the delays this record is there to show.
+    known = (not isinstance(left_at, bool) and isinstance(left_at, (int, float)) and math.isfinite(left_at)
+             and now - 2 * 86400 <= left_at / 1000 <= now + 60)
+    began = left_at / 1000 if known else now - silence / 1000
+    heard = began + silence / 1000   # the first sound, or the pause or close that ended the silence
+    named = values["named_ms"]
+    # The worker's /api/next answers count while the page still waited for a track to be named, as the page's next_ms.
+    nexts = _joined("next", began, began + named / 1000 if named is not None else heard, now)
+    video_id = _token(body.get("v"), 40)
+    preloaded = _flag(body.get("preloaded"))
+    audio = _joined("audio", began, heard, now, video_id) if video_id else []
+    if audio:
+        first = audio[0][0]
+        took = first["ms"] if first["ms"] is not None else (now - first["started"]) * 1000
+        served = f"{_token(first['source'], 20) or '-'}:{int(took)}" + ("+" if first["ms"] is None else "")
+        arrived = int(round((first["started"] - began) * 1000))
+    else:
+        served = None if video_id is None else "before" if preloaded == "true" else "none"
+        arrived = None
+    values.update(
+        cause=_choice(body.get("cause"), CAUSES), ended=_choice(body.get("ended"), ENDINGS),
+        pending=_choice(body.get("pending"), PENDING),
+        srv_next_ms=int(max((ms for _, ms in nexts), default=0)), srv_next_calls=len(nexts),
+        srv_next_open=sum(1 for note, _ in nexts if note["ms"] is None),
+        preloaded=preloaded, ready=_ready(body.get("ready")),
+        storage=_token(body.get("storage"), 20), seek=_flag(body.get("seek")),
+        served=served, arrived_ms=arrived, fail=_token(body.get("fail"), 30),
+        late_ms=max(0, int(round((now - heard) * 1000))) if known else None,
+        up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None, v=video_id)
+    return "player: start " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in LINE)

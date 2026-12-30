@@ -352,7 +352,7 @@ const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest
 const DEV_PANELS=new URL(location.search,'http://localhost/').searchParams.has('dev');
 const PID=LIVE.prev?.PID??Math.random().toString(36).slice(2); let started=false, gate=null, dwell=0, lastPos=null, halfskip=false;  // dwell: seconds really listened
 addEventListener('pagehide',()=>{
-  commitAltx(true);
+  commitAltx(true); closeSilence('closed');
   if(!GUEST&&!emergencyPaused&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
   navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID}));
 });
@@ -542,7 +542,7 @@ function refreshSingleNext(tracks, options, announced){
     return true;
   })].slice(0,selection.discovery_reserve??Infinity);
 }
-let refillPending=null, refillRequest='', settledTrack=null;
+let refillPending=null, refillRequest='', settledTrack=null, refillTiming=null;
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
 // the audio element and the worker are shared with the newer page, so retired code stops at every point where it
@@ -555,10 +555,13 @@ function refill(){
   const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
+  const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
   refillPending=(async()=>{
     if(eventDelivery) await eventDelivery;
+    timing.asked=performance.now(); silenceWaited('event',timing.began,timing.asked);
     if(!LIVE.alive()) return;
-    const data=await api(request);
+    let data;
+    try{ data=await api(request) }finally{ timing.answered=performance.now(); silenceWaited('next',timing.asked,timing.answered) }
     if(!LIVE.alive()) return;
     const announced=selection?.single_next?visibleQueue()[0]:null;
     if(!Array.isArray(data)) selection=data;
@@ -571,7 +574,7 @@ function refill(){
     else if(exploration&&(!queueVisible()||!data.tracks?.length)) q=[];
     else appendQueue(data.tracks??data);
     primeQueue(); showQueue();
-  })().finally(()=>{ refillPending=null });
+  })().finally(()=>{ refillPending=null; if(refillTiming===timing) refillTiming=null });
   return refillPending;
 }
 if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
@@ -834,7 +837,7 @@ let emergencyPaused=false, emergencyResume=false;
 $('startbtn').onclick=()=>resumePlayback();
 function emergencyPause(){
   emergencyPaused=true;
-  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait();
+  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait(); closeSilence('paused');
   X?.pause();
   started=false;
   for(const audio of B.local.files.values()) audio.pause();
@@ -850,7 +853,12 @@ function resumePlayback(){
   emergencyResume=emergencyPaused&&started_&&same;
   emergencyPaused=false; showQueueLine();
   $('startbtn').textContent='Play music';
-  if(same) return X.play();
+  if(same){
+    // The track was named and never sounded: hearing it now is a start of its own (issue #287).
+    if(!started_&&openSilence('resume')){ nameSilence(); loadSilence(X.audio,cur) }
+    return X.play();
+  }
+  openSilence('resume');
   return play();
 }
 function begun(){
@@ -858,6 +866,7 @@ function begun(){
   clearTimeout(gate); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
+  closeSilence('playing');   // before the next line: an undo plays its track again with started already set
   if(started) return;
   started_=true; started=true; showQueueLine(); if(!emergencyResume) ev('start'); emergencyResume=false;
   // How long from opening the page to the first sound (The owner wants a faster start): one line in worker.log per page.
@@ -866,7 +875,72 @@ function begun(){
 }
 let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
-function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); $('notice').textContent='Could not play “'+cur?.title+'” · '+code+' · Skipping'; ev('unplayable:'+code); X?.pause(); play() }
+function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); $('notice').textContent='Could not play “'+cur?.title+'” · '+code+' · Skipping'; ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
+/* ---- the silence before each track start (issue #287) ----
+   One record per silence. It opens when the listener leaves a track (or the page opens) and closes when the next track
+   sounds, or when a pause, another window or closing the page ends it first. It says where the time went: the event
+   chain (event_ms), the worker naming a track (next_ms, worker_ms, pending), the audio (load_ms, audio_ms, preloaded,
+   ready), and the failures, skips and "No track ready" answers on the way. It goes to the worker as a beacon, never
+   through api() or the event chain, so measuring delays nothing; the worker joins its own timings and writes one line
+   (start_timing.py, dev/SPEC.md 2.1). Nothing is recorded for a guest or a layout check. */
+let silence=GUEST||PREVIEW||LIVE.prev?null:newSilence('first');   // the first silence began when the page opened
+function newSilence(cause){
+  const now=performance.now(), since=cause==='first'?0:now;   // performance.now() counts from the page opening
+  return {cause,since,left_at:Date.now()-(now-since),unnamed:true,namedAt:null,v:'',waitFrom:null,worker:0,event:0,next:0,
+    next_calls:0,load:null,tries:0,empty:0,failed:0,fail:'',skips:0};
+}
+// True when a new silence opened. During an open one the listener still waits: a skip or a failure is counted in it.
+function openSilence(cause,code){
+  if(GUEST||PREVIEW||!LIVE.alive()) return false;
+  const opened=!silence;
+  if(opened) silence=newSilence(cause);
+  const s=silence, skip=cause==='early'||cause==='alt_x';
+  if(cause==='unplayable'){ s.failed++; s.fail=String(code??'') }
+  if(!opened&&skip) s.skips++;
+  if(!opened&&(skip||cause==='unplayable')){ s.unnamed=true; s.load=null }   // the next track is still to be named
+  return opened;
+}
+// play() asks the worker to name a track; the wait lasts through "No track ready" and its retries.
+function waitSilence(){ const s=silence; if(s&&s.waitFrom===null) s.waitFrom=performance.now() }
+function nameSilence(){
+  const s=silence; if(!s||!cur) return;
+  const now=performance.now();
+  if(s.waitFrom!==null){ s.worker+=now-s.waitFrom; s.waitFrom=null }
+  s.unnamed=false; s.namedAt=now; s.v=cur.videoId; s.tries++; s.load=null;
+}
+// a: the track's audio element as it was before load() primes it. "Preloaded" means it existed before the silence:
+// refill() primes the new tracks just before play() loads one, so an element made for that start reads as not preloaded.
+function loadSilence(a,t){
+  const s=silence; if(!s) return;
+  const now=performance.now(), primed=Number.isFinite(a?.primedAt);
+  Object.assign(s,{load:now,preloaded:primed&&a.primedAt<=s.since,ready:a?.readyState??0,primed:primed?now-a.primedAt:0,
+    storage:t?.audio_storage||'local',seek:t?.start_fraction>0});
+}
+// What the event chain and /api/next took while the page waited for a track to be named.
+function silenceWaited(kind,from,to){
+  const s=silence; if(!s||!s.unnamed||to<s.since) return;
+  s[kind]+=to-Math.max(from,s.since);
+  if(kind==='next') s.next_calls++;
+}
+function closeSilence(ended){
+  const s=silence; if(!s||!LIVE.alive()) return;
+  silence=null;
+  const now=performance.now(), r=refillTiming, playing=ended==='playing', loaded=s.load!==null;
+  let pending;   // a request still unanswered when the silence ended without a track
+  if(s.unnamed&&r&&r.answered===null){
+    if(r.asked===null){ pending='event'; s.event+=now-Math.max(r.began,s.since) }
+    else{ pending='next'; s.next+=now-Math.max(r.asked,s.since); s.next_calls++ }
+  }
+  if(s.waitFrom!==null) s.worker+=now-s.waitFrom;
+  const ms=n=>Math.max(0,Math.round(n));
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,cause:s.cause,ended,
+    v:(playing?cur?.videoId:s.unnamed?'':s.v)||undefined,silence_ms:ms(now-s.since),page_ms:ms(now),left_at:Math.round(s.left_at),
+    named_ms:s.namedAt===null?undefined:ms(s.namedAt-s.since),worker_ms:ms(s.worker),event_ms:ms(s.event),next_ms:ms(s.next),
+    next_calls:s.next_calls,pending,load_ms:loaded?ms(s.load-s.since):undefined,audio_ms:loaded&&playing?ms(now-s.load):undefined,
+    preloaded:loaded?s.preloaded:undefined,ready:loaded?s.ready:undefined,primed_ms:loaded?ms(s.primed):undefined,
+    storage:loaded?s.storage:undefined,seek:loaded?s.seek:undefined,
+    tries:s.tries,empty:s.empty,failed:s.failed,fail:s.fail||undefined,skips:s.skips}));
+}
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
@@ -926,7 +1000,7 @@ B.local={audio:null, files:new Map(), generation:0,
     for(const [id,a] of this.files){ if(!wanted.has(id)){ a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id) } }
     for(const t of tracks.filter(Boolean)){
       if(!t.audio_url||this.files.has(t.videoId)) continue;
-      const a=new Audio(); a.preload='auto'; a.src=t.audio_url; a.volume=gainLinear();
+      const a=new Audio(); a.preload='auto'; a.src=t.audio_url; a.volume=gainLinear(); a.primedAt=performance.now();
       this.wire(a,t.videoId);
       this.files.set(t.videoId,a); a.load();
     }
@@ -954,6 +1028,7 @@ B.local={audio:null, files:new Map(), generation:0,
       a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file') });
   },
   load(t){ if(!LIVE.alive()) return;
+    loadSilence(this.files.get(t.videoId),t);
     this.prime([t,...q.slice(0,5),...(exploration||[])]);
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
     if(this.audio&&this.audio!==a) this.audio.pause(); this.audio=a;
@@ -1120,8 +1195,9 @@ function endTrackWait(){
 async function play(){
   if(emergencyPaused||!LIVE.alive()) return;
   const version=++playVersion; stopRetry();
+  openSilence('retry');   // every caller has opened one: this is the fallback
   if(!q.length&&!exploratoryChoice(cur)){
-    beginTrackWait(version);
+    beginTrackWait(version); waitSilence();
     try{ await refill() }catch(error){
       if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
@@ -1140,9 +1216,11 @@ async function play(){
     document.title=APP_NAME;
     if('mediaSession' in navigator) navigator.mediaSession.metadata=null;
     status(GUEST?'Waiting for a playable guest track…':'Downloading the next tracks…'); showQueue();
+    if(silence) silence.empty++;
     retryPlay(); return;
   }
   picked.add(queueKey(cur));
+  nameSilence();
   showTrack();
   started=false; started_=false;
   if(PREVIEW){ showQueue(); return }
@@ -1155,6 +1233,7 @@ async function play(){
 function nextTrack(kind,tentative=false){
   if(emergencyPaused) return;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
+  openSilence(tentative?'alt_x':kind);
   // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
   X?.pause(); return play(); }
 let altxGesture=null;
@@ -1197,6 +1276,7 @@ function restoreAltx(){
   cancelAltxTransition();
   // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
   ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait(); X?.pause();
+  openSilence('undo');
   const s=g.snapshot;
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
@@ -1208,6 +1288,7 @@ function restoreAltx(){
   W=s.why; showTrack(true);
   primeQueue(); showQueue();
   if(X===B.local){ X.audio=s.audio; audibleTime=s.audibleTime }
+  nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
   status('Previous track restored · Jumped ahead 30% of the remaining time');
 }
@@ -1263,7 +1344,7 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
-  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait();
+  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait(); closeSilence('yielded');
   X?.pause();
   $('startbtn').hidden=!X?.audio;
   status('Playing in another window · This window is paused');
@@ -1447,6 +1528,7 @@ LIVE.handover=()=>{
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
+    silence:silence&&{...silence},   // a copy: the older code that is still finishing must not change it
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
@@ -1461,6 +1543,8 @@ function liveAdopt(s){
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;
+  // The silence the listener hears goes on across the swap; a page from before issue #287 hands none over.
+  silence=s.silence&&!GUEST&&!PREVIEW?{...s.silence}:null;
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;
@@ -1492,7 +1576,7 @@ function liveAdopt(s){
   }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
   if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }
-  const resume=()=>{ if(waiting) play() };
+  const resume=()=>{ if(waiting){ openSilence('swap'); play() } };
   // Another window took over while the old page asked (#93): ask again, and wait for the track only if it did not.
   if(s.yielding) yieldToActivePage().then(gaveWay=>{ if(!gaveWay) resume() },resume);
   else resume();
