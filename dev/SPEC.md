@@ -187,8 +187,9 @@ previous one (`test_player.cjs`).
 
 - When `player.html` changes on disk, the open page loads the new code in place without a reload and without
   stopping the sound. The old generation hands over its full state (`LIVE.handover`: queue, current track,
-  audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture blocks the
-  handover until it finishes (`player.html` end; `test_live_ui.py`).
+  audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture, a volume step
+  on its way, or a hand gesture on the Windows volume that has not settled (for at most 8 s) blocks the handover
+  until it finishes (`player.html` end; `test_live_ui.py`, `testVolumeGestures`).
 - A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
 
 ### 2.7 Preview and dev modes
@@ -337,7 +338,9 @@ database starts with two tracks (README "Постоянная очередь"; `
 ### 4.7 Volume as feedback
 
 - Every hand raise of the Windows volume and every volume-key tap is recorded as a like-like event with the
-  second in the track and the queue occurrence (`test_volume.py::record_volume_change_*`,
+  second in the track and the queue occurrence. A hand gesture is recorded once, when it settles, with the track,
+  second and occurrence of the moment it began; the event's `at` is the time it was recorded (issue #275;
+  `tests/page/test_player.cjs` `testVolumeGestures`; `test_volume.py::record_volume_change_*`,
   `volume_key_records_up_without_a_windows_change`, `volume_change_keeps_the_second_in_the_track_and_the_occurrence`).
 
 ### 4.8 Audio features (audio_features.py)
@@ -509,7 +512,7 @@ Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB
 | Rule | Behaviour | Constants |
 |------|-----------|-----------|
 | V1 Drain | The gain falls by 0.04 dB (×0.995) per step. A step every 10 s, plus 10 s for each raise in the last 10 min, at most every 2 min. | `DRAIN_DB`, `DRAIN_MIN_MS`, `DRAIN_MAX_MS`, `RAISE_WINDOW_MS` |
-| V2 Listener's level | A hand change of Windows is settled after 4 s without change. Then the heard level becomes the listener's level (`ceilingDb`, "100% for us"). A raise of ≥ 0.5 dB counts as a like. | `SETTLE_MS`, `RAISE_DB` |
+| V2 Listener's level | A hand change of Windows is settled after 4 s without change and counts once, by its net change. Then the heard level becomes the listener's level (`ceilingDb`, "100% for us"). A net raise of ≥ 0.5 dB is one like. A gesture that began within 2 s of a volume-key tap, or held one, and moved less than 0.5 dB either way is the key's own Windows flyout and changes nothing; the key's own Windows step inside a gesture is not the hand (issue #275). | `SETTLE_MS`, `RAISE_DB`, `TAP_NEAR_MS` |
 | V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each exactly compensated by the gain. Going down: Windows first, then the gain up. Going up: the gain down first, then Windows, then the gain back by what Windows did not give. A step may dip for an instant, never get louder. If the gain is at 0 dB, Windows stays higher until the drain makes room. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `moveStuck` |
 | V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like but never sets a new level. At the level it does nothing. | `volumeKey()` |
 | V5 Hold to lower | Holding the volume key for 300 ms lowers Windows 2 points every 75 ms until release. Then V2/V3 apply. | `keys.py` `LOWER_*` |

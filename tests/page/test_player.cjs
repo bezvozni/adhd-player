@@ -728,40 +728,51 @@ async function testVolumeGestures(){
   const likes=()=>run("gCalls.filter(c=>c.url==='/api/volume-event').map(c=>c.body)");
   // The return to 50% is held off (lastMoveAt in the future) so only the gesture rules act.
   const start=(pct,gain,ceiling)=>run(`winPct=${pct}; lastDb=Math.round(winDb()*1000)/1000; lastLevel=${pct}; gainDb=${gain};
-    ceilingDb=${ceiling}; handStartDb=null; handFrom=null; lastMoveAt=${t}+1e12; moveStuck=0; volumeSetting=false;
-    raiseTimes=[]; gCalls=[]`);
+    ceilingDb=${ceiling}; handStartDb=null; handFrom=null; tapAt=-Infinity; handTap=false; lastMoveAt=${t}+1e12;
+    moveStuck=0; volumeSetting=false; raiseTimes=[]; gCalls=[]`);
+  const tap=()=>run(`volumeKey(${t})`);
   const settle=async ()=>{ await poll(4000); await poll(1000) };
 
   // A tap with its flyout read between the presses: the gain rises a third, the level stays, one like.
   start(50,-11,-8.51);
-  await run('volumeKey()');
+  await tap();
   run('pressKey(2)'); await poll(200); run('pressKey(-2)'); await poll(200); await settle();
   near(run('ceilingDb'),-8.51,'The flyout read between its presses does not set a new level');
   assert.equal(likes().length,1,'One tap is one like');
-  { const h=run('lastDb+gainDb'); await run('volumeKey()');
+  { const h=run('lastDb+gainDb'); await tap();
     assert(run('lastDb+gainDb')-h>2,`The next tap still brings it up: ${run('lastDb+gainDb')-h} dB`) }
   // The Volume Up press read before the page got the tap: the same.
   start(50,-11,-8.51);
-  run('pressKey(2)'); await poll(200); await run('volumeKey()'); run('pressKey(-2)'); await poll(200); await settle();
+  run('pressKey(2)'); await poll(200); await tap(); run('pressKey(-2)'); await poll(200); await settle();
   near(run('ceilingDb'),-8.51,'Also when the flyout is read before the tap');
   assert.equal(likes().length,1,'Still one like');
   // The gain is full, so the tap moves Windows while the flyout's gesture is open: the key's own step is not the hand.
   start(30,0,-6);
-  run('pressKey(2)'); await poll(200); await run('volumeKey()'); run('pressKey(-2)'); await poll(200); await settle();
+  run('pressKey(2)'); await poll(200); await tap(); run('pressKey(-2)'); await poll(200); await settle();
   near(run('ceilingDb'),-6,"The key's own Windows step is not taken for the hand");
   assert.equal(likes().length,1,'One tap, one like');
   // At 100% Volume Up is clipped, so the flyout leaves Windows 2 points lower: their level stays.
   start(100,0,0);
-  assert.equal(await run('volumeKey()'),false,'At their level the tap adds nothing');
+  assert.equal(await tap(),false,'At their level the tap adds nothing');
   run('pressKey(2); pressKey(-2)'); await poll(200); await settle();
   near(run('ceilingDb'),0,'The clipped flyout at 100% does not lower their level');
   assert.equal(likes().length,0,'and records no raise');
-  // A nudge under RAISE_DB over five readings: nothing.
+  // Away from a tap a small change is the hand: a nudge up under RAISE_DB sets their level but is no like.
   start(50,-6,-16.33);
   for(let i=0;i<5;i++){ run('winPct=100*Math.pow(10,(winDb()+0.06)/34.32)'); await poll(300) }
   await settle();
-  near(run('ceilingDb'),-16.33,'A nudge under 0.5 dB sets no level');
-  assert.equal(likes().length,0,'and is no like'); assert.equal(run('raiseTimes.length'),0);
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A nudge by hand under 0.5 dB sets their level');
+  assert(run('ceilingDb')>-16.33+0.2,'The nudge is in it');
+  assert.equal(likes().length,0,'A nudge is no like'); assert.equal(run('raiseTimes.length'),0,'and does not slow the drain');
+  // One Volume Down press high up is under 0.5 dB, yet a lowering by hand still sets their level (owner, #104).
+  start(80,-3,-6.33);
+  run('pressKey(-2)'); await poll(300); await settle();
+  assert(run('ceilingDb')<-6.33-0.2,`A small lowering by hand sets a lower level: ${run('ceilingDb')}`);
+  near(run('ceilingDb'),run('lastDb+gainDb'),'It is what they hear');
+  // The same press within TAP_NEAR_MS of a tap is the key's own flyout: nothing.
+  start(80,-3,-6.33);
+  await tap(); run('pressKey(-2)'); await poll(1500); await settle();
+  near(run('ceilingDb'),-6.33,'Right after a tap a change under 0.5 dB is the flyout');
   // A long drag up: one like when it settles, at the track and second where it began; the drain slows by one raise.
   start(30,-6,-30); run('gPos=12.5');
   for(let i=0;i<20;i++){ run('winPct=100*Math.pow(10,(winDb()+0.3)/34.32)'); await poll(150);
@@ -785,8 +796,14 @@ async function testVolumeGestures(){
   await run(`pollVolume(${t+=300},{volume:50,db:${old}})`); await poll(300); await settle();
   near(run('ceilingDb'),-16.33,'A late reading that comes back sets no level');
   assert.equal(likes().length,0,'and is no like');
+  // A live page swap waits for an open gesture to settle, so the newer page does not take its second half for a new
+  // gesture; a gesture the page cannot read to its end holds the swap no longer than twice SETTLE_MS.
+  run('handStartDb=lastDb; handAt=Date.now()');
+  assert.equal(run('LIVE.handover()'),null,'The swap waits while a gesture settles');
+  run('handAt=Date.now()-2*SETTLE_MS-1');
+  assert.notEqual(run('LIVE.handover()'),null,'but not for ever');
   run(`api=gPrevApi; X=gPrevX; cur=gPrevCur; gainDb=0; lastDb=null; lastLevel=null; ceilingDb=null; handStartDb=null;
-    handFrom=null; lastMoveAt=0; raiseTimes=[]`);
+    handFrom=null; tapAt=-Infinity; handTap=false; handAt=0; lastMoveAt=0; raiseTimes=[]`);
 }
 // The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
 // to do with a system ffmpeg that does not fit; the answer goes to the worker.

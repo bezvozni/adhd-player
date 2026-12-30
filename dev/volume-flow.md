@@ -22,7 +22,7 @@ Heard level = Windows dB + player gain dB.
    margin, but not so slowly that it takes all day (the drain, M44).
 2. With the Windows volume the listener sets the player's maximum. Once they
    are done (4 s without a change), what they hear is their own level. A raise
-   is a like.
+   is a like, one per gesture.
 3. Then the player slowly, unheard, brings Windows back to 50% (from above or
    below; one constant, WINDOWS_HOME, the owner is not sure of 50), adjusting its own
    gain by exactly what each Windows step gave (0.5 dB every 2 s). Only the
@@ -52,7 +52,10 @@ the listener comes first; the return resumes once they are done.
 
 ## Parameters
 
-- A raise counts from +0.5 dB; settle 4 s; step 0.5 dB every 2 s (larger if
+- A hand gesture counts once, by its net change, when it settles; a net raise
+  from +0.5 dB is one like, recorded at the moment the gesture began. Within
+  2 s of a volume-key tap, a net change under 0.5 dB either way is the key's own
+  Windows flyout and changes nothing (issue #275). Settle 4 s; step 0.5 dB every 2 s (larger if
   the device ignores so small a step).
 - Drain -0.04 dB (x0.995) a step; every 10 s, +10 s per raise in the last
   10 minutes, at most every 2 min (M44); floor -40 dB.

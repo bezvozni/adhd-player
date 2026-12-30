@@ -1286,14 +1286,15 @@ async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid
    What the listener hears is the Windows volume plus the player's gain, both in decibels (Windows' own taper).
    1. The player's gain always falls, far too slowly to hear (the drain, M44), yet noticeably over an hour.
    2. With the Windows volume the listener sets the player's maximum: once they are done (SETTLE_MS without a change)
-      what they hear is their own level (ceilingDb, "100% for us"). A raise is a like.
+      what they hear is their own level (ceilingDb, "100% for us"). A raise is one like per gesture, at the moment it
+      began. Near a volume-key tap a net change under RAISE_DB is the key's own flyout, not the hand: it changes nothing.
    3. Then the player slowly, unheard, brings Windows back to 50% (WINDOWS_HOME; the owner is not sure of 50), from above
       or below, adjusting its own gain by exactly what each Windows step gave (moveStep), so only the drain is heard.
       The gain smooths Windows' coarse steps.
    4. The volume key adds a third of what is left up to their level.
    The gain survives a restart (localStorage), so a new run never starts louder than the last one. */
 let volumeSetting=false;
-const RAISE_DB=0.5, GAIN_FLOOR_DB=-40, SETTLE_MS=4000, MOVE_STEP_DB=0.5, MOVE_EVERY_MS=2000, WINDOWS_HOME=50;
+const RAISE_DB=0.5, GAIN_FLOOR_DB=-40, SETTLE_MS=4000, TAP_NEAR_MS=2000, MOVE_STEP_DB=0.5, MOVE_EVERY_MS=2000, WINDOWS_HOME=50;
 const DRAIN_DB=20*Math.log10(0.995);   // -0.04 dB a step: far below what an ear notices
 /* M44: the more often the listener raises volume, the slower the hidden gain drains; the rarer, the faster.
    No raise in the last 10 minutes -> one step every 10 s; each recent raise adds 10 s, up to 2 min. */
@@ -1303,6 +1304,7 @@ let raiseTimes=[], lastDrainAt=Date.now();
 let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or set, in dB
 let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
 let handAt=0, handStartDb=null, handFrom=null;   // the listener's current gesture on the Windows volume, and where it began
+let tapAt=-Infinity, handTap=false;   // the last volume-key tap; whether the gesture began near one or held one
 let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
 try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
   if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
@@ -1350,18 +1352,18 @@ async function setSystem(body){
 }
 // The listener moved the Windows volume (seen by the poll). The gesture counts once, when it settles (issue #275).
 function handMoved(db, now=Date.now()){
-  if(handStartDb===null){ handStartDb=lastDb; handFrom=volumeMoment() }
+  if(handStartDb===null){ handStartDb=lastDb; handFrom=volumeMoment(); handTap=now-tapAt<TAP_NEAR_MS }
   handAt=now; lastDb=db;
 }
-// The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. Less than RAISE_DB
-// either way changes nothing: a blip that came back, such as the volume key's own Windows flyout presses (+2 points
-// and -2), Volume Up clipped at 100%, or a reading that arrived late. A raise is one like, at the moment it began.
-// Otherwise what they hear now is their level.
+// The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. A reading that
+// arrived late and came back nets nothing. Near a volume-key tap, less than RAISE_DB either way is the key's own
+// Windows flyout (+2 points and -2, or Volume Up clipped at 100%), not the hand: it changes nothing. Otherwise what
+// they hear now is their level, and a raise of RAISE_DB or more is one like, at the moment it began.
 function handSettled(now=Date.now()){
-  const net=lastDb-handStartDb, from=handFrom;
-  handStartDb=null; handFrom=null;
-  if(Math.abs(net)<RAISE_DB) return;
-  if(net>0){ noteVolumeRaise(now); volumeFeedback(from) }
+  const net=lastDb-handStartDb, from=handFrom, tap=handTap;
+  handStartDb=null; handFrom=null; handTap=false;
+  if(Math.abs(net)<0.01||(tap&&Math.abs(net)<RAISE_DB)) return;
+  if(net>=RAISE_DB){ noteVolumeRaise(now); volumeFeedback(from) }
   ceilingDb=lastDb+gainDb;   // what they hear now is their level
 }
 /* One quiet step of Windows toward 50% (The owner 2026-12-08: the listener sets the player's maximum with the Windows
@@ -1400,7 +1402,9 @@ async function moveStep(now=Date.now()){
 // The volume key (Alt+C rule, the owner 2026-12-08): each tap adds a third of what is left up to the listener's own level,
 // the last one they set in Windows (ceilingDb, "100% for us"). The gain rises first; only what it cannot hold goes
 // to Windows. A tap is a like but never sets a new level; above their level is the boost (M60).
-async function volumeKey(){
+async function volumeKey(now=Date.now()){
+  // keys.py also presses Windows' own flyout (+2 points and -2), whatever the page does with the tap.
+  tapAt=now; if(handStartDb!==null) handTap=true;
   if(GUEST||volumeSetting||lastDb===null||ceilingDb===null) return false;
   const heard=lastDb+gainDb;
   if(heard>ceilingDb-0.05) return false;
@@ -1445,8 +1449,10 @@ if(!GUEST){ pollVolume(); setInterval(pollVolume,1000); setInterval(()=>drainTic
 LIVE.handover=()=>{
   // Finish the gesture first, and a volume step on its way: the step's answer and what the page does with it come
   // back together, and a newer page that saw only half of it would take the player's own step for the listener's hand.
+  // The same for a hand gesture on the Windows volume, which settles within SETTLE_MS: a newer page would take its
+  // second half for a new gesture of its own. A gesture the page cannot read to its end waits no longer than twice that.
   // The host tries again a second later.
-  if(altxGesture||altxTransition||volumeSetting) return null;
+  if(altxGesture||altxTransition||volumeSetting||(handStartDb!==null&&Date.now()-handAt<2*SETTLE_MS)) return null;
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   return {PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
