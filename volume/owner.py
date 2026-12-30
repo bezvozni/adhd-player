@@ -1259,9 +1259,11 @@ class Owner:
         then (the Windows set, its set_result and, after 'unknown', the read-back), and the flow's tap_said says
         'no_room' when nothing it could see rose: the Windows part did not land, or was never seen to land, and the gain
         took nothing. A set nobody saw land (its read-back failed too) may still have raised Windows by about the part it
-        asked, which is under the level; that part is not liked. While Windows is unknown here (no Endpoint, or a failed
-        read the reacquire has not mended yet) and the page sounds, the flow says 'windows_unknown', which the keys show
-        with no label."""
+        asked, or by up to one rounding of the endpoint more; whatever that puts over the level comes off at the next
+        known reading's clamp (R7), and none of it is liked. While Windows is unknown here (no Endpoint, or a failed
+        read or unseen set the reacquire has not mended yet) and the page sounds, the flow says 'windows_unknown',
+        which the keys show with no label, unless Windows was last known muted: a failed read keeps the last mute state
+        known, so a tap after a mute whose unmute was not read still says 'silent' until a reading comes."""
         if self._input('key_up', now) is None:
             return 500, {'error': 'volume owner failed', 'volume': 'owner'}
         return 200, {'ok': True, 'volume': 'owner', 'said': self.flow.tap_said}

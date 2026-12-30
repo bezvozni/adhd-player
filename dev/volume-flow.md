@@ -55,10 +55,13 @@ flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known f
 is at 0 dB and Windows could take nothing (at 100%, the music on another output, or what is left for it less than one
 step of the sound card, so further taps say the same) or its set did not land (failed or overtaken by the listener's
 hand) or was never seen to land. A set nobody saw land (its read-back failed too) may still have raised Windows by
-about the part the tap asked, which is under the level. `windows_unknown`: the music sounds but the owner cannot read
-the Windows volume (a failed read not yet read again, a set nobody saw land, no `Endpoint`), so it raises nothing; it
-is never `silent` while the page sounds. The tap's like counts only what it saw rise, and a tap that raised nothing it
-could see records none. The keys' corner label for each answer is in dev/SPEC.md section 10. With no
+about the part the tap asked, or by up to one rounding of the sound card more; whatever that puts over the level comes
+off at the next known reading's clamp (R7). `windows_unknown`: the music sounds but the owner cannot read the Windows
+volume (a failed read not yet read again, an earlier set nobody saw land, no `Endpoint`), so it raises nothing; it is
+never `silent` while the page sounds and Windows was not last known muted. A failed read keeps the last mute state
+known, so a tap while muted or paused says `silent`, also after an unmute whose read failed, until a reading comes. The
+tap's like counts only what it saw rise, and a tap that raised nothing it could see records none. The keys' corner
+label for each answer is in dev/SPEC.md section 10. With no
 `Endpoint` (it failed to build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold
 without `"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that
 hold, and it serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own

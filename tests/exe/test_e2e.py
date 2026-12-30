@@ -1041,7 +1041,10 @@ class KnownMarks(unittest.TestCase):
 
     def test_no_case_carries_a_mark(self):
         # The tree has what every mark waited for: the volume owner (#285) and the keys that only send commands (#286).
-        self.assertEqual((no_volume_owner(), old_keys()), (False, False))
+        self.assertEqual((no_volume_owner(), old_keys()), (False, False),
+                         "(no_volume_owner(), old_keys()): the tree must have volume/owner.py (#285), and keys.py "
+                         "without keybd_event and with LOWER_AFTER_MS of 500 or more (#286), or a case would need its "
+                         "live.known mark back")
         cases_ = {name: method for name, method in vars(cases.VolumeRules).items() if name.startswith("test_")}
         self.assertTrue(cases_)
         for name, method in cases_.items():
