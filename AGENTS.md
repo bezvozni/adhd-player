@@ -359,7 +359,9 @@ Read the listed files before you change an area. A rule with a date is the owner
 
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
-  A module that `music.py` imports at load time must not `import music` (`music.py` runs as `__main__`).
+  The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
+  `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
+  `import music` (`music.py` runs as `__main__`).
 - **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
   listener controls the player with the two keys and config files, not by clicking in the window (2026-12-29, #266).
   The click targets that exist today (Play/Resume, timeline zoom, card details, the Drive sign-in row, the ffmpeg
@@ -371,10 +373,13 @@ Read the listed files before you change an area. A rule with a date is the owner
   `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
   row, #113). Web plus Vite for live editing (2026-12-13).
-- **Volume.** [dev/volume-flow.md](dev/volume-flow.md) and the volume-flow block in `player.html`. Every automatic
-  change is inaudible, and the player is never louder than the listener's level (2026-12-04). Windows returns to
-  `WINDOWS_HOME` = 50%. The rules are moving into `volume/flow.py` (ADR-0009, #280): put a new volume rule there, with
-  its test in `tests/volume/`, not into the page flow or `keys.py`.
+- **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
+  `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
+  level (2026-12-04). Windows returns to `WINDOWS_HOME` = 50%. The worker's owner thread (`volume/owner.py`) is the
+  only writer of the Windows volume (until #286, `keys.py` still lowers it itself during a hold); the page applies the
+  gain it publishes and reports what sounds, and
+  `tests/volume/test_one_writer.py` fails on a second writer or a copy of the rules in the page. Put a new volume rule
+  into `volume/flow.py`, with its test in `tests/volume/`, not into the page or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
   Ctrl is volume (tap louder, hold quieter), right Ctrl skips (a quick second tap restores the previous track). Notes
   about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name "Alt+X" lives on in

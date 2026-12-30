@@ -103,7 +103,7 @@ The `Visual` workflow runs them on every pull request and every three hours.
 | `local_audio.py`, `drive_audio.py`, `voice_audio.py`, `audio_features.py` | audio files, the Drive archive and listening models |
 | `retention.py`, `diversity.py`, `feedback.py`, `misskip.py` | learning from listening |
 | `desktop/` | everything OS-specific: keys, volume, window, autostart, the Windows exe |
-| `volume/` | the volume module, the one owner of the Windows volume ([ADR-0009](docs/adr/0009-one-owner-of-the-windows-volume.md)); so far its rules, `volume/flow.py`, not wired yet |
+| `volume/` | the volume module, the one owner of the Windows volume ([ADR-0009](docs/adr/0009-one-owner-of-the-windows-volume.md)): its rules `volume/flow.py` and its owner thread `volume/owner.py` |
 | `dev/`, `docs/`, `experiments/` | specs, optional checks, decisions and experiments |
 
 [docs/notes-2026.md](docs/notes-2026.md) keeps the dated working notes (in Russian) that explain earlier decisions.

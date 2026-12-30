@@ -44,13 +44,12 @@ the first module design then found 13 blockers, which the design this ADR record
 - Forbidden: any other writer of the Windows volume (the page, `keys.py`, a route that sets it for someone else), and
   a second copy of the rules in the page or the keys.
 
-Until the switch ([#285](https://github.com/bezvozni/adhd-player/issues/285), step 4 of #280) wires the module in,
-`volume/flow.py` runs nowhere and today's page flow and `keys.py` keep working unchanged; new volume behaviour goes into
-`volume/flow.py`, not into them.
-
-This ADR stays Proposed until then. What the tests below check today is that the rules live in `volume/flow.py` and
-hold there. The single-writer part (nothing but `volume/` writes the Windows volume) has no check yet, because the page
-and `keys.py` still write it. The switch adds that check, names it under Verification and marks this ADR Accepted.
+The switch ([#285](https://github.com/bezvozni/adhd-player/issues/285), step 4 of #280) wires the module in: the
+owner thread (`volume/owner.py`) is the only caller of the Windows setters while the worker runs, and the page no
+longer runs rules or sets Windows. It also carries out an older page's `POST /api/volume` while it follows that page.
+`keys.py` still lowers Windows itself during a hold until [#286](https://github.com/bezvozni/adhd-player/issues/286);
+this ADR becomes Accepted in whichever of #285 and #286 merges second, with `keys.py` kept only as the fallback when
+no owner answers. Until then it stays Proposed: the single-writer check below allows `keys.py` for that reason.
 
 ## Alternatives
 
@@ -92,3 +91,10 @@ and `keys.py` still write it. The switch adds that check, names it under Verific
   that Windows moves only while the music is audible.
 - `tests/volume/test_mutations.py` — more than 75 single-rule mutations of `volume/flow.py`, each of which must fail
   an assertion in one of the two suites above, while the unmutated module passes them all.
+- `tests/volume/test_owner.py` — the owner thread against a fake Endpoint: actions in the flow's order with one set
+  per input, the read-back after an unknown set, the device id after every reacquire, lead and follow by the active
+  page's report, the key commands, the likes and the owner's log.
+- `tests/volume/test_one_writer.py` — nothing but the owner and the fallbacks for when no owner runs names a Windows
+  volume setter, and the page never posts a Windows volume, waits on it itself or keeps a copy of the rules.
+- `tests/desktop/test_volume_routes.py` — the worker's routes: the state long poll and the page report, the volume
+  commands, no request thread touching the system volume, and the old routes setting nothing while the owner leads.

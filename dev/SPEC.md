@@ -35,9 +35,9 @@ These rules come from the owner and override convenience in any rewrite:
 |---|------|-------|
 | H1 | **A track shown in the queue will play.** A skip, a like, a refresh or new scores never remove a shown track. Only the tail grows. Changing already-queued tracks is a far-future feature (#23). | README "Постоянная очередь"; `play_queue.py`; `test_play_queue.py::append_and_smaller_target_preserve_every_existing_entry`, `priority_changes_order_without_losing_occurrences` |
 | H2 | **Only fully downloaded, verified local or RAM audio plays.** No live stream fallback, no other remix or version as a substitute. | README "Файлы и отсутствие сетевых обрывов"; `local_audio.py`; `test_local_audio.py::no_partial_download_in_play_queue`, `cloud_failure_is_unavailable_and_never_plays_local_substitute` |
-| H3 | **Every automatic volume change is inaudible, and nothing is ever louder than the listener wants.** | `dev/volume-flow.md`; `player.html` volume flow; `test_player.cjs` volume block |
+| H3 | **Every automatic volume change is inaudible, and nothing is ever louder than the listener wants.** | `dev/volume-flow.md`; `volume/flow.py`; `tests/volume/` |
 | H4 | **Listening data is exact.** Only audio that actually played counts. Seeks, buffering, pauses, mute and preview time are excluded. | README "Complete listening"; `player.html` `AudibleTime`; `test_intro.py`, `test_unheard.py` |
-| H5 | **The Windows volume bar mirrors the real volume at once.** | `player.html` `watchVolume`; `/api/volume-wait`; `test_volume.py` |
+| H5 | **The Windows volume bar mirrors the real volume at once.** | the volume owner's state long poll (`GET /api/volume/state`), and `/api/volume-wait` for an older page; `test_volume_routes.py` |
 | H6 | **No scrolling anywhere in the player window.** What does not fit is hidden. | No-scroll layout; `player.html` timeline/list layout; `test_player.cjs` "The timeline never overflows the plot" |
 | H7 | **Personal accounts, listening history and media stay local.** Nothing personal goes to GitHub. | AGENTS.md; `data_scopes.py`; `dev/fork_check.py`; `test_fork_check.py`, `test_data_scopes.py` |
 | H8 | **Keys never swallow input.** Global keys only listen, so they still type in other apps. | `desktop/windows/hotkeys/keys.py`; `test_keys.py` |
@@ -51,8 +51,9 @@ These rules come from the owner and override convenience in any rewrite:
 |------|-----------|------|
 | Worker | One long-running Python process (`music.py worker` / `ensure-worker`). Holds a single-instance lock (`cache/worker.lock`). Runs the HTTP server as a thread, the background source collection, downloads, the recommendation archive, Drive caching and the key listener. | `music.py`, `player.py`, `recommendation_archive.py`, `drive_audio.py` |
 | HTTP server | `127.0.0.1:8791`, JSON API plus the page and `/api/audio` with byte Range. | `player.py` |
-| Page | `player.html`, one self-contained file with no framework. It owns playback, the volume flow and the layout, and reports every real event to the worker. | `player.html` |
-| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands to the page through `/api/cmd`. | `keys.py`, `desktop/windows/__init__.py` |
+| Volume owner | One thread of the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It runs the volume rules and leads the active page's gain (section 9, ADR-0009). | `volume/owner.py`, `volume/flow.py` |
+| Page | `player.html`, one self-contained file with no framework. It owns playback and the layout, plays the gain the volume owner gives, and reports every real event to the worker. | `player.html` |
+| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands through `/api/cmd`: the worker hands the volume commands to the volume owner while it leads, and the rest to the page. | `keys.py`, `desktop/windows/__init__.py` |
 | Window | Windows exe shell (C# WinForms + WebView2) with its own title bar and tray. Alternatives kept: Chrome `--app` PWA window and an Electron shell. | `desktop/windows/exe/*.cs`, `app/`, `desktop/main.js` |
 | Desktop adapter | The only code that knows the OS. Everything else calls `desktop.*`. | `desktop/__init__.py`, `desktop/windows/`, `desktop/portable.py` |
 
@@ -79,10 +80,12 @@ Behaviour:
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
-| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
-| `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level |
-| `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
-| `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence |
+| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner while it leads, and its answer says `volume: "owner"` and what the tap did (`said`) |
+| `GET /api/volume/state?token=` | the volume owner's state (section 9); an empty, stale or other-boot token answers at once, the current one waits up to 10 s for the next change; 404 when no owner runs |
+| `POST /api/volume/page` | the page's report `{pid, gen, protocol, sounding, appliedGainDb, moment, store, leaving?}`; `{ok: true}` at once, 400 on bad types, 404 when no owner runs |
+| `GET/POST /api/volume` | system volume `{volume 0–100, db}`, read on the owner thread; POST sets `db` or level only while the owner follows an older page, and sets nothing while it leads |
+| `GET /api/volume-wait?db=` | held until the Windows volume differs from `db`: an older page's mirror (see 9) |
+| `POST /api/volume-event` | an older page's raise with level, direction, second in track and queue occurrence; recorded while the owner follows, dropped while it leads (the flow records the likes itself) |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
 | `GET /api/ui-version` | the page file's version, for live UI swap |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
@@ -187,9 +190,13 @@ previous one (`test_player.cjs`).
 
 - When `player.html` changes on disk, the open page loads the new code in place without a reload and without
   stopping the sound. The old generation hands over its full state (`LIVE.handover`: queue, current track,
-  audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture blocks the
-  handover until it finishes (`player.html` end; `test_live_ui.py`).
-- A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
+  audio elements, dwell, heard ranges, gesture state, the volume owner's state, its token and the gain, plus the
+  older volume fields an older page reads). The old generation tells the volume owner that it leaves, and the new one
+  reports under a new generation of the same page, so the owner goes on leading with the gain it plays. A pending
+  skip gesture blocks the handover until it finishes (`player.html` end; `test_live_ui.py`; `test_player.cjs`
+  `testVolumeLeavingOnHandover`, `testV2HandoverServesAnOlderPage`).
+- A page from before #285 hands over its own gain and level; the new code merges them into the store before its first
+  report (`testV2AdoptsV1Handover`). A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
 
 ### 2.7 Preview and dev modes
 
@@ -336,9 +343,14 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 ### 4.7 Volume as feedback
 
-- Every hand raise of the Windows volume and every volume-key tap is recorded as a like-like event with the
-  second in the track and the queue occurrence (`test_volume.py::record_volume_change_*`,
-  `volume_key_records_up_without_a_windows_change`, `volume_change_keeps_the_second_in_the_track_and_the_occurrence`).
+- The volume flow makes the likes: a hand raise of the Windows volume of 0.5 dB or more while the music sounded, and
+  every volume-key tap that raised. The owner records each with its source and dBs, the second in the track and the
+  queue occurrence of the track that sounded, from the page's report (#319: never the next track that has not
+  started); `delta` is NULL (`test_owner.py::test_likes_are_recorded_off_the_owner_thread_with_source_and_dbs`,
+  `test_volume.py::test_record_like_writes_the_new_columns`, `test_player.cjs`
+  `testVolumeMomentNamesTheSoundingTrack`). An older page's `POST /api/volume-event` is recorded only while the owner
+  follows (`test_volume_routes.py::test_volume_event_is_dropped_while_leading_and_recorded_while_following`,
+  `test_volume.py::test_volume_change_keeps_the_second_in_the_track_and_the_occurrence`).
 
 ### 4.8 Audio features (audio_features.py)
 
@@ -499,34 +511,49 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 ---
 
-## 9. Volume flow (player.html, desktop/windows/volume.py)
+## 9. Volume (volume/flow.py, volume/owner.py, player.html)
 
-Source of truth: `dev/volume-flow.md` and the code block "volume flow" in `player.html`. Tests: `test_player.cjs`
-volume block, `test_volume.py`, `test_windows_volume.py`.
+Source of truth: `dev/volume-flow.md` and `volume/flow.py` (the rules R1-R10 in its docstring; ADR-0009). Tests:
+`tests/volume/` (the rules, the owner thread, the single writer), `test_volume_routes.py`, `test_volume.py`,
+`test_windows_volume.py`, the `test_player.cjs` volume block, `tests/visual/volume.spec.mjs` and, on the CI Windows
+runner, `tests/exe/test_volume_e2e_live.py`.
 
-Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB.
+Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB. The worker's volume owner (`volume/owner.py`)
+is the only reader and writer of the Windows volume while the worker runs; it runs the rules of `volume/flow.py` and
+publishes the gain, which the page it leads plays.
 
 | Rule | Behaviour | Constants |
 |------|-----------|-----------|
-| V1 Drain | The gain falls by 0.04 dB (×0.995) per step. A step every 10 s, plus 10 s for each raise in the last 10 min, at most every 2 min. | `DRAIN_DB`, `DRAIN_MIN_MS`, `DRAIN_MAX_MS`, `RAISE_WINDOW_MS` |
-| V2 Listener's level | A hand change of Windows is settled after 4 s without change. Then the heard level becomes the listener's level (`ceilingDb`, "100% for us"). A raise of ≥ 0.5 dB counts as a like. | `SETTLE_MS`, `RAISE_DB` |
-| V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each exactly compensated by the gain. Going down: Windows first, then the gain up. Going up: the gain down first, then Windows, then the gain back by what Windows did not give. A step may dip for an instant, never get louder. If the gain is at 0 dB, Windows stays higher until the drain makes room. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `moveStuck` |
-| V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like but never sets a new level. At the level it does nothing. | `volumeKey()` |
+| V1 Drain | The gain falls by 0.04 dB (×0.995) per step, only while the music is audible. A step every 10 s, plus 10 s for each raise in the last 10 min, at most every 2 min (R2). | `DRAIN_DB`, `DRAIN_MIN_MS`, `DRAIN_MAX_MS`, `RAISE_WINDOW_MS` |
+| V2 Listener's level | A hand change of Windows settles 4 s after its last change, and counts only if the music sounded during it. A net raise of ≥ 0.5 dB is a like and makes the level the higher of the old level and what is heard (a raise never lowers it); a net lowering of ≥ 0.05 dB sets the level to what is heard. A change in silence only moves Windows: the gain comes down by it before the music sounds again, so it never comes back louder. One level per output device (R3, R7, R9). | `SETTLE_MS`, `RAISE_DB`, `LOWER_DB` |
+| V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each made up by the gain. Going down: Windows first, then the gain up by what Windows gave, as far as the gain's room to 0 dB allows, so at 0 dB Windows stays higher until the drain makes room. Going up: the gain down first, Windows only once the page reports that it plays the lower gain, then the gain back by what Windows did not give; a page that does not play it within 2 s makes the return rest 30 s. A step may dip for an instant, never get louder. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6) (R4). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `MAX_STUCK`, `ACK_TIMEOUT_MS`, `REST_MS` |
+| V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like but never sets a new level. At the level, or while nothing sounds, it does nothing (R5). | `AT_LEVEL_DB`, `Flow.key_up` |
 | V5 Hold to lower | Holding the volume key for 300 ms lowers Windows 2 points every 75 ms until release. Then V2/V3 apply. | `keys.py` `LOWER_*` |
-| V6 Persistence | Gain and level are kept in `localStorage`, so a new run never starts louder. The live UI swap hands them over. | `VOLUME_STORE` |
-| V7 Mirror | The page holds `/api/volume-wait`; the worker answers as soon as Windows' own volume-change event fires (30 ms check fallback), so the bar follows a hand change within tens of ms. Unknown volume returns at once; the wait gives up after a timeout. | `test_volume.py::returns_as_soon_as_windows_moves`, `windows_change_event_wakes_the_wait` |
-| V8 First look | On the first reading the level is at least what is heard now. | `pollVolume` |
-| V9 Guest | No volume flow in guest mode. | `if(!GUEST)` |
+| V6 Persistence | The gain, the levels, the raises and the drain time live in the page's `localStorage` (`adhd-player.volume-flow`, never renamed), written only by the page the owner leads or led last. The owner re-reads them from the page's report each time it starts leading, so a new run never starts louder; the worker keeps no volume file. The live UI swap hands them over (2.6). | `VOLUME_STORE`, `Flow.adopt` |
+| V7 Mirror | The page holds `GET /api/volume/state`; the owner's Endpoint callback wakes it at a change of Windows, and a sanity read every 5 s catches a missed event. Unknown volume answers at once. An older page holds `/api/volume-wait`, which the owner thread wakes the same way. | `test_volume_routes.py::test_the_current_token_waits_for_the_next_publish`, `test_volume_wait_wakes_on_a_change`; `test_owner_endpoint.py` |
+| V8 First look | With no level known for the output device, the first moment the music sounds with no gesture open makes what is heard the level (R8). | `Flow._first_look` |
+| V9 Guest | Guest and preview pages play at 0 dB, report nothing and are never led. | `GUEST`, `PREVIEW`; `testVolumeGuestAndPreview` |
+
+Lead and follow: the owner leads the active page (`page_bus.py`, the one that gets the key commands) once that page's
+latest report on `POST /api/volume/page` says protocol 2, it is not leaving, and its generation was not replaced.
+Otherwise it follows: an older page runs its own flow through `/api/volume`, and a protocol-2 page that is not led
+keeps the gain it plays. The page reports what sounds (`moment`: the track that sounds, its queue occurrence and
+position, never the next track that has not started, #319) and the gain it plays, at once on a change and every 5 s
+while the music sounds (`testVolumeReportCadence`, `testVolumeMomentNamesTheSoundingTrack`). Against an older worker,
+whose owner routes answer 404, the page plays its stored gain, draws the scale from `GET /api/volume`, and a tap
+raises the gain alone and reports `/api/volume-event` as before; it never sets Windows (`testVolumeCompatMode`,
+`tests/volume/test_one_writer.py`). Every decision of the owner thread is a line in `cache/volume.log`.
 
 The scale (bottom edge, 36 px, no labels): a ruler with a tick every 5 %, longer every 10 %, the 50 % tick in
 blue. Two rounded bars on one axis: lower blue bar = Windows 0–100 %; upper bar = the player's gain stretched over
-the Windows width (dim amber = room, bright amber = heard). A white pointer = the listener's level. Not draggable,
-no in-page slider. No CSS gradients (a test forbids them).
+the Windows width (dim amber = room, bright amber = heard). A white pointer = the listener's level. It is drawn from
+the owner's state (`testVolumeScaleFromState`). Not draggable, no in-page slider. No CSS gradients (a test forbids
+them).
 
 `desktop/windows/volume.py`: master endpoint volume through pycaw, as 0–100 and dB, clamped to the device range,
 COM initialised once per thread (`test_windows_volume.py`). Its `Endpoint` class (compare-and-set, own changes told
-apart, the default device followed) is for one owner thread of the worker; nothing uses it yet (#284), and the owner
-thread arrives with #285.
+apart, the default device followed) is used by the owner thread and nothing else; the module-level functions and
+their change watch serve the old routes only when no owner runs.
 
 Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
@@ -695,7 +722,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 ### 14.1 Folders
 
-`cache/` (SQLite `music.sqlite`, temporary audio, Drive cache, models), `auth/` (tokens, opt-in files), `state/`
+`cache/` (SQLite `music.sqlite`, temporary audio, Drive cache, models, `volume.log` with the volume owner's
+decisions, which holds track ids), `auth/` (tokens, opt-in files), `state/`
 (settings, keys, accounts, Drive config, update settings), `library/` (completed listens), `browser/` (Firefox
 sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is private feedback.
 
@@ -737,13 +765,13 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 
 | Area | Tests |
 |------|-------|
-| Page, gestures, layout, volume flow | `test_player.cjs`, `test_live_ui.py`, `test_app_window.py` |
+| Page, gestures, layout, the page's volume side | `test_player.cjs`, `test_live_ui.py`, `test_app_window.py`, `tests/visual/` |
 | Queue | `test_play_queue.py`, `test_queue_fairness.py`, `test_unheard.py`, `test_stats_refresh.py` |
 | Learning | `test_dislike_decay.py`, `test_misskip.py`, `test_bet_forecast.py`, `test_intro.py`, `test_session_mood.py`, `test_section_audio.py`, `test_many_ids.py`, `test_audio_features.py` |
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
 | Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
-| Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
+| Volume, keys, desktop | `tests/volume/` (`test_flow.py`, `test_flow_invariants.py`, `test_mutations.py`, `test_owner.py`, `test_owner_endpoint.py`, `test_one_writer.py`), `test_volume_routes.py`, `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |
 | Tooling | `test_project_board.py` |
@@ -777,3 +805,5 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
     cause; the worker restarts it.
 13. **README sections are a diary.** Several dated sections ("24.11.2026", "Компактное окно", "640×560 window") describe
     superseded states. A rewrite should take this spec, not the dated README sections, as the reference.
+14. *(fixed in #285: a volume raise likes the track that sounds, never the next one that has not started, #319; the
+    page's own volume flow and its second writer of the Windows volume are gone, ADR-0009)*
