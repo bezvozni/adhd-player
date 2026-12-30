@@ -386,24 +386,38 @@ POST_ROUTES = {
 # before (accepting the connection, starting its thread) still shows only on the client's side.
 
 SLOW_S = 1.0
-SLOW_EVERY = 10.0   # at most one line per method and path in this many seconds; the next line counts the rest
-# The page's long polls and the audio bodies last as long as the client keeps them open.
+SLOW_EVERY = 10.0   # at most one line per method, path and outcome in this many seconds; the next counts the rest
+# The page's long polls and the audio bodies last as long as the client keeps them open. So the time to the audio's
+# headers (a Drive recording loads into RAM before them) is not timed here either.
 NOT_TIMED = {("GET", "/api/cmd"), ("GET", "/api/volume-wait"), ("GET", "/api/audio")}
-_slow = {}          # (method, path) -> [time.monotonic() of its last line, answers left out since]
+_slow = {}          # (method, path, failed) -> [time.monotonic() of its last line, answers left out since]
 _slow_guard = threading.Lock()
+
+
+def answer_path(path, routes):
+    """The path a line names: a route's own, '/app/*' or '/ui/*' for the page's files, '(no route)' for any other
+    path. So the lines, and the rate limit's table, only ever hold a fixed set of paths."""
+    if path in routes:
+        return path
+    if path.startswith("/app/"):
+        return "/app/*"
+    if path.startswith("/ui/"):
+        return "/ui/*"
+    return "(no route)"
 
 
 def note_slow(method, path, started, now=None, failed=""):
     """One worker.log line for an answer slower than SLOW_S or one that failed (failed: the exception's type), at most
-    one per method and path every SLOW_EVERY s: 'server: slow GET /api/ping 2370 ms (+1 more)'. It names only the
-    method, the path without its query string, the time and counts: never a track id, a title or the exception's
-    message (worker.err keeps the traceback). A slow or failed /api/next adds what it waited for (player.next_timing).
-    started and now are time.monotonic() values."""
+    one per method, path and outcome every SLOW_EVERY s: 'server: slow GET /api/ping 2370 ms (+1 more)'. A failure
+    right after a slow line on the same path is still written. It names only the method, the path without its query
+    string (answer_path), the time and counts: never a track id, a title or the exception's message (worker.err keeps
+    the traceback). A slow or failed /api/next adds what it waited for (player.next_timing). started and now are
+    time.monotonic() values."""
     now = time.monotonic() if now is None else now
     if (method, path) in NOT_TIMED or (now - started <= SLOW_S and not failed):
         return
     with _slow_guard:
-        last = _slow.setdefault((method, path), [None, 0])
+        last = _slow.setdefault((method, path, failed), [None, 0])
         if last[0] is not None and now - last[0] < SLOW_EVERY:
             last[1] += 1
             return
@@ -482,37 +496,37 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         started = time.monotonic()
         u = urlparse(self.path)
-        if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
-            return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
-        block = UI_BLOCK.match(u.path)
-        if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
-            return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
-        route = GET_ROUTES.get(u.path)
-        if route is None:
-            return self._send(404, '{"error":"not found"}')
-        with timed("GET", u.path, started):
+        with timed("GET", answer_path(u.path, GET_ROUTES), started):
+            if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
+                return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+            block = UI_BLOCK.match(u.path)
+            if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
+                return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
+            route = GET_ROUTES.get(u.path)
+            if route is None:
+                return self._send(404, '{"error":"not found"}')
             return route(self, parse_qs(u.query))
 
     def do_POST(self):
         # A malformed request gets a 400; an exception here would drop the connection without any answer.
         started = time.monotonic()
         u = urlparse(self.path)
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
-        if length < 0:   # rfile.read(-1) would wait for the client to close the connection
-            return self._send(400, '{"error":"invalid Content-Length"}')
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
-            body = None
-        if not isinstance(body, dict):   # the handlers read its fields with body.get(...)
-            return self._send(400, '{"error":"body must be a JSON object"}')
-        route = POST_ROUTES.get(u.path)
-        if route is None:
-            return self._send(404, '{"error":"not found"}')
-        with timed("POST", u.path, started):
+        with timed("POST", answer_path(u.path, POST_ROUTES), started):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0:   # rfile.read(-1) would wait for the client to close the connection
+                return self._send(400, '{"error":"invalid Content-Length"}')
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
+                body = None
+            if not isinstance(body, dict):   # the handlers read its fields with body.get(...)
+                return self._send(400, '{"error":"body must be a JSON object"}')
+            route = POST_ROUTES.get(u.path)
+            if route is None:
+                return self._send(404, '{"error":"not found"}')
             sent = route(self, body)
             return self._send(200, '{"ok":true}') if sent is None else sent
 

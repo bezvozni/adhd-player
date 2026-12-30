@@ -109,13 +109,17 @@ previous one (`test_player.cjs`).
 
 An answer slower than 1 s, or one that fails, leaves one line in `cache/worker.log` (#288): `server: slow GET
 /api/ping 2370 ms`, or `server: failed GET /api/next 303 ms, OperationalError`. It names the method, the path without
-its query string, the time and counts: never a track id, a title or the exception's message (the traceback stays in
-`cache/worker.err`). One line per method and path every 10 s at most; the next one ends with `(+N more)`. The page's
-long polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none. A slow or failed `/api/next`
-adds what it waited for: `view` (the quick answer from the committed queue, when tried), `selection lock`, `music
-lock`, `policy` (the queue policy write, where a busy database makes it wait), `selection` (the rest of its time), the
-number of options it offered and the Drive sign-in state. The clock starts when the handler does, so time before that
-(the connection, the thread start) shows only on the client's side (`test_slow_answers.py`, `test_next_timing_log.py`).
+its query string (`/app/*`, `/ui/*` for the page's files, `(no route)` for any other path), the time and counts: never
+a track id, a title or the exception's message (the traceback stays in `cache/worker.err`). One line per method, path
+and outcome (slow, or failed with that error) every 10 s at most; the next one ends with `(+N more)`. The page's long
+polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
+not in this log. A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
+queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
+`retention` takes it), `policy` (the queue policy write, where a busy database makes it wait), `selection` (the rest of
+its time), the number of options it offered and the Drive sign-in state. The clock starts when the handler does, so
+time before that (the connection, the thread start) shows only on the client's side (`test_slow_answers.py`,
+`test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of `worker.log`, so during a
+stall these lines fill it: each path the page polls can add one every 10 s.
 
 ---
 

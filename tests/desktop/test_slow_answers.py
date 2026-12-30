@@ -1,9 +1,10 @@
 """A worker answer slower than a second, or one that fails, leaves one line in worker.log with its method, path and
 time (issue #288). A client that saw a 2 s answer can then tell whether the worker spent those seconds.
 
-At most one line per method and path every 10 s, so a worker stalled for minutes does not flood the log; the next line
-counts the answers left out. The long polls and the audio bodies take as long as the client keeps them open, so they
-write nothing. The line names the path without its query string: never a track id or a title.
+At most one line per method, path and outcome every 10 s, so a worker stalled for minutes does not flood the log; the
+next line counts the answers left out. The long polls and the audio bodies take as long as the client keeps them open,
+so they write nothing. The line names the path without its query string, and a fixed label for a path outside the
+routes: never a track id or a title.
 """
 import http.client
 import json
@@ -59,6 +60,23 @@ class NoteSlowTests(unittest.TestCase):
         server.note_slow('POST', '/api/event', 11, 11.02, failed='OperationalError')
         self.assertEqual(self.lines(), ['server: failed POST /api/event 10 ms, OperationalError',
                                         'server: failed POST /api/event 20 ms, OperationalError (+1 more)'])
+
+    def test_a_failure_right_after_a_slow_line_on_the_same_path_is_still_written(self):
+        server.note_slow('GET', '/api/ping', 0, 2.0)
+        server.note_slow('GET', '/api/ping', 3, 3.1, failed='OperationalError')
+        server.note_slow('GET', '/api/ping', 4, 6.0)       # slow again within 10 s of the slow line
+        server.note_slow('GET', '/api/ping', 5, 5.1, failed='OperationalError')   # and failed again
+        self.assertEqual(self.lines(), ['server: slow GET /api/ping 2000 ms',
+                                        'server: failed GET /api/ping 100 ms, OperationalError'])
+        server.note_slow('GET', '/api/ping', 15, 15.1, failed='OperationalError')
+        self.assertEqual(self.lines()[2:], ['server: failed GET /api/ping 100 ms, OperationalError (+1 more)'])
+
+    def test_paths_outside_the_routes_are_named_by_a_fixed_label(self):
+        self.assertEqual(server.answer_path('/api/ping', server.GET_ROUTES), '/api/ping')
+        self.assertEqual(server.answer_path('/ui/queue-view.js', server.GET_ROUTES), '/ui/*')
+        self.assertEqual(server.answer_path('/app/icon.svg', server.GET_ROUTES), '/app/*')
+        self.assertEqual(server.answer_path('/trackid0001', server.GET_ROUTES), '(no route)')
+        self.assertEqual(server.answer_path('/api/ping', server.POST_ROUTES), '(no route)')
 
 
 class Quiet(server.ThreadingHTTPServer):
@@ -134,6 +152,23 @@ class HandlerTests(unittest.TestCase):
         with patch.object(server, 'SLOW_S', self.limit):   # the worker's own limit, not the tests' short one
             self.assertEqual(self.send('GET', '/api/ping'), 200)
         self.assertEqual(self.lines(), [])
+
+    def test_slow_page_files_and_unknown_paths_write_a_line_too(self):
+        # The ui blocks load with the page, before its first sound; an unknown path is named '(no route)'.
+        real = server.UI_BLOCK
+
+        class Slow:
+            def match(self, path):
+                time.sleep(QUICK * 2)
+                return real.match(path)
+
+        self.enterContext(patch.object(server, 'UI_BLOCK', Slow()))
+        self.assertEqual(self.send('GET', '/ui/queue-view.js'), 200)
+        self.assertEqual(self.send('GET', '/trackid0001/elsewhere'), 404)
+        block, unknown = self.lines()
+        self.assertGreaterEqual(self.took(block, 'server: slow GET /ui/* '), QUICK * 2 * 1000)
+        self.assertGreaterEqual(self.took(unknown, 'server: slow GET (no route) '), QUICK * 2 * 1000)
+        self.assertNotIn('trackid0001', unknown)
 
     def test_a_route_that_fails_writes_its_error_type_and_not_its_message(self):
         self.route(server.GET_ROUTES, '/api/ping', failure=RuntimeError('trackid0001 Some Title'))

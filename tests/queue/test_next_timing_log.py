@@ -105,7 +105,7 @@ class NextTimingLogTests(unittest.TestCase):
         self.assertIsNotNone(found, line)
         parts = {}
         for part in found.group(4).split(', '):
-            if part.endswith(' options'):
+            if re.fullmatch(r'\d+ options?', part):
                 parts['options'] = int(part.split()[0])
             elif part.startswith('Drive '):
                 parts['Drive'] = part.split()[1]
@@ -153,6 +153,47 @@ class NextTimingLogTests(unittest.TestCase):
         steps = self.steps(line)
         self.assertGreaterEqual(steps['policy'], HOLD * 1000)
         self.assertNotIn('options', steps)
+
+    def test_a_wait_for_music_lock_inside_local_audio_counts_as_music_lock_not_as_selection(self):
+        # Review of #288: local_audio takes music._lock itself (availability, ready_tracks, prefetch, library_tracks).
+        # Here another thread takes it just as availability, having listed the disk cache, asks for it.
+        taken = threading.Event()
+
+        def hold():
+            with music._lock:
+                taken.set()
+                time.sleep(HOLD)
+
+        holders = []
+        listing = player.local_audio.drive_audio.local_copies
+
+        def local_copies():   # availability lists the disk cache, then takes music._lock
+            copies = listing()
+            if not holders:
+                holders.append(threading.Thread(target=hold))
+                holders[0].start()
+                self.assertTrue(taken.wait(PATIENCE))
+            return copies
+
+        with patch.object(player.local_audio.drive_audio, 'local_copies', local_copies), \
+                patch.object(server, 'SLOW_S', HOLD * .8):
+            offered = self.ask()
+        for holder in holders:
+            holder.join(PATIENCE)
+        self.assertEqual(len(holders), 1)
+        self.assertGreater(len(offered), 0)
+        self.assertEqual(len(self.lines()), 1, self.lines())
+        steps = self.steps(self.lines()[0])
+        self.assertEqual(steps['options'], len(offered))
+        # The hold starts a moment before availability asks for the lock, so the count gets most of it, not all;
+        # half is far above what the request spends there unhindered.
+        self.assertGreaterEqual(steps['music lock'], HOLD * 1000 / 2)
+        self.assertLess(steps['selection lock'], HOLD * 1000 / 2)
+
+    def test_one_option_is_written_in_the_singular(self):
+        player._timing.steps = dict(total=.2, view=.01, options=1, drive='ok')
+        self.addCleanup(vars(player._timing).clear)
+        self.assertEqual(player.next_timing(), 'view 10 ms, 1 option, Drive ok')
 
 
 if __name__ == '__main__':
