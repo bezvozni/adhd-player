@@ -15,7 +15,11 @@ What it promises the flow (volume/flow.py's contract):
   to `reading()`;
 - 'changed' carries the mute read with it;
 - a change event is only a reason to read: the event's own volume is never the reading;
-- `page()` gets the reports of the active page only, and `adopt()` and `follow()` come only when the lead changes.
+- `page()` gets the reports of the active page only, and `adopt()` and `follow()` come only when the lead changes;
+- the first `adopt()` of its flow says `restarted=True`, because the page may have played on under an earlier worker,
+  and every adopt() gets the store's `windowsDb` and `deviceId`, which that restart counts by (see _enter);
+- a tap is answered with the flow's `tap_said` once key_up's actions are done (its Windows set, that set's
+  `set_result` and, after 'unknown', the read-back), so a Windows part that did not land is never answered 'raised'.
 
 When it leads. The page that page_bus counts as active leads the volume when its latest report says protocol 2, it
 is not leaving, and its generation has not been replaced. Otherwise the owner follows: an older page runs its own
@@ -282,6 +286,7 @@ class Owner:
 
         now = self._clock()
         self.flow = F.Flow(now)
+        self._restarted = True            # the first adopt() of this flow is a restart's lead entry (see _enter)
         self.events = queue.SimpleQueue()
         self.endpoint = None
         self._device_id = None
@@ -807,7 +812,8 @@ class Owner:
 
     def _input(self, name, now, *args, log=None, **kw):
         """Call one flow input and perform its actions. A failing input is logged; the thread goes on. key_up returns
-        what the flow said."""
+        what the flow said before its actions were performed (None when it failed); the tap's answer is the flow's
+        tap_said after them (see _key_up)."""
         before = self._digest()
         try:
             result = getattr(self.flow, name)(*args, now, **kw)
@@ -1106,7 +1112,12 @@ class Owner:
         self._leaving_at = None
         self._lead_pid, self._lead_gen, self._last_lead_pid = pid, report['gen'], pid
         self._log('lead', to='lead', pid=pid, gen=report['gen'], why=why)
-        self._input('adopt', now, self._adopt_report(report, pid, now))
+        # R7: the first lead entry of this flow may come under a page that played on while the worker restarted (an
+        # update, a crash). restarted=True lets the flow keep heard as the page last played it, while Windows still
+        # reads what the earlier owner published to the store on the same device, until the next silence: a restart is
+        # never an audible drop (the second review of #285). Every later lead entry is this flow's own and says nothing.
+        restarted, self._restarted = self._restarted, False
+        self._input('adopt', now, self._adopt_report(report, pid, now), **({'restarted': True} if restarted else {}))
         self._swap = None
         self._feed(report, received, now)
         if self._parked:
@@ -1136,7 +1147,9 @@ class Owner:
           SOUNDING_STALE_MS, the levels, raise times and drain time are the flow's own from before follow(): the page's
           store is an older copy of them.
         - there, with Windows where it was, the gain is the higher of the page's and the one the flow published before
-          follow(); the lead entry's clamp still bounds it (R7)."""
+          follow(); the lead entry's clamp still bounds it (R7).
+        The store's windowsDb and deviceId go through as they are: they are what the owner last published, and the
+        flow counts them only at a restart's lead entry (see _enter)."""
         applied = report['appliedGainDb']
         swap = self._swap
         same = swap is not None and swap['pid'] == pid and now is not None and now - swap['at'] < F.SOUNDING_STALE_MS
@@ -1149,7 +1162,7 @@ class Owner:
             return {'appliedGainDb': applied, 'store': None}
         store = store or {}
         offset = self._wall() - self._clock()
-        clean = {k: store[k] for k in ('gainDb', 'levels') if k in store}
+        clean = {k: store[k] for k in ('gainDb', 'levels', 'windowsDb', 'deviceId') if k in store}
         if 'ceilingDb' in store and store.get('deviceId') in (None, self.flow.device_id):
             clean['ceilingDb'] = store['ceilingDb']
         if 'raiseTimes' in store:
@@ -1217,10 +1230,13 @@ class Owner:
         return 200, {'ok': True, 'volume': 'owner'}
 
     def _key_up(self, now):
-        said = self._input('key_up', now)
-        if said is None:
+        """A tap the flow takes (R5), answered with what it turned out to do: _input has performed key_up's actions by
+        then (the Windows set, its set_result and, after 'unknown', the read-back), and the flow's tap_said says
+        'no_room' when that Windows part did not land and nothing else rose. A read-back deferred past
+        MAX_NESTED_READBACKS leaves it 'raised'."""
+        if self._input('key_up', now) is None:
             return 500, {'error': 'volume owner failed', 'volume': 'owner'}
-        return 200, {'ok': True, 'volume': 'owner', 'said': said}
+        return 200, {'ok': True, 'volume': 'owner', 'said': self.flow.tap_said}
 
     def _forward_volup(self):
         if self.bus.send('volup'):

@@ -25,6 +25,7 @@ class StubFlow:
     def __init__(self, order, scripts):
         self.order, self.scripts = order, scripts
         self.lead, self.sounding, self.routed, self.windows_pct = True, False, True, 50.0
+        self.tap_said = 'raised'          # what the owner answers a tap with once key_up's actions are done
 
     def state(self):
         return {'lead': True, 'gainDb': 0.0, 'levelDb': -2.0, 'levels': {}, 'raiseTimes': [], 'lastDrainAt': T0,
@@ -590,6 +591,64 @@ class Commands(unittest.TestCase):
         box = rig2.command({'cmd': 'volup'})
         self.assertEqual(box.answer, (200, {'ok': True, 'volume': 'owner', 'said': 'no_level'}))
 
+    def test_a_tap_is_answered_with_what_its_windows_part_really_did(self):
+        # The eleventh review of #282 (probe11 T1): key_up says 'raised' before its Windows set is made, and a set that
+        # failed, was overtaken by the listener's hand or never showed where it landed still answered 'raised'. The
+        # owner answers with the flow's tap_said once key_up's actions are done: the set, its set_result and, after
+        # 'unknown', the read-back. With the gain at 0 dB the tap is all Windows, so when that part did not land
+        # nothing rose: 'no_room'.
+        def landed(ep, basis, target):
+            ep.move(db=target)
+            return ('moved',) + ep.now()
+
+        def hand(ep, basis, target):
+            ep.move(pct=55.0)                           # the listener moved Windows a moment before the set
+            return ('changed',) + ep.now()
+        cases = {
+            'moved': (dict(sets=[landed]), 'raised'),
+            'failed': (dict(sets=[('failed', 'setting the volume failed: scripted')]), 'no_room'),
+            'changed by hand': (dict(sets=[hand]), 'no_room'),
+            'unknown, the read-back shows it did not move': (
+                dict(sets=[('unknown', 'reading the volume back failed: scripted')], reacquires=['same']), 'no_room'),
+            'unknown, the read-back shows it landed': (
+                dict(sets=[lambda ep, basis, target: (ep.move(db=target), ('unknown', 'scripted'))[1]]), 'raised'),
+        }
+        for name, (script, said) in cases.items():
+            with self.subTest(name):
+                rig = Rig(self)
+                rig.lead(applied=0.0, level=-2.0)
+                rig.ep.sets = list(script.get('sets', []))
+                if script.get('reacquires') == ['same']:
+                    rig.ep.reacquires = [rig.ep.now()]
+                status, answer = rig.answer({'cmd': 'volup'})
+                self.assertEqual((status, answer), (200, {'ok': True, 'volume': 'owner', 'said': said}))
+                self.assertEqual(rig.log('cmd')[-1]['said'], said)
+                in_line = [row for row in rig.log('in') if row['in'] == 'key_up'][-1]
+                self.assertEqual(in_line['said'], 'raised', 'the log lost what key_up itself said')
+        # With a gain part the tap raised something even when its Windows part failed.
+        rig = Rig(self)
+        rig.lead(applied=-1.0, level=-2.0)
+        rig.ep.sets = [('failed', 'setting the volume failed: scripted')]
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'raised')
+        self.assertGreater(rig.flow.gain_db, -1.0)
+
+    def test_a_parked_tap_is_answered_with_what_its_windows_part_really_did(self):
+        # A tap that waited for a swap's new generation goes through the same answer once that generation leads.
+        rig = Rig(self)
+        rig.lead(applied=0.0, level=-2.0)
+        rig.owner.page_report(report(gen='g1', leaving=True, applied=0.0))
+        rig.pump(10)
+        rig.run_for(O.SWAP_PARK_MS, step=50)
+        self.assertFalse(rig.flow.lead)
+        box = rig.command({'cmd': 'volup'})
+        self.assertFalse(box.done.is_set())
+        rig.ep.sets = [('failed', 'setting the volume failed: scripted')]
+        rig.owner.page_report(report(gen='g2', applied=0.0, store={'levels': {'spk': -2.0}}))
+        rig.pump(20)
+        self.assertEqual(box.answer, (200, {'ok': True, 'volume': 'owner', 'said': 'no_room'}))
+        self.assertEqual(rig.recorder.wait(1, timeout=0.2), [], 'a tap that raised nothing was recorded as a like')
+
+
     def test_volup_following_is_forwarded_or_409(self):
         rig = Rig(self)
         self.assertEqual(rig.answer({'cmd': 'volup'}), (200, {'ok': True, 'volume': 'owner', 'said': 'forward'}))
@@ -684,6 +743,42 @@ class Likes(unittest.TestCase):
         rig2.answer({'cmd': 'volup'})
         self.assertEqual(rig2.recorder.wait(1, timeout=0.2), [])
         self.assertEqual(len(rig2.log('like_dropped')), 1)
+
+
+    def test_a_taps_like_counts_what_its_windows_part_landed_whichever_input_says_it(self):
+        # The eleventh review of #282: the tap's like waits for its set's result and counts only what landed. The owner
+        # records a Like from whichever input brings it: set_result for a set that moved, the read-back's reading after
+        # 'unknown'. A set that failed brings none (the gain at 0 dB: nothing rose).
+        def halfway(ep, basis, target):
+            ep.move(db=basis + (target - basis) / 2)
+            return ('moved',) + ep.now()
+
+        def unseen(ep, basis, target):
+            ep.move(db=basis + (target - basis) / 2)
+            return ('unknown', 'reading the volume back failed: scripted')
+        for name, sets, source in (('moved halfway', [halfway], 'set_result'),
+                                   ('unknown, then the read-back', [unseen], 'reading'),
+                                   ('failed', [('failed', 'scripted')], None)):
+            with self.subTest(name):
+                rig = Rig(self)
+                rig.lead(applied=0.0, level=-2.0)
+                basis = rig.ep.db
+                rig.ep.sets = sets
+                rig.mark()
+                rig.answer({'cmd': 'volup'})
+                if source is None:
+                    self.assertEqual(rig.recorder.wait(1, timeout=0.2), [])
+                    continue
+                rows = rig.recorder.wait(1)
+                self.assertEqual(len(rows), 1)
+                row = rows[0]
+                self.assertAlmostEqual(row['net_db'], rig.ep.db - basis, places=3)
+                self.assertAlmostEqual(row['windows_db'], rig.ep.db, places=3)
+                self.assertEqual(row['gain_db'], 0.0)
+                self.assertAlmostEqual(row['heard_db'], rig.ep.db, places=3)
+                liked = [row for row in rig.log('in') if any(out.startswith('like:key') for out in row['out'])]
+                self.assertEqual([row['in'] for row in liked], [source])
+
 
 
 class Modes(unittest.TestCase):
@@ -1263,6 +1358,67 @@ class Retire(unittest.TestCase):
         rig.run_for(5_000)
         self.assertTrue([c for c in rig.ep_since() if c[0] == 'compare_and_set'], 'no return step after the undo')
         self.assertLessEqual(rig.ep.db + rig.flow.gain_db, lowered + F.EPS_DB)
+
+
+class Restart(unittest.TestCase):
+    """The first lead entry of a new owner's flow (the worker restarted: an update, a crash) under a page that played
+    on (the second review of #285, worker_restart): adopt(restarted=True), with the store's windowsDb and deviceId."""
+
+    DB0 = db_of(50.0)
+    LEVEL = DB0 - 3.45                                  # the page plays -3 dB: 0.45 dB over the level
+
+    def store(self, **kw):
+        store = {'levels': {'spk': self.LEVEL}, 'gainDb': -3.0, 'windowsDb': self.DB0, 'deviceId': 'spk'}
+        store.update(kw)
+        return store
+
+    def test_the_first_lead_entry_keeps_what_the_page_was_playing_until_the_next_silence(self):
+        rig = Rig(self)
+        rig.lead(applied=-3.0, store=self.store())
+        self.assertEqual(rig.flow.gain_db, -3.0, 'the restart took the excess off while the music plays')
+        adopt = next(c for c in rig.calls if c[0] == 'adopt')
+        self.assertEqual(adopt[2], {'restarted': True})
+        store = adopt[1][0]['store']
+        self.assertEqual((store.get('windowsDb'), store.get('deviceId')), (self.DB0, 'spk'))
+        for _ in range(4):                              # the page's heartbeats: nothing comes off while it sounds
+            rig.run_for(500)
+            rig.send_report(applied=-3.0, store=self.store())
+            rig.pump()
+        self.assertEqual(rig.flow.gain_db, -3.0)
+        rig.send_report(applied=-3.0, sounding=False, store=self.store())
+        rig.run_for(300)                                # the pause: the next tick clamps, never heard
+        self.assertAlmostEqual(rig.ep.db + rig.flow.gain_db, self.LEVEL, places=3)
+
+    def test_the_restart_counts_only_by_the_stores_windows_on_the_same_device(self):
+        # Windows moved while nobody led (a raise by hand while the worker was down), or the store is another
+        # device's: the lead entry clamps to the level at once, as before.
+        for name, store in (('Windows moved', self.store(windowsDb=self.DB0 + 0.02)),
+                            ('another device', self.store(deviceId='hp')),
+                            ('no Windows dB', {k: v for k, v in self.store().items() if k != 'windowsDb'})):
+            with self.subTest(name):
+                rig = Rig(self)
+                rig.lead(applied=-3.0, store=store)
+                self.assertAlmostEqual(rig.ep.db + rig.flow.gain_db, self.LEVEL, places=3)
+
+    def test_only_the_first_lead_entry_of_a_flow_says_restarted(self):
+        # A later lead entry is this flow's own: after an older page led for longer than a swap's heard is kept, the
+        # page that comes back is clamped to the level at once, even while it sounds and Windows has not moved.
+        rig = Rig(self)
+        rig.lead(applied=-3.0, store=self.store())
+        rig.send_report(applied=-3.0, store=self.store(), protocol=1)
+        rig.pump()
+        self.assertFalse(rig.flow.lead)
+        rig.run_for(F.SOUNDING_STALE_MS + 500, step=250)
+        rig.send_report(applied=-3.0, store=self.store())
+        rig.pump()
+        self.assertTrue(rig.flow.lead)
+        adopts = [c for c in rig.calls if c[0] == 'adopt']
+        self.assertEqual([c[2] for c in adopts], [{'restarted': True}, {}])
+        self.assertAlmostEqual(rig.ep.db + rig.flow.gain_db, self.LEVEL, places=3)
+        # A new owner (the next restart) says it again.
+        rig2 = Rig(self)
+        rig2.lead(applied=-3.0, store=self.store())
+        self.assertEqual([c[2] for c in rig2.calls if c[0] == 'adopt'], [{'restarted': True}])
 
 
 class StoreDevice(unittest.TestCase):

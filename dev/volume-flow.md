@@ -43,11 +43,16 @@ flow (`volume_events.py` records it with its source and dBs). An older page's `P
 
 `volup`, `voldown` and `volcancel` on `/api/cmd` go to the owner whenever it runs, and its answers carry
 `"volume": "owner"`. It handles a hold itself in both modes. A tap goes to the flow while the owner leads, and to the
-page while it follows (`said: "forward"`), except during a swap in place (below). With no `Endpoint` (it failed to
-build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold without
-`"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that hold, and
-it serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own thread
-(they need no callbacks, and one thread still writes).
+page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once
+the tap's Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really
+did (the flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), or
+`no_room`: the music sounds under the level but nothing rose, because the gain is at 0 dB and Windows could take nothing
+(at 100%, the music on another output) or its set did not land (failed, overtaken by the listener's hand, or never seen
+to land). The tap's like counts only what rose, and a tap that raised nothing records none. With no `Endpoint` (it
+failed to build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold without
+`"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that hold, and it
+serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own thread (they need
+no callbacks, and one thread still writes).
 
 A request thread hands its command or set to the owner thread under a lock: the owner thread claims it before it
 acts, and the request gives up (`503 busy` after 2 s; an older page's set after 3 s) only on one that was not
@@ -117,11 +122,16 @@ report itself.
   worker exits for an update (`updates.restart_worker`), the owner settles an open gesture and publishes it, then
   follows: the page stores the level a raise by hand has just set, and the next owner's lead entry keeps it
   (`test_owner.py` `Retire`). If the helper that restarts the worker does not start, the worker runs on and its owner
-  leads again (`unretire()`), from the flow's own levels. What is not kept yet, an accepted cost until the flow can
-  take the page's last heard at a lead entry after a restart (#282): a raise under 0.5 dB, a raise made while the
-  worker is down, and any raise before a crash come off at the next owner's lead entry even while a track plays,
-  because a new owner's lead entry clamps to the level; and an up step of the return that the restart stopped leaves
-  the music up to one step (0.5 dB) under the level, never over it.
+  leads again (`unretire()`), from the flow's own levels. The new owner's first lead entry tells the flow it follows
+  a restart (`adopt(restarted=True)`): while Windows still reads the `windowsDb` the earlier owner published to the
+  store, on the store's `deviceId`, and the page says the music sounds, what the page was playing stays until the
+  next silence, and what is over the level comes off then, unheard (`test_owner.py` `Restart`). So a raise
+  under 0.5 dB or a raise by hand open at a crash is not taken off while the track plays; it has set no level, so it
+  comes off at the next pause, with no like. A raise made while the worker is down (Windows reads something else) or
+  another output comes off at the lead entry, as before. Accepted costs: a clamp the earlier owner published but the
+  page had not played yet when the worker stopped is undone until the next silence, never louder than what the page
+  was playing; and an up step of the return that the restart stopped leaves the music up to one step (0.5 dB) under
+  the level, never over it.
 - **The store's ceiling.** `ceilingDb` is the level of the device the store names (`deviceId`). The owner passes it
   to the flow only for that device, or when the store names none (an older page's), so the speakers' level never
   becomes the headphones' at their first lead entry; a device with no level gets one at the first look (R8).
@@ -154,19 +164,20 @@ draggable, and hidden while Windows is unknown.
   the gain's room to 0 dB allows. Up: the gain down first, Windows once the page plays it. A page that does not play a
   step in 2 s makes the return rest 30 s.
 - Tap: +1/3 of what is left up to the level (linear), the gain first, Windows for the rest; nothing within 0.05 dB of
-  the level (`AT_LEVEL_DB`).
+  the level (`AT_LEVEL_DB`). Its like is what rose: the gain's part and the Windows part as far as its set landed;
+  nothing to raise (0.01 dB or less) answers `no_room` with no like.
 
 ## Diagnosis
 
 `cache/volume.log` (git-ignored, on the PC only: it holds track ids): one JSON line per decision of the owner thread,
 moved to `volume.log.1` at 2 MiB. While a reader holds the file on Windows the move waits and the lines still go in;
-past 4 MiB the file starts over in place. Line kinds: `in` (a flow input that did something, with the state after it), `set`
-(every Windows set and its outcome), `flow` (the flow's own notes: drain, step, settle, clamp), `lead` (a change of
-lead, with why), `cmd` (each key command and what it did), `legacy_set` (an older page's `POST /api/volume`),
-`device_event`, `reacquire`, `endpoint` and `routed` (the device and where the page's audio goes), and `like`,
-`like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked` (a tap that waits for a swap, or for where the music that
-has just started plays), `report_dropped`, `swap_levels_dropped` (an older page's request after a swap: the next lead
-entry takes the page's store), `error`.
+past 4 MiB the file starts over in place. Line kinds: `in` (a flow input that did something, with the state after it),
+`set` (every Windows set and its outcome), `flow` (the flow's own notes: drain, step, settle, clamp, and `tap`: a tap's
+Windows part asked, then what landed and its answer), `lead` (a change of lead, with why), `cmd` (each key command and
+what it did), `legacy_set` (an older page's `POST /api/volume`), `device_event`, `reacquire`, `endpoint` and `routed`
+(the device and where the page's audio goes), and `like`, `like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked`
+(a tap that waits for a swap, or for where the music that has just started plays), `report_dropped`,
+`swap_levels_dropped` (an older page's request after a swap: the next lead entry takes the page's store), `error`.
 
 ## History
 

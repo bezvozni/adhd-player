@@ -93,7 +93,8 @@ no owner answers. Until then it stays Proposed: the single-writer check below al
   an assertion in one of the two suites above, while the unmutated module passes them all.
 - `tests/volume/test_owner.py` — the owner thread against a fake Endpoint: actions in the flow's order with one set
   per input, the read-back after an unknown set, the device id after every reacquire, lead and follow by the active
-  page's report, the key commands, the likes and the owner's log.
+  page's report, the key commands (a tap answered with what it really raised), the likes, the first lead entry after a
+  restart and the owner's log.
 - `tests/volume/test_one_writer.py` — nothing but the owner and the fallbacks for when no owner runs names a Windows
   volume setter, and the page never posts a Windows volume, waits on it itself or keeps a copy of the rules.
 - `tests/desktop/test_volume_routes.py` — the worker's routes: the state long poll and the page report, the volume
