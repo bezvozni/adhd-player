@@ -124,7 +124,9 @@ previous one (`test_player.cjs`).
 - Every track start, not only the first, leaves one line in the worker log (`cache/worker.log`; for the exe
   `player\cache\worker.log`) that says how long the listener heard silence and where the time went (issue #287). The
   page keeps one record per silence: from leaving a track (or opening the page) to the next track's first sound, or to
-  a pause, another window or closing the page, which end it first. A page replaced in place carries it on (2.6). The
+  a pause, another window or closing the page, which end it first. After a skip the silence begins only when the
+  skipped track stops sounding (issue #100): when the next track is there, that is the moment it sounds, and the
+  record says `silence_ms=0`. A page replaced in place carries it on (2.6). The
   page sends it with `navigator.sendBeacon` to `POST /api/start-timing`, never through `api()` or the event chain, and
   the worker answers without the database or `music._lock`. The worker joins its own `/api/next` and `/api/audio`
   times that overlap the silence, by the clock the page and the worker share (`start_timing.py`;
@@ -174,7 +176,19 @@ previous one (`test_player.cjs`).
   title is "Picking the first track…" or "Picking the next track…" and the track that was left is no longer shown
   as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
   that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
-  `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
+  `first-track-waiting-minutes`, `track-ends-nothing-prepared`).
+- A skip (the skip key, right Ctrl, the `next` command, the media Next button) keeps the skipped track playing until
+  the next track sounds, and pauses it in that same moment, so a skip never ends in silence (issue #100). The skip is
+  reported at once as before, and the skipped track's listening clock stops there: what it plays after the skip is not
+  listening time. While it plays on, the window keeps showing it and its position; when the next track is not there
+  at once, the status line says "Next track is not ready yet" (with nothing prepared at once, with a named track
+  whose audio has not started after 1.5 s), and the page asks the worker, again every second while its answer
+  brings no track. A second skip before a track is named adds nothing; a skip of a named track that has not sounded
+  yet moves on to the next one while the same skipped track plays on. The Like key rates nothing meanwhile. When the
+  skipped track runs out (or its file fails) first, the silence begins there and the window shows the wait above, or
+  the named track with "Waiting for audio…". A track that ended by itself, a failed file and a track that was never
+  heard have nothing to keep playing: the page moves on as before (`test_player.cjs`; `tests/visual`, states
+  `skips-nothing-prepared`, `like-while-waiting`).
 - When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
   from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
   listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
@@ -182,12 +196,15 @@ previous one (`test_player.cjs`).
   the speakers: the title stays "Picking the next track…", and **Resume music**, **Play music** or the media Play
   button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
   either. A page replaced in place keeps this (issue #143; `test_player.cjs`; `tests/visual`, state `paused-while-waiting`).
+  A skipped track that still plays on stops with the pause too; when the next track was already named, the window
+  shows that one, and Resume plays it (issue #100).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
 - A named track whose audio has not started 8 s after the page loaded it, with no error (an audio request that hangs
   in the browser raises none), is given up when another prepared track is buffered (readyState 3 or more): the page
   plays the first such track in the order it would play them (the queue, then the options), reports the stuck one
   once as `stalled` (2.2), says so in the notice line, and puts it back right after the track that plays, once per
-  page, so it stays shown and plays next. A second give-up on the same track reports it again and skips it. With
+  page, so it stays shown and plays next; after a skip the skipped track plays on meanwhile (issue #100). A second
+  give-up on the same track reports it again and skips it. With
   nothing buffered the page keeps waiting on the track, with "Waiting for audio…", and looks again every 2 s. A
   pause stops the count and Resume starts it again; a start the browser refused waits for **Play music** instead; a
   page replaced in place watches the track again (issue #98; `test_player.cjs`, `test_unheard.py`). Among options
@@ -212,11 +229,13 @@ previous one (`test_player.cjs`).
   `test_intro.py::clock_fragmentation_*`, `observed_native_clock_split_*`, `overlapping_or_invalid_later_ranges_*`;
   `dev/check_played_ranges.py`).
 - On `pagehide` the page sends a pending skip by beacon only if something was actually heard, then `/api/bye`.
-  Closing a paused or blocked page is not a skip (`test_player.cjs`).
+  Closing a paused or blocked page is not a skip, and a skip whose track still plays on (2.1) is not reported a
+  second time (`test_player.cjs`).
 
 ### 2.3 Skip gesture (Alt+X rule, now the skip key)
 
-- First press: the next ready file plays at once. The old event is held for 200 ms.
+- First press: the next ready file plays at once. With none ready the track plays on until the next one sounds
+  (2.1, issue #100). The old event is held for 200 ms.
 - Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
   `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records
   no skip, sends no preview start to platforms and adds nothing to the queue. The restored track is marked
@@ -225,10 +244,12 @@ previous one (`test_player.cjs`).
   or platform event", "Double restores old audio even while queue is empty").
 - The restored track is the current one again, also when nothing was prepared and the page had begun to wait for
   the next track: that wait ends, and a pause right after it resumes the restored track (2.1, issue #143;
-  `test_player.cjs`).
+  `test_player.cjs`). A track that played on because the next one had not sounded yet (2.1) never stopped: it goes
+  on where it is, with no jump, its listening clock runs again, and it keeps the `halfskip` mark it had (issue #100).
 - After 200 ms the skip commits: the old event is sent once and the preview start once.
 - Visual: the plot dims while the gesture is pending, then the next track slides in from the left (timeline)
-  or from below (list). Reduced motion turns this off. Audio never waits for animation (`test_player.cjs`).
+  or from below (list), when it sounds: with none ready the plot stays dimmed meanwhile (issue #100). Reduced motion
+  turns this off. Audio never waits for animation (`test_player.cjs`).
 
 ### 2.4 Like
 
@@ -251,7 +272,9 @@ previous one (`test_player.cjs`).
 - When `player.html` changes on disk, the open page loads the new code in place without a reload and without
   stopping the sound. The old generation hands over its full state (`LIVE.handover`: queue, current track,
   audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture blocks the
-  handover until it finishes (`player.html` end; `test_live_ui.py`).
+  handover until it finishes, and so does a skipped track that still plays on (2.1): the code is replaced once the
+  next track sounds or the skipped one has stopped (`player.html` end; `test_live_ui.py`, `test_player.cjs`,
+  `tests/visual/swap.spec.mjs`).
 - A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
 
 ### 2.7 Preview and dev modes

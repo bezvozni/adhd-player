@@ -107,6 +107,7 @@ test.describe('silence', () => {
     await player.check('track-chosen-no-audio');
   });
 
+  // Issue #100: with nothing prepared the skipped track plays on, and stays on show, until the next one sounds.
   test('skips until nothing is prepared, and the worker does not answer', async ({ player, standin, page }) => {
     standin.ready(3);
     await player.open();
@@ -117,24 +118,26 @@ test.describe('silence', () => {
     await player.untilHeard('basalt');
     await standin.press('altx');
     await player.untilHeard('cinder');
-    await player.holdAt(7);
     const left = Date.now();
     await standin.press('altx');
-    await player.untilSilentFor(2);
-    await player.check('skips-nothing-prepared');
+    await player.untilShown('status', 'Next track is not ready yet');
+    await page.waitForTimeout(2000);
+    await player.untilHeard('cinder');
+    await player.untilDrawn();
+    await player.check('skips-nothing-prepared', { hold: 7 });
 
-    // The worker answers 4 s after the skip: the record of that silence says the page waited for the worker, and it
-    // never claims more silence than the ear heard (issue #287).
+    // The worker answers 4 s after the skip: "dune" starts, "cinder" stops in that moment, and the record of the start
+    // says that the listener heard no silence (issue #287).
     await page.waitForTimeout(Math.max(0, 4000 - (Date.now() - left)));
     standin.ready(4);
     await standin.releaseNext();
     await player.untilHeard('dune');
-    const heard = Date.now() - left;
-    await expect.poll(() => standin.timings.at(-1)?.v, { message: 'the page sent the record of the silence' }).toBe('dune');
+    await expect.poll(() => standin.timings.at(-1)?.v, { message: 'the page sent the record of the start' }).toBe('dune');
     const record = standin.timings.at(-1);
     expect([record.cause, record.ended]).toEqual(['alt_x', 'playing']);
-    expect(record.worker_ms, 'the page waited for the worker to name a track').toBeGreaterThanOrEqual(2800);
-    expect(record.silence_ms, 'no more silence than the ear heard').toBeLessThanOrEqual(heard);
+    expect(record.silence_ms, 'the skipped track played until the next one sounded').toBeLessThan(100);
+    expect(standin.events.filter((event) => ['early', 'alt_x'].includes(event.kind)).map((event) => event.videoId),
+      'each skip is reported once').toEqual(['amber', 'basalt', 'cinder']);
   });
 
   test('a track ends, nothing is prepared, and the worker does not answer', async ({ player, standin, page }) => {
@@ -148,6 +151,7 @@ test.describe('silence', () => {
     await player.check('track-ends-nothing-prepared');
   });
 
+  // The skipped track plays on while the page waits (issue #100); Like does not rate it.
   test('the listener presses Like while the page waits for a track', async ({ player, standin, page }) => {
     standin.ready(1);
     await player.open();
@@ -155,14 +159,17 @@ test.describe('silence', () => {
     await player.untilShown('buffer', 'Now playing');
     standin.holdNext();
     await standin.press('altx');
-    await player.untilShown('status', 'Waiting for a track…');
+    await player.untilShown('status', 'Next track is not ready yet');
     await standin.press('altc');
     await page.waitForTimeout(2000);   // long enough for a track to start, if the key started one
-    await player.check('like-while-waiting');
+    await player.untilHeard('amber');
+    await player.check('like-while-waiting', { hold: 42 });
+    expect(standin.events.filter((event) => event.kind === 'like'), 'nothing is rated').toEqual([]);
   });
 
   // Started as walk 1193093553 (issue #143): a pause while the page waits for the next track brought back the title of
-  // the track the listener had just skipped, and Resume played that track again.
+  // the track the listener had just skipped, and Resume played that track again. The skipped track, which plays on
+  // until then (issue #100), stops with the pause.
   test('the listener pauses while the page waits for a track', async ({ player, standin }) => {
     standin.ready(1);
     await player.open();
@@ -170,7 +177,7 @@ test.describe('silence', () => {
     await player.untilShown('buffer', 'Now playing');
     standin.holdNext();
     await standin.press('altx');
-    await player.untilShown('status', 'Waiting for a track…');
+    await player.untilShown('status', 'Next track is not ready yet');
     await standin.press('pausetoggle');
     await player.untilShown('status', 'Emergency pause · Resume when ready');
     await player.untilSilentFor(2);

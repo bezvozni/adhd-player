@@ -135,8 +135,19 @@ test.describe('the page replaced while it waits for a track', () => {
   });
 
   for (const [how, leave] of [
-    ['after a track ended', (page) => page.evaluate(() => window.__ear.jump(182.5))],
-    ['after a skip', (page, standin) => standin.press('next')],
+    ['after a track ended', async (page) => { await page.evaluate(() => window.__ear.jump(182.5)) }],
+    // After a skip the skipped track plays on until the next one sounds (issue #100), and the page code is not replaced
+    // meanwhile: only one generation may stop that track. Once it has run out, the page waits as after a track ended.
+    ['after a skip', async (page, standin, player) => {
+      await standin.press('next');
+      await player.untilShown('status', 'Next track is not ready yet');
+      standin.editPage(nextVersion);
+      await page.waitForTimeout(2500);   // the host would have swapped by now
+      expect(await page.evaluate(() => playerLive.generations), 'no swap while the skipped track plays on').toBe(1);
+      await player.untilHeard('amber');
+      await page.evaluate(() => window.__ear.jump(182.5));
+      return true;   // the page code is edited already
+    }],
   ]) {
     test(how, async ({ player, standin, page }) => {
       standin.ready(1);
@@ -145,10 +156,10 @@ test.describe('the page replaced while it waits for a track', () => {
       await player.untilShown('buffer', 'Now playing');   // nothing prepared after "amber"
       await hostKnowsVersion(standin);
       standin.holdNext();
-      await leave(page, standin);
+      const edited = await leave(page, standin, player);
       await player.untilSilentFor(1);
       await until('the page waits for the worker', () => standin.held.next.length >= 1);
-      standin.editPage(nextVersion);
+      if (!edited) standin.editPage(nextVersion);
       await untilVersion(page, 2);
       // While the worker still says nothing, the newer page shows the wait and offers nothing to press.
       await player.untilShown('title', 'Picking the next track…');
