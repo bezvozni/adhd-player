@@ -2164,9 +2164,16 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   calm=true; const still=to('still'); still.onload();
   assert.equal(fades.length,3,'Reduced motion never fades'); assert.deepEqual(ambient.children,[still]);
   page.run('document').createElement=live;
-  // A bright cover is darkened, so the text stays readable; a dark one is left as it is.
-  assert.equal(stage().coverDim(pixels([255,255,255])),.32); assert.equal(stage().coverDim(pixels([30,40,50])),1);
-  assert(stage().coverDim(pixels([230,220,40]))<.4); assert(stage().coverDim(pixels([20,40,200]))>.8,'A strong blue keeps its colour'); assert.match(still.style.filter,/brightness\(0\.32\)$/,'A cover that cannot be read is taken for white');
+  // Bright parts are darkened one by one, so the text stays readable; dark ones keep their depth and colour.
+  const dark=rgb=>[...stage().darken([...rgb,255])], level=([r,g,bb])=>(.213*(r/255)**2.2+.715*(g/255)**2.2+.072*(bb/255)**2.2)**(1/2.2);
+  for(const rgb of [[255,255,255],[230,220,40],[0,255,255],[255,30,30]]) assert(level(dark(rgb))<=.325,'Dark enough: '+rgb);
+  assert(level(dark([30,30,30]))>.09); assert(dark([20,40,200])[2]>120,'A strong blue keeps its colour');
+  const spot=[...stage().darken([...[16,16,16,255],...[255,255,255,255]])]; assert(spot[0]>=12&&spot[4]<=83,'A white spot does not darken the rest');
+  assert.equal(still.style.filter,undefined,'A cover that cannot be read keeps the filter of the page');
+  // The next track of an album has the same cover: it stays, and gives this track its colour too.
+  still.dataset.color='hsl(330 45% 62%)'; const same=created.length; calm=false;
+  page.run("cur.videoId='same-album'; fit()");
+  assert.equal(created.length,same); assert.equal(accent(),'hsl(330 45% 62%)'); assert.equal(ambient.dataset.source,'cover');
   // No cover at all: the colour of the name, nothing loaded.
   const before=created.length;
   page.run("cur.videoId='bare'; cur.artwork_urls=[]; fit()");

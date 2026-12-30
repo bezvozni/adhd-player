@@ -147,7 +147,8 @@
 .track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
   background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
 /* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
-   drawn once. brightness() is the value for a white cover; the block sets the cover's own. */
+   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
+   shown as a small copy that the block has darkened itself. */
 .track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
   transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
 .track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
