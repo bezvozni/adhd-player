@@ -235,8 +235,9 @@ export function mount(host){
   // for the informational texts as well (playing from the library, a Like, a restored track): they stay until the
   // player clears them, often at the next track. The notice holds no room: it goes with the clock's row, so an old
   // notice does not stop the card on the tracks after it. The floor is measured (a long title wraps to two rows and
-  // pushes the status down); LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can
-  // be measured the floor is two rows: 7 px above + a 19 px title + 3 px gap + 3 px margin + an 18 px status + 7 px.
+  // pushes the status down), and when the row ends lower than a full card the card stands taller than 84 px while
+  // the status lasts. LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can be
+  // measured the floor is two rows: 7 px above + a 19 px title + 3 px gap + 3 px margin + an 18 px status + 7 px.
   const LIST_EDGE_PX=7, LIST_SAYS_PX=57;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
