@@ -1089,6 +1089,19 @@ class Browser(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "exe-live.yml").read_text(encoding="utf-8")
         self.assertIn("pip install --disable-pip-version-check websocket-client==" + pinned.group(1), workflow)
 
+    def test_the_job_log_shows_every_cases_checks_of_what_was_heard(self):
+        # The artifact is not always reachable, and the tail of e2e.log keeps only the last cases.
+        workflow = (ROOT / ".github" / "workflows" / "exe-live.yml").read_text(encoding="utf-8")
+        pattern = re.search(r"Select-String -Path exe-report/e2e\.log -Pattern '([^']+)' -Raw", workflow).group(1)
+        timeline = e2e.Timeline("tests.exe.test_volume_e2e_live.VolumeRules.test_f1")
+        for what in ("ready", "return", "level", "whole case"):
+            timeline.note(what)
+        with tempfile.TemporaryDirectory() as folder:
+            timeline.save(Path(folder) / "e2e.log")
+            lines = (Path(folder) / "e2e.log").read_text(encoding="utf-8").splitlines()
+        shown = [json.loads(text).get("what", "case") for text in lines if re.search(pattern, text)]
+        self.assertEqual(shown, ["case", "return", "whole case"])
+
 
 if __name__ == "__main__":
     unittest.main()

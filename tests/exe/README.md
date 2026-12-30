@@ -42,7 +42,7 @@ names it the active page, and Windows lists an active msedge.exe audio session o
 that fails this fails the class, not every case. Each case opens Edge with a fresh profile and takes about 10-45 s;
 the whole class about four minutes. When a case fails, its readings are in the player's `cache/e2e.log`, Windows'
 own events in `cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact
-and at the end of the job log.
+and at the end of the job log, which also lists every case's whole-case and return checks from `cache/e2e.log`.
 
 ## Findings
 
