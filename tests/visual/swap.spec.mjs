@@ -99,6 +99,28 @@ test.describe('the replaced page code', () => {
     expect(standin.asked.get('/api/volume') ?? 0, 'no page sets or reads the system volume itself').toBe(0);
   });
 
+  // The worker keeps leading between the leaving and the hello, and a gain it publishes in that gap (a tap's, a return
+  // step's make-up) reaches the newer code: it plays that gain, and the worker leads it with it. Lost, the music
+  // would stay that much quieter, or the tap would raise nothing.
+  test('a gain the worker publishes between the leaving and the hello is heard after the swap', async ({ player, standin, page }) => {
+    await player.open({ stored: { gainDb: -12, ceilingDb: -6 } });
+    await player.untilHeard('amber');
+    await until('the worker leads the page', () => standin.owner.lead);
+    expect((await player.sound()).volume, 'the stored gain is heard').toBeCloseTo(10 ** (-12 / 20), 3);
+    const first = standin.owner.reports.find((r) => !r.leaving);
+    await hostKnowsVersion(standin);
+    standin.atLeaving = () => standin.setGain(-9);
+    standin.editPage(nextVersion);
+    await untilVersion(page, 2);
+    await until('the worker leads the newer code', () => standin.owner.lead && standin.owner.gen !== first.gen);
+    await expect.poll(async () => (await player.sound()).volume, { message: 'the newer code plays the gain published in the gap' })
+      .toBeCloseTo(10 ** (-9 / 20), 3);
+    expect(standin.owner.gainDb, 'and the worker leads it with that gain').toBe(-9);
+    expect(standin.owner.reports.filter((r) => r.leaving).length, 'the replaced code said once that it leaves').toBe(1);
+    await keepsPlaying(player, 'amber', 2);
+    expect((await player.sound()).volume, 'nothing takes it back').toBeCloseTo(10 ** (-9 / 20), 3);
+  });
+
   // Issue #93, case 2, and issue #92: the old code waited for its first track when it was replaced. Its answer comes
   // later and starts nothing; the newer page asks for itself and plays the track it is given.
   test('the old code that waited for its first track starts nothing, the newer page starts it', async ({ player, standin, page }) => {

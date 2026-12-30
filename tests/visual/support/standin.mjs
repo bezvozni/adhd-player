@@ -77,10 +77,13 @@ export class StandIn {
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
-    // protocol 2, adopts the gain the page plays and its stored level, and publishes them. No drain and no return to
-    // 50%, so the pictures stay still. `old`: a worker from before the owner (its state and report routes are 404).
+    // protocol 2, adopts the gain the page plays and its stored level, and publishes them. At an in-place swap it
+    // keeps leading from the leaving until the newer generation's hello (1 s at most), and then keeps its own level
+    // and the higher of the gain it published and the one the hello plays. No drain and no return to 50%, so the
+    // pictures stay still. `old`: a worker from before the owner (its state and report routes are 404).
     this.owner = { old: false, follows: false, lead: false, leadPid: null, lastLeadPid: null, gen: null, gainDb: null,
-      levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set() };
+      levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set(), waiting: null, kept: null };
+    this.atLeaving = null;             // called when the owner hears the leaving: a test publishes something in the gap
     this.events = [];                  // what the page reported to /api/event
     this.asked = new Map();            // path -> how many times the page asked
     this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
@@ -151,17 +154,37 @@ export class StandIn {
     o.reports.push(body);
     o.arrived.push(Date.now());        // when each report reached the worker, by index
     if (body?.leaving) {
-      if (o.lead && body.pid === o.leadPid && body.gen === o.gen) { o.lead = false; this.publish() }
+      // volume/owner.py _wait_swap: the lead goes on until the newer generation says hello, 1 s at most.
+      if (o.lead && body.pid === o.leadPid && body.gen === o.gen && !o.waiting) {
+        o.waiting = { pid: body.pid, gen: body.gen };
+        const timer = setTimeout(() => {
+          o.timers.delete(timer);
+          if (this.closed || o.waiting?.gen !== body.gen) return;
+          o.waiting = null;
+          o.kept = { pid: body.pid, gainDb: o.gainDb, windowsDb: this.volume().db, at: Date.now() };
+          o.lead = false;
+          this.publish();
+        }, 1000);
+        o.timers.add(timer);
+        this.atLeaving?.();
+      }
       return;
     }
     if (o.follows || body?.protocol !== 2 || (o.lead && body.pid === o.leadPid && body.gen === o.gen)) return;
     const store = body.store ?? {}, windows = this.volume();
-    const gain = Number.isFinite(body.appliedGainDb) ? body.appliedGainDb : Number.isFinite(store.gainDb) ? store.gainDb : 0;
+    // The same page in a new generation (an in-place swap, either order of the leaving and the hello): the owner's own
+    // level and published gain are newer than the page's (volume/owner.py _swap_record), while Windows is where it was.
+    const kept = o.kept && o.kept.pid === body.pid && Date.now() - o.kept.at < 15_000 && o.kept.windowsDb === windows.db;
+    const swap = (o.lead && body.pid === o.leadPid) || kept;
+    const published = kept && !o.lead ? o.kept.gainDb : o.gainDb;
+    let gain = Number.isFinite(body.appliedGainDb) ? body.appliedGainDb : Number.isFinite(store.gainDb) ? store.gainDb : 0;
+    if (swap && Number.isFinite(published)) gain = Math.max(gain, published);
     o.gainDb = Math.max(-40, Math.min(0, gain));
     const stored = Number.isFinite(store.levels?.standin) ? store.levels.standin : store.ceilingDb;
-    if (Number.isFinite(stored)) o.levelDb = stored;
+    if (swap && o.levelDb != null) { /* the owner's own level stays */ }
+    else if (Number.isFinite(stored)) o.levelDb = stored;
     else if (o.levelDb == null && windows.db != null) o.levelDb = windows.db + o.gainDb;   // the first look
-    Object.assign(o, { lead: true, leadPid: body.pid, lastLeadPid: body.pid, gen: body.gen });
+    Object.assign(o, { lead: true, leadPid: body.pid, lastLeadPid: body.pid, gen: body.gen, waiting: null, kept: null });
     this.publish();
   }
 
