@@ -268,6 +268,26 @@ export function mount(host){
     if(!item||item.phase!=='current'||!(item.seconds>0)) return 0;
     return Math.max(0,Math.round(LIST_CARD_PX*(1-chartPosition(item)/item.seconds)));
   }
+  // Issue #112: the rows of a playlist card, top to bottom (the title and the artist each count as a row, so an artist
+  // that wraps onto a line of its own goes before the title does), and where each one ends, measured from the card's
+  // top edge. Rows are laid out from the top whatever the
+  // card's height, so this does not change as the card shrinks. A row that ends below the card's bottom edge is
+  // marked data-room="none" and hidden as a whole (player.html), instead of being cut by the edge.
+  const CARD_ROWS='.track-line > *, .position, .track-reasons, .track-components';
+  function cardRowEnds(row){
+    const top=row.getBoundingClientRect?.()?.top;
+    if(!Number.isFinite(top)||!row.querySelectorAll) return [];
+    return [...row.querySelectorAll(CARD_ROWS)].map(element=>{
+      const box=element.getBoundingClientRect();
+      return {element,end:box.height>0?box.bottom-top:0};
+    });
+  }
+  function fitCardRows(ends,height){
+    for(const {element,end} of ends){
+      const out=end>height+0.5;
+      if(out!==(element.dataset.room==='none')){ if(out) element.dataset.room='none'; else delete element.dataset.room }
+    }
+  }
   function updateListProgress(artwork=false){
     if(!view.listState||$('player-shell').dataset.layout!=='list') return;
     const {items}=view.listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
@@ -281,6 +301,7 @@ export function mount(host){
     const squeezed=!fits&&others&&currentHeight===0;
     if(squeezed) fits=1;
     let shownOthers=0;
+    const shownCards=[];
     items.forEach((item)=>{
       const {n,phase}=item, row=phase==='current'?$('track-current'):n.row;
       let height, shown;
@@ -291,7 +312,10 @@ export function mount(host){
       const px=height+'px';
       if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
       if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
+      if(shown) shownCards.push([row,height]);
     });
+    // Measure every card first, then mark: marking only hides, so it moves nothing that was measured.
+    shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }
   function drawStakeAxis(left,right,baseline,low,high){
     const digits=high>low?Math.max(1,Math.min(5,Math.ceil(-Math.log10(high-low)))):1;

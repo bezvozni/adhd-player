@@ -45,6 +45,10 @@ function readWindow() {
       gain: share(node('volume-heard'), node('volume-ours')),
       mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left) },
     queue: [...document.querySelectorAll('#track-list .track-row:not(#track-current) .track-title')].map((el) => el.textContent.trim()),
+    // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays.
+    cut: shell.dataset.layout !== 'list' ? [] : [...document.querySelectorAll('#track-list .track-row:not([hidden]) ' +
+      ':is(.track-title, .track-artist, .position, .track-reasons, .track-components)')]
+      .filter((el) => seen(el) === 'cut').map((el) => el.textContent.trim()),
     overflow: { x: document.documentElement.scrollWidth - innerWidth, y: document.documentElement.scrollHeight - innerHeight },
   };
 }

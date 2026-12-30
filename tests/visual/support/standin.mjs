@@ -21,6 +21,8 @@ export const TRACKS = [
   ['fjord', 'Fjord Lights', 'Sable North', 'youtube', 192, 880, 0.27, 'bright'],
   ['gale', 'Gale Warning', 'Kite Assembly', 'spotify', 168, 990, -0.2, 'intense'],
   ['harbor', 'Harbor Glass', 'Nine Lanterns', 'youtube', 210, 1100, 0.12, 'sad'],
+  // A title and an artist too long for one line of a playlist card (issue #112): last, so only a test that asks for it plays it.
+  ['ivory', 'Ivory Tower Lights (Extended Night Drive Version)', 'Northern Relay feat. Mira Holt Trio', 'spotify', 196, 1210, 0.22, 'calm'],
 ].map(([videoId, title, artists, platform, duration_s, hz, bet_score, bet_mood], index) => ({
   videoId, queue_id: index + 1, title, artists, platform, duration_s, hz, bet_score, bet_mood,
   audio_url: '/api/audio?v=' + videoId,
