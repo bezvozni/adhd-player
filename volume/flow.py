@@ -65,12 +65,13 @@ R4  Return: while audible and nothing else is going on, Windows moves toward WIN
 R5  Key tap: a third of what is left up to the level, the gain first and Windows for the rest (the Alt+C rule, the
     owner 2026-12-08). One like, of what it raised: the gain's part, and the Windows part as far as its set's result
     or read-back shows it landed, so a tap with a Windows part likes when that result comes, and its answer (the
-    flow's `tap_said`) becomes no_room when nothing it could see rose (a set that went through unseen may still have
-    raised Windows by up to the part asked, which stays under the level and is not liked). Never sets the level;
-    nothing while silent or at the level, and nothing, said so, when it has nothing to raise. While a gesture is open
-    the level is the one it will set (R3), while a raise waits for its read-back Windows is where that raise put it,
-    and while an up step waits for a page that has not played its lowered gain the tap plans from the gain before
-    that step.
+    flow's `tap_said`) becomes no_room when nothing it could see rose (a set nobody saw land may still have raised
+    Windows by about the part asked, under the level, and that is not liked). Never sets the level; nothing while
+    silent or at the level, and nothing, said so, when it has nothing to raise (the gain at 0 dB, and the share left
+    for Windows none or less than one increment of the endpoint) or while Windows is unknown and the music may sound
+    (windows_unknown: the flow cannot tell how far below the level it is). While a gesture is open the level is the
+    one it will set (R3), while a raise waits for its read-back Windows is where that raise put it, and while an up
+    step waits for a page that has not played its lowered gain the tap plans from the gain before that step.
 R6  Hold (the key held longer than 500 ms, the owner 2026-12-30; keys.py decides when): Windows down HOLD_STEP_PCT
     points at most every HOLD_EVERY_MS while the keys keep repeating; it is the listener's lowering and settles like
     one (R3).
@@ -645,7 +646,8 @@ class Flow:
         return self._finish(before, out)
 
     def key_up(self, now: int) -> tuple[list, str]:
-        """R5, a tap of the volume key. Returns (actions, said): raised, at_level, silent, no_level, no_room or forward.
+        """R5, a tap of the volume key. Returns (actions, said): raised, at_level, silent, no_level, no_room,
+        windows_unknown or forward.
 
         It never says it raised more than it did, and its like carries only what it really raised: the gain's part,
         and the Windows part as far as it landed (cut to nothing for audio elsewhere, Windows at 100% or a set waiting
@@ -653,14 +655,20 @@ class Flow:
         here. A tap with one records it when its set's result says what landed (set_result: 'moved' up to the part
         asked, 'failed' and 'changed' nothing; 'unknown' at its read-back, by what that reading shows, and nothing when
         that read fails too or follow() or device() ends the wait first), so `said` is 'raised' for now. With nothing
-        to raise in the plan (the gain at 0 dB and no Windows part) it says no_room, records no like and changes
+        to raise in the plan (the gain at 0 dB and no Windows part, also when the share left for Windows is less than
+        one increment of the endpoint, so further taps say the same) it says no_room, records no like and changes
         nothing, pending steps included (the second review of #285, p3_tap_at_track_start: the tap said 'raised' and
         recorded a like of all it planned, though only the gain's part rose, or nothing at all with the gain at 0 dB).
+        While Windows is unknown (a failed read, a set nobody saw land, no endpoint) and the music may sound (the page
+        says it sounds and the last mute state known is unmuted), it says windows_unknown and changes nothing: heard is
+        unknown, so a raise could go over the level, and 'silent' would tell the listener the music does not play
+        (the review of the keys' join into #285: «Музыка не играет» while the music played).
 
         `tap_said` holds the last tap's said as its actions turned out: 'raised' while anything it raised stands, and
-        'no_room' once its set's result shows that nothing it could see rose: a set that came back 'unknown' and whose
-        read-back failed too may still have raised Windows by up to the part asked, under the level, unliked (the
-        eleventh review of #282, probe11 T1: a failed,
+        'no_room' once its set's result shows that nothing it could see rose. A set nobody saw land (its read-back
+        failed too, or follow() or device() ended the wait) may still have raised Windows by about the part asked: the
+        target stays under the level, but an endpoint that rounds may land a rounding above it, and the next known
+        reading's clamp (R7) takes that off. It is not liked (the eleventh review of #282, probe11 T1: a failed,
         pre-empted or half-landed Windows part still counted in the like and the answer). The owner performs the
         actions and then answers the tap with `tap_said`.
 
@@ -680,7 +688,10 @@ class Flow:
         if not self.lead:
             return [], 'forward'
         if not self.audible:
-            return [], 'silent'
+            # Windows unknown while the music may sound: the flow cannot see how far below the level it is, and the
+            # music plays, so neither a raise nor 'silent' is true (see key_up).
+            unknown = self.windows_db is None or self.windows_pct is None
+            return [], 'windows_unknown' if unknown and self.sounding and not self.muted else 'silent'
         # R5 against the level an open gesture will set (R3), the ceiling the silence clamp uses too (R7): right after
         # a hand lowering the tap is at that lower level, and a tap above it would be taken back at the next silence.
         level = self._gesture_level(self.gesture)
@@ -745,8 +756,8 @@ class Flow:
     def _tap_result(self, action, landed, out) -> None:
         """R5: what a tap's Windows part did, once its set's result or read-back says (landed: how far Windows rose
         from the basis; None: nobody saw). Its like counts the part that landed, at most the part asked, and the last
-        tap's `tap_said` becomes 'no_room' when nothing it could see rose in total (an unseen set may still have
-        raised Windows by up to the part asked, under the level)."""
+        tap's `tap_said` becomes 'no_room' when nothing it could see rose in total (a set nobody saw land may still
+        have raised Windows by about the part asked; see key_up)."""
         tap = self._tap
         if tap is None or action is None or action != tap['action']:
             return

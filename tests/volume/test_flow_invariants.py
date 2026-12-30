@@ -303,7 +303,7 @@ MOVE_EVERY = CONTRACT["MOVE_EVERY_MS"]
 ACK_MARGIN = CONTRACT["ACK_MARGIN_MS"]
 HOLD_EVERY = CONTRACT["HOLD_EVERY_MS"]
 LEASE = CONTRACT["HOLD_LEASE_MS"]
-SAID = {"raised", "at_level", "silent", "no_level", "no_room", "forward"}
+SAID = {"raised", "at_level", "silent", "no_level", "no_room", "windows_unknown", "forward"}
 
 
 class Snap:
@@ -1473,7 +1473,10 @@ class Rig:
         if not pre.lead:
             expect = {"forward"}
         elif not pre.audible:
-            expect = {"silent"}
+            # Windows unknown while the music may sound (the page sounds, last known unmuted): the flow cannot see how
+            # far below the level it is, and 'silent' would say the music does not play (the keys' join review).
+            unknown = pre.W is None or pre.pct is None
+            expect = {"windows_unknown" if unknown and pre.sounding and not pre.muted else "silent"}
         elif level is None:
             expect = {"no_level"}
         elif heard >= level - AT_LEVEL + 1e-6:
@@ -2077,8 +2080,15 @@ class Scenarios(unittest.TestCase):
         rig.advance(250)
         self.assertAlmostEqual(rig.flow.level_db, rig.flow.heard_db, places=9, msg="first look: level = heard")
         self.assertEqual(rig.tap(), "at_level")
+        rig.failing_reads = False
+        rig.top("reading (failed)", "reading", None, None, False, rig.now)
+        self.assertEqual(rig.tap(), "windows_unknown", "the music sounds, but Windows is unknown")
+        rig.top("reading", "reading", rig.ep.db, rig.ep.pct, rig.ep.muted, rig.now)
+        self.assertEqual(rig.tap(), "at_level")
         rig.play(False)
         self.assertEqual(rig.tap(), "silent")
+        rig.top("reading (failed)", "reading", None, None, False, rig.now)
+        self.assertEqual(rig.tap(), "silent", "Windows unknown and the music paused")
         rig.follow()
         self.assertEqual(rig.tap(), "forward")
 
