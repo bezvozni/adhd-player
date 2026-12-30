@@ -2222,6 +2222,7 @@ async function testTrackCardMediaScreens(){
   const busy={...all,lyrics:{timed:true,lines:sung},genius:noted};
   assert.deepEqual(plain(Array.from({length:8},(_,i)=>focus(i*12+1,busy))),['lyrics','genius','lyrics','clip','lyrics','genius','lyrics','live']);
   assert.deepEqual(plain(Array.from({length:4},(_,i)=>focus(i*12+1,{...busy,genius:null}))),['lyrics','clip','lyrics','live']);
+  assert.deepEqual(plain(Array.from({length:8},(_,i)=>focus(i*12+1,{...busy,clip:null,live:null}))),['lyrics','genius','lyrics','lyrics','genius','lyrics','lyrics','genius'],'Without a video the notes keep coming');
   // Lyrics without times: every screen has its turn, and the notes go by the share of the song that has passed.
   const untimed={...busy,lyrics:{timed:false,lines:sung.map(l=>({text:l.text}))}};
   assert.deepEqual(plain(Array.from({length:4},(_,i)=>focus(i*12+1,untimed))),['clip','lyrics','live','genius']);
@@ -2250,7 +2251,7 @@ async function testTrackCardMediaScreens(){
   assert.equal(words().filter(each=>each.dataset.sung==='').length,1);
   assert.equal(inside(node('lyrics'),'lyric-ru')[0].textContent,'раз два три');
   assert.deepEqual(inside(node('lyrics'),'sheet-line').map(each=>each.textContent),['one two three','four five','six seven']);
-  const moved=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>moved.push([name,options.duration]);
+  const moved=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>{ moved.push([name,options.duration]); return {} };
   at.t=38; block.tick();
   assert.equal(block.shownFocus(),'live');
   assert.deepEqual(moved,[['clip',600],['live',600],['lyrics',600],['genius',600]],'The screens glide to their new places');

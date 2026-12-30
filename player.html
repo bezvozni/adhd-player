@@ -784,7 +784,7 @@ const BLOCK_HOSTS={
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
   'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
-  'track-screens':()=>({$, cur:()=>shownTrack(), next:()=>visibleQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>visibleQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
     position:()=>shownTrack()&&X?X.pos():0, playing:()=>$('player-shell').dataset.playing==='true',
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };

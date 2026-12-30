@@ -16,7 +16,7 @@
 // The worker finds the media (/api/track-media, track_media/ in the worker); without it the card keeps its cover.
 // See ui/README.md for what a block is. host.cur() is the track on show, host.position() its position in seconds,
 // host.playing() whether it is heard, host.next() the next track, host.api(path) asks the worker; the page hands the
-// messages of /video frames to heard(event).
+// messages of /video frames to heard(event). host.quiet: a guest or preview page, which asks the worker nothing.
 export function mount(host, saved){
   const {$}=host;
   const CORNERS=['clip','live','lyrics','genius'];                 // top left, top right, bottom left, bottom right
@@ -27,12 +27,13 @@ export function mount(host, saved){
   const BIG={clip:[.56,.76],live:[.56,.76],lyrics:[.66,.56],genius:[.6,.56]};
   const GAP=6;
   const ASK_EVERY=3000, MISSING_WAIT=60000;   // ms between asks while the worker is still looking; after a 404
+  const ANSWER_WAIT=60000;                    // ms after which an unanswered question no longer holds up the next
   const VIDEO_ID=/^[A-Za-z0-9_-]{11}$/;
 
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
   const asked=new Map();            // key -> time of the last ask
-  let asking=false;                 // a question to the worker is not answered yet
+  let asking=-Infinity;             // when the question to the worker that is not answered yet was asked
   let missingUntil=0;               // the worker has no /api/track-media: ask again after this time
   let shown=null;                   // {key, data, screens:{name:{node,...}}, focus, size, changed}
   let disposed=false;               // a newer version of this file took over: a late answer is not drawn
@@ -70,18 +71,18 @@ export function mount(host, saved){
       const order=['clip','lyrics','live','genius'].filter(has);
       return order[slot%order.length];
     }
-    const lines=linesOf(data), notes=notesOf(data), videos=['clip','live'].filter(has), sung=new Set(), noted=new Set();
+    const lines=linesOf(data), notes=notesOf(data).filter(note=>lines[note.line]), videos=['clip','live'].filter(has), sung=new Set(), noted=new Set();
     for(const line of lines) for(let s=Math.floor(line.start/SLOT);s<=slot&&s*SLOT<line.end;s++) sung.add(s);
-    for(const note of notes) if(lines[note.line]){
+    for(const note of notes){
       const s=Math.floor(lines[note.line].start/SLOT); noted.add(s).add(s+1);
     }
-    let focus=null, side=null, turns=0;   // side: the last screen that was not the lyrics; turns: videos so far
+    let focus=null, side=null, turns=0;   // side: the last screen between the lyrics' own slots; turns: videos so far
     for(let s=0;s<=slot;s++){
       if(sung.has(s)&&focus!=='lyrics'){ focus='lyrics'; continue }
       const genius=has('genius')&&side!=='genius'&&(notes.length?noted.has(s):!sung.has(s)&&turns>0&&turns%2===0);
       if(genius) focus=side='genius';
       else if(videos.length) focus=side=videos[turns++%videos.length];
-      else focus=sung.has(s)||!has('genius')?'lyrics':'genius';
+      else focus=side=sung.has(s)||!has('genius')?'lyrics':'genius';
     }
     return focus;
   }
@@ -350,9 +351,10 @@ export function mount(host, saved){
       const focused=name===focus;
       screen.node.dataset.focus=String(focused);
       Object.assign(screen.node.style,{left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'});
-      if(animate&&before) screen.node.animate?.([
+      const glide=animate&&before&&screen.node.animate?.([
         {left:before.x+'px',top:before.y+'px',width:before.w+'px',height:before.h+'px'},
         {left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'}],{duration:600,easing:'ease-in-out'});
+      if(glide) glide.onfinish=()=>{ screen.drawn=null };   // text is measured again in the settled screen
       screen.rect=rect; screen.drawn=null;
       if(screen.video) placeFrame(screen,rect,focused);
     }
@@ -418,12 +420,12 @@ export function mount(host, saved){
   // time: a browser opens six connections to the worker, and a slow worker must not have them all held by questions
   // while the next track's sound waits.
   async function refresh(){
-    if(asking||now()<missingUntil) return;
+    if(host.quiet||now()-asking<ANSWER_WAIT||now()<missingUntil) return;
     const track=host.cur(), next=host.next();
     const wanted=track&&due(track)?track:next&&!media.has(keyOf(next))&&due(next)?next:null;
     if(!wanted) return;
-    asking=true;
-    try{ await ask(wanted) }finally{ asking=false }
+    const mine=asking=now();
+    try{ await ask(wanted) }finally{ if(asking===mine) asking=-Infinity }
   }
   function dispose(){ disposed=true; clear() }
   return {render, refresh, tick:draw, heard, dispose, remounted(){ disposed=false; render() },
