@@ -147,7 +147,8 @@
 .track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
   background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
 /* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
-   drawn once. brightness() is the value for a white cover; the block sets the cover's own. */
+   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
+   shown as a small copy that the block has darkened itself. */
 .track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
   transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
 .track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
@@ -323,8 +324,8 @@ summary{cursor:pointer}details p{margin:8px 0 3px}table{border-collapse:collapse
 th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow-wrap:anywhere}
 #wlog{font:9px/1.5 Consolas,monospace;overflow-wrap:anywhere}#platform-feedback{line-height:1.7}[hidden]{display:none!important}
 /* No CSS animation or transition anywhere. The only motion is made in the code with element.animate(): the page flip
-   of the track title, the Alt+X fade and slide of the queue, and the card's cover fading in, all left out under
-   prefers-reduced-motion. */
+   of the track title, the Alt+X fade and slide of the queue, the card's cover fading in and its media screens
+   gliding to their places, all left out under prefers-reduced-motion. */
 *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 .bet-segment{fill-opacity:.3;stroke-opacity:.55}.bet-segment[data-phase="current"]{fill-opacity:.55}.bet-segment[data-duration="unknown"]{stroke-dasharray:3 3}
 /* Platform styles */
