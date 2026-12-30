@@ -392,6 +392,14 @@ database starts with two tracks (README "Постоянная очередь"; `
   - opening/intro similarity, session mood, Jev mood, forecast calibration;
   - a small tie-breaker from pool rank.
   After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
+- Live selection is `source_only` (`player.selection_mode()`): `retention.pick_by_source()` ranks the candidates by
+  the rewards of earlier plays per source, source kind, parent shelf, pool source and artist, and the exploration
+  options start from the best proven sources (`retention.top_sources()`). These play totals stay in memory (#83). They
+  are read whole once, at worker start or by the first pick, on a read-only connection and without `music._lock`.
+  Before each pick, keyed reads add the plays rows recorded since, so a pick counts every play, the latest included.
+  A whole read in the background, at most every 5 minutes, brings in what changes without a play: a played track's
+  new source links or shelves, its pool row, a source's title. An emptied or replaced `plays` table is read whole
+  again. The picks are those a whole read gives (`test_source_selection.py`).
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
