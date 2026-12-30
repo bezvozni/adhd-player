@@ -944,6 +944,11 @@ async function testVolumeGuestAndPreview(){
   for(const v of guest.volumes()) nearly(v,linear(-20),'a tap raises nothing for a guest');
   guest.run(`(()=>{ var handed=LIVE.handover(); handed.gainDb=-15; poll=async()=>{}; liveAdopt(handed) })()`); await drain();
   for(const v of guest.volumes()) nearly(v,linear(-15),'a guest swapped in place plays the gain it played before');
+  // A guest's own file plays for a while: it still reports nothing. A guest becomes the active page, and the owner
+  // would lead it from a report, yet it holds no state poll and never plays the gains the owner publishes, so every
+  // return step would make it quieter and a tap's gain would never sound (V9).
+  guest.run("var f=B.local.files.get('a'); f.paused=false; f.listeners.playing()"); await drain();
+  guest.tick(5000); await drain();
   assert.deepEqual(guest.w.all.filter(c=>c.path.startsWith('/api/volume')),[],'a guest asks nothing about the volume');
   assert.deepEqual(guest.w.writes,[],'and writes no store');
   const fresh=volumeHarness('?guest'); await drain();

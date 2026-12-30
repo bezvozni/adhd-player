@@ -1299,6 +1299,22 @@ class Retire(unittest.TestCase):
             updates.restart_worker()
         self.assertEqual(order, ['retire', 'sleep', 'helper', 'exit'])
 
+    def test_a_tap_during_a_retire_is_forwarded_at_once_not_parked(self):
+        # A retire is not a swap in place: no new generation of the page will report, and restart_worker exits about
+        # 1 s after the retire. Parked for a hello that never comes, the tap would die unanswered with the process; the
+        # page that plays on takes it now and raises its gain (the fourth review of #285).
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=-2.0)
+        self.assertFalse(rig.owner.retire(timeout=0))   # no thread here: the test pumps
+        rig.pump()
+        self.assertFalse(rig.flow.lead)
+        rig.run_for(100)
+        box = rig.command({'cmd': 'volup'})
+        self.assertTrue(box.done.is_set(), 'a tap during a retire waited for a new generation that never comes')
+        self.assertEqual(box.answer, (200, {'ok': True, 'volume': 'owner', 'said': 'forward'}))
+        self.assertEqual(rig.bus.sent, ['volup'])
+        self.assertEqual(rig.owner._parked, [])
+        self.assertEqual(rig.log('cmd_parked'), [])
 
     def test_a_restart_whose_helper_does_not_start_gives_the_lead_back(self):
         # restart_worker retires the owner, then starts the helper; if that fails (a blocked or missing pythonw) the
