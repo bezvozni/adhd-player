@@ -368,7 +368,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the music.
   No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
   (dev/SPEC.md H6, 11.1-11.5). The current-track card drops its lines as the track plays, by design (2026-12-08;
-  `tests/visual/support/truth.mjs` `KEPT_UNTIL`). Web plus Vite for live editing (2026-12-13).
+  `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
+  measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
+  row, #113). Web plus Vite for live editing (2026-12-13).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md) and the volume-flow block in `player.html`. Every automatic
   change is inaudible, and the player is never louder than the listener's level (2026-12-04). Windows returns to
   `WINDOWS_HOME` = 50%. The rules are moving into `volume/flow.py` (ADR-0009, #280): put a new volume rule there, with
