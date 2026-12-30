@@ -822,6 +822,34 @@ async function testVolumeGestures(){
   start(80,-3,-6.33);
   await tap(); run('pressKey(-2)'); await run(`pollVolume(${t-3000})`); t+=100; await settle();
   assert(run('ceilingDb')<-6.33-0.2,`A press read by a poll sent 3 s before the tap is the hand: ${run('ceilingDb')}`);
+  // Being back where it began ends only a gesture that began within FLYOUT_MS of the tap, or after it: a Volume Down
+  // by hand, then a tap a second later whose flyout Volume Up brings Windows back to where the lowering began, is
+  // still a lowering by hand and sets the lower level (the owner, #104).
+  start(50,-6,-7.3);
+  run('pressKey(-2)'); await poll(20); t+=1000;
+  await tap(); run('pressKey(2)'); await poll(20); run('pressKey(-2)'); await poll(20); await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A Volume Down by hand 1 s before a tap sets the level');
+  assert(run('ceilingDb')<-7.3-2,`and it is lower: ${run('ceilingDb')}`);
+  // Only back at its very point ends it: a slow drag by hand after a tap, read 1 point at a time, is one gesture.
+  start(50,-12,-14);
+  await tap(); t+=500; for(let i=0;i<5;i++){ run('pressKey(1)'); await poll(100) } await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A slow drag by hand 0.5 s after a tap sets the level');
+  // Low on the taper with the gain full, the tap's own set can move Windows less than a point. A poll answered before
+  // that set and handled after it is then back at the point in points but 0.5 dB or more away; it must not end the
+  // flyout's gesture, or the flyout's Volume Down read 0.31 s after the tap is taken for a lowering by hand and the
+  // level sinks 4 dB.
+  start(10,0,-32.52);
+  { const early=run('({volume:Math.round(winPct), db:Math.round(winDb()*1000)/1000})');
+    run('pressKey(2)'); await tap(); run('pressKey(-2)');   // the tap's set overwrites Volume Up; then Volume Down
+    await run(`pollVolume(${t-50},${JSON.stringify(early)})`); await poll(310); await settle() }
+  near(run('ceilingDb'),-32.52,'A reading from before the tap, handled after it, does not end the flyout early');
+  // Once the flyout has left its point, coming back to it in points ends it even when the tap moved Windows between
+  // its presses so that they differ in dB: a press by hand half a second later counts.
+  start(4,0,-31.93);
+  run('pressKey(2)'); await poll(20); await tap(); run('pressKey(-2)'); await poll(20);
+  t+=500; run('pressKey(-2)'); await poll(100); await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A press by hand after a flyout back in points, not in dB, sets the level');
+  assert(run('ceilingDb')<-31.93-2,`and it is lower: ${run('ceilingDb')}`);
   // Readings without Windows points: the gesture counts in dB only, so a drag after a tap is not taken for the flyout.
   start(50,-6,-16.33);
   run('gNoPoints=true'); await tap();

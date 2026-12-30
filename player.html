@@ -1305,7 +1305,8 @@ let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or
 let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
 let handAt=0, handStartDb=null, handFrom=null;   // the listener's current gesture on the Windows volume, and where it began
 let tapAt=-Infinity, handTapGap=Infinity;   // the last volume-key tap; how close the gesture came to one, in ms
-let handStartLevel=null, handBegan=0;  // where the gesture began in Windows points (the volume keys move 2), and when
+// Where the gesture began in Windows points (the volume keys move 2), when, and whether it has left that point since.
+let handStartLevel=null, handBegan=0, handLeft=false;
 let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
 try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
   if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
@@ -1354,18 +1355,17 @@ async function setSystem(body){
 // The listener moved the Windows volume (seen by the poll). The gesture counts once, when it settles (issue #275).
 function handMoved(db, now=Date.now()){
   if(handStartDb===null){ handStartDb=lastDb; handStartLevel=Number.isFinite(lastLevel)?lastLevel:null; handFrom=volumeMoment();
-    handBegan=now; handTapGap=Math.abs(now-tapAt) }
+    handBegan=now; handTapGap=Math.abs(now-tapAt); handLeft=false }
   handAt=now; lastDb=db;
 }
 // The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. A reading that
 // arrived late and came back nets nothing. The volume key's own Windows flyout (keys.py presses Volume Up and Down,
 // 2 points each, as it sends the tap) is not the hand and changes nothing. It is a gesture that began within
 // TAP_NEAR_MS of a tap (before it, or with the tap during it) that nets less than RAISE_DB either way (also Volume Up
-// clipped at 100%), or within 1 point of
-// where it began after the key's own points (Windows reports whole points; once the key moved Windows between the two
-// presses they are equal in points, not in dB). Within FLYOUT_MS of the tap it may net 2 points: the key's absolute
-// set can overwrite one of the presses. Otherwise what they hear now is their level, and a raise of RAISE_DB or more
-// is one like, at the moment it began.
+// clipped at 100%), or within 1 point of where it began after the key's own points (Windows reports whole points;
+// once the key moved Windows between the two presses they are equal in points, not in dB). Within FLYOUT_MS of the
+// tap it may net 2 points: the key's absolute set can overwrite one of the presses. Otherwise what they hear now is
+// their level, and a raise of RAISE_DB or more is one like, at the moment it began.
 function handSettled(now=Date.now()){
   const net=lastDb-handStartDb, from=handFrom, gap=handTapGap;
   const points=handStartLevel!==null&&Number.isFinite(lastLevel)?Math.abs(lastLevel-handStartLevel):null;
@@ -1440,8 +1440,14 @@ async function pollVolume(now=Date.now(),seen=null){
     if(Number.isFinite(data.volume)) lastLevel=data.volume;
     else if(handStartDb!==null) handStartLevel=null;   // a reading without its points: the gesture counts in dB only
     // The key's own flyout is back where it began in Windows points: it is over, so a press by hand after it is a
-    // gesture of its own and not folded into the flyout's.
-    if(handStartDb!==null&&handTapGap<TAP_NEAR_MS&&handStartLevel!==null&&lastLevel===handStartLevel) handSettled(now);
+    // gesture of its own and not folded into the flyout's. Only a gesture that began within FLYOUT_MS of the tap, or
+    // after it: a lowering by hand that a tap came into later keeps its net change when the flyout's Volume Up brings
+    // Windows back to where the lowering began. Until the gesture has left its point, a reading at that point in
+    // points but RAISE_DB or more away in dB does not end it: it is an answer from before the tap's own set, handled
+    // after it, and the flyout's press read next would be taken for the hand.
+    if(handStartDb!==null&&handStartLevel!==null&&lastLevel!==handStartLevel) handLeft=true;
+    if(handStartDb!==null&&handTapGap<TAP_NEAR_MS&&(handTapGap<FLYOUT_MS||handBegan>=tapAt)&&handStartLevel!==null&&
+      lastLevel===handStartLevel&&(handLeft||Math.abs(lastDb-handStartDb)<RAISE_DB)) handSettled(now);
     if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled(now);
     if(handStartDb===null) await moveStep(now);
     renderVolume();
