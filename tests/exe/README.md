@@ -48,7 +48,9 @@ more than that, or only after a try that got no page (it had answered `/api/ping
 the worker, and Edge is not asked to open the page. A navigation slower than that fails and names the side that held
 it: the worker, when one of those requests took more than `e2e.LOOK_SLOW_S` (1 s) to get the page or any of its tries
 got no page, or else the browser. The test waits up to `e2e.PAGE_LOAD_S` for either only to learn how long it took.
-A worker that answers the page's address with anything but the page fails at once. Each case's `page` line in
+A worker that answers the page's address with anything but the page fails at once. Once the volume owner of #285
+answers `/api/volume/state`, a case begins only when that state says it leads the case's page and hears it (`lead`,
+`leadPid`, `audible`); its level alone may be the one it kept from the last case's page. Each case's `page` line in
 `cache/e2e.log`, and the class check's, says how long the two took, how many of the test's requests failed or were
 slow, the first failure and the side; it is saved even when setUp fails, and when DevTools fails during the
 navigation. When a case fails, its readings are in the player's `cache/e2e.log`, Windows' own events in
