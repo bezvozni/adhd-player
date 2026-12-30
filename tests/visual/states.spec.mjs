@@ -47,6 +47,16 @@ test.describe('sound', () => {
     await player.check('long-title', { hold: 42 });
   });
 
+  // Issue #112: a title longer than the two lines the playlist gives the title and the artist ends with an ellipsis.
+  test('a track with a title too long for two lines plays', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'jasper');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    await player.open();
+    await player.untilHeard('jasper');
+    await player.untilDrawn();
+    await player.check('very-long-title', { hold: 42 });
+  });
+
   test('the next track after a skip', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');

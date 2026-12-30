@@ -2420,6 +2420,17 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
   assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  // Issue #112: with no track the card that says so is fitted too. The card had slid out at the end of the last track
+  // and hidden every row; "No track ready" shows again (here its row ends at 27 px of the 64 px card).
+  vm.runInContext(`(()=>{ document.documentElement.clientWidth=600; listMode=true;
+    const card=$('track-current'), title=$('title');
+    card.getBoundingClientRect=()=>({top:0,bottom:64,height:64,left:0,right:376,width:376});
+    card.querySelectorAll=()=>[title]; title.dataset.room='none';
+    title.getBoundingClientRect=()=>({top:9,bottom:27,height:18,left:11,right:120,width:109});
+    cur=null; fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'64px');
+  assert.equal(vm.runInContext("$('title').dataset.room",context),undefined,'the card that says there is no track shows its rows');
+  vm.runInContext("delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});

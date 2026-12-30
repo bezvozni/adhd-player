@@ -19,11 +19,18 @@ function readWindow() {
     if (box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight) return 'no';
     const own = getComputedStyle(el);
     if (own.display !== 'inline' && own.overflow !== 'visible' && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) return 'cut';
+    let bottom = box.bottom;
     for (let up = el.parentElement; up; up = up.parentElement) {
       const style = getComputedStyle(up);
       if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
       const frame = up.getBoundingClientRect();
-      if (box.left < frame.left - 1 || box.right > frame.right + 1 || box.top < frame.top - 1 || box.bottom > frame.bottom + 1) return 'cut';
+      // A line clamp (the playlist's title and artist, #112) ends its last line with an ellipsis: text that starts
+      // inside it is shown shortened, which reads, and ends where the clamp ends; text wholly past it is not shown.
+      if (style.getPropertyValue('-webkit-line-clamp') !== 'none') {
+        if (box.top >= frame.bottom - 1) return 'no';
+        bottom = Math.min(bottom, frame.bottom);
+      }
+      if (box.left < frame.left - 1 || box.right > frame.right + 1 || box.top < frame.top - 1 || bottom > frame.bottom + 1) return 'cut';
     }
     return 'yes';
   };
@@ -46,11 +53,13 @@ function readWindow() {
       mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left) },
     queue: [...document.querySelectorAll('#track-list .track-row:not(#track-current) .track-title')].map((el) => el.textContent.trim()),
     // The playlist card of the current track: its height, and where its title's row and its clock's row end,
-    // measured from its top edge (issue #112: a row goes whole when the card is lower than its end).
+    // measured from its top edge (issue #112: a row goes whole when the card is lower than its end). A title longer
+    // than the two lines of the clamp ends where the clamp does.
     room: shell.dataset.layout !== 'list' || !node('track-current') ? null : (() => {
       const card = node('track-current'), top = card.getBoundingClientRect().top;
       const end = (el) => (el ? el.getBoundingClientRect().bottom - top : Infinity);
-      return { height: card.hidden ? 0 : card.getBoundingClientRect().height, title: end(node('title')), clock: end(card.querySelector('.position')) };
+      return { height: card.hidden ? 0 : card.getBoundingClientRect().height,
+        title: Math.min(end(node('title')), end(node('track-line'))), clock: end(card.querySelector('.position')) };
     })(),
     // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays.
     cut: shell.dataset.layout !== 'list' ? [] : [...document.querySelectorAll('#track-list .track-row:not([hidden]) ' +
