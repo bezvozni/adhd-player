@@ -766,6 +766,13 @@ async function testVolumeReportCadence(){
   assert.equal(page.w.reports.at(-1).sounding,false,'a track that waits for its data does not sound');
   page.run("X.audio.listeners.playing(); emergencyPaused=true; X.audio.listeners.seeked()"); await drain();
   assert.equal(page.w.reports.at(-1).sounding,false,'nor one under the emergency pause');
+  // A file that does not sound never ends the track that does: prime() unloads the files it no longer wants
+  // (pause, then emptied) while another one plays.
+  page.run("emergencyPaused=false; X.audio.listeners.playing()"); await drain();
+  page.run("var other=B.local.files.get('c'); other.listeners.pause(); other.listeners.emptied(); other.listeners.ended(); other.listeners.waiting()");
+  page.run('X.audio.listeners.seeked()'); await drain();
+  assert.deepEqual([page.w.reports.at(-1).sounding,page.w.reports.at(-1).moment?.videoId],[true,'a'],
+    'events of a file that does not sound leave the sounding track alone');
 }
 
 // #319: the report's moment names the track that sounds. During a skip's hand-off (#100) the next track is named and
@@ -776,6 +783,9 @@ async function testVolumeMomentNamesTheSoundingTrack(){
   page.run('cur=tracks[1]');   // the next track is named; its file has not played
   page.tick(5000); await drain();
   assert.equal(page.w.reports.at(-1).moment.videoId,'a','a heartbeat names the track that sounds, not the named next one');
+  page.run('X.audio.listeners.waiting(); X.audio.listeners.playing()'); await drain();
+  assert.deepEqual([page.w.reports.at(-1).moment.videoId,page.w.reports.at(-1).moment.queue_id],['a','q-a'],
+    'the skipped track that stalls and plays on in the hand-off keeps its own queue occurrence');
   page.run('X.audio.listeners.seeked()'); await drain();
   assert.deepEqual([page.w.reports.at(-1).moment.videoId,page.w.reports.at(-1).moment.queue_id],['a','q-a']);
   page.run("var nextFile=B.local.files.get('b'); nextFile.paused=false; nextFile.listeners.playing()"); await drain();
@@ -810,6 +820,29 @@ async function testVolumeLeavingOnHandover(){
   assert.equal(leaving.length,1,'one leaving report');
   assert.deepEqual([leaving[0].gen,leaving[0].pid,leaving[0].protocol],[gen,page.pid(),2],'for this generation');
   assert(!/\bvolumeSetting\b/.test(script),'nothing waits for a volume step of the page: the page makes none');
+}
+
+// An in-place swap between two generations of this code (M58): the new one takes over the track that sounds, the
+// owner's state and its token, so its first report says the music sounds (the owner keeps heard through the swap,
+// R7) and it shows the scale without waiting for the owner.
+async function testVolumeSwapKeepsWhatSounds(){
+  const page=volumeHarness(); await page.start(); await drain();
+  const pid=page.pid();
+  await page.state(ownerState({lead:true,leadPid:pid,lastLeadPid:pid,gainDb:-7}));
+  const token=page.run('volumeToken');
+  page.run(`(()=>{ var handed=LIVE.handover();
+    volumeState=null; volumeToken=''; soundingTrack=null; reportBusy=false; reportAgain=false;   // a fresh generation
+    poll=async()=>{};                                       // the command poll would spin on the stub api()
+    liveAdopt(handed) })()`);
+  await drain();
+  const after=page.w.reports.length;
+  page.run('reportVolume()'); await drain();
+  const r=page.w.reports.slice(after).filter(x=>!x.leaving).at(-1);
+  assert(r,'the new generation reports');
+  assert.deepEqual([r.sounding,r.moment?.videoId,r.moment?.queue_id,r.appliedGainDb],[true,'a','q-a',-7],
+    'its first report says the music sounds, which track, and the gain it plays');
+  assert.equal(page.run('volumeToken'),token,'it waits on the token the old generation had');
+  assert.equal(page.meter().hidden,false,'and shows the scale at once');
 }
 
 // The handed state serves an older page too (a revert): it adopts gainDb, lastDb, ceilingDb, raiseTimes (an array)
@@ -884,6 +917,11 @@ async function testVolumeCompatMode(){
   page.run("command({cmd:'volup'})"); await drain();
   nearly(page.gain(),raised,'at the level a tap does nothing');
   assert.equal(page.w.events.length,1);
+  page.w.windows={volume:40,db:-16};
+  page.run("X.audio.paused=true; X.audio.listeners.pause(); command({cmd:'volup'})"); await drain();
+  nearly(page.gain(),raised,'while paused a tap raises nothing (R5)');
+  assert.equal(page.w.events.length,1,'and likes nothing');
+  page.run('X.audio.paused=false; X.audio.listeners.playing()'); await drain();
   assert.deepEqual(page.w.posts,[],'the page never sets the Windows volume');
   page.w.oldWorker=false; page.tick(5000); await drain();
   await page.state(ownerState());
@@ -895,7 +933,9 @@ async function testVolumeCompatMode(){
 // scale. Neither asks for a state, reports or writes the store.
 async function testVolumeGuestAndPreview(){
   const guest=volumeHarness('?guest',{store:{gainDb:-20,ceilingDb:-20}}); await drain();
-  guest.run('B.local.prime([tracks[0],tracks[1]]); applyGain(-12)');
+  guest.run('B.local.prime([tracks[0],tracks[1]])');
+  assert.deepEqual(guest.volumes(),[1,1],'a guest\'s first files play at full gain, not the stored gain');
+  guest.run('applyGain(-12)');
   assert.deepEqual(guest.volumes(),[1,1],'a guest plays at full gain whatever is stored');
   guest.run("command({cmd:'volup'})"); await drain();
   assert.deepEqual(guest.w.all.filter(c=>c.path.startsWith('/api/volume')),[],'a guest asks nothing about the volume');
@@ -2567,6 +2607,7 @@ return vm.runInContext('pendingRefill',context);
   await testVolumeReportCadence();
   await testVolumeMomentNamesTheSoundingTrack();
   await testVolumeLeavingOnHandover();
+  await testVolumeSwapKeepsWhatSounds();
   await testV2HandoverServesAnOlderPage();
   await testV2AdoptsV1Handover();
   await testVolumeCompatMode();

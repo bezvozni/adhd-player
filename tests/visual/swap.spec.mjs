@@ -87,6 +87,8 @@ test.describe('the replaced page code', () => {
     expect(leaving.map((r) => [r.pid, r.gen]), 'the replaced code says once that it leaves').toEqual([[first.pid, first.gen]]);
     const newer = standin.owner.reports.filter((r) => !r.leaving && r.gen !== first.gen);
     expect(newer.every((r) => r.pid === first.pid && r.protocol === 2), 'the newer code reports as the same page').toBe(true);
+    expect(newer.length > 0 && newer.every((r) => r.sounding && r.moment?.videoId === 'amber'),
+      'the newer code says the same track sounds on: it took over the track that sounds').toBe(true);
     expect(standin.owner.lead && standin.owner.gen === newer[0].gen, 'the worker leads the newer code').toBe(true);
     expect(standin.asked.get('/api/volume-event') ?? 0, 'no raise is reported: the listener did not touch the volume').toBe(0);
     expect(standin.asked.get('/api/volume') ?? 0, 'no page sets or reads the system volume itself').toBe(0);
