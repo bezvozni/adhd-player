@@ -35,12 +35,14 @@ def stale_seeds(queries, templates, day=None):
     return [q for q in queries if q not in current and any(s.fullmatch(q or "") for s in shapes)]
 
 
-def retire_seeds(con, table, templates, origin=None, day=None):
+def retire_seeds(con, table, templates, origin=None, keep=(), day=None):
     """Delete the rows of `table` (keyed by its column `query`) whose query a year template made in an earlier year,
-    so last year's seeds stop competing with this year's. Only rows of `origin`, when given: a playlist title that
-    happens to read the same is the listeners' data, not our seed. The caller holds music._lock and commits."""
+    so last year's seeds stop competing with this year's. A playlist title that happens to read the same is the
+    listeners' data, not our seed: only rows of `origin` go, when given, and never a query in `keep`. The caller holds
+    music._lock and commits."""
     sql = f"select query from {table} where query glob '*20[0-9][0-9]*'" + (" and origin=?" if origin else "")
-    old = stale_seeds([r[0] for r in con.execute(sql, (origin,) if origin else ())], templates, day)
+    rows = [r[0] for r in con.execute(sql, (origin,) if origin else ()) if r[0] not in keep]
+    old = stale_seeds(rows, templates, day)
     con.executemany(f"delete from {table} where query=?", [(q,) for q in old])
     return old
 

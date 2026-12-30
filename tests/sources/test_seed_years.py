@@ -2,6 +2,7 @@
 import datetime
 import re
 import sqlite3
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -82,6 +83,22 @@ class SeedTemplateTests(unittest.TestCase):
         self.assertEqual([q for q in spotify_playlist_queries if YEAR.search(q)], [])
         self.assertIn("techno", spotify_playlist_queries)
 
+    def test_the_year_is_read_from_the_clock_at_every_call(self):
+        clock = [NEW_YEARS_EVE]
+
+        class FakeDate(datetime.date):
+            @classmethod
+            def today(cls):
+                return clock[0]
+
+        with patch.object(common, "datetime", types.SimpleNamespace(date=FakeDate)):
+            self.assertEqual(common.today(), NEW_YEARS_EVE)
+            self.assertIn("techno 2025", search_tracks.start_queries())
+            clock[0] = NEW_YEAR
+            self.assertEqual(common.today(), NEW_YEAR)
+            self.assertNotIn("techno 2025", search_tracks.start_queries())
+            self.assertIn("techno 2027", search_tracks.start_queries())
+
     def test_stale_seeds_are_only_what_a_template_made_in_an_earlier_year(self):
         queries = ["techno 2025", "techno 2026", "techno 2027", "hard techno 2025", "dubstep 2026", "dark techno",
                    "techno", "Techno 2025", "techno 2025 mix", "best techno 2025", "neurofunk 2026"]
@@ -129,7 +146,11 @@ class SeedTableTests(unittest.TestCase):
                          "found integer default 0, passed integer default 0, last_run text)")
         self.con.executemany("insert into st_q(query, origin, runs, found, passed) values(?, 'start', 4, 40, 9)",
                              [(q,) for q in START_2026])
-        self.con.execute("insert into st_q(query, origin, passed) values('Night Drive 2024', 'user playlist name', 3)")
+        # the listeners' playlist names and artists, even ones that read like an old seed, are not our seeds
+        theirs = ["Night Drive 2024", "synthwave 2024", "trance 2025"]
+        self.con.executemany("insert into st_q(query, origin, passed) values(?, 'user playlist name', 3)",
+                             [(q,) for q in theirs[:2]])
+        self.con.execute("insert into st_q(query, origin) values('trance 2025', 'listened/liked artist')")
         self.con.commit()
         with on(NEW_YEARS_EVE):
             platform_search._tables(self.con, "soundcloud")
@@ -148,7 +169,9 @@ class SeedTableTests(unittest.TestCase):
         new = set(search_tracks.start_queries(NEW_YEAR)) - set(START_2026)
         self.assertEqual(set(asked[:len(new)]), new, "the new year's queries run first")
         self.assertEqual(set(self.rows("select query from fq")) & set(stale), set(), "retired for every platform")
-        self.assertIn("Night Drive 2024", self.rows("select query from fq where platform='soundcloud'"))
+        for platform in ("soundcloud", "spotify"):
+            self.assertLessEqual(set(theirs), set(self.rows("select query from fq where platform=?", platform)))
+        self.assertEqual(self.rows("select runs from fq where platform='spotify' and query='synthwave 2024'"), [2])
 
     def test_user_playlists_retire_last_years_seeds_and_keep_generated_queries(self):
         self.con.execute("create table pool(videoId text primary key, title text, artists text, added_at text, "
