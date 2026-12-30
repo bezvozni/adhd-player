@@ -2424,6 +2424,63 @@ async function testSilenceBeforeEveryStart(){
     {cause:'early',v:'b',empty:2,next_calls:3,worker_ms:2000,silence_ms:2000,tries:1});
   for(const each of [unanswered,silent,empty]) assert.equal(each.viaApi(),false);
 }
+// Right Ctrl skips with nothing prepared after 3 s of listening, while the 3 s timer's /api/next (it carries settled=1,
+// so the skip's own request differs from it) has not answered yet. The track starts on that answer, with no second
+// /api/next for the track that was left (issue #289).
+async function testQuickSkipUsesTheAnswerOnItsWay(){
+  async function page(){
+    const p=gestureHarness(); await p.start();
+    await p.run('refillPending'); await settle();
+    p.run(`
+      q=[]; exploration=null; var nextAnswers=[];
+      api=(url,body)=>{ calls.push({url,body});
+        return url.startsWith('/api/next')?new Promise((resolve,reject)=>nextAnswers.push({resolve,reject})):Promise.resolve({}) };
+      var answerNext=data=>nextAnswers.shift().resolve(data), failNext=()=>nextAnswers.shift().reject(new Error('HTTP 500'));
+    `);
+    p.asked=()=>JSON.parse(p.run("JSON.stringify(calls.filter(c=>c.url.startsWith('/api/next')).map(c=>c.url))"));
+    p.run("refill().catch(()=>status('Could not refresh the queue'))");   // the 3 s timer's request
+    assert.deepEqual(p.asked(),['/api/next?view=1&explore=1&settled=1&v=a'],'The timer asks with settled=1 after 3 s heard');
+    p.run('altx()'); await settle();
+    assert.equal(p.run('cur.videoId'),'a','Nothing is prepared: the skip waits for the worker');
+    return p;
+  }
+  const answer=()=>'answerNext({tracks:[tracks[1]],exploration:[tracks[2],tracks[3]]})';
+
+  // The answer comes after the skip has committed (200 ms).
+  const late=await page();
+  late.tick(200); await settle();
+  late.run(answer()); await settle(); await settle();
+  assert.equal(late.run('cur.videoId'),'b','The skip starts the track the answer on its way brought');
+  assert.equal(late.run('X.audio.paused'),false,'and it plays before any second /api/next answers');
+  assert.equal(late.asked().filter(url=>url.endsWith('v=a')).length,1,'No second /api/next for the track that was left');
+
+  // The answer comes while the skip can still be taken back.
+  const early=await page();
+  early.tick(100);
+  early.run(answer()); await settle(); await settle();
+  assert.equal(early.run('cur.videoId'),'b');
+  assert.equal(early.run('X.audio.paused'),false);
+  assert.deepEqual(early.asked(),['/api/next?view=1&explore=1&settled=1&v=a'],'The open skip sends no request of its own');
+  early.tick(100); await settle();
+  assert.equal(early.run('altxGesture'),null,'The skip commits as before');
+
+  // An answer on its way that brings nothing: the skip asks for itself, once.
+  const nothing=await page();
+  nothing.run('answerNext([])'); await settle(); await settle();
+  assert.equal(nothing.asked().length,2,'The skip asks again when the answer on its way brought no track');
+  assert.equal(nothing.run('cur.videoId'),'a');
+  nothing.run(answer()); await settle(); await settle();
+  assert.equal(nothing.run('cur.videoId'),'b');
+  assert.equal(nothing.run('X.audio.paused'),false);
+
+  // The answer on its way fails: that failure is the timer's, and the skip asks for itself at once.
+  const failed=await page();
+  failed.run('failNext()'); await settle(); await settle();
+  assert.equal(failed.asked().length,2,'The skip asks for itself when the answer on its way failed');
+  failed.run(answer()); await settle(); await settle();
+  assert.equal(failed.run('cur.videoId'),'b');
+  assert.equal(failed.run('X.audio.paused'),false);
+}
 
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
 vm.runInContext(`
@@ -2490,6 +2547,7 @@ return vm.runInContext('pendingRefill',context);
   await testCurrentInfoStaysInsideItsBetColumn();
   await testReplacedPageLogsFirstSoundOnce();
   await testSilenceBeforeEveryStart();
+  await testQuickSkipUsesTheAnswerOnItsWay();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;
