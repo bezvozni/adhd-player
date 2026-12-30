@@ -2090,7 +2090,7 @@ async function testBetGraphRescalesOnQueueGrowth(){
 // looks the same, two tracks look different even when they come from one platform.
 async function testTrackCardBackgroundFollowsTheTrack(){
   const page=gestureHarness(); await page.start();
-  const stage=()=>page.run("blocks['track-stage']"), ambient=page.dom.get('track-ambient'), row=page.dom.get('track-current');
+  const stage=()=>page.run("blocks['track-stage']"), ambient=page.run('document').getElementById('track-ambient'), row=page.run('document').getElementById('track-current');
   const accent=()=>row.style.setProperty?null:row.style['--track-accent'];
   // Pure colour rules.
   const a={artists:'Northern Relay',title:'Amber Lines'}, b={artists:'Mira Holt Trio',title:'Basalt'};
@@ -2130,8 +2130,9 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   const third=created.at(-1);
   created[1].onload(); created[0].onload();
   assert.deepEqual(ambient.children,[created[1]],'Until the new cover loads the old one stays, a late answer changes nothing');
-  assert.equal(accent(),stage().nameColor(b),'The new track has its own colour at once');
+  assert.equal(accent(),stage().nameColor({...a,videoId:'other-cover'}),'The old cover keeps its colour while it is on show');
   third.onload();
+  assert.equal(accent(),stage().nameColor(b),'The colour changes together with the cover');
   assert.deepEqual(ambient.children,[third],'The new cover replaces the old one');
   // A cover that fails both ways leaves only the colour.
   page.run("cur.videoId='broken'; cur.artwork_urls=['https://i.scdn.co/image/broken']; fit()");
@@ -2140,6 +2141,32 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   assert.equal(ambient.dataset.cover,'failed');
   const asked=created.length; page.run('fit(); fit()');
   assert.equal(created.length,asked,'A cover that failed is not asked for again on every redraw');
+  // The next address is tried when the first fails.
+  page.run("cur.videoId='two'; cur.artwork_urls=['https://i.scdn.co/image/gone','https://i.scdn.co/image/good']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(created.at(-1).getAttribute('src'),'https://i.scdn.co/image/good'); assert.equal(created.at(-1).crossOrigin,'anonymous');
+  created.at(-1).onload(); assert.equal(ambient.dataset.cover,'shown');
+  // The fade (agreed with the owner 2026-12-30): the new cover fades in over the old one, which goes when it ends.
+  const fades=[]; let calm=false;
+  const live=page.run('document').createElement;
+  page.run('document').createElement=tag=>{ const e=live(tag); e.animate=(frames,options)=>{ const fade={e,frames,options}; fades.push(fade); return fade }; return e };
+  page.run('window').matchMedia=()=>({matches:calm});
+  const to=name=>{ page.run(`cur.videoId='${name}'; cur.artwork_urls=['https://i.scdn.co/image/${name}']; fit()`); return created.at(-1) };
+  const good=ambient.children[0], one=to('one'); one.onload();
+  assert.deepEqual(ambient.children,[good,one],'The old cover stays under the new one'); assert.equal(fades.length,1);
+  assert.equal(fades[0].options.duration,700); assert.equal(fades[0].frames[0].opacity,0);
+  const two=to('skip2'); two.onload(); const skip3=to('skip3'); skip3.onload();
+  assert.equal(ambient.children.at(-1),skip3); assert(ambient.children.length<=3,'A series of skips does not pile up covers');
+  fades[0].onfinish(); assert.equal(ambient.children.at(-1),skip3,'An older fade that ends takes nothing newer away');
+  fades[2].onfinish(); assert.deepEqual(ambient.children,[skip3]);
+  const loads=created.length; to('never'); to('skip3');
+  assert.equal(created.length,loads+1,'An undone skip keeps the cover still on show'); assert.equal(ambient.dataset.cover,'shown'); assert.equal(fades.length,3);
+  calm=true; const still=to('still'); still.onload();
+  assert.equal(fades.length,3,'Reduced motion never fades'); assert.deepEqual(ambient.children,[still]);
+  page.run('document').createElement=live;
+  // A bright cover is darkened, so the text stays readable; a dark one is left as it is.
+  assert.equal(stage().coverDim(pixels([255,255,255])),.32); assert.equal(stage().coverDim(pixels([30,40,50])),1);
+  assert(stage().coverDim(pixels([230,220,40]))<.4); assert(stage().coverDim(pixels([20,40,200]))>.8,'A strong blue keeps its colour'); assert.match(still.style.filter,/brightness\(0\.32\)$/,'A cover that cannot be read is taken for white');
   // No cover at all: the colour of the name, nothing loaded.
   const before=created.length;
   page.run("cur.videoId='bare'; cur.artwork_urls=[]; fit()");
@@ -2186,9 +2213,19 @@ async function testTrackCardMediaScreens(){
 
   // The song's position alone picks the large screen; a screen that is missing gives its turn to the next.
   const focus=(t,data)=>block.focusAt(t,data);
-  assert.equal(focus(3,all),'lyrics'); assert.equal(focus(14,all),'live','Nothing is sung there: a video');
-  assert.equal(focus(60,all),'genius','A line with a note is sung');
-  assert.equal(focus(60,{...all,genius:null}),'lyrics');
+  assert.equal(focus(3,all),'lyrics'); assert.equal(focus(14,all),'genius','The note of the line just sung');
+  assert.equal(focus(26,all),'clip','Nothing is sung there: a video'); assert.equal(focus(38,all),'live');
+  assert.equal(focus(62,all),'lyrics'); assert.equal(focus(74,all),'genius','The next note, a slot after its line');
+  assert.equal(focus(14,{...all,genius:null}),'clip');
+  // A song sung throughout with a note on every line: words, note, words, video. Without notes the videos take turns.
+  const sung=Array.from({length:24},(_,i)=>line(i*6,i*6+6,'la la','ля ля')), noted={about:'',notes:sung.map((l,i)=>({fragment:l.text,line:i,text:'n'}))};
+  const busy={...all,lyrics:{timed:true,lines:sung},genius:noted};
+  assert.deepEqual(plain(Array.from({length:8},(_,i)=>focus(i*12+1,busy))),['lyrics','genius','lyrics','clip','lyrics','genius','lyrics','live']);
+  assert.deepEqual(plain(Array.from({length:4},(_,i)=>focus(i*12+1,{...busy,genius:null}))),['lyrics','clip','lyrics','live']);
+  // Lyrics without times: every screen has its turn, and the notes go by the share of the song that has passed.
+  const untimed={...busy,lyrics:{timed:false,lines:sung.map(l=>({text:l.text}))}};
+  assert.deepEqual(plain(Array.from({length:4},(_,i)=>focus(i*12+1,untimed))),['clip','lyrics','live','genius']);
+  assert.equal(block.noteAt(0,untimed).line,0); assert.equal(block.noteAt(100,untimed).line,12); assert.equal(block.noteAt(200,untimed).line,23);
   assert.equal(focus(30,{clip}),'clip'); assert.equal(focus(30,{}),null);
   assert.deepEqual(plain(block.present({clip:{id:'"><script>'},live:null,lyrics:{lines:[]},genius:{notes:[]}})),[],'Nothing usable: no screens');
 
@@ -2213,11 +2250,15 @@ async function testTrackCardMediaScreens(){
   assert.equal(words().filter(each=>each.dataset.sung==='').length,1);
   assert.equal(inside(node('lyrics'),'lyric-ru')[0].textContent,'раз два три');
   assert.deepEqual(inside(node('lyrics'),'sheet-line').map(each=>each.textContent),['one two three','four five','six seven']);
-  at.t=14; block.tick();
+  const moved=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>moved.push([name,options.duration]);
+  at.t=38; block.tick();
   assert.equal(block.shownFocus(),'live');
+  assert.deepEqual(moved,[['clip',600],['live',600],['lyrics',600],['genius',600]],'The screens glide to their new places');
   assert.equal(inside(node('lyrics'),'rsvp').length,1,'The small lyrics show one word');
   at.t=62; block.tick();
-  assert.equal(inside(node('genius'),'genius-note')[0].textContent,'Дальше','The note of the line being sung, in Russian');
+  assert.equal(node('genius').dataset.focus,'false');
+  assert.equal(inside(node('genius'),'genius-note')[0].textContent,'Дальше','The note of the line being sung, in Russian, small as well');
+  assert(Number(inside(node('genius'),'genius-note')[0].style.webkitLineClamp)>=1,'cut to whole lines');
 
   // Videos: a frame from localhost, told to play only while the song is heard, shown once it plays, dropped on error.
   const frame=inside(node('clip'),'screen-frame')[0];
@@ -2232,6 +2273,31 @@ async function testTrackCardMediaScreens(){
   say('error'); at.t=90; block.tick();
   assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
   assert.equal(inside(node('clip'),'screen-poster').length,1);
+
+  // The worker finds the parts one by one: a video already on show plays on, the other screens join it.
+  at.next=null; at.t=26; at.cur={videoId:'parts',title:'S'}; reply=()=>({pending:['genius'],clip,live:null,lyrics,genius:null});
+  await block.refresh(); const playing=inside(node('clip'),'screen-frame')[0], words1=node('lyrics').children[0].children[0]; assert(playing);
+  at.now+=3000; await block.refresh();
+  assert.equal(inside(node('clip'),'screen-frame')[0],playing); assert.equal(node('lyrics').children[0].children[0],words1,'The same answer changes nothing');
+  at.now+=3000; reply=()=>all; await block.refresh();
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen).sort(),['clip','genius','live','lyrics']);
+  assert.equal(inside(node('clip'),'screen-frame')[0],playing,'The clip is not loaded again');
+  at.now+=3000; at.cur={videoId:'parts2',title:'S'}; reply=()=>({...all,pending:['live']}); await block.refresh();
+  assert.notEqual(inside(node('clip'),'screen-frame')[0],playing,'Another track starts anew');
+  at.now+=3000; reply=()=>({...all,clip:{id:'clipclip002',title:'Another'},live:null}); await block.refresh();
+  assert.match(inside(node('clip'),'screen-frame')[0].getAttribute('src'),/clipclip002/); assert.equal(node('live'),undefined);
+
+  // One screen in a small card: the video that makes room is stopped, not left loaded out of sight.
+  size={width:300,height:150}; block.render(); const alone=stage.children[0], src=inside(alone,'screen-frame')[0]; assert.equal(alone.dataset.screen,'clip'); assert(src);
+  alone.dataset.playing=''; at.t=3; block.tick();
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['lyrics']);
+  assert.equal(inside(alone,'screen-frame').length,0); assert.equal(alone.dataset.playing,undefined);
+  size={width:1200,height:400};
+
+  // A hidden window loads no video and pauses the ones it has.
+  const visible=page.run('document').visibilityState; page.run('document').visibilityState='hidden';
+  at.now+=3000; at.cur={videoId:'hidden',title:'S'}; reply=()=>all; await block.refresh(); assert.equal(inside(stage,'screen-frame').length,0);
+  page.run('document').visibilityState=visible;
 
   // Less motion: one screen stays large and no video is loaded.
   at.still=true; at.cur={videoId:'still',title:'S'}; await block.refresh();
@@ -2251,6 +2317,15 @@ async function testTrackCardMediaScreens(){
   reply=()=>all; at.still=false; at.now+=61000; at.cur={videoId:'a2',title:'T'}; await block.refresh(); assert.equal(stage.children.length,4);
   size={width:380,height:60}; block.render(); assert.equal(stage.children.length,0); assert.equal(card.dataset.screens,undefined);
   size={width:1200,height:400}; block.render(); assert.equal(stage.children.length,4);
+  // One question at a time: while the worker is slow, nothing else is asked, whatever track comes.
+  let slow; asked=[]; at.cur={videoId:'slow1',title:'T'}; reply=()=>new Promise(resolve=>{ slow=resolve }); const waiting=block.refresh();
+  at.now+=9000; block.refresh(); at.cur={videoId:'slow2',title:'T'}; block.refresh(); assert.equal(asked.length,1);
+  slow(all); await waiting; reply=()=>all; await block.refresh(); assert.equal(asked.length,2);
+
+  // A newer version of the block took over while the worker was asked: the late answer is not drawn by the old one.
+  let answer; at.cur={videoId:'late',title:'T'}; reply=()=>new Promise(resolve=>{ answer=resolve });
+  const late=block.refresh(); block.dispose(); answer(all); await late; assert.equal(stage.children.length,0);
+  block.remounted(); at.now+=3000; reply=()=>all; await block.refresh(); assert.equal(stage.children.length,4,'A version that is put back draws again');
   at.cur=null; block.render(); assert.equal(stage.children.length,0);
   block.dispose(); delete stage.getBoundingClientRect;
 }

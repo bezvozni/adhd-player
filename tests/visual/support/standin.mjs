@@ -46,7 +46,7 @@ const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_reque
   drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
   codex: null, ffmpeg: { state: 'ok', version: '7.1' } };
 
-const cover = (track) => `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+const cover = (track, fill) => fill ? `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="${fill}"/></svg>` : `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
 <rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
 <rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`;
 
@@ -100,6 +100,7 @@ export class StandIn {
     this.mode = { next: 'answer', event: 'answer', volumeSet: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.media = new Map();            // videoId -> what the worker found about the track; nothing by default
+    this.coverFill = null;             // one colour for every cover instead of the synthetic pictures
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     this.events = [];                  // what the page reported to /api/event
     this.asked = new Map();            // path -> how many times the page asked
@@ -183,7 +184,7 @@ export class StandIn {
       const video = [...this.media.values()].flatMap((m) => [m.clip, m.live]).find((v) => v && path.includes('/' + v.id + '/'));
       if (video) return route.fulfill({ contentType: 'image/svg+xml', body: scene(video.id) });
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
-      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track) }) : route.fulfill({ status: 404, body: '' });
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
     }
     if (url.origin === VIDEO_ORIGIN && path === '/video') {   // the worker's own page, under its other name
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync(ROOT + 'app/video.html', 'utf8') });

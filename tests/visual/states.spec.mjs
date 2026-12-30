@@ -3,6 +3,7 @@
 // baseline. `known` marks a claim that does not hold today and names its issue: the test then fails when the
 // claim starts to hold, so the mark goes away in the same change that fixes the page.
 import { test, expect } from './support/player.mjs';
+import { MEDIA } from './support/standin.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
@@ -68,8 +69,8 @@ test.describe('sound', () => {
 // The media screens of the track card (#266): the song's position picks the large one. The docked playlist's card has
 // no room for them, so there it stays as it is.
 test.describe('media screens', () => {
-  const show = async ({ player, standin, page }, info, large, at) => {
-    standin.findMedia('amber');
+  const show = async ({ player, standin, page }, info, large, at, media = MEDIA) => {
+    standin.findMedia('amber', media);
     await player.open();
     await player.untilHeard('amber');
     await player.untilDrawn();
@@ -91,20 +92,59 @@ test.describe('media screens', () => {
   });
 
   test('the music video is large', async ({ player, standin, page }, info) => {
-    await show({ player, standin, page }, info, 'clip', 16);
-    await player.check('media-clip', { hold: 16 });
+    await show({ player, standin, page }, info, 'clip', 42);
+    await player.check('media-clip', { hold: 42 });
   });
 
   test('the live performance is large', async ({ player, standin, page }, info) => {
-    await show({ player, standin, page }, info, 'live', 42);
-    await player.check('media-live', { hold: 42 });
+    await show({ player, standin, page }, info, 'live', 76);
+    await player.check('media-live', { hold: 76 });
   });
 
   test('a Genius note is large while its line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'genius', 64);
     await player.check('media-genius', { hold: 64 });
   });
+
+  test('a Genius note longer than its screen ends with an ellipsis', async ({ player, standin, page }, info) => {
+    const ru = 'Поезд идёт на север, и каждая остановка кажется домом, пока он снова не трогается. '.repeat(14).trim();
+    const notes = MEDIA.genius.notes.map((note) => ({ ...note, ru }));
+    await show({ player, standin, page }, info, 'genius', 64, { ...MEDIA, genius: { ...MEDIA.genius, notes } });
+    if (info.project.name !== 'docked') {
+      const inside = await page.locator('.track-screen[data-screen="genius"]').evaluate((screen) => {
+        const box = screen.getBoundingClientRect(), note = screen.querySelector('.genius-note'), quote = screen.querySelector('.genius-fragment');
+        return { bottom: note.getBoundingClientRect().bottom <= box.bottom, top: quote.getBoundingClientRect().top >= box.top,
+          quoteWhole: quote.scrollHeight <= quote.clientHeight + 1, lines: note.clientHeight / parseFloat(getComputedStyle(note).lineHeight) };
+      });
+      expect(inside).toMatchObject({ bottom: true, top: true, quoteWhole: true });
+      expect(Math.abs(inside.lines - Math.round(inside.lines)), 'whole lines').toBeLessThan(0.1);
+      expect(inside.lines).toBeGreaterThan(0.9);
+    }
+    await player.check('media-genius-long', { hold: 64 });
+  });
 });
+
+// The card's background is the track's own cover (#264): its grey text (#aaa) stays readable on the brightest covers.
+for (const fill of ['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff']) {
+  test('the card text is readable over a cover of ' + fill, async ({ player, standin, page }) => {
+    standin.coverFill = fill;
+    await player.open();
+    await player.untilHeard('amber');
+    await expect(page.locator('#track-ambient')).toHaveAttribute('data-cover', 'shown');
+    await expect(page.locator('.track-ambient-image')).toHaveCSS('opacity', '0.9');
+    await page.addStyleTag({ content: '#track-current .track-info{visibility:hidden}' });
+    const picture = (await page.locator('#track-current').screenshot({ animations: 'disabled' })).toString('base64');
+    const [r, g, b] = await page.evaluate(async (data) => {
+      const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+      const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+      const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+      return [...context.getImageData(image.width >> 1, image.height >> 1, 1, 1).data];
+    }, picture);
+    const light = (...rgb) => rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    expect((light(170, 170, 170) + 0.05) / (light(r, g, b) + 0.05), `grey text on rgb(${r},${g},${b})`).toBeGreaterThanOrEqual(4.5);
+  });
+}
 
 test.describe('silence', () => {
   test('the worker has not answered yet: waiting for the first track', async ({ player, standin }) => {

@@ -7,11 +7,12 @@
 //
 // One screen is large at a time, the others stay small in their corners; screens without content are left out. The
 // large lyrics show the current line with the word being sung lit and the Russian line under it, and beside it the
-// whole text, a page at a time; the small ones show the current word alone. Videos are muted (the sound stays the
+// whole text, a page at a time; the small ones show the current word alone. A Genius note that does not fit ends with
+// an ellipsis, small or large. Videos are muted (the sound stays the
 // player's) and play in YouTube's own embedded player, inside /video (app/video.html): record labels' videos refuse a
 // page whose address is a bare IP, as the player's is, and that page is served from localhost. A video is shown once it
 // really plays; until then, and when it cannot, its still picture stays. Under reduced motion the focus stays put and
-// videos show still pictures.
+// videos show still pictures. The clip starts near the song's position and is not moved again after a seek.
 // The worker finds the media (/api/track-media, track_media/ in the worker); without it the card keeps its cover.
 // See ui/README.md for what a block is. host.cur() is the track on show, host.position() its position in seconds,
 // host.playing() whether it is heard, host.next() the next track, host.api(path) asks the worker; the page hands the
@@ -31,8 +32,10 @@ export function mount(host, saved){
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
   const asked=new Map();            // key -> time of the last ask
+  let asking=false;                 // a question to the worker is not answered yet
   let missingUntil=0;               // the worker has no /api/track-media: ask again after this time
-  let shown=null;                   // {key, screens:{name:{node,...}}, focus, size, rects}
+  let shown=null;                   // {key, data, screens:{name:{node,...}}, focus, size, changed}
+  let disposed=false;               // a newer version of this file took over: a late answer is not drawn
 
   const now=()=>host.now();
   const keyOf=track=>String(track?.videoId??track?.queue_id??'');
@@ -56,24 +59,31 @@ export function mount(host, saved){
   }
 
   // ---- which screen is large: a rule of the song's position alone, so the same moment always looks the same ----
-  // The song is cut into slots of SLOT seconds. A slot with singing goes lyrics, clip, lyrics, live, lyrics, Genius;
-  // a slot without singing (the intro, a solo, the end) goes clip, live, Genius. Genius takes a slot only when a note
-  // belongs to a line sung in it, or when it has only the song's description and nothing is sung. A screen that is
-  // not there gives its turn to the next one in the order.
+  // The song is cut into slots of SLOT seconds. While something is sung, every second slot is the lyrics; the slots
+  // between them go to a Genius note, when a line sung now or a slot ago has one, and to the videos in turn, never to
+  // Genius twice in a row. Without singing (the intro, a solo, the end) the videos take turns, and the song's
+  // description after them when Genius has no notes. Lyrics without times: every screen in turn.
   function focusAt(t,data,screens=present(data)){
-    if(!screens.length) return null;
-    if(screens.length===1) return screens[0];
-    const slot=Math.floor(Math.max(0,t)/SLOT), from=slot*SLOT, to=from+SLOT;
-    const lines=linesOf(data), timed=timedOf(data);
-    const sung=timed&&lines.some(l=>l.start<to&&l.end>from);
-    const noted=notesOf(data).some(n=>Number.isInteger(n.line)&&lines[n.line]&&timed&&lines[n.line].start>=from&&lines[n.line].start<to);
-    const order=sung?['lyrics','clip','lyrics','live','lyrics','genius']:timed?['clip','live','genius']:['clip','lyrics','live','genius'];
-    const usable=name=>screens.includes(name)&&(name!=='genius'||noted||(!sung&&!notesOf(data).length));
-    for(let step=0;step<order.length;step++){
-      const name=order[(slot+step)%order.length];
-      if(usable(name)) return name;
+    if(screens.length<2) return screens[0]??null;
+    const slot=Math.floor(Math.max(0,t)/SLOT), has=name=>screens.includes(name);
+    if(!timedOf(data)||!has('lyrics')){
+      const order=['clip','lyrics','live','genius'].filter(has);
+      return order[slot%order.length];
     }
-    return screens.find(name=>name!=='genius'||usable(name))??screens[0];
+    const lines=linesOf(data), notes=notesOf(data), videos=['clip','live'].filter(has), sung=new Set(), noted=new Set();
+    for(const line of lines) for(let s=Math.floor(line.start/SLOT);s<=slot&&s*SLOT<line.end;s++) sung.add(s);
+    for(const note of notes) if(lines[note.line]){
+      const s=Math.floor(lines[note.line].start/SLOT); noted.add(s).add(s+1);
+    }
+    let focus=null, side=null, turns=0;   // side: the last screen that was not the lyrics; turns: videos so far
+    for(let s=0;s<=slot;s++){
+      if(sung.has(s)&&focus!=='lyrics'){ focus='lyrics'; continue }
+      const genius=has('genius')&&side!=='genius'&&(notes.length?noted.has(s):!sung.has(s)&&turns>0&&turns%2===0);
+      if(genius) focus=side='genius';
+      else if(videos.length) focus=side=videos[turns++%videos.length];
+      else focus=sung.has(s)||!has('genius')?'lyrics':'genius';
+    }
+    return focus;
   }
 
   // ---- where each screen goes: always its own corner; the row with the large screen is taller, and that screen wider ----
@@ -250,7 +260,12 @@ export function mount(host, saved){
     screen.drawn=null;
   }
   // The note on the line just sung (or the last one before it); before any note, the song's description.
+  // Without line times the notes go by the share of the song that has passed.
   function noteAt(t,screen){
+    if(!screen.timed&&screen.notes.length){
+      const length=Number(host.cur()?.duration_s), share=length>0?Math.min(1,Math.max(0,t/length)):0;
+      return screen.notes[Math.min(screen.notes.length-1,Math.floor(share*screen.notes.length))];
+    }
     const i=screen.timed?lineAt(t,screen.lines):-1;
     let best=null;
     for(const note of screen.notes){
@@ -261,20 +276,23 @@ export function mount(host, saved){
     return best;
   }
   function drawGenius(screen,t,focused){
-    const note=noteAt(t,screen);
-    const signature=[focused,note?screen.notes.indexOf(note):-1,screen.rect?.h].join(' ');
+    const note=noteAt(t,screen), {w,h}=screen.rect;
+    const signature=[focused,note?screen.notes.indexOf(note):-1,w,h].join(' ');
     if(screen.drawn===signature) return;
     screen.drawn=signature;
     const body=screen.body; body.textContent='';
-    const box=make('div','genius');
-    if(note){
-      const quote=make('div','genius-fragment'); quote.textContent='«'+String(note.fragment||'').trim()+'»';
-      if(note.fragment) box.appendChild(quote);
-      if(focused){ const text=make('div','genius-note'); text.textContent=note.ru||note.text; box.appendChild(text) }
-    }else{
-      const text=make('div','genius-note'); text.textContent=screen.about; box.appendChild(text);
+    const box=make('div','genius'); body.appendChild(box);
+    let room=h-(focused?40:26);   // less the paddings
+    if(note?.fragment){
+      const quote=make('div','genius-fragment'); quote.textContent='«'+String(note.fragment).trim()+'»';
+      box.appendChild(quote); room-=(quote.offsetHeight||0)+(focused?8:3);
     }
-    body.appendChild(box);
+    // Whole lines only: the rows that fit, the last one with an ellipsis. The sizes are those of .genius-note.
+    const size=focused?Math.min(15,Math.max(11,h*.055)):11, rows=Math.floor(room/(size*1.4));
+    if(rows>0||!note?.fragment){
+      const text=make('div','genius-note'); text.textContent=note?note.ru||note.text:screen.about;
+      text.style.webkitLineClamp=String(Math.max(1,rows)); box.appendChild(text);
+    }
     if(focused){ const credit=make('div','screen-credit'); credit.textContent='Genius'; body.appendChild(credit) }
   }
 
@@ -290,19 +308,28 @@ export function mount(host, saved){
     delete $('track-current').dataset.screens;
     shown=null;
   }
+  const same=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
+  // Show this data. The worker finds the parts one by one: a screen whose part stayed the same is kept as it is, so a
+  // playing video goes on while the rest is still being looked for.
   function build(key,data){
-    clear();
-    const screens={};
+    if(shown?.key!==key) clear();
+    const old=shown?.screens??{}, before=shown?.data, screens={};
     for(const name of present(data)){
-      const screen=buildScreen(name); screen.name=name;
-      if(name==='clip'||name==='live') fillVideo(screen,videoOf(data[name]));
-      else if(name==='lyrics') fillLyrics(screen,data);
-      else fillGenius(screen,data);
+      let screen=old[name];
+      if(screen?.video&&screen.video.id!==data[name].id){ dropFrame(screen); screen.node.remove(); screen=null }
+      const fresh=!screen;
+      if(fresh){ screen=buildScreen(name); screen.name=name }
+      if(name==='clip'||name==='live'){ if(fresh) fillVideo(screen,videoOf(data[name])) }
+      else if(name==='lyrics'){ if(fresh||!same(before.lyrics,data.lyrics)) fillLyrics(screen,data) }
+      else if(fresh||!same(before.genius,data.genius)||!same(before.lyrics,data.lyrics)) fillGenius(screen,data);
       screens[name]=screen;
     }
-    shown={key,data,screens,focus:null,size:null};
+    for(const [name,screen] of Object.entries(old)) if(!screens[name]){ dropFrame(screen); screen.node.remove() }
+    const changed=!!shown&&!same(Object.keys(old),Object.keys(screens));
+    shown={key,data,screens,focus:shown?.focus??null,size:shown?.size??null,changed};
   }
-  // Put every screen in its place. A new focus moves the screens to their new places over 0.6 s.
+  function hide(screen){ if(screen.video) dropFrame(screen); screen.node.remove(); screen.rect=null }
+  // Put every screen in its place. A new focus or a new screen moves the others to their new places over 0.6 s.
   function place(t,force){
     const names=Object.keys(shown.screens), row=$('track-current');
     const focus=host.reducedMotion()?(names.includes('lyrics')?'lyrics':names[0]):focusAt(t,shown.data,names);
@@ -310,15 +337,15 @@ export function mount(host, saved){
     const size=stageSize();
     if(size.w<200||size.h<110||!names.length){
       delete row.dataset.screens;
-      for(const screen of Object.values(shown.screens)){ screen.node.remove(); screen.rect=null }
+      for(const screen of Object.values(shown.screens)) hide(screen);
       shown.focus=null; shown.size=null; return;
     }
     if(!force&&focus===shown.focus&&shown.size?.w===size.w&&shown.size?.h===size.h) return;
-    const animate=shown.focus&&focus!==shown.focus&&!force&&!host.reducedMotion();
+    const animate=shown.focus&&(focus!==shown.focus||shown.changed)&&!host.reducedMotion();
     const rects=layout(names,focus,size.w,size.h), stage=$('track-screens');
     for(const name of names){
       const screen=shown.screens[name], rect=rects[name], before=screen.rect;
-      if(!rect){ screen.node.remove(); screen.rect=null; continue }
+      if(!rect){ hide(screen); continue }
       if(screen.node.parentNode!==stage) stage.appendChild(screen.node);
       const focused=name===focus;
       screen.node.dataset.focus=String(focused);
@@ -329,7 +356,7 @@ export function mount(host, saved){
       screen.rect=rect; screen.drawn=null;
       if(screen.video) placeFrame(screen,rect,focused);
     }
-    shown.focus=focus; shown.size=size;
+    shown.focus=focus; shown.size=size; shown.changed=false;
   }
   function draw(){
     if(!shown) return;
@@ -370,10 +397,11 @@ export function mount(host, saved){
     const query=Object.entries(params).map(([name,value])=>name+'='+encodeURIComponent(value)).join('&');
     try{
       const data=await host.api('/api/track-media?'+query);
-      if(!data||typeof data!=='object') return;
-      media.set(key,data);
-      while(media.size>6) media.delete(media.keys().next().value);
-      if(keyOf(host.cur())===key) render();
+      if(disposed||!data||typeof data!=='object'||same(media.get(key),data)) return;
+      const current=keyOf(host.cur());
+      media.delete(key); media.set(key,data);
+      for(const old of [...media.keys()]) if(media.size>6&&old!==current) media.delete(old);
+      if(current===key) render();
     }catch(error){
       if(String(error?.message||error).includes('404')) missingUntil=now()+MISSING_WAIT;
     }
@@ -386,15 +414,19 @@ export function mount(host, saved){
     return now()-last>=ASK_EVERY;
   }
   // The page calls this twice a second: the current track first, then the next one, so its media are ready. A track is
-  // asked about when it is new, and then every ASK_EVERY while the worker still looks for something.
+  // asked about when it is new, and then every ASK_EVERY while the worker still looks for something. One question at a
+  // time: a browser opens six connections to the worker, and a slow worker must not have them all held by questions
+  // while the next track's sound waits.
   async function refresh(){
-    if(now()<missingUntil) return;
+    if(asking||now()<missingUntil) return;
     const track=host.cur(), next=host.next();
-    if(track&&due(track)) await ask(track);
-    else if(next&&!media.has(keyOf(next))&&due(next)) await ask(next);
+    const wanted=track&&due(track)?track:next&&!media.has(keyOf(next))&&due(next)?next:null;
+    if(!wanted) return;
+    asking=true;
+    try{ await ask(wanted) }finally{ asking=false }
   }
-  function dispose(){ clear() }
-  return {render, refresh, tick:draw, heard, dispose, remounted(){ render() },
+  function dispose(){ disposed=true; clear() }
+  return {render, refresh, tick:draw, heard, dispose, remounted(){ disposed=false; render() },
     state:()=>({media:Object.fromEntries(media)}),
     focusAt, layout, lineAt, wordAt, embedUrl, present, noteAt:(t,data)=>noteAt(t,{notes:notesOf(data),lines:linesOf(data),
       timed:timedOf(data),about:String(data?.genius?.about_ru||data?.genius?.about||'').trim()}),

@@ -13,7 +13,9 @@ export function mount(host, saved){
   const {$}=host;
   // Colours read from covers, kept across a new version of this file: key -> colour.
   const covers=new Map(Object.entries(saved?.covers&&typeof saved.covers==='object'?saved.covers:{}));
-  let shown=null;   // {key, url, color, source, cover: loading|shown|failed|none} of the track the stage shows now
+  let shown=null;   // {key, urls, color, source, cover: loading|shown|failed|none} of the track the stage shows now
+  // The brightest a cover may be behind the text, as a share of white: the card's grey text stays readable on it.
+  const BRIGHTEST=.32;
 
   // The same text always gives the same colour (FNV-1a over the name, spread over the hue circle).
   function nameColor(track){
@@ -43,13 +45,27 @@ export function mount(host, saved){
     const hue=Math.round(best.hue/best.weight), sat=Math.round(Math.max(.45,Math.min(.75,best.sat/best.weight))*100);
     return 'hsl('+hue+' '+sat+'% 62%)';
   }
+  // How much to darken a cover, so that its bright parts (after the filter's saturate(1.8)) stay under BRIGHTEST. What
+  // counts is how bright a colour looks: a strong blue or red stays as it is, white and yellow go down. A cover that
+  // cannot be read is taken for white.
+  function coverDim(data){
+    const levels=[];
+    for(let i=0;i+3<data.length;i+=4){
+      const rgb=[data[i]/255,data[i+1]/255,data[i+2]/255], grey=.213*rgb[0]+.715*rgb[1]+.072*rgb[2];
+      const [r,g,b]=rgb.map(value=>Math.min(1,Math.max(0,grey+(value-grey)*1.8))**2.2);
+      levels.push((.213*r+.715*g+.072*b)**(1/2.2));
+    }
+    levels.sort((a,b)=>a-b);
+    const bright=levels[Math.floor(levels.length*.95)]??1;
+    return Math.min(1,Math.max(BRIGHTEST,BRIGHTEST/(bright||BRIGHTEST)));
+  }
   function trackKey(track){ return String(track?.videoId??track?.queue_id??'') }
   function colorFor(track){ return covers.get(trackKey(track))??nameColor(track) }
   function setAccent(color){
     const row=$('track-current');
     if(row.style.setProperty) row.style.setProperty('--track-accent',color); else row.style['--track-accent']=color;
   }
-  // Read the cover's pixels. Only a cover served with CORS can be read; otherwise the name's colour stays.
+  // Read the cover's pixels: {color, dim}. Only a cover served with CORS can be read; otherwise the name's colour stays.
   function readCover(image){
     try{
       const canvas=document.createElement('canvas'), size=24;
@@ -57,36 +73,53 @@ export function mount(host, saved){
       const context=canvas.getContext?.('2d',{willReadFrequently:true});
       if(!context) return null;
       context.drawImage(image,0,0,size,size);
-      return coverColor(context.getImageData(0,0,size,size).data);
+      const data=context.getImageData(0,0,size,size).data;
+      return {color:coverColor(data),dim:coverDim(data)};
     }catch{ return null }
   }
+  const images=()=>[...$('track-ambient').children];
+  // The new cover fades in over the old one, which goes only when it is fully covered: the card never drops to black.
   function showImage(image){
     const ambient=$('track-ambient');
-    for(const old of [...ambient.children]) if(old!==image) old.remove();
-    if(image.parentNode!==ambient) ambient.appendChild(image);
-    if(!host.reducedMotion()) image.animate?.([{opacity:0},{opacity:.9}],{duration:FADE_MS,easing:'ease-out'});
+    for(const old of images().slice(0,-2)) old.remove();   // a fast series of skips keeps two below the new one
+    ambient.appendChild(image);
+    const below=()=>{ const all=images(); for(const old of all.slice(0,Math.max(0,all.indexOf(image)))) old.remove() };
+    const fade=host.reducedMotion()?null:image.animate?.([{opacity:0},{opacity:.9}],{duration:FADE_MS,easing:'ease-out'});
+    if(fade) fade.onfinish=below; else below();
   }
-  // First with CORS, so the colour can be read; a cover host without CORS refuses that, then the picture alone.
-  function loadCover(key,url,cors){
+  function hideImages(){
+    for(const old of images()){
+      delete old.dataset.urls;   // on its way out: an undone skip loads it again
+      const fade=host.reducedMotion()?null:old.animate?.([{opacity:.9},{opacity:0}],{duration:FADE_MS,easing:'ease-out',fill:'forwards'});
+      if(fade) fade.onfinish=()=>old.remove(); else old.remove();
+    }
+  }
+  // Each address first with CORS, so the colour can be read; a cover host without CORS refuses that, then the picture
+  // alone; then the next address. The colour changes together with the picture.
+  function loadCover(key,urls,index,cors){
+    const all=urls.join(' '), url=urls[index], current=()=>shown?.key===key&&shown.urls===all;
     const image=document.createElement('img');
     image.className='track-ambient-image';
     image.setAttribute('alt',''); image.setAttribute('decoding','async'); image.setAttribute('referrerpolicy','no-referrer');
     if(cors) image.crossOrigin='anonymous';
     image.onload=()=>{
-      if(shown?.key!==key) return;
+      if(!current()) return;
+      const read=cors?readCover(image):null;
+      image.style.filter='blur(28px) saturate(1.8) brightness('+(read?.dim??BRIGHTEST).toFixed(2)+')';
+      image.dataset.urls=all;
       showImage(image); shown.cover='shown';
-      const color=cors?readCover(image):null;
-      if(color){
-        covers.delete(key); covers.set(key,color);
+      if(read?.color){
+        covers.delete(key); covers.set(key,read.color);
         while(covers.size>300) covers.delete(covers.keys().next().value);   // the oldest go first
-        shown.color=color; shown.source='cover'; setAccent(color);
+        shown.color=read.color; shown.source='cover';
       }
-      mark();
+      setAccent(shown.color); mark();
     };
     image.onerror=()=>{
-      if(shown?.key!==key) return;
-      if(cors) return loadCover(key,url,false);
-      for(const old of [...$('track-ambient').children]) old.remove();
+      if(!current()) return;
+      if(cors) return loadCover(key,urls,index,false);
+      if(index+1<urls.length) return loadCover(key,urls,index+1,true);
+      hideImages(); setAccent(shown.color);
       shown.cover='failed'; mark();   // not asked again until the track or its cover changes
     };
     image.setAttribute('src',url);
@@ -97,25 +130,27 @@ export function mount(host, saved){
     ambient.dataset.cover=shown?.cover??'none';
   }
   function render(){
-    const track=host.cur(), row=$('track-current'), ambient=$('track-ambient');
+    const track=host.cur(), row=$('track-current');
     if(!track){
-      if(shown){ shown=null; for(const old of [...ambient.children]) old.remove(); delete row.dataset.ambient; mark() }
+      if(shown){ shown=null; for(const old of images()) old.remove(); delete row.dataset.ambient; mark() }
       return;
     }
-    const key=trackKey(track), url=(host.artwork(track)||[])[0]||null;
-    if(shown?.key===key&&shown.url===url) return;
+    const key=trackKey(track), list=host.artwork(track)||[], urls=list.join(' ');
+    if(shown?.key===key&&shown.urls===urls) return;
     const known=covers.get(key);
-    shown={key,url,color:known??nameColor(track),source:known?'cover':'name',cover:url?'loading':'none'};
+    const top=images().at(-1);
+    shown={key,urls,color:known??nameColor(track),source:known?'cover':'name',cover:list.length?'loading':'none'};
     row.dataset.ambient='';
-    setAccent(shown.color);
-    if(url) loadCover(key,url,true);
-    else for(const old of [...ambient.children]) old.remove();
+    if(list.length&&top?.dataset.urls===urls) shown.cover='shown';   // an undone skip: its cover is still on show
+    else if(list.length) loadCover(key,list,0,true);
+    else hideImages();
+    if(shown.cover!=='loading'||!top) setAccent(shown.color);   // else the old cover keeps its own colour until then
     mark();
   }
   function dispose(){
-    for(const old of [...$('track-ambient').children]) old.remove();
+    for(const old of images()) old.remove();
     shown=null;
   }
   return {render, dispose, remounted(){ render() }, state:()=>({covers:Object.fromEntries(covers)}),
-    colorFor, nameColor, coverColor, shownColor:()=>shown?.color??null};
+    colorFor, nameColor, coverColor, coverDim, shownColor:()=>shown?.color??null};
 }
