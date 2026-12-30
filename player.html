@@ -1287,14 +1287,14 @@ async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid
    1. The player's gain always falls, far too slowly to hear (the drain, M44), yet noticeably over an hour.
    2. With the Windows volume the listener sets the player's maximum: once they are done (SETTLE_MS without a change)
       what they hear is their own level (ceilingDb, "100% for us"). A raise is one like per gesture, at the moment it
-      began. Near a volume-key tap a net change under RAISE_DB is the key's own flyout, not the hand: it changes nothing.
+      began. Near a volume-key tap the key's own Windows flyout is not the hand and changes nothing (handSettled).
    3. Then the player slowly, unheard, brings Windows back to 50% (WINDOWS_HOME; the owner is not sure of 50), from above
       or below, adjusting its own gain by exactly what each Windows step gave (moveStep), so only the drain is heard.
       The gain smooths Windows' coarse steps.
    4. The volume key adds a third of what is left up to their level.
    The gain survives a restart (localStorage), so a new run never starts louder than the last one. */
 let volumeSetting=false;
-const RAISE_DB=0.5, GAIN_FLOOR_DB=-40, SETTLE_MS=4000, TAP_NEAR_MS=2000, MOVE_STEP_DB=0.5, MOVE_EVERY_MS=2000, WINDOWS_HOME=50;
+const RAISE_DB=0.5, GAIN_FLOOR_DB=-40, SETTLE_MS=4000, TAP_NEAR_MS=2000, FLYOUT_MS=300, MOVE_STEP_DB=0.5, MOVE_EVERY_MS=2000, WINDOWS_HOME=50;
 const DRAIN_DB=20*Math.log10(0.995);   // -0.04 dB a step: far below what an ear notices
 /* M44: the more often the listener raises volume, the slower the hidden gain drains; the rarer, the faster.
    No raise in the last 10 minutes -> one step every 10 s; each recent raise adds 10 s, up to 2 min. */
@@ -1304,8 +1304,8 @@ let raiseTimes=[], lastDrainAt=Date.now();
 let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or set, in dB
 let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
 let handAt=0, handStartDb=null, handFrom=null;   // the listener's current gesture on the Windows volume, and where it began
-let tapAt=-Infinity, handTap=false;   // the last volume-key tap; whether the gesture began near one or held one
-let handStartLevel=null;              // where the gesture began in Windows points (the volume keys move 2 points)
+let tapAt=-Infinity, handTapGap=Infinity;   // the last volume-key tap; how close the gesture came to one, in ms
+let handStartLevel=null, handBegan=0;  // where the gesture began in Windows points (the volume keys move 2), and when
 let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
 try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
   if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
@@ -1354,19 +1354,23 @@ async function setSystem(body){
 // The listener moved the Windows volume (seen by the poll). The gesture counts once, when it settles (issue #275).
 function handMoved(db, now=Date.now()){
   if(handStartDb===null){ handStartDb=lastDb; handStartLevel=Number.isFinite(lastLevel)?lastLevel:null; handFrom=volumeMoment();
-    handTap=now-tapAt<TAP_NEAR_MS }
+    handBegan=now; handTapGap=Math.abs(now-tapAt) }
   handAt=now; lastDb=db;
 }
 // The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. A reading that
-// arrived late and came back nets nothing. Near a volume-key tap, the key's own Windows flyout (+2 points and -2, or
-// Volume Up clipped at 100%) is not the hand and changes nothing: less than RAISE_DB either way, or back where it
-// began in Windows points (once the key moved Windows between the two presses, they are equal in points, not in dB).
-// Otherwise what they hear now is their level, and a raise of RAISE_DB or more is one like, at the moment it began.
+// arrived late and came back nets nothing. The volume key's own Windows flyout (keys.py presses Volume Up and Down,
+// 2 points each, as it sends the tap) is not the hand and changes nothing. It is a gesture within TAP_NEAR_MS of a tap
+// (or holding one) that nets less than RAISE_DB either way (also Volume Up clipped at 100%), or within 1 point of
+// where it began after the key's own points (Windows reports whole points; once the key moved Windows between the two
+// presses they are equal in points, not in dB). Within FLYOUT_MS of the tap it may net 2 points: the key's absolute
+// set can overwrite one of the presses. Otherwise what they hear now is their level, and a raise of RAISE_DB or more
+// is one like, at the moment it began.
 function handSettled(now=Date.now()){
-  const net=lastDb-handStartDb, from=handFrom, tap=handTap;
-  const points=handStartLevel!==null&&Number.isFinite(lastLevel)?lastLevel-handStartLevel:null;
-  handStartDb=null; handFrom=null; handTap=false; handStartLevel=null;
-  if(Math.abs(net)<0.01||(tap&&(Math.abs(net)<RAISE_DB||(points!==null&&Math.abs(points)<=1)))) return;
+  const net=lastDb-handStartDb, from=handFrom, gap=handTapGap;
+  const points=handStartLevel!==null&&Number.isFinite(lastLevel)?Math.abs(lastLevel-handStartLevel):null;
+  handStartDb=null; handFrom=null; handTapGap=Infinity; handStartLevel=null;
+  const flyout=gap<TAP_NEAR_MS&&(Math.abs(net)<RAISE_DB||(points!==null&&(points<=1||(points<=2&&gap<FLYOUT_MS))));
+  if(Math.abs(net)<0.01||flyout) return;
   if(net>=RAISE_DB){ noteVolumeRaise(now); volumeFeedback(from) }
   ceilingDb=lastDb+gainDb;   // what they hear now is their level
 }
@@ -1408,7 +1412,7 @@ async function moveStep(now=Date.now()){
 // to Windows. A tap is a like but never sets a new level; above their level is the boost (M60).
 async function volumeKey(now=Date.now()){
   // keys.py also presses Windows' own flyout (+2 points and -2), whatever the page does with the tap.
-  tapAt=now; if(handStartDb!==null) handTap=true;
+  tapAt=now; if(handStartDb!==null) handTapGap=Math.min(handTapGap,Math.abs(now-handBegan));
   if(GUEST||volumeSetting||lastDb===null||ceilingDb===null) return false;
   const heard=lastDb+gainDb;
   if(heard>ceilingDb-0.05) return false;
@@ -1433,6 +1437,7 @@ async function pollVolume(now=Date.now(),seen=null){
     if(lastDb===null){ lastDb=db; if(ceilingDb===null||ceilingDb<db+gainDb) ceilingDb=db+gainDb; applyGain() }
     else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);   // before lastLevel moves: the gesture began at the old one
     if(Number.isFinite(data.volume)) lastLevel=data.volume;
+    else if(handStartDb!==null) handStartLevel=null;   // a reading without its points: the gesture counts in dB only
     if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled(now);
     if(handStartDb===null) await moveStep(now);
     renderVolume();

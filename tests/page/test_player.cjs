@@ -717,19 +717,20 @@ async function testVolumeGestures(){
   const near=(a,b,msg,eps=1e-6)=>assert(Math.abs(a-b)<eps,`${msg}: ${a} vs ${b}`);
   const run=code=>vm.runInContext(code,context);
   // A fake Windows on its own taper (100% is 0 dB, 50% about -10.3 dB). Its volume keys move it 2 points, clipped.
-  run(`var gCalls=[], winPct=50, gPrevApi=api, gPrevX=X, gPrevCur=cur, gPos=0;
+  run(`var gCalls=[], gNoPoints=false, winPct=50, gPrevApi=api, gPrevX=X, gPrevCur=cur, gPos=0;
     var winDb=()=>winPct<=0?-96:34.32*Math.log10(winPct/100), pressKey=d=>{ winPct=Math.max(0,Math.min(100,winPct+d)) };
     api=async (url,body)=>{ gCalls.push({url,body});
       if(url==='/api/volume'&&body&&Number.isFinite(body.db)) winPct=Math.max(0,Math.min(100,100*Math.pow(10,body.db/34.32)));
-      return url==='/api/volume'?{volume:Math.round(winPct), db:Math.round(winDb()*1000)/1000}:{ok:true} };
+      const db=Math.round(winDb()*1000)/1000;
+      return url==='/api/volume'?(gNoPoints?{db}:{volume:Math.round(winPct), db}):{ok:true} };
     X={pos:()=>gPos}; cur={videoId:'gesture-track',queue_id:7};`);
   let t=2e9;
   const poll=async (dt=1000)=>{ t+=dt; await run(`pollVolume(${t})`) };
   const likes=()=>run("gCalls.filter(c=>c.url==='/api/volume-event').map(c=>c.body)");
   // The return to 50% is held off (lastMoveAt in the future) so only the gesture rules act.
   const start=(pct,gain,ceiling)=>run(`winPct=${pct}; lastDb=Math.round(winDb()*1000)/1000; lastLevel=${pct}; gainDb=${gain};
-    ceilingDb=${ceiling}; handStartDb=null; handFrom=null; handStartLevel=null; tapAt=-Infinity; handTap=false; lastMoveAt=${t}+1e12;
-    moveStuck=0; volumeSetting=false; raiseTimes=[]; gCalls=[]`);
+    ceilingDb=${ceiling}; handStartDb=null; handFrom=null; handStartLevel=null; tapAt=-Infinity; handTapGap=Infinity; lastMoveAt=${t}+1e12;
+    moveStuck=0; volumeSetting=false; raiseTimes=[]; gCalls=[]; gNoPoints=false`);
   const tap=()=>run(`volumeKey(${t})`);
   const settle=async ()=>{ await poll(4000); await poll(1000) };
 
@@ -770,6 +771,38 @@ async function testVolumeGestures(){
     near(run('ceilingDb'),level,`At ${pct}% the flyout around a tap that moves Windows sets no level`);
     assert.equal(likes().length,1,`At ${pct}%: one tap, one like`);
   }
+  // Back where it began in points also counts when the tap came later than FLYOUT_MS after the gesture began.
+  start(20,0,-6);
+  run('pressKey(2)'); await poll(200); t+=500; await tap(); run('pressKey(-2)'); await poll(200); await settle();
+  near(run('ceilingDb'),-6,'The flyout read half a second before its tap sets no level');
+  // The key's set is absolute, so it can overwrite one of the presses: Volume Up not read yet, or Volume Down landing
+  // after the page read Volume Up. The gesture then nets 2 points, right at the tap: still the flyout.
+  for(const [pct,level] of [[20,-6],[40,-3]]){
+    start(pct,0,level);
+    run('pressKey(2)'); await tap(); run('pressKey(-2)'); await poll(200); await settle();
+    near(run('ceilingDb'),level,`At ${pct}% a Volume Up the tap's set overwrote is still the flyout`);
+    assert.equal(likes().length,1,`At ${pct}%: one like for the tap`);
+    start(pct,0,level);
+    run('pressKey(2)'); await poll(200); run('pressKey(-2)'); await tap(); await poll(200); await settle();
+    near(run('ceilingDb'),level,`At ${pct}% a Volume Down the tap's set overwrote is still the flyout`);
+    assert.equal(likes().length,1,`At ${pct}%: still one like for the tap`);
+  }
+  // A single press by hand half a second after a tap is the hand, also low on the taper where it is 2 points.
+  start(20,-12,-14);
+  await tap(); t+=500; run('pressKey(-2)'); await poll(100); await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A Volume Down press by hand 0.5 s after a tap sets the level');
+  assert(run('ceilingDb')<-14-1,'and it is lower');
+  start(20,-12,-14);
+  await tap(); t+=500; run('pressKey(2)'); await poll(100); await settle();
+  assert.equal(likes().length,2,'A Volume Up press by hand 0.5 s after a tap is a like of its own');
+  near(run('ceilingDb'),run('lastDb+gainDb'),'and sets the level');
+  // Readings without Windows points: the gesture counts in dB only, so a drag after a tap is not taken for the flyout.
+  start(50,-6,-16.33);
+  run('gNoPoints=true'); await tap();
+  for(let i=0;i<5;i++){ run('pressKey(-2)'); await poll(150) }
+  await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A drag read without its points still sets the level');
+  assert(run('ceilingDb')<-16.33-2,'and it is lower');
   // Away from a tap a small change is the hand: a nudge up under RAISE_DB sets their level but is no like.
   start(50,-6,-16.33);
   for(let i=0;i<5;i++){ run('winPct=100*Math.pow(10,(winDb()+0.06)/34.32)'); await poll(300) }
@@ -816,7 +849,7 @@ async function testVolumeGestures(){
   run('handAt=Date.now()-2*SETTLE_MS-1');
   assert.notEqual(run('LIVE.handover()'),null,'but not for ever');
   run(`api=gPrevApi; X=gPrevX; cur=gPrevCur; gainDb=0; lastDb=null; lastLevel=null; ceilingDb=null; handStartDb=null;
-    handFrom=null; handStartLevel=null; tapAt=-Infinity; handTap=false; handAt=0; lastMoveAt=0; raiseTimes=[]`);
+    handFrom=null; handStartLevel=null; tapAt=-Infinity; handTapGap=Infinity; handAt=0; lastMoveAt=0; raiseTimes=[]`);
 }
 // The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
 // to do with a system ffmpeg that does not fit; the answer goes to the worker.

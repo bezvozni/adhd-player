@@ -53,10 +53,11 @@ the listener comes first; the return resumes once they are done.
 ## Parameters
 
 - A hand gesture counts once, by its net change, when it settles; a net raise
-  from +0.5 dB is one like, recorded at the moment the gesture began. A gesture
-  that began within 2 s of a volume-key tap, or held one, and netted under
-  0.5 dB either way or no Windows points is the key's own Windows flyout and
-  changes nothing (issue #275). Settle 4 s; step 0.5 dB every 2 s (larger if
+  from +0.5 dB is one like, recorded at the moment the gesture began. The volume
+  key's own Windows flyout (+2 points, then -2) changes nothing: a gesture that
+  began within 2 s of a tap and nets under 0.5 dB either way, or within 1 point
+  after the key's own points, or within 2 points if it began within 0.3 s of the
+  tap (issue #275; dev/SPEC.md V2). Settle 4 s; step 0.5 dB every 2 s (larger if
   the device ignores so small a step).
 - Drain -0.04 dB (x0.995) a step; every 10 s, +10 s per raise in the last
   10 minutes, at most every 2 min (M44); floor -40 dB.
