@@ -266,9 +266,9 @@ export function mount(host){
   }
   // Issue #112: the rows of a playlist card, top to bottom (the title and the artist each count as a row, so an artist
   // that wraps onto a line of its own goes before the title does), and where each one ends, measured from the card's
-  // top edge. Rows are laid out from the top whatever the
-  // card's height, so this does not change as the card shrinks. A row that ends below the card's bottom edge is
-  // marked data-room="none" and hidden as a whole (player.html), instead of being cut by the edge.
+  // top edge. Rows are laid out from the top whatever the card's height, so this does not change as the card shrinks.
+  // A row that ends below the card's bottom edge is marked data-room="none" and hidden as a whole (player.html),
+  // instead of being cut by the edge.
   const CARD_ROWS='.track-line > *, .position, .track-reasons, .track-components';
   function cardRowEnds(row){
     const top=row.getBoundingClientRect?.()?.top;
