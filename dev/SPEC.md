@@ -517,9 +517,9 @@ database starts with two tracks (README "Постоянная очередь"; `
 ## 9. Volume (volume/flow.py, volume/owner.py, player.html)
 
 Source of truth: `dev/volume-flow.md` and `volume/flow.py` (the rules R1-R10 in its docstring; ADR-0009). Tests:
-`tests/volume/` (the rules, the owner thread, the single writer), `test_volume_routes.py`, `test_volume.py`,
-`test_windows_volume.py`, the `test_player.cjs` volume block, `tests/visual/volume.spec.mjs` and, on the CI Windows
-runner, `tests/exe/test_volume_e2e_live.py`.
+`tests/volume/` (the rules, the owner thread, the keys against it, the single writer), `test_volume_routes.py`,
+`test_volume.py`, `test_windows_volume.py`, the `test_player.cjs` volume block, `tests/visual/volume.spec.mjs` and, on
+the CI Windows runner, `tests/exe/test_volume_e2e_live.py`.
 
 Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB. The worker's volume owner (`volume/owner.py`)
 is the only reader and writer of the Windows volume while the worker runs; it runs the rules of `volume/flow.py` and
@@ -531,7 +531,7 @@ publishes the gain, which the page it leads plays.
 | V2 Listener's level | A hand change of Windows settles 4 s after its last change, and counts only if the music sounded during it. A net raise of ≥ 0.5 dB is a like and makes the level the higher of the old level and what is heard (a raise never lowers it); a net lowering of ≥ 0.05 dB sets the level to what is heard. A change in silence only moves Windows: the gain comes down by it before the music sounds again, so it never comes back louder. One level per output device (R3, R7, R9). | `SETTLE_MS`, `RAISE_DB`, `LOWER_DB` |
 | V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each made up by the gain. Going down: Windows first, then the gain up by what Windows gave, as far as the gain's room to 0 dB allows, so at 0 dB Windows stays higher until the drain makes room. Going up: the gain down first, Windows only once the page reports that it plays the lower gain, then the gain back by what Windows did not give; a page that does not play it within 2 s makes the return rest 30 s. A step may dip for an instant, never get louder. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6) (R4). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `MAX_STUCK`, `ACK_TIMEOUT_MS`, `REST_MS` |
 | V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like of what really rose (the gain's part and the Windows part as far as its set landed) but never sets a new level. At the level, or while nothing sounds, it does nothing. With nothing to raise (the gain at 0 dB and Windows unable to take the rest), or when its Windows set did not land (or was never seen to land) and nothing else rose, it answers `no_room` and records no like; a set that went through unseen may still have raised Windows by up to the part asked, under the level, and that part is not liked. The owner answers a tap once its set's result is in (R5). | `AT_LEVEL_DB`, `Flow.key_up`, `Flow.tap_said` |
-| V5 Hold to lower | Holding the volume key for 500 ms lowers Windows 2 points every 75 ms until release (section 10). Then V2/V3 apply. | `keys.py` `LOWER_*` |
+| V5 Hold to lower | Holding the volume key for 500 ms lowers Windows 2 points every 75 ms until release: the keys send `voldown` every 75 ms and `volcancel` at the end (section 10), and the owner lowers while they keep coming (a hold with no `voldown` for 150 ms ends, R6). It is the listener's lowering, so V2/V3 apply. | `keys.py` `LOWER_*`; `HOLD_STEP_PCT`, `HOLD_EVERY_MS`, `HOLD_LEASE_MS` |
 | V6 Persistence | The gain, the levels, the raises and the drain time live in the page's `localStorage` (`adhd-player.volume-flow`, never renamed), written only by the page the owner leads or led last. The owner re-reads them from the page's report each time it starts leading, so a new run never starts louder; the worker keeps no volume file. The store also holds the Windows dB and the device the owner last published: the first lead entry after a worker restart keeps what the page was playing while Windows still reads that value on that device and the page says the music sounds, until the next silence (R7). The live UI swap hands them over (2.6). | `VOLUME_STORE`, `Flow.adopt` |
 | V7 Mirror | The page holds `GET /api/volume/state`; the owner's Endpoint callback wakes it at a change of Windows, and a sanity read every 5 s catches a missed event. Unknown volume answers at once. An older page holds `/api/volume-wait`, which the owner thread wakes the same way. | `test_volume_routes.py::test_the_current_token_waits_for_the_next_publish`, `test_volume_wait_wakes_on_a_change`; `test_owner_endpoint.py` |
 | V8 First look | With no level known for the output device, the first moment the music sounds with no gesture open makes what is heard the level (R8). | `Flow._first_look` |
@@ -598,7 +598,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   hold need not wait behind it. A tap, a skip or a pause goes out on a thread of its own, so a `volup` can overtake a
   hold's `volcancel` (`test_keys.py` `Sending`). The worker therefore ends any open hold on `volup`. It may ignore a
   `voldown` for a hold it has already cancelled or ended, matching the exact id and keeping the last few; it never
-  compares ids by size, since each keys process starts them from the wall clock in ms, which can step back.
+  compares ids by size, since each keys process starts them from the wall clock in ms, which can step back. The volume
+  owner does so: it keeps the last 16 ended ids and answers a `voldown` for one of them `said: "ended"`, any other
+  `said: "lowering"`; the keys read only whether the answer says `"volume": "owner"` (`test_keys_contract.py`).
 - Every timer tick (about 30 ms) the keys check the keys they think are down against the real keyboard
   (`GetAsyncKeyState`). A key the keyboard has shown down and then shows up on two ticks in a row, without its
   release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
@@ -828,7 +830,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
 | Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
-| Volume, keys, desktop | `tests/volume/` (`test_flow.py`, `test_flow_invariants.py`, `test_mutations.py`, `test_owner.py`, `test_owner_endpoint.py`, `test_one_writer.py`), `test_volume_routes.py`, `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
+| Volume, keys, desktop | `tests/volume/` (`test_flow.py`, `test_flow_invariants.py`, `test_mutations.py`, `test_owner.py`, `test_owner_endpoint.py`, `test_keys_contract.py`, `test_one_writer.py`), `test_volume_routes.py`, `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |
 | Tooling | `test_project_board.py` |

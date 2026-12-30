@@ -1,6 +1,6 @@
 # ADR-0009: One owner of the Windows volume
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-30
 - **Decided by:** the owner decided on 2026-12-30 to build the volume module first, as the single owner of the
   Windows volume ([#280](https://github.com/bezvozni/adhd-player/issues/280)); the design is the agent's, in the
@@ -47,9 +47,11 @@ the first module design then found 13 blockers, which the design this ADR record
 The switch ([#285](https://github.com/bezvozni/adhd-player/issues/285), step 4 of #280) wires the module in: the
 owner thread (`volume/owner.py`) is the only caller of the Windows setters while the worker runs, and the page no
 longer runs rules or sets Windows. It also carries out an older page's `POST /api/volume` while it follows that page.
-`keys.py` still lowers Windows itself during a hold until [#286](https://github.com/bezvozni/adhd-player/issues/286);
-this ADR becomes Accepted in whichever of #285 and #286 merges second, with `keys.py` kept only as the fallback when
-no owner answers. Until then it stays Proposed: the single-writer check below allows `keys.py` for that reason.
+The keys of [#286](https://github.com/bezvozni/adhd-player/issues/286) come with the switch: they send `volup`,
+`voldown` and `volcancel` and press no Windows Volume key. `keys.py` lowers Windows itself only for a hold that no owner
+takes: an older worker, no worker, or an owner whose Endpoint failed to build, which answers that hold without
+`"volume": "owner"`. The single-writer check below allows `keys.py` for that fallback alone. This ADR is Accepted with
+the switch, which carries the keys, so the two reach `main` together.
 
 ## Alternatives
 
@@ -97,5 +99,8 @@ no owner answers. Until then it stays Proposed: the single-writer check below al
   restart and the owner's log.
 - `tests/volume/test_one_writer.py` — nothing but the owner and the fallbacks for when no owner runs names a Windows
   volume setter, and the page never posts a Windows volume, waits on it itself or keeps a copy of the rules.
+- `tests/volume/test_keys_contract.py` — the real key logic against the owner's real answers: a hold lowers Windows
+  through the owner alone, the keys lower it themselves only when the answer lacks `"volume": "owner"`, and every
+  answer to a tap has its label.
 - `tests/desktop/test_volume_routes.py` — the worker's routes: the state long poll and the page report, the volume
   commands, no request thread touching the system volume, and the old routes setting nothing while the owner leads.

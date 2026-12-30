@@ -862,8 +862,8 @@ class SlowPage:
 
 
 class TimedPresses(unittest.TestCase):
-    """The keys tell a tap from a hold by how long the key stays down (0.3 s today, 0.5 s under #286), so no read of
-    the page goes inside a short timed key press, where one slow read would stretch it."""
+    """The keys tell a tap from a hold by how long the key stays down (a hold from 0.5 s on, keys.py LOWER_AFTER_MS),
+    so no read of the page goes inside a short timed key press, where one slow read would stretch it."""
 
     def test_a_short_hold_lasts_what_it_says_although_a_read_is_slow(self):
         keys = PressLog()
@@ -880,7 +880,8 @@ class TimedPresses(unittest.TestCase):
         with mock.patch.object(cases.live, "open_front_window", return_value=window), \
                 mock.patch.object(cases.live, "stop"):
             try:
-                getattr(cases.VolumeRules, name).__wrapped__(case)       # the body, without live.known around it
+                method = getattr(cases.VolumeRules, name)
+                getattr(method, "__wrapped__", method)(case)    # the body, without a live.known mark around it
             finally:
                 case.doCleanups()
 
@@ -918,7 +919,7 @@ def run_silence_case(case):
     case.hold = timed
     with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
         method = getattr(cases.VolumeRules, SILENCE_CASE)
-        getattr(method, "__wrapped__", method)(case)    # unmarked since #285; a mark would wrap the body
+        getattr(method, "__wrapped__", method)(case)    # the body, without a live.known mark around it
     return holds
 
 
@@ -934,32 +935,31 @@ class Silence(unittest.TestCase):
 
 
 class KnownMarks(unittest.TestCase):
-    """Every case marked as known names its issue and the words of a rule that its own assertion carries. Since #285
-    the volume owner keeps the rules that the page's flow broke, so only #286's marks (the keys) are left."""
+    """No case is marked as known: since #285 the volume owner keeps the rules that the page's flow broke (a2, d2, e),
+    and since #286 the volume key only sends commands and a hold starts at 500 ms, which fixes what the old keys broke
+    (b, c, h1, h2). Each rule's words stay in its case's own assertion, so a mark that comes back can name them."""
 
-    def test_every_mark_names_a_rule_its_case_asserts(self):
-        rules = {value: name for name, value in vars(cases).items() if name.endswith("_RULE")}
-        marked = {name: method for name, method in vars(cases.VolumeRules).items() if getattr(method, "known", None)}
-        self.assertEqual(sorted(name.split("_")[1] for name in marked), ["b", "c", "h1", "h2"])
-        for name, method in marked.items():
-            with self.subTest(case=name):
-                issue, rule = method.known
-                self.assertEqual(issue, 286)
-                self.assertIn(rule, rules)
-                body = inspect.getsource(method.__wrapped__).split("def ", 1)[1]
-                self.assertIn(rules[rule], body)
-                self.assertTrue(method.__unittest_expecting_failure__)
-                self.assertTrue(hasattr(method, "start"))     # the mark keeps the case's starting state
+    CASES = {"a2": "A2_RULE", "b": "B_RULE", "c": "C_RULE", "d2": "D2_RULE", "e": "E_RULE", "h1": "H1_RULE",
+             "h2": "H2_RULE"}
 
-    def test_the_cases_the_owner_fixed_carry_no_mark(self):
-        for name in ("test_a2_after_taps_a_windows_change_that_comes_back_leaves_the_level",
-                     "test_d2_a_hand_raise_after_the_gain_drained_never_lowers_the_level",
-                     "test_e_a_windows_raise_while_paused_does_not_come_back_louder",
-                     "test_i_a_hand_raise_then_a_page_swap_drops_nothing"):
+    def test_no_case_carries_a_mark(self):
+        cases_ = {name: method for name, method in vars(cases.VolumeRules).items() if name.startswith("test_")}
+        self.assertTrue(cases_)
+        for name, method in cases_.items():
             with self.subTest(case=name):
-                method = getattr(cases.VolumeRules, name)
                 self.assertIsNone(getattr(method, "known", None))
-                self.assertTrue(hasattr(method, "start"))
+                self.assertFalse(hasattr(method, "__wrapped__"))
+                self.assertFalse(getattr(method, "__unittest_expecting_failure__", False))
+
+    def test_every_rule_is_asserted_by_its_own_case(self):
+        rules = {name for name in vars(cases) if name.endswith("_RULE")}
+        self.assertEqual(rules, set(self.CASES.values()))
+        for short, rule in self.CASES.items():
+            with self.subTest(case=short):
+                (name,) = [n for n in vars(cases.VolumeRules) if n.startswith(f"test_{short}_")]
+                method = getattr(cases.VolumeRules, name)
+                self.assertIn(rule, inspect.getsource(method).split("def ", 1)[1])
+                self.assertTrue(hasattr(method, "start"))     # the case's starting state
 
     def test_no_case_uses_unittests_own_mark(self):
         source = (ROOT / "tests" / "exe" / "test_volume_e2e_live.py").read_text(encoding="utf-8")

@@ -370,8 +370,8 @@ class Owner:
     def command(self, parsed):
         """A parsed volume command (parse_command) -> (HTTP status, answer). "Busy" only for a command the owner thread
         never began: one it began is waited for until its answer says what it did. If that takes longer than the keys
-        wait for an answer (keys.py, #286), they get none, which says nothing either way; a "busy" would tell them
-        nothing was raised."""
+        wait for an answer (keys.py ANSWER_S, 4 s), they get none, which says nothing either way; a "busy" (after
+        CMD_WAIT_S, within their wait) tells them nothing was done, and they show no label for it."""
         box = _Box(self._clock())
         self.events.put(('cmd', parsed, box))
         if not box.done.wait(self.cmd_wait_s) and box.abandon():

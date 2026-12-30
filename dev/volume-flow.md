@@ -25,7 +25,7 @@ gain, so what is heard stays the same. This manufactures explicit positive feedb
 | `volume/flow.py` | Every rule, pure: no I/O, no clock, no threads. The rules are R1-R10 in its docstring; each has a pinned test in `tests/volume/test_flow.py`, and `tests/volume/test_mutations.py` checks that breaking any one fails a test. A new volume rule goes here and nowhere else. |
 | `volume/owner.py` | One thread in the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It feeds the flow (Windows' change events, a sanity read every 5 s, the page's reports, the key commands, a tick every 250 ms) and carries out what the flow asks with the `Endpoint` of `desktop/windows/volume.py`, built on this thread. |
 | `player.html` | Applies the gain it is given to every prepared file, reports what sounds, writes the store while it is led, and draws the scale. It keeps no copy of the rules (`tests/volume/test_one_writer.py`). |
-| `keys.py` | Sends `volup` for a tap. Until #286 it still shows the Windows flyout with a volume-up and a volume-down press after a tap and lowers Windows itself during a hold. |
+| `keys.py` | Only sends commands: `volup` for a tap; for a hold, from 500 ms on, `voldown {hold, n}` every 75 ms and `volcancel {hold}` at its end. It presses no Windows Volume key, so Windows shows no flyout, and its corner label says what the owner answered (dev/SPEC.md section 10). It lowers Windows itself only for a hold that no owner takes: an older worker, no worker, or an owner without an `Endpoint` (below). |
 
 ## Lead and follow
 
@@ -44,25 +44,30 @@ older page's `POST /api/volume` whose request gave up (3 s) is never set later: 
 it.
 
 `volup`, `voldown` and `volcancel` on `/api/cmd` go to the owner whenever it runs, and its answers carry `"volume":
-"owner"`. It handles a hold itself in both modes. A tap goes to the flow while the owner leads, and to the page while it
-follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
+"owner"`. It handles a hold itself in both modes: a `voldown {hold, n}` answers `said: "lowering"`, or `"ended"` for a
+hold it has already cancelled, ended at a tap or replaced by a newer one (it keeps the last 16 ids and compares them
+for equality only, since the keys take them from the wall clock); `volcancel {hold}` ends that hold, and a `volup`
+ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
+and to the page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
 Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really did (the
 flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), or `no_room`: the
 music sounds under the level but nothing the owner could see rose, because the gain is at 0 dB and Windows could take
 nothing (at 100%, the music on another output) or its set did not land (failed or overtaken by the listener's hand) or
 was never seen to land. A set that went through unseen (its read-back failed too) may still have raised Windows, by up
 to the part the tap asked, which is under the level. The tap's like counts only what it saw rise, and a tap that raised
-nothing it could see records none. With no `Endpoint` (it failed to build; the owner tries again every 30 s) the owner
-cannot set Windows: it answers a new hold without `"volume": "owner"` and `said: "no_system_volume"`, so the keys lower
-Windows themselves to the end of that hold, and it serves an older page's `GET` and `POST /api/volume` with the desktop
-module's old functions on its own thread (they need no callbacks, and one thread still writes).
+nothing it could see records none. The keys' corner label for each answer is in dev/SPEC.md section 10. With no
+`Endpoint` (it failed to build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold
+without `"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that
+hold, and it serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own
+thread (they need no callbacks, and one thread still writes).
 
 A request thread hands its command or set to the owner thread under a lock: the owner thread claims it before it acts,
 and the request gives up (`503 busy` after 2 s; an older page's set after 3 s) only on one that was not claimed. One
 that was claimed is waited for until it is done, so "busy" or "not set" never answers something that happened; a tap
-whose Windows set takes longer than the keys wait for an answer (`keys.py`, #286) gets none there, which says nothing
-either way. Only an owner thread still at it 30 s after the claim (hung) answers a command `504` with `"begun": true`,
-and an older page's set with "not set".
+whose Windows set takes longer than the keys wait for an answer (`keys.py` `ANSWER_S`, 4 s) gets none there, which
+says nothing either way. The keys show no label then, nor for a `busy` or any other error of the owner but `409 no
+player page open`. Only an owner thread still at it 30 s after the claim (hung) answers a command `504` with
+`"begun": true`, and an older page's set with "not set".
 
 Where the page's audio plays (`routed`): the owner asks Windows whether a browser has an active audio session on the
 controlled output as soon as the music sounds, before the tick that could make a return step, then every 5 s, and 1 s
@@ -196,4 +201,5 @@ Before 2026-12-08 the gain was never applied to the audio (the page set `volume`
 audio element), the key raised the system volume only up to a ceiling the system already sat at, and a raise at full
 gain lost half to the system lowering. Until #285 every open page ran these rules itself and wrote the Windows volume
 through `POST /api/volume`, guessing which changes were its own; the audit of 2026-12-29 traced the breaks of the
-volume to that (ADR-0009).
+volume to that (ADR-0009). Until #286 the keys pressed Volume Up and Volume Down after every tap for Windows' flyout,
+which moved Windows twice, and lowered Windows themselves during a hold, from 300 ms on.

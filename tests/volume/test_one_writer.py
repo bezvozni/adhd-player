@@ -20,8 +20,8 @@ ALLOWED = {
     'desktop/portable.py': 'the same names off Windows, setting nothing',
     'volume/owner.py': 'the owner thread, the one writer while the worker runs',
     'volume_events.py': 'the old POST /api/volume while no owner runs',
-    'desktop/windows/hotkeys/keys.py': "the keys' own lowering during a hold until #286, then the fallback when no "
-                                       "owner answers",
+    'desktop/windows/hotkeys/keys.py': "the keys' fallback for a hold that no owner takes (an older worker, no "
+                                       "worker, an owner without the Windows volume)",
 }
 
 
@@ -37,6 +37,18 @@ class OneWriter(unittest.TestCase):
                 found.add(name)
         self.assertEqual(sorted(found - set(ALLOWED)), [], 'a second writer of the Windows volume (ADR-0009)')
         self.assertIn('volume/owner.py', found)
+
+    def test_the_keys_lower_windows_only_where_no_owner_takes_the_hold(self):
+        # keys.Keys calls set_volume only in _lower, for a hold marked `here` (lowers_here: the answer lacked
+        # "volume": "owner", or no worker listens), and the keys press no Windows Volume key (#278, #286).
+        source = (ROOT / 'desktop/windows/hotkeys/keys.py').read_text(encoding='utf-8')
+        calls = [line.strip() for line in source.splitlines() if 'self.set_volume(' in line]
+        self.assertEqual(calls, ['self.set_volume(max(0, vol - LOWER_STEP))'])
+        lower = source.split('    def _lower(self, now):', 1)[1].split('\n    def ', 1)[0]
+        self.assertIn('if lowering["here"]:', lower)
+        self.assertLess(lower.index('if lowering["here"]:'), lower.index('self.set_volume('))
+        for press in ('keybd_event', 'SendInput', 'VK_VOLUME', '0xAE', '0xAF'):
+            self.assertNotIn(press, source)
 
 
 class ThePage(unittest.TestCase):
