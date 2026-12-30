@@ -61,8 +61,9 @@ LOUDER, AT_LEVEL, NO_MUSIC, QUIETER = "Громче", "Это твой уров�
 NO_ROOM = "Громче некуда"
 # The worker's 'said' for a tap. no_level: the volume module leads and the music sounds, but it knows no level for
 # this output yet; it raises nothing, and what plays now becomes the level (R8), so "this is your level" is true.
-# no_room: the music sounds under the level, but nothing could be raised (the player's gain is at its top and Windows
-# is at 100% or the music plays on another output), so the tap changed nothing.
+# no_room: the music sounds under the level, but nothing it could see rose: mostly the player's gain is at its top and
+# Windows is at 100% or the music plays on another output; rarely the tap's Windows set failed, was overtaken by the
+# listener's hand or was never seen to land, and then the next tap may raise. One label covers both.
 # Any other 'said', or none (an older worker), is LOUDER; an answer with an 'error' and no 'ok' (409 "no player page
 # open") is NO_MUSIC.
 SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL, "no_room": NO_ROOM}
