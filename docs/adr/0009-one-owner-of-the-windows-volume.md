@@ -80,5 +80,9 @@ Until the switch (a later step of #280) wires the module in, `volume/flow.py` ru
   settle and the like threshold, the level, the silence clamp, the first look, a level per device, the return with the
   page's acknowledgement, the key tap, the hold, compare-and-set results, lead entry from old and broken stores, and
   the flyout regressions of draft PR #276.
-- `tests/volume/test_mutations.py` — more than 50 single-rule mutations of `volume/flow.py`, each of which must fail a
-  test, while the unmutated module passes them all.
+- `tests/volume/test_flow_invariants.py` — an independent suite written from the flow's contract alone: seeded random
+  walks against fake endpoints (two tapers, four grids, compare-and-set) and a page that plays each gain late or never,
+  checking after every event that the music is never louder than what the listener already heard or their level,
+  that the level moves only by the listener, and that Windows moves only while the music is audible.
+- `tests/volume/test_mutations.py` — more than 60 single-rule mutations of `volume/flow.py`, each of which must fail
+  one of the two suites above, while the unmutated module passes them all.

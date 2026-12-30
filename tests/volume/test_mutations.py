@@ -2,9 +2,10 @@
 
 The audit of 2026-12-29 found that 11 of 18 deliberate rule breaks passed the page tests (V19). Here each mutant is a
 small edit of the flow's source that breaks one rule; it is loaded in place of `volume.flow`, the flow's tests run
-against it, and at least one of them must fail. The unmutated source must pass them all, so a failing mutant means
-the tests miss that rule. When flow.py changes so that a mutant no longer applies, update the mutant, never drop it
-without a replacement that breaks the same rule.
+against it, and at least one of them must fail. The tests are the pinned examples (test_flow.py) and the independent
+invariant walks written from the contract alone (test_flow_invariants.py). The unmutated source must pass them all, so
+a surviving mutant means the tests miss that rule. When flow.py changes so that a mutant no longer applies, update the
+mutant, never drop it without a replacement that breaks the same rule.
 """
 
 import importlib.util
@@ -105,6 +106,28 @@ MUTANTS = [
      '{str(k): float(v) for k, v in stored.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}'),
     ('the like moment does not move on', "round(moment['pos'] + (now - self._moment_at) / 1000, 3)",
      "round(moment['pos'], 3)"),
+    # Found by the independent invariant suite (test_flow_invariants.py) in the cross-check of #282.
+    ("R1 an up step's overshoot beyond one increment is the listener's", 'credited = max(0.0, moved)',
+     'credited = max(0.0, min(moved, want + max(self.inc_db, EPS_DB)))'),
+    ('R4 the up step raises Windows while the music is silent',
+     "if self.audible and self.routed:\n                    pending['phase'] = 'setting'",
+     "if self.routed:\n                    pending['phase'] = 'setting'"),
+    ('R4 the up step raises Windows while the audio plays elsewhere',
+     "if self.audible and self.routed:\n                    pending['phase'] = 'setting'",
+     "if self.audible:\n                    pending['phase'] = 'setting'"),
+    ('R4 an up step waits for the music forever',
+     "elif now >= pending['deadline']:\n                    # R4 moves Windows only while audible",
+     "elif False:\n                    # R4 moves Windows only while audible"),
+    ('R4 an up step starts while the page still plays an older gain',
+     'if self.applied_db is None or abs(self.applied_db - self.gain_db) > EPS_DB:\n                return',
+     'if self.applied_db is None:\n                return'),
+    ('R4 a refused step does not space the next one',
+     "if kind in STEPS:\n            # R4: one step at most every MOVE_EVERY_MS",
+     "if kind in STEPS and outcome == 'moved':\n            # R4: one step at most every MOVE_EVERY_MS"),
+    ('R2 raise times from a restarted clock slow the drain', 'if _finite(t) and t <= now]', 'if _finite(t)]'),
+    ('R9 lead entry leaves the unknown device level behind',
+     "        self._move_unknown_device_level()\n        if _finite(store.get('ceilingDb')):",
+     "        if _finite(store.get('ceilingDb')):"),
 ]
 
 
@@ -125,8 +148,6 @@ def run_suites(source):
         volume.flow = load(source)
         suite = unittest.TestSuite()
         for path in SUITES:
-            if not path.exists():
-                continue
             spec = importlib.util.spec_from_file_location(f'tests.volume._gate_{path.stem}', path)
             tests = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(tests)

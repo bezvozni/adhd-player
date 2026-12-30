@@ -20,8 +20,9 @@ R3  Level: the listener sets it with the Windows volume. A gesture settles SETTL
     level to what is heard.
 R4  Return: while audible and nothing else is going on, Windows moves toward WINDOWS_HOME (the owner 2026-12-08), one
     step at most every MOVE_EVERY_MS, each step made up by the gain. Down: Windows first, then the gain up by what
-    Windows gave. Up: the gain down first, Windows up only once the page plays the lower gain, then the gain back by
-    what Windows did not give. The gain never goes above 0 dB.
+    Windows gave. Up: only from a page that plays the published gain; the gain down first, Windows up only once the
+    page plays the lower gain and while the music is audible, then the gain back by what Windows did not give, or
+    down by all it gave beyond what was asked. The gain never goes above 0 dB.
 R5  Key tap: a third of what is left up to the level, the gain first and Windows for the rest (the Alt+C rule, the
     owner 2026-12-08). One like; never sets the level; nothing while silent or at the level.
 R6  Hold (the key held longer than 500 ms, the owner 2026-12-30; keys.py decides when): Windows down HOLD_STEP_PCT
@@ -203,9 +204,11 @@ class Flow:
         else:
             self.levels = stored
             times = store.get('raiseTimes')
-            self.raise_times = [int(t) for t in times if _finite(t)] if isinstance(times, list) else []
+            # Flow time in the future comes from a clock that restarted (the store outlived a reboot), so it is not
+            # valid: a raise time there would slow the drain (R2) until the clock reached it, days later perhaps, and
+            # a drain time there would stop the drain.
+            self.raise_times = [int(t) for t in times if _finite(t) and t <= now] if isinstance(times, list) else []
             drained = store.get('lastDrainAt')
-            # A drain time in the future would stop the drain; it is not valid flow time.
             self.last_drain_at = int(drained) if _finite(drained) and drained <= now else now
         self._move_unknown_device_level()
         if _finite(store.get('ceilingDb')):
@@ -276,6 +279,10 @@ class Flow:
         after_* is that reading) or 'failed' (nothing moved)."""
         before, out = self.state(), []
         kind = action.kind
+        if kind in STEPS:
+            # R4: one step at most every MOVE_EVERY_MS counts every compare-and-set the flow made, whatever its
+            # outcome, so a device switch or a re-adopt right after a refused step does not fire the next one early.
+            self.last_move_at = now
         if outcome == 'failed':
             if kind in STEPS:
                 if kind == 'step_up':
@@ -301,8 +308,18 @@ class Flow:
         basis = action.basis_db
         sign = -1.0 if kind == 'step_down' else 1.0
         want = sign * (action.target_db - basis)
-        # Credited: the part of the move that is the flow's own, at most one endpoint increment beyond what it asked.
-        credited = max(0.0, min(sign * (after_db - basis), want + max(self.inc_db, EPS_DB)))
+        moved = sign * (after_db - basis)
+        if kind == 'step_down':
+            # Credited: the part of the move that is the flow's own, at most one endpoint increment beyond what it
+            # asked. A deeper lowering read back with it is the listener's, and it stays a lowering they hear.
+            credited = max(0.0, min(moved, want + max(self.inc_db, EPS_DB)))
+        else:
+            # R1 decides an up step's or a tap's overshoot: all of it comes off the gain, however far beyond one
+            # increment it went. An endpoint that rounds to whole percent while it reports no increment overshoots by
+            # up to half a point (1.4 dB at 5% on a 34.32*log10 taper), and booking that as the listener's would make
+            # the music louder with no one touching anything. A listener's raise in the instant between the set and
+            # its read-back is absorbed instead, which is the quieter mistake.
+            credited = max(0.0, moved)
         excess = credited - want
         if kind == 'step_down':
             # R4 down: Windows went first; now the gain rises by what Windows gave, never above 0 dB.
@@ -330,7 +347,6 @@ class Flow:
                 self.gesture['start_db'] += credited
         if kind in STEPS:
             self.stuck = min(MAX_STUCK, self.stuck + 1) if credited < EPS_DB else 0
-            self.last_move_at = now
             out.append(Log('step', {'kind': kind, 'want_db': want, 'credited_db': credited, 'gain_db': self.gain_db}))
         # Windows is where the flow's own move put it; whatever moved beyond that is someone else's change.
         self.windows_db = basis + sign * credited
@@ -518,7 +534,12 @@ class Flow:
                 out.append(SetWindows(db - want, db, 'step_down'))
                 out.append(Log('step', {'kind': 'step_down', 'want_db': want}))
         else:
-            # Up: the gain down first; Windows follows on a later tick, once the page plays the lower gain.
+            # Up: the gain down first; Windows follows on a later tick, once the page plays the lower gain. The step
+            # starts only when the page's last report says it plays the published gain. Otherwise a report from
+            # before a gain rise (a tap the page has not played yet) already sits at or under the lowered target, it
+            # would acknowledge the step at once, and Windows would rise while the page still plays the higher gain.
+            if self.applied_db is None or abs(self.applied_db - self.gain_db) > EPS_DB:
+                return
             want = self._snap(min(size, self.gain_db - GAIN_FLOOR_DB))
             if want > EPS_DB:
                 self.gain_db -= want
@@ -533,14 +554,22 @@ class Flow:
         if pending is None:
             return
         if pending['phase'] == 'await_page':
-            if pending['ready_at'] is not None:
-                if now >= pending['ready_at'] and self.windows_db is not None:
+            if pending['ready_at'] is None:
+                if now >= pending['deadline']:
+                    self._restore_up_gain()
+                    self.pending = None
+                    self._rest(now, 'page did not play the lower gain', out)
+            elif now >= pending['ready_at']:
+                if self.audible and self.routed:
                     pending['phase'] = 'setting'
                     out.append(SetWindows(self.windows_db + pending['want'], self.windows_db, 'step_up'))
-            elif now >= pending['deadline']:
-                self._restore_up_gain()
-                self.pending = None
-                self._rest(now, 'page did not play the lower gain', out)
+                elif now >= pending['deadline']:
+                    # R4 moves Windows only while audible: a raise while the music is silent, or while its audio
+                    # plays on another output, is heard uncompensated in every other app. So the step waits for the
+                    # music until its deadline, then gives its gain back like a step the page never answered.
+                    self._restore_up_gain()
+                    self.pending = None
+                    self._rest(now, 'not audible', out)
         elif pending['phase'] == 'await_apply' and now >= pending['deadline']:
             self.pending = None
             self._rest(now, 'page did not play the gain', out)

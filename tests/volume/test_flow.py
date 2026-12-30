@@ -332,6 +332,11 @@ class Devices(unittest.TestCase):
         flow.device('spk', -10.0, 50.0, False, 0.0, T0)
         flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'': -12.0}}}, T0)
         self.assertEqual(flow.levels, {'spk': -12.0})
+        # The '' level moves before an old store's ceilingDb could fill the device: it is the more specific of the two.
+        flow = F.Flow(T0)
+        flow.device('spk', -10.0, 50.0, False, 0.0, T0)
+        flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'': -12.0, 'spk': math.inf}, 'ceilingDb': -9.0}}, T0)
+        self.assertEqual(flow.levels, {'spk': -12.0})
 
     def test_a_device_change_clears_gesture_hold_stuck_and_pending(self):
         flow = leading(db=-7.5, pct=60.0, level=-13.5)
@@ -393,6 +398,56 @@ class Return(unittest.TestCase):
         self.assertIsNone(flow.pending)
         self.assertEqual((flow.last_move_at, flow.stuck), (T0 + 760, 0))
 
+    def test_up_only_once_the_page_plays_the_published_gain(self):
+        # A tap raises the gain to -2.457 dB; the page has not played it, and its last report still says -6. Lowered by
+        # 0.5 the target would be -2.957, which that stale -6 already satisfies: the step would raise Windows while the
+        # page still plays the tap's gain, 0.5 dB louder than the tap chose. So the step waits for the page.
+        flow = leading(db=-14.0, pct=40.0, level=-12.0)
+        flow.key_up(T0 + 100)
+        tapped = -6.0 + tap_up(-20.0, -12.0)
+        self.assertEqual(flow.gain_db, tapped)
+        self.assertEqual(plain(flow.tick(T0 + 250)), [])
+        flow.page(True, dict(MOMENT), -6.0, True, T0 + 300)       # a report from before the page played the tap
+        self.assertEqual(plain(flow.tick(T0 + 500)), [])
+        self.assertIsNone(flow.pending)
+        report(flow, T0 + 600)                                     # now it plays the tap's gain
+        self.assertEqual(plain(flow.tick(T0 + 750)), [F.Publish()])
+        self.assertEqual((flow.pending['kind'], flow.gain_db), ('up', tapped - 0.5))
+        self.assertEqual(plain(flow.tick(T0 + 1_000)), [], 'the page still plays the higher gain')
+        report(flow, T0 + 1_100)
+        self.assertEqual(plain(flow.tick(T0 + 1_250)), [F.SetWindows(-13.5, -14.0, 'step_up')])
+
+    def test_up_windows_waits_while_the_music_is_silent_or_elsewhere(self):
+        # The page plays the lowered gain, then pauses before Windows was due: a raise now would be heard,
+        # uncompensated, in every other app. Windows rises once the music sounds again within the step's two seconds.
+        flow = leading(db=-14.0, pct=40.0, level=-20.0)
+        flow.tick(T0 + 250)
+        report(flow, T0 + 300)
+        flow.page(False, dict(MOMENT), -6.5, True, T0 + 400)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 500)), [])
+        self.assertEqual((flow.pending['kind'], flow.gain_db), ('up', -6.5))
+        flow.page(True, dict(MOMENT), -6.5, True, T0 + 900)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 1_000)), [F.SetWindows(-13.5, -14.0, 'step_up')])
+        # The same while the page's audio plays on another output.
+        flow = leading(db=-14.0, pct=40.0, level=-20.0)
+        flow.tick(T0 + 250)
+        report(flow, T0 + 300, routed=False)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 500)), [])
+        report(flow, T0 + 600)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 750)), [F.SetWindows(-13.5, -14.0, 'step_up')])
+
+    def test_up_a_silence_past_the_deadline_gives_the_gain_back_and_rests(self):
+        flow = leading(db=-14.0, pct=40.0, level=-20.0)
+        flow.tick(T0 + 250)
+        report(flow, T0 + 300)
+        flow.page(False, dict(MOMENT), -6.5, True, T0 + 400)
+        flow.tick(T0 + 2_249)
+        self.assertEqual(flow.pending['kind'], 'up')
+        actions = flow.tick(T0 + 2_250)
+        self.assertEqual(of(F.SetWindows, actions), [])
+        self.assertEqual((flow.gain_db, flow.pending, flow.rest_until), (-6.0, None, T0 + 32_250))
+        self.assertEqual(flow.windows_db, -14.0)
+
     def test_up_the_gain_comes_back_by_what_windows_did_not_give(self):
         flow = leading(db=-14.0, pct=40.0, level=-20.0)
         flow.tick(T0 + 250)
@@ -415,6 +470,7 @@ class Return(unittest.TestCase):
         report(flow, T0 + 32_000)
         flow.tick(T0 + 32_249)
         self.assertIsNone(flow.pending, 'no step while it rests')
+        report(flow, T0 + 32_249)                      # the page plays the drain step of that tick
         flow.tick(T0 + 32_250)
         self.assertEqual(flow.pending['kind'], 'up')
 
@@ -603,8 +659,8 @@ class Tap(unittest.TestCase):
 
 
 class Overshoot(unittest.TestCase):
-    """R1 on coarse endpoints: what Windows gave beyond what was asked comes off the gain; beyond one increment it is
-    the listener's change."""
+    """R1 on coarse endpoints: what an up step or a tap gave beyond what was asked comes off the gain, all of it; a down
+    step's lowering beyond one increment is the listener's change."""
 
     def test_an_up_step_that_gives_more_lowers_the_gain_by_the_excess(self):
         flow = leading(db=-14.25, pct=40.0, level=-20.25, inc=0.75)
@@ -623,6 +679,23 @@ class Overshoot(unittest.TestCase):
         flow.set_result(step, 'moved', -23.5, 42.0, T0 + 1_010)   # asked -24.0
         self.assertEqual(flow.gain_db, -0.5)
         self.assertEqual(flow.heard_db, -24.0)
+        self.assertIsNone(flow.gesture)
+
+    def test_an_up_overshoot_beyond_one_increment_still_comes_off_the_gain(self):
+        # An endpoint that rounds to whole percent and reports no increment: asked +0.5 dB, it gave +1.0. Booking the
+        # extra 0.5 dB as the listener's would leave the music louder with nobody touching anything.
+        flow = leading(db=-14.0, pct=40.0, level=-20.0)
+        flow.tick(T0 + 250)
+        report(flow, T0 + 300)
+        step = of(F.SetWindows, flow.tick(T0 + 500))[0]
+        flow.set_result(step, 'moved', -13.0, 42.0, T0 + 510)
+        self.assertEqual((flow.gain_db, flow.heard_db), (-7.0, -20.0))
+        self.assertEqual((flow.pending, flow.gesture), (None, None))
+        flow = leading(gain=0.0, level=-20.0, db=-26.0, pct=40.0)
+        step = of(F.SetWindows, flow.key_up(T0 + 1_000)[0])[0]
+        flow.set_result(step, 'moved', step.target_db + 0.4, pct_of(step.target_db + 0.4), T0 + 1_010)
+        self.assertAlmostEqual(flow.gain_db, -0.4, places=12)
+        self.assertAlmostEqual(flow.heard_db, step.target_db, places=12)
         self.assertIsNone(flow.gesture)
 
     def test_a_move_beyond_one_increment_is_the_listener(self):
@@ -706,8 +779,20 @@ class SetResults(unittest.TestCase):
         actions = flow.set_result(step, 'changed', -5.0, 66.0, T0 + 260)
         self.assertEqual((flow.gain_db, flow.pending, flow.windows_db, flow.stuck), (-6.0, None, -5.0, 0))
         self.assertEqual(flow.gesture['start_db'], -7.5)
-        self.assertEqual(flow.last_move_at, None)
+        self.assertEqual(flow.last_move_at, T0 + 260, 'a refused step still counts for the spacing')
         self.assertIn(F.Publish(), actions)
+
+    def test_a_refused_step_still_spaces_the_next_one(self):
+        # The listener's change opened a gesture, and a new baseline for the same device clears it at once. The next
+        # step still waits two seconds from the refused one: one step at most every 2 s counts every attempt (R4).
+        flow = leading(db=-7.5, pct=60.0, level=-13.5)
+        step = of(F.SetWindows, flow.tick(T0 + 250))[0]
+        flow.set_result(step, 'changed', -5.0, 66.0, T0 + 260)
+        flow.device('spk', -5.0, 66.0, False, 0.0, T0 + 300)
+        self.assertEqual((flow.gesture, flow.gain_db), (None, -8.5))
+        report(flow, T0 + 400)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_259)), [])
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_260)), [F.SetWindows(-5.5, -5.0, 'step_down')])
 
     def test_changed_restores_an_up_steps_gain(self):
         flow = leading(db=-14.0, pct=40.0, level=-20.0)
@@ -781,6 +866,14 @@ class LeadEntry(unittest.TestCase):
         flow = F.Flow(T0)
         flow.adopt({'appliedGainDb': -6.0, 'store': {'raiseTimes': [T0 - 2_000], 'lastDrainAt': T0 - 500}}, T0)
         self.assertEqual((flow.raise_times, flow.last_drain_at), ([T0 - 2_000], T0 - 500))
+
+    def test_times_from_a_clock_that_restarted_are_not_flow_time(self):
+        # The store outlived a reboot: its times lie ahead of the new clock. A raise time there would slow the drain
+        # (R2) until the clock reached it, and a drain time there would stop the drain; both start afresh.
+        flow = F.Flow(T0)
+        flow.adopt({'appliedGainDb': -6.0,
+                    'store': {'raiseTimes': [T0 - 2_000, T0 + 1, T0 + 86_400_000], 'lastDrainAt': T0 + 1}}, T0)
+        self.assertEqual((flow.raise_times, flow.last_drain_at), ([T0 - 2_000], T0))
 
     def test_adopt_again_while_leading_is_never_louder(self):
         flow = leading()
