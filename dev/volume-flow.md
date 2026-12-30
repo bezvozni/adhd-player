@@ -131,8 +131,9 @@ report itself.
   state route and `GET /api/volume` again every 5 s, not every 30 s as the design had it: the scale then follows a
   hand change within 5 s, a restarted worker's owner leads within 5 s, and the load is a fifth of the page before
   #285, which read `GET /api/volume` every second.
-- **A guest** plays at 0 dB (V25); **a preview** keeps the stored gain and draws no scale. Neither polls the state,
-  reports or writes the store.
+- **A guest** plays the gain it was handed or the stored one and never changes it: nobody leads it, and at full gain
+  it would play louder than the listener's level on the same output. **A preview** keeps the stored gain and draws no
+  scale. Neither polls the state, reports or writes the store.
 
 ## The scale
 

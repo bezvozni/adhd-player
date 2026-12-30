@@ -535,7 +535,7 @@ publishes the gain, which the page it leads plays.
 | V6 Persistence | The gain, the levels, the raises and the drain time live in the page's `localStorage` (`adhd-player.volume-flow`, never renamed), written only by the page the owner leads or led last. The owner re-reads them from the page's report each time it starts leading, so a new run never starts louder; the worker keeps no volume file. The live UI swap hands them over (2.6). | `VOLUME_STORE`, `Flow.adopt` |
 | V7 Mirror | The page holds `GET /api/volume/state`; the owner's Endpoint callback wakes it at a change of Windows, and a sanity read every 5 s catches a missed event. Unknown volume answers at once. An older page holds `/api/volume-wait`, which the owner thread wakes the same way. | `test_volume_routes.py::test_the_current_token_waits_for_the_next_publish`, `test_volume_wait_wakes_on_a_change`; `test_owner_endpoint.py` |
 | V8 First look | With no level known for the output device, the first moment the music sounds with no gesture open makes what is heard the level (R8). | `Flow._first_look` |
-| V9 Guest | A guest plays at 0 dB (V25); a preview keeps the stored gain and draws no scale. Neither reports, writes the store or is led. | `GUEST`, `PREVIEW`; `testVolumeGuestAndPreview` |
+| V9 Guest | A guest plays the handed or stored gain and never changes it (never louder than the listener's level); a preview keeps the stored gain and draws no scale. Neither reports, writes the store or is led. | `GUEST`, `PREVIEW`; `testVolumeGuestAndPreview` |
 
 Lead and follow: the owner leads the active page (`page_bus.py`, the one that gets the key commands) once that page's
 latest report on `POST /api/volume/page` says protocol 2, it is not leaving, and its generation was not replaced.

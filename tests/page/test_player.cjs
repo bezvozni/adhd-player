@@ -932,17 +932,23 @@ async function testVolumeCompatMode(){
   assert(page.w.reports.length>reports,'and the page reports to its owner');
 }
 
-// A guest plays at full gain and takes no part (V25); a preview keeps its stored gain for the layout and draws no
-// scale. Neither asks for a state, reports or writes the store.
+// A guest plays the stored gain, as before the owner, and takes no part: nobody leads it, and at full gain it would
+// play up to 40 dB over the listener's level on the same output (the owner 2026-12-04: never louder than that level).
+// A preview keeps its stored gain for the layout and draws no scale. Neither asks for a state, reports or writes the
+// store.
 async function testVolumeGuestAndPreview(){
   const guest=volumeHarness('?guest',{store:{gainDb:-20,ceilingDb:-20}}); await drain();
   guest.run('B.local.prime([tracks[0],tracks[1]])');
-  assert.deepEqual(guest.volumes(),[1,1],'a guest\'s first files play at full gain, not the stored gain');
-  guest.run('applyGain(-12)');
-  assert.deepEqual(guest.volumes(),[1,1],'a guest plays at full gain whatever is stored');
+  for(const v of guest.volumes()) nearly(v,linear(-20),'a guest\'s files play at the stored gain, never louder');
   guest.run("command({cmd:'volup'})"); await drain();
+  for(const v of guest.volumes()) nearly(v,linear(-20),'a tap raises nothing for a guest');
+  guest.run(`(()=>{ var handed=LIVE.handover(); handed.gainDb=-15; poll=async()=>{}; liveAdopt(handed) })()`); await drain();
+  for(const v of guest.volumes()) nearly(v,linear(-15),'a guest swapped in place plays the gain it played before');
   assert.deepEqual(guest.w.all.filter(c=>c.path.startsWith('/api/volume')),[],'a guest asks nothing about the volume');
   assert.deepEqual(guest.w.writes,[],'and writes no store');
+  const fresh=volumeHarness('?guest'); await drain();
+  fresh.run('B.local.prime([tracks[0]])');
+  for(const v of fresh.volumes()) nearly(v,1,'with nothing stored (a fresh install) a guest plays at full gain');
   const preview=volumeHarness('?preview',{store:{gainDb:-20}}); await drain();
   assert.equal(preview.gain(),-20,'a preview keeps the stored gain');
   preview.run('applyGain(-5)'); await drain();

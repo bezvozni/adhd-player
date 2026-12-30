@@ -1346,9 +1346,8 @@ function writeVolumeStore(s){
 function storedLevel(s){ const own=s?.levels?.[s?.deviceId]; return Number.isFinite(own)?own:Number.isFinite(s?.ceilingDb)?s.ceilingDb:null }
 const clampGain=db=>Math.max(GAIN_FLOOR_DB,Math.min(0,db));
 // Never louder than the last run (dev/SPEC.md V6): the handed-over gain, else the stored one, else full gain. A guest
-// always plays at full gain (V25).
+// too: nobody leads it, so it keeps that gain (dev/SPEC.md V9).
 function initialGain(){
-  if(GUEST) return 0;
   if(Number.isFinite(LIVE.prev?.gainDb)) return clampGain(LIVE.prev.gainDb);
   const s=readVolumeStore();
   return Number.isFinite(s?.gainDb)?clampGain(s.gainDb):0;
@@ -1359,7 +1358,7 @@ function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
 // once: the owner's up step waits until the page says it plays the lower gain.
 function applyGain(db=gainDb){
   if(!Number.isFinite(db)) return;
-  const was=gainDb; gainDb=GUEST?0:clampGain(db);
+  const was=gainDb; gainDb=clampGain(db);
   const v=gainLinear(); for(const a of B.local.files.values()) a.volume=v;
   renderVolume();
   if(Math.abs(gainDb-was)>0.001) reportVolume();
@@ -1415,8 +1414,9 @@ async function reportVolume(){
   catch(e){ if(String(e?.message)==='HTTP 404'){ volumeCompat=true; renderVolume() } }   // an older worker: no owner
   finally{ reportBusy=false; if(reportAgain) reportVolume() }
 }
-// LIVE.handover: this generation stops playing the owner's gain. The owner follows until the next one reports, and an
-// open gesture of the listener's hand is settled meanwhile, so nothing they set is lost.
+// LIVE.handover: this generation stops playing the owner's gain. The owner keeps leading, with no change of its own,
+// until the next one reports (1 s at most), then settles an open gesture of the listener's hand, so nothing they set
+// is lost.
 function sendVolumeLeaving(){
   if(GUEST||PREVIEW||volumeCompat||!LIVE.alive()) return;
   volumeApi('/api/volume/page',{...volumeReport(),leaving:true}).catch(()=>{});
@@ -1498,7 +1498,7 @@ function volumeHandover(){
 // they are newer than the store, so they go into it, and the first report brings them to the owner. Its sounding
 // track is the audio it plays.
 function adoptVolume(s){
-  gainDb=!GUEST&&Number.isFinite(s.gainDb)?clampGain(s.gainDb):0;   // a page from before the volume flow played at full gain
+  gainDb=Number.isFinite(s.gainDb)?clampGain(s.gainDb):0;   // a page from before the volume flow played at full gain
   if('volumeState' in s){
     volumeState=s.volumeState??null; volumeToken=typeof s.volumeToken==='string'?s.volumeToken:'';
     soundingTrack=s.soundingTrack??null; volumeCompat=!!s.volumeCompat; compatWindows=s.compatWindows??null;
