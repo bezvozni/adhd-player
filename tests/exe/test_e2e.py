@@ -7,6 +7,7 @@ harness can only run on the Windows runner, so whatever can be caught before tha
 import base64
 import contextlib
 import ctypes
+import importlib.util
 import inspect
 import io
 import json
@@ -975,12 +976,53 @@ class OwnerLead(unittest.TestCase):
                            "the first look")
 
 
-def old_keys():
-    """Whether desktop/windows/hotkeys/keys.py is still the keys from before #286: they press Windows' Volume keys for
-    the flyout after a tap (keybd_event) and start a hold at 300 ms. Cases b, c, h1 and h2 fail only with them."""
-    source = (ROOT / "desktop" / "windows" / "hotkeys" / "keys.py").read_text(encoding="utf-8")
-    lower_after = re.search(r"^LOWER_AFTER_MS\b[^=\n]*=\s*(\d+)", source, re.M)
-    return "keybd_event" in source or lower_after is None or int(lower_after.group(1)) < 500
+def old_keys(keys=None):
+    """Whether desktop/windows/hotkeys/keys.py (or the module `keys`) is still the keys from before #286: they press
+    Windows' Volume keys for the flyout after a tap (keybd_event) and start a hold at 300 ms. Cases b, c, h1 and h2
+    fail only with them. The hold's start is the module's own LOWER_AFTER_MS, imported as tests/desktop/test_keys.py
+    imports it, so a harmless rewrite of keys.py's constants keeps the answer (the review of #283: a regex on the source
+    took the first number after the first '=' on that line, and a reordered or parenthesised tuple, a named constant
+    or 1_000 read as the old keys)."""
+    if keys is None:
+        from desktop.windows.hotkeys import keys
+    lower_after = getattr(keys, "LOWER_AFTER_MS", None)
+    return ("keybd_event" in Path(keys.__file__).read_text(encoding="utf-8")
+            or not isinstance(lower_after, int) or lower_after < 500)
+
+
+class OldKeys(unittest.TestCase):
+    """old_keys() reads the hold's start as Python does, so only the keys from before #286 count as old (the review
+    of #283)."""
+
+    def keys(self, text):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "keys.py"
+        path.write_text(text, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("stand_in_keys", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_a_harmless_rewrite_of_the_constants_keeps_the_keys_new(self):
+        for name, text in {
+                "as #286 writes them": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 500, 75, 2\n",
+                "reordered": "LOWER_EVERY_MS, LOWER_AFTER_MS, LOWER_STEP = 75, 500, 2\n",
+                "parenthesised": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = (500, 75, 2)\n",
+                "a named constant": "HOLD_MS = 500\nLOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = HOLD_MS, 75, 2\n",
+                "an underscore": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 1_000, 75, 2\n",
+                "annotated": "LOWER_AFTER_MS: int = 500\n"}.items():
+            with self.subTest(name):
+                self.assertFalse(old_keys(self.keys(text)))
+
+    def test_the_keys_from_before_286_are_old(self):
+        for name, text in {
+                "a hold from 300 ms": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 300, 75, 2\n",
+                "the flyout's presses": "LOWER_AFTER_MS = 500\n\n\ndef flyout(user32):\n"
+                                        "    user32.keybd_event(0xAF, 0, 0, 0)\n",
+                "no hold start": "LOWER_EVERY_MS, LOWER_STEP = 75, 2\n"}.items():
+            with self.subTest(name):
+                self.assertTrue(old_keys(self.keys(text)))
 
 
 def no_volume_owner():
