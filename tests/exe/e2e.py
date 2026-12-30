@@ -78,6 +78,8 @@ WINDOWS_LOG = live.PLAYER / "cache" / "e2e-windows.log"
 SESSIONS_LOG = live.PLAYER / "cache" / "e2e-sessions.log"
 CASES_LOG = live.PLAYER / "cache" / "e2e.log"
 VOLUME_STORE = "adhd-player.volume-flow"      # where the page keeps its gain and level (player.html, volume flow)
+PAGE_FILE = live.PLAYER / "player.html"       # the page the worker serves; a change swaps the page's code in place
+SWAP_S = 20                                   # how long the page gets to run a changed player.html (swap_page)
 
 # ---- tones ------------------------------------------------------------------------------------------------------
 
@@ -550,10 +552,11 @@ class Page:
 
     def own_volume(self):
         """The page's own volume flow (player.html before #285): its gain, the Windows dB it last saw and the
-        listener's level. None on a page that has no such variables. These are the top-level `let` bindings of the
-        page's script, read through the global scope. After a live swap of the page's code (LIVE.handover, M58) they
-        would belong to the retired generation and go stale; nothing swaps the code during a case, because the
-        runner's worker has no update token (updates.py), so it never applies a new main."""
+        listener's level. None on a page that has no such variables, as on the page of #285, where the worker's volume
+        owner keeps them (Ear reads the level there). These are the top-level `let` bindings of the page's script,
+        read through the global scope. After a live swap of the page's code (LIVE.handover, M58) they would belong to
+        the retired generation and go stale; the runner's worker has no update token (updates.py), so it never applies
+        a new main, and only swap_page swaps the code, in the one case that does it on purpose."""
         return self.evaluate("typeof ceilingDb === 'undefined' ? null : "
                              "{ceilingDb, gainDb, lastDb, lastLevel: typeof lastLevel === 'undefined' ? null : lastLevel}")
 
@@ -580,6 +583,44 @@ class Page:
             except Exception:
                 pass
             self.cdp.close()
+
+
+def swap_text(html, mark):
+    """player.html with the comment `// e2e swap <mark>` added at the end of the page's code (the last script), as
+    an update from main changes it: the live host runs the new code in place of the old (M58). The host's own script
+    (#live-host), which a change would make the page reload, stays exactly as it was."""
+    at = html.rfind("</script>")
+    if at < 0 or html.rfind("<script", 0, at) < 0:
+        raise AssertionError("player.html has no script whose code a swap could change")
+    host = re.compile(r'<script id="live-host">.*?</script>', re.S)
+    swapped = html[:at] + f"\n// e2e swap {mark}\n" + html[at:]
+    old_host, new_host = host.search(html), host.search(swapped)
+    if not old_host or not new_host or old_host.group(0) != new_host.group(0) or old_host.end() > at:
+        raise AssertionError("the swap would change the live host's own script, and the page would reload")
+    return swapped
+
+
+def swap_page(page, timeline, timeout=SWAP_S):
+    """Swap the page's code in place, as an update from main does: PAGE_FILE changes on disk, the worker's
+    /api/ui-version with it, and the page's live host hands the old generation's state to a new one running the
+    changed code (M58), with no reload, so the music and its elements carry on. Returns the file's bytes from before,
+    for the case to put back once its page is closed. Fails, with the file put back, when the page has not run a new
+    generation within `timeout` seconds."""
+    generations = page.evaluate("globalThis.playerLive?.generations ?? null")
+    if not isinstance(generations, int):
+        raise AssertionError("the page has no live host whose code a swap could change")
+    before = PAGE_FILE.read_bytes()
+    PAGE_FILE.write_bytes(swap_text(before.decode("utf-8"), time.monotonic_ns()).encode("utf-8"))
+    timeline.note("swap", generations=generations)
+    swapped = live.wait_until(lambda: (page.evaluate("globalThis.playerLive?.generations ?? 0") or 0) > generations,
+                              timeout, 0.25)
+    if not swapped:
+        PAGE_FILE.write_bytes(before)
+        error = page.evaluate("globalThis.playerLive?.lastError ?? null")
+        raise AssertionError(f"the page did not run the changed player.html within {timeout} s (generation "
+                             f"{generations}); its live host's last error: {error!r}")
+    timeline.note("swapped", generations=page.evaluate("globalThis.playerLive?.generations ?? null"))
+    return before
 
 
 def find_edge():

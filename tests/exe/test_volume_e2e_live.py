@@ -9,11 +9,12 @@ plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a
 sets it (2026-12-08); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
 numbers come from the design on #280.
 
-This file landed before the new volume module, so it ran against the page's own volume flow first. A case that the
-page's flow breaks is marked with live.known, the issue whose change fixes it and the words of the rule it breaks:
-#285 (the worker's volume module owns the Windows volume) or #286 (the volume key only sends commands). Only a
-failure of that rule counts as known; a broken precondition or harness is an error, and a marked case that passes
-fails the run, so the fix removes its mark (tests/exe/README.md, "Findings").
+This file landed before the new volume module, so it ran against the page's own volume flow first. Since #285 the
+worker's volume owner (volume/owner.py) reads and sets the Windows volume, and the page only plays the gain it
+publishes; the cases that the page's flow broke (a2, d2, e) lost their marks with it. A case that today's keys still
+break is marked with live.known, the issue whose change fixes it and the words of the rule it breaks: #286 (the
+volume key only sends commands). Only a failure of that rule counts as known; a broken precondition or harness is an
+error, and a marked case that passes fails the run, so the fix removes its mark (tests/exe/README.md, "Findings").
 
 Each case starts from its own state: the Windows volume set before the page opens, a fresh browser profile, and,
 where a case needs one, a stored volume flow as an earlier run of the page would have left it (`start`). Each case
@@ -37,8 +38,8 @@ KNOWN_SHARE = 0.9       # what was heard must be known for this share of a check
 READ_IN_PRESS_S = 1.0   # a key press shorter than this is timed by a plain sleep, with no read of the page in it
 PRESS_HOLD_S = 0.5      # the design of #280: a press of the volume key this long is a hold (#286)
 
-# The words of each rule that today's code is known to break (live.known): the rule's assertion carries them, and
-# no other assertion of its case does.
+# The words of each rule that a case checks: the rule's assertion carries them, and no other assertion of its case
+# does, so a case marked live.known (#286) counts only that failure as known.
 A2_RULE = "a Windows change that came back moved the listener's level"
 B_RULE = "a tap that the gain alone could take moved the Windows volume"
 C_RULE = "at the top lowered the Windows volume"
@@ -51,8 +52,8 @@ H2_RULE = "a 0.4 s press of the volume key lowered the Windows volume"
 def start(windows=50, gain=None):
     """The state a case starts from. `windows`: the Windows volume in percent, set before the page opens. `gain`:
     a stored volume flow with this gain in dB and the listener's level at what Windows `windows` plays at full gain,
-    so that what is heard starts `-gain` dB below the level. Without `gain` the page starts fresh: full gain, and its
-    first look makes what it hears the listener's level."""
+    so that what is heard starts `-gain` dB below the level. Without `gain` the page starts fresh: full gain, and the
+    first look (R8) makes what is heard the listener's level."""
     def mark(test):
         test.start = {"windows": windows, "gain": gain}
         return test
@@ -281,14 +282,12 @@ class VolumeRules(unittest.TestCase):
             self.assertGreater(heard, before + 0.2, f"tap {number} did not raise what is heard. " + self.why())
             self.assertLessEqual(heard, level + 0.05, f"tap {number} went above the listener's level. " + self.why())
 
-    # Known: #285. After every tap the keys flash Windows' volume flyout with a volume-up and a volume-down press, less
-    # than a millisecond apart on the runner, and today's page takes any change it reads between them for the
-    # listener's hand: four seconds later it makes what is heard after the taps the listener's level. A read inside
-    # that millisecond is a race the page almost never wins (the first runner run passed it three times out of three),
-    # so the case makes the same change itself, 2 points up and back, with the middle held a second so that any reader
-    # sees it. Its net is zero, so it leaves the level (R3 of #280: only a net raise of 0.5 dB or more, or a net
-    # lowering, sets it), and taps never set it (R5).
-    @live.known(285, A2_RULE)
+    # After every tap the keys flash Windows' volume flyout with a volume-up and a volume-down press, less than a
+    # millisecond apart on the runner, until #286. The page's own flow before #285 took any change it read between
+    # them for the listener's hand and four seconds later made what was heard after the taps the listener's level. A
+    # read inside that millisecond is a race almost never won, so the case makes the same change itself, 2 points up
+    # and back, with the middle held a second so that any reader sees it. Its net is zero, so it leaves the level (R3
+    # of #280: only a net raise of 0.5 dB or more, or a net lowering, sets it), and taps never set it (R5).
     @start(windows=50, gain=-12)
     def test_a2_after_taps_a_windows_change_that_comes_back_leaves_the_level(self):
         level = self.level()
@@ -318,7 +317,7 @@ class VolumeRules(unittest.TestCase):
         self.assertEqual(self.observer.events(down - EVENT_MARGIN_S, up + 1.0), [], B_RULE + ". " + self.why())
 
     # Known: #286. At 100% the flyout's volume-up press does nothing and its volume-down press leaves Windows at 98%,
-    # which the page then makes the listener's lower level. Like (b) this needs the runner's shell to act on them.
+    # which then counts as the listener's lowering and sets a lower level. Like (b) this needs the runner's shell to act on them.
     # The taps come within a few seconds of the first sound, before the first drain step gives the return to 50%
     # room for a step of its own.
     @live.known(286, C_RULE)
@@ -348,9 +347,9 @@ class VolumeRules(unittest.TestCase):
         self.assertAlmostEqual(now, raised, delta=0.15, msg="the new level is not what was heard after the raise. "
                                + self.why())
 
-    # Known: #285. The page makes what is heard when a gesture settles the level, in either direction, so a raise
-    # that cannot reach the old level after the gain has drained lowers it.
-    @live.known(285, D2_RULE)
+    # A settled raise makes the level the higher of the old level and what is heard (R3, the owner 2026-12-30, #104),
+    # so a raise that cannot reach the old level after the gain has drained leaves it. The page's own flow before #285
+    # made what was heard the level in either direction, and lowered it.
     @start(windows=50, gain=-12)
     def test_d2_a_hand_raise_after_the_gain_drained_never_lowers_the_level(self):
         level, heard = self.level(), self.heard()
@@ -361,10 +360,10 @@ class VolumeRules(unittest.TestCase):
 
     # ---- (e) silence ----
 
-    # Known: #285. The page follows the Windows volume while the music is paused as if it played: the raise settles
-    # as the listener's new level, and the music comes back at it. Checked at every change from the resuming hold on,
-    # so a loud moment as the music starts again counts too (R7 of #280 clamps the gain at that moment).
-    @live.known(285, E_RULE)
+    # A Windows raise while the music is paused just moves Windows: it sets no level (R3: only a gesture during which
+    # the music sounded does), and the gain comes down by it before the music sounds again (R7). The page's own flow
+    # before #285 followed Windows in a pause as if the music played, and the music came back louder. Checked at every
+    # change from the resuming hold on, so a loud moment as the music starts again counts too.
     @start(windows=50)
     def test_e_a_windows_raise_while_paused_does_not_come_back_louder(self):
         level, heard = self.level(), self.heard()
@@ -485,6 +484,34 @@ class VolumeRules(unittest.TestCase):
         self.assertEqual(self.lowered(down, up + 1.0, before - 0.001), [], H2_RULE + ". " + self.why())
         self.assertGreater(self.heard(), heard + 1.0, "a 0.4 s press of the volume key did not raise as a tap. "
                            + self.why())
+
+    # ---- (i) the page's code swapped in place ----
+
+    # An update from main swaps the page's code in place (M58) right after the listener raised the Windows volume by
+    # hand, before the raise settles. The old generation tells the volume owner that it leaves, which settles the
+    # raise at once (the owner follows); the new generation reports as a new generation of the same page, and the
+    # owner leads it again with the gain it plays and the level that raise set (#285; R3's follow-settle memory, R7
+    # at the lead entry). Nothing is dropped: the raise is the listener's level, and what is heard never dips while
+    # the code changes hands, beyond the drain.
+    @start(windows=50)
+    def test_i_a_hand_raise_then_a_page_swap_drops_nothing(self):
+        level = self.level()
+        begin = self.by_hand(*e2e.ramp(50, 70))
+        raised = self.heard()
+        self.assertGreater(raised, level + 0.5, "the raise did not reach what is heard. " + self.why())
+        since = e2e.clock()                             # the raise is over: from here on nothing may dip
+        before = e2e.swap_page(self.page, self.timeline)
+        self.addCleanup(e2e.PAGE_FILE.write_bytes, before)     # after tearDown has closed the page
+        self.wait(SETTLE_S)
+        now = self.level()
+        self.assertAlmostEqual(now, raised, delta=0.15, msg="after the page swap the raise by hand is not the "
+                               "listener's level. " + self.why())
+        drain = e2e.DRAIN_STEP_DB * (1 + math.ceil((e2e.clock() - begin) / e2e.DRAIN_EVERY_S))
+        floor = raised - 0.1 - drain
+        dips = e2e.runs(self.ear.segments(since), lambda a, b, value: floor - value, self.shortest("page swap"))
+        most = max([m for _, _, m in dips] or [0]) + 0.1 + drain
+        self.assertEqual(dips, [], f"what was heard dipped up to {most:.2f} dB under the raise while the page's code "
+                         "was swapped. " + self.why())
 
 
 if __name__ == "__main__":
