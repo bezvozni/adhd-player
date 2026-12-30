@@ -254,11 +254,15 @@ def consume(con, event, probe_ready=False):
 
 
 def policy(con, now=None):
-    """More frequent changes buy a larger buffer; longer holds buy deeper ranking."""
+    """More frequent changes buy a larger buffer; longer holds buy deeper ranking.
+
+    Writes only a new database's first row. A request that changes nothing then never asks for SQLite's write lock,
+    so another connection's open write transaction cannot keep it waiting in the busy handler (#86)."""
     now = time.time() if now is None else now
     ensure(con)
-    target = max(INITIAL_TARGET, con.execute('select count(*) from play_queue').fetchone()[0])
-    con.execute('insert or ignore into queue_policy(id,target) values(1,?)', (target,))
+    if not con.execute('select 1 from queue_policy where id=1').fetchone():
+        target = max(INITIAL_TARGET, con.execute('select count(*) from play_queue').fetchone()[0])
+        con.execute('insert or ignore into queue_policy(id,target) values(1,?)', (target,))
     return read_policy(con, now)
 
 

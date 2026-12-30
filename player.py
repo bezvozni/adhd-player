@@ -459,9 +459,9 @@ def _next_tracks(n, current, view, explore, settled):
             with music._lock:
                 now = time.time()
                 plan = _timed('policy', play_queue.policy, con, now)
+                con.commit()   # a new database's first policy row; no write transaction stays open across the reads
                 src = dict(con.execute('select videoId,source from pool'))
                 profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], len(src))
-                con.commit()
                 committed = play_queue.snapshot(con)
                 parked = {t['videoId'] for t in committed}
                 blocked = unavailable | {current} | parked
