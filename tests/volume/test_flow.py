@@ -51,6 +51,21 @@ def report(flow, now, routed=True):
     return flow.page(True, dict(MOMENT), flow.gain_db, routed, now)
 
 
+def whole_percent(db):
+    """An endpoint that rounds every set to a whole percent and reports no increment."""
+    pct = float(round(pct_of(db)))
+    return db_of(pct), pct
+
+
+def phase(flow):
+    """The pending step's phase, None when nothing is pending (so a missing step fails an assertion, not a lookup)."""
+    return flow.pending['phase'] if flow.pending else None
+
+
+def logs(event, actions):
+    return [action.fields for action in actions if isinstance(action, F.Log) and action.event == event]
+
+
 def tap_up(heard, level):
     """R5 as the design writes it: a third of what is left up to the level, on a linear scale."""
     r = 10 ** ((heard - level) / 20)
@@ -61,8 +76,9 @@ class Rig:
     """A fake owner: performs the actions in list order on an exact endpoint (the taper above) and a page that plays
     every published gain at once. It records what the listener hears whenever Windows or the played gain changes."""
 
-    def __init__(self, flow, now=T0):
+    def __init__(self, flow, now=T0, land=None):
         self.flow, self.now, self.done = flow, now, []
+        self.land = land or (lambda db: (db, pct_of(db)))
         self.played = flow.gain_db
         self.heard = [flow.heard_db]
 
@@ -70,9 +86,9 @@ class Rig:
         for action in actions:
             self.done.append(action)
             if isinstance(action, F.SetWindows):
-                self.heard.append(action.target_db + self.played)
-                self.perform(self.flow.set_result(action, 'moved', action.target_db, pct_of(action.target_db),
-                                                  self.now))
+                db, pct = self.land(action.target_db)
+                self.heard.append(db + self.played)
+                self.perform(self.flow.set_result(action, 'moved', db, pct, self.now))
             elif isinstance(action, F.Publish) and self.flow.lead:
                 self.played = self.flow.gain_db
                 self.heard.append(self.flow.windows_db + self.played)
@@ -222,6 +238,69 @@ class Settle(unittest.TestCase):
         flow.tick(T0 + 4_100)
         self.assertEqual(flow.level_db, -16.0)
 
+    def test_a_raise_while_playing_survives_a_pause_before_it_settles(self):
+        # The listener raises Windows while the music plays and pauses a second later, before the 4 s settle. The
+        # change was made while the music sounded, so it sets the level; the silence clamp must not take it back.
+        flow = leading(gain=-10.0, level=-16.0, db=db_of(50), pct=50.0)
+        raised = db_of(50) + 6.0
+        flow.reading(raised, pct_of(raised), False, T0 + 1_000)
+        flow.tick(T0 + 1_250)
+        flow.page(False, {**MOMENT, 'pos': 14.0, 'playing': False}, -10.0, True, T0 + 2_000)
+        done = []
+        for now in range(T0 + 2_250, T0 + 5_250, 250):
+            done += flow.tick(now)
+        self.assertEqual(flow.heard_db, raised - 10.0, 'the pause takes nothing back')
+        likes = of(F.Like, done)
+        self.assertEqual([(like.moment, like.windows_db, like.gain_db, like.heard_db) for like in likes],
+                         [(moment_at(1_000), raised, -10.0, raised - 10.0)])
+        self.assertAlmostEqual(likes[0].net_db, 6.0, places=12)
+        self.assertEqual(flow.level_db, raised - 10.0)
+        flow.page(True, {**MOMENT, 'pos': 14.0}, -10.0, True, T0 + 6_000)
+        self.assertEqual(flow.heard_db, raised - 10.0, 'the music comes back as loud as the listener set it')
+
+    def test_a_raise_before_a_gap_between_tracks_is_kept(self):
+        flow = leading(gain=-6.0, level=db_of(50) - 6.0, db=db_of(50), pct=50.0)
+        flow.reading(db_of(60), 60.0, False, T0 + 250)              # 50% to 60% while the track plays
+        flow.tick(T0 + 2_000)
+        flow.page(False, {**MOMENT, 'pos': 170.0, 'playing': False}, -6.0, True, T0 + 2_000)    # the track ends
+        flow.tick(T0 + 2_250)
+        flow.page(True, {**MOMENT, 'videoId': 'track-b', 'pos': 0.0}, -6.0, True, T0 + 2_500)
+        for now in range(T0 + 2_750, T0 + 6_000, 250):
+            flow.tick(now)
+        self.assertEqual(flow.heard_db, db_of(60) - 6.0)
+        self.assertEqual(flow.level_db, db_of(60) - 6.0)
+
+    def test_a_lowering_while_playing_then_a_pause_is_the_level(self):
+        flow = leading()
+        flow.reading(-13.0, 40.0, False, T0 + 1_000)
+        flow.page(False, {**MOMENT, 'playing': False}, -6.0, True, T0 + 2_000)
+        for now in range(T0 + 2_250, T0 + 5_250, 250):
+            flow.tick(now)
+        self.assertEqual((flow.level_db, flow.heard_db), (-19.0, -19.0))
+        flow.page(True, dict(MOMENT), -6.0, True, T0 + 6_000)
+        self.assertEqual(flow.heard_db, -19.0)
+
+    def test_a_raise_that_goes_on_in_silence_counts_up_to_its_last_sounded_change(self):
+        flow = leading()
+        flow.reading(-8.0, 52.0, False, T0 + 500)                  # +2 dB while it sounds: heard -14
+        flow.page(False, {**MOMENT, 'playing': False}, -6.0, True, T0 + 1_000)
+        flow.reading(-5.0, 58.0, False, T0 + 1_500)                # +3 dB more in silence
+        flow.tick(T0 + 1_750)
+        self.assertEqual(flow.heard_db, -14.0, 'in silence it just moves Windows')
+        done = flow.tick(T0 + 5_500)
+        self.assertEqual([(like.net_db, like.windows_db, like.heard_db) for like in of(F.Like, done)],
+                         [(2.0, -8.0, -14.0)])
+        self.assertEqual(flow.level_db, -14.0)
+        flow.page(True, dict(MOMENT), flow.gain_db, True, T0 + 6_000)
+        self.assertEqual(flow.heard_db, -14.0)
+        # A raise too small for a like, then more in silence: no like, and the level stays.
+        flow = leading()
+        flow.reading(-9.7, 51.0, False, T0 + 500)
+        flow.page(False, {**MOMENT, 'playing': False}, -6.0, True, T0 + 1_000)
+        flow.reading(-6.7, 56.0, False, T0 + 1_500)
+        self.assertEqual(of(F.Like, flow.tick(T0 + 5_500)), [])
+        self.assertEqual((flow.level_db, flow.heard_db), (-16.0, -16.0))
+
 
 class SilenceClamp(unittest.TestCase):
     """R7: what is heard is at most the level whenever the music is silent, and when it starts, at lead entry and on a
@@ -254,13 +333,37 @@ class SilenceClamp(unittest.TestCase):
         self.assertEqual(flow.gain_db, -12.0)
         self.assertEqual(plain(actions), [F.Publish()])
 
-    def test_no_clamp_at_lead_entry_while_the_music_already_sounds(self):
-        # The page already plays this loud; a clamp now would be an audible drop.
-        flow = F.Flow(T0)
-        flow.device('spk', -4.0, 65.0, False, 0.0, T0)
-        flow.page(True, dict(MOMENT), -6.0, True, T0)
-        flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -16.0}}}, T0)
-        self.assertEqual(flow.gain_db, -6.0)
+    def test_at_lead_entry_whichever_of_page_and_adopt_comes_first(self):
+        # Windows was raised to 80% while the player was closed, and the page already plays: the run still starts at
+        # the level, in either order.
+        report_ = {'appliedGainDb': -6.0, 'store': {'levels': {'spk': -16.0}}}
+        for order in ('page first', 'adopt first'):
+            with self.subTest(order):
+                flow = F.Flow(T0)
+                flow.device('spk', db_of(80), 80.0, False, 0.0, T0)
+                if order == 'page first':
+                    flow.page(True, dict(MOMENT), -6.0, True, T0)
+                    flow.adopt(report_, T0)
+                else:
+                    flow.adopt(report_, T0)
+                    flow.page(True, dict(MOMENT), -6.0, True, T0)
+                self.assertAlmostEqual(flow.heard_db, -16.0, places=12)
+                self.assertTrue(flow.audible)
+
+    def test_an_in_place_page_swap_while_the_music_sounds_changes_nothing(self):
+        # The old page hands over (follow) and the new one reports and is adopted, in either order. Heard is under the
+        # level, as the flow kept it, so the clamp at lead entry changes nothing.
+        report_ = {'appliedGainDb': -8.0, 'store': {'levels': {'spk': -16.0}}}
+        for order in ('page first', 'adopt first'):
+            with self.subTest(order):
+                flow = leading(gain=-8.0)
+                done = flow.follow(T0 + 100)
+                if order == 'page first':
+                    done += flow.page(True, dict(MOMENT), -8.0, True, T0 + 200) + flow.adopt(report_, T0 + 200)
+                else:
+                    done += flow.adopt(report_, T0 + 200) + flow.page(True, dict(MOMENT), -8.0, True, T0 + 200)
+                self.assertEqual((flow.gain_db, flow.heard_db), (-8.0, -18.0))
+                self.assertEqual(logs('clamp', done), [])
 
     def test_on_a_device_change_even_while_sounding(self):
         flow = leading(levels={'spk': -16.0, 'hp': -20.0})
@@ -367,7 +470,7 @@ class Return(unittest.TestCase):
         self.assertEqual(plain(flow.set_result(actions[0], 'moved', -8.0, 58.5, T0 + 260)), [F.Publish()])
         self.assertEqual(flow.gain_db, -5.5)
         self.assertEqual(flow.heard_db, -13.5)
-        self.assertEqual(flow.pending['phase'], 'await_apply')
+        self.assertEqual(phase(flow), 'await_apply')
         self.assertEqual(flow.last_move_at, T0 + 260)
         self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_259)), [], 'the page has not played -5.5 yet')
         report(flow, T0 + 2_259)
@@ -517,9 +620,9 @@ class Return(unittest.TestCase):
                 flow = leading(db=-7.5, pct=60.0, level=-13.5, inc=inc)
                 step = of(F.SetWindows, flow.tick(T0 + 250))[0]
                 self.assertAlmostEqual(step.basis_db - step.target_db, size, places=12)
-        flow = leading(db=-14.0, pct=40.0, level=-20.75, inc=0.75)
+        flow = leading(db=-14.0, pct=40.0, level=-20.0, inc=0.75)
         flow.tick(T0 + 250)
-        self.assertEqual((flow.gain_db, flow.pending['want']), (-6.75, 0.75))
+        self.assertEqual((flow.gain_db, (flow.pending or {}).get('want')), (-6.75, 0.75))
         flow = leading(gain=-0.6, level=-8.1, db=-7.5, pct=60.0, inc=0.75)    # 0.6 dB of room: no whole step fits
         self.assertEqual(of(F.SetWindows, flow.tick(T0 + 250)), [])
 
@@ -553,6 +656,41 @@ class Return(unittest.TestCase):
         self.assertLessEqual(abs(flow.windows_pct - 50.0), 1.0)
         self.assertLessEqual(max(rig.heard), rig.heard[0] + 1e-9)
         self.assertAlmostEqual(flow.heard_db, rig.heard[0] + rig.drains() * F.DRAIN_DB, places=9)
+
+    def test_a_whole_return_on_a_whole_percent_endpoint_keeps_the_level(self):
+        # The endpoint rounds every step to a whole percent and reports no increment, so a step down often lands a bit
+        # lower than asked. That is the flow's own move: the gain makes up all of it, and the level never sinks.
+        flow = leading(gain=-10.0, level=db_of(80) - 8.0, db=db_of(80), pct=80.0)
+        rig = Rig(flow, land=whole_percent)
+        rig.run(T0 + 90_000)
+        self.assertLessEqual(abs(flow.windows_pct - 50.0), 1.0)
+        self.assertEqual(flow.level_db, db_of(80) - 8.0)
+        self.assertIsNone(flow.gesture)
+        self.assertLessEqual(max(rig.heard), rig.heard[0] + 1e-9)
+        self.assertAlmostEqual(flow.heard_db, rig.heard[0] + rig.drains() * F.DRAIN_DB, places=9)
+        self.assertGreater(sum(1 for f in logs('step', rig.done) if f.get('gave_db', 0) > f['want_db'] + F.EPS_DB), 0,
+                           'some steps went further than asked')
+
+    def test_a_drain_while_the_down_step_waits_ends_the_wait_without_a_rest(self):
+        flow = leading(db=-7.5, pct=60.0, level=-13.5)
+        step = of(F.SetWindows, flow.tick(T0 + 8_500))[0]
+        flow.set_result(step, 'moved', -8.0, 58.5, T0 + 8_500)    # the gain -5.5, waiting for the page to play it
+        flow.tick(T0 + 10_000)                                     # the drain
+        self.assertEqual(flow.gain_db, -5.5 + F.DRAIN_DB)
+        flow.page(True, dict(MOMENT), flow.gain_db, True, T0 + 10_100)    # the page plays the drained gain
+        self.assertIsNone(phase(flow), 'the drained gain is still the step played')
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 10_500)), [F.SetWindows(-8.5, -8.0, 'step_down')])
+        self.assertEqual(flow.rest_until, T0)
+
+    def test_a_step_that_moves_part_of_the_way_resets_the_growth(self):
+        flow = leading(db=-7.5, pct=60.0, level=-13.5)
+        step = of(F.SetWindows, flow.tick(T0 + 250))[0]
+        flow.set_result(step, 'moved', -7.5, 60.0, T0 + 250)       # the endpoint ignored it
+        report(flow, T0 + 300)
+        step = of(F.SetWindows, flow.tick(T0 + 2_250))[0]
+        self.assertEqual(step, F.SetWindows(-8.5, -7.5, 'step_down'))
+        flow.set_result(step, 'moved', -7.55, 59.9, T0 + 2_250)    # 0.05 dB of the 1.0 asked
+        self.assertEqual(flow.stuck, 0)
 
     def test_a_whole_return_from_below_is_never_louder(self):
         flow = leading(db=db_of(30), pct=30.0, level=db_of(30) - 6.0)
@@ -659,8 +797,8 @@ class Tap(unittest.TestCase):
 
 
 class Overshoot(unittest.TestCase):
-    """R1 on coarse endpoints: what an up step or a tap gave beyond what was asked comes off the gain, all of it; a down
-    step's lowering beyond one increment is the listener's change."""
+    """R1 on coarse endpoints: what an up step or a tap gave beyond what was asked comes off the gain, all of it; all a
+    down step gave is made up by the gain, as far as its room to 0 dB goes. None of it is the listener's."""
 
     def test_an_up_step_that_gives_more_lowers_the_gain_by_the_excess(self):
         flow = leading(db=-14.25, pct=40.0, level=-20.25, inc=0.75)
@@ -698,14 +836,35 @@ class Overshoot(unittest.TestCase):
         self.assertAlmostEqual(flow.heard_db, step.target_db, places=12)
         self.assertIsNone(flow.gesture)
 
-    def test_a_move_beyond_one_increment_is_the_listener(self):
+    def test_a_down_step_rounded_further_down_is_made_up_by_the_gain(self):
         flow = leading(db=-7.5, pct=60.0, level=-13.5)
         step = of(F.SetWindows, flow.tick(T0 + 250))[0]
-        flow.set_result(step, 'moved', -9.5, 55.0, T0 + 260)      # the listener lowered Windows at the same time
-        self.assertAlmostEqual(flow.gain_db, -6.0 + 0.51, places=12)
-        self.assertAlmostEqual(flow.gesture['start_db'], -7.5 - 0.51, places=12)
+        self.assertEqual(step, F.SetWindows(-8.0, -7.5, 'step_down'))
+        flow.set_result(step, 'moved', -9.5, 55.0, T0 + 260)      # 2.0 dB instead of 0.5
+        self.assertEqual((flow.gain_db, flow.heard_db, flow.windows_db), (-4.0, -13.5, -9.5))
+        self.assertIsNone(flow.gesture, "the flow's own move is not the listener's lowering")
         flow.tick(T0 + 4_260)
-        self.assertAlmostEqual(flow.level_db, -9.5 - 5.49, places=12)
+        self.assertEqual(flow.level_db, -13.5)
+
+    def test_beyond_the_gains_room_a_down_step_only_gets_quieter(self):
+        flow = leading(gain=-0.4, level=-7.9, db=-7.5, pct=60.0)
+        step = of(F.SetWindows, flow.tick(T0 + 250))[0]
+        self.assertEqual(step, F.SetWindows(-7.9, -7.5, 'step_down'))
+        actions = flow.set_result(step, 'moved', -8.5, 57.0, T0 + 260)     # 1.0 dB, with 0.4 dB of room
+        self.assertEqual((flow.gain_db, flow.heard_db), (0.0, -8.5))
+        self.assertEqual(len(logs('quieter', actions)), 1)
+        self.assertAlmostEqual(logs('quieter', actions)[0]['by_db'], 0.6, places=12)
+        self.assertIsNone(flow.gesture)
+        flow.tick(T0 + 4_260)
+        self.assertEqual(flow.level_db, -7.9)
+
+    def test_a_down_step_read_back_higher_comes_off_the_gain(self):
+        flow = leading(db=-7.5, pct=60.0, level=-13.5)
+        step = of(F.SetWindows, flow.tick(T0 + 250))[0]
+        flow.set_result(step, 'moved', -7.3, 60.5, T0 + 260)
+        self.assertAlmostEqual(flow.gain_db, -6.2, places=12)
+        self.assertAlmostEqual(flow.heard_db, -13.5, places=12)
+        self.assertIsNone(flow.gesture)
 
 
 class Hold(unittest.TestCase):
@@ -818,6 +977,75 @@ class SetResults(unittest.TestCase):
         flow.set_result(step, 'failed', None, None, T0 + 1_010)
         self.assertEqual((flow.gain_db, flow.windows_db, flow.rest_until), (0.0, -26.0, T0))
 
+    def test_an_unknown_up_step_keeps_its_lower_gain_until_its_read_back(self):
+        # The set went through, but its read-back failed. Giving the gain back now would be 0.5 dB louder once the
+        # page plays it, and booking the next reading as the listener's would open a gesture.
+        flow = leading(db=-14.0, pct=40.0, level=-20.0)
+        flow.tick(T0 + 250)
+        report(flow, T0 + 300)
+        step = of(F.SetWindows, flow.tick(T0 + 500))[0]
+        flow.set_result(step, 'unknown', None, None, T0 + 510)
+        self.assertEqual((flow.gain_db, flow.windows_db), (-6.5, -14.0))
+        report(flow, T0 + 2_600)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_750)), [], 'no other set while it waits')
+        flow.reading(-13.5, 41.5, False, T0 + 2_800)               # its read-back: at the target
+        self.assertEqual((flow.gain_db, flow.heard_db, flow.gesture, flow.pending), (-6.5, -20.0, None, None))
+        flow.tick(T0 + 6_800)
+        self.assertEqual(flow.level_db, -20.0)
+
+    def test_a_tap_while_an_up_step_waits_for_its_read_back_keeps_the_lower_gain(self):
+        # The tap cancels the step and plans from its lowered gain; the read-back must not give the step's gain back
+        # on top of the tap's (found by the invariant walks).
+        flow = leading(db=-14.0, pct=40.0, level=-12.0)
+        flow.tick(T0 + 250)
+        report(flow, T0 + 300)
+        step = of(F.SetWindows, flow.tick(T0 + 500))[0]
+        flow.set_result(step, 'unknown', None, None, T0 + 510)
+        self.assertEqual(flow.key_up(T0 + 600)[1], 'raised')
+        tapped = -6.5 + tap_up(-20.5, -12.0)
+        self.assertEqual(flow.gain_db, tapped)
+        flow.reading(-14.0, 40.0, False, T0 + 700)                 # its read-back: Windows did not move
+        self.assertEqual((flow.gain_db, flow.heard_db, flow.gesture), (tapped, -14.0 + tapped, None))
+
+    def test_an_unknown_down_step_then_its_read_back_keeps_the_level(self):
+        flow = leading(db=-7.5, pct=60.0, level=-13.5)
+        step = of(F.SetWindows, flow.tick(T0 + 250))[0]
+        flow.set_result(step, 'unknown', None, None, T0 + 260)
+        self.assertEqual((flow.gain_db, flow.windows_db), (-6.0, -7.5))
+        report(flow, T0 + 400)
+        self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_500)), [], 'no other set while it waits')
+        flow.reading(-8.2, 57.5, False, T0 + 2_600)                # it landed lower than asked
+        self.assertAlmostEqual(flow.gain_db, -5.3, places=12)
+        self.assertAlmostEqual(flow.heard_db, -13.5, places=12)
+        self.assertEqual((flow.gesture, phase(flow)), (None, 'await_apply'))
+        flow.tick(T0 + 6_600)
+        self.assertEqual(flow.level_db, -13.5)
+
+    def test_an_unknown_tap_then_its_read_back_is_the_taps(self):
+        flow = leading(gain=0.0, level=-20.0, db=-26.0, pct=40.0)
+        step = of(F.SetWindows, flow.key_up(T0 + 1_000)[0])[0]
+        flow.set_result(step, 'unknown', None, None, T0 + 1_010)
+        self.assertEqual(of(F.SetWindowsPct, flow.key_down('h1', T0 + 1_020)), [], 'no hold step while it waits')
+        flow.key_cancel('h1', T0 + 1_030)
+        flow.reading(step.target_db + 0.4, pct_of(step.target_db + 0.4), False, T0 + 1_100)    # overshot by 0.4
+        self.assertAlmostEqual(flow.gain_db, -0.4, places=12)
+        self.assertAlmostEqual(flow.heard_db, step.target_db, places=12)
+        self.assertIsNone(flow.gesture)
+
+    def test_a_device_change_or_an_unknown_reading_ends_the_wait(self):
+        for end in ('device', 'unknown reading'):
+            with self.subTest(end):
+                flow = leading(db=-7.5, pct=60.0, level=-13.5)
+                step = of(F.SetWindows, flow.tick(T0 + 250))[0]
+                flow.set_result(step, 'unknown', None, None, T0 + 260)
+                if end == 'device':
+                    flow.device('spk', -8.0, 58.5, False, 0.0, T0 + 300)
+                else:
+                    flow.reading(None, None, False, T0 + 300)
+                    flow.reading(-8.0, 58.5, False, T0 + 400)       # a new baseline, not the step's read-back
+                self.assertIsNone(flow.readback)
+                self.assertEqual((flow.gain_db, flow.windows_db, flow.gesture), (-6.0, -8.0, None))
+
 
 class LeadEntry(unittest.TestCase):
     """adopt: lead entry from the active page's report; the page's localStorage is the one store."""
@@ -883,6 +1111,18 @@ class LeadEntry(unittest.TestCase):
         flow.adopt({'appliedGainDb': -8.0, 'store': {}}, T0 + 200)
         self.assertEqual(flow.gain_db, -8.0)
 
+    def test_a_re_adopt_settles_an_open_gesture_first_and_never_drops_it(self):
+        flow = leading()
+        flow.reading(-8.0, 52.0, False, T0 + 500)                  # +2 dB while it sounds
+        done = flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -16.0}}}, T0 + 1_000)
+        self.assertEqual([like.net_db for like in of(F.Like, done)], [2.0])
+        self.assertEqual((flow.level_db, flow.heard_db), (-14.0, -14.0), "the flow's own level wins over the store")
+
+    def test_a_re_adopt_clamps_only_to_a_level_the_flow_had_none_for(self):
+        flow = leading(level=None)                                 # no level yet for this device
+        flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -20.0}}}, T0 + 100)
+        self.assertEqual((flow.level_db, flow.gain_db, flow.heard_db), (-20.0, -10.0, -20.0))
+
     def test_adopt_clears_gesture_pending_hold_stuck_and_rest(self):
         flow = leading(db=-7.5, pct=60.0, level=-13.5)
         step = of(F.SetWindows, flow.tick(T0 + 250))[0]
@@ -904,12 +1144,34 @@ class FollowMode(unittest.TestCase):
 
     def test_follow_forgets_the_gain_and_keeps_levels_raises_and_windows(self):
         flow = leading(raises=(T0 - 1,))
-        flow.reading(-9.0, 51.0, False, T0 + 50)
+        flow.reading(-10.02, 49.9, False, T0 + 50)                 # a gesture too small to set anything
         actions = flow.follow(T0 + 100)
         self.assertEqual(plain(actions), [F.Publish()])
         self.assertEqual((flow.lead, flow.gain_db, flow.applied_db), (False, None, None))
         self.assertEqual((flow.gesture, flow.pending, flow.hold, flow.sounding), (None, None, None, False))
-        self.assertEqual((flow.levels, flow.raise_times, flow.windows_db), ({'spk': -16.0}, [T0 - 1], -9.0))
+        self.assertEqual((flow.levels, flow.raise_times, flow.windows_db), ({'spk': -16.0}, [T0 - 1], -10.02))
+
+    def test_follow_settles_an_open_gesture_so_a_page_swap_keeps_the_raise(self):
+        # The page swaps itself in place half a second after a raise made while the music sounded. The raise settles
+        # at follow and is published, so the new page's store carries it, and lead entry does not drop it.
+        flow = leading()
+        flow.reading(-8.0, 52.0, False, T0 + 500)
+        done = flow.follow(T0 + 1_000)
+        self.assertEqual([(like.source, like.net_db) for like in of(F.Like, done)], [('hand', 2.0)])
+        self.assertEqual((flow.level_db, flow.raise_times), (-14.0, [T0 + 1_000]))
+        self.assertLess(done.index(F.Publish()), len(done))
+        flow.page(True, dict(MOMENT), -6.0, True, T0 + 1_200)
+        flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': dict(flow.levels)}}, T0 + 1_200)
+        self.assertEqual(flow.heard_db, -14.0, 'no drop at the new page')
+
+    def test_after_follow_the_next_lead_entry_waits_for_a_new_report(self):
+        flow = leading(gain=-10.0)
+        flow.follow(T0 + 100)
+        flow.adopt({'appliedGainDb': -10.0, 'store': {'levels': {'spk': -16.0}}}, T0 + 200)
+        self.assertFalse(flow.sounding, "the old page's report does not count")
+        self.assertEqual(flow.key_up(T0 + 300), ([], 'silent'))
+        flow.tick(T0 + 10_200)
+        self.assertEqual(flow.gain_db, -10.0, 'no drain while nothing sounds')
 
     def test_only_readings_are_tracked(self):
         flow = F.Flow(T0)
@@ -949,20 +1211,21 @@ class Readings(unittest.TestCase):
         step = of(F.SetWindows, flow.tick(T0 + 250))[0]
         flow.set_result(step, 'moved', -8.0, 58.5, T0 + 260)       # waiting for the page to play the higher gain
         flow.reading(-9.0, 55.0, False, T0 + 300)
-        self.assertEqual(flow.pending['kind'], 'down')
+        self.assertEqual(flow.state()['pending'], 'down')
         self.assertIsNotNone(flow.gesture)
         flow.reading(None, None, False, T0 + 400)
         self.assertEqual((flow.pending, flow.gesture, flow.windows_db, flow.windows_pct), (None, None, None, None))
         self.assertEqual(flow.gain_db, -5.5)
 
     def test_the_page_stops_counting_as_sounding_15_s_after_its_last_report(self):
-        flow = leading(gain=-2.0)                      # it already played above the level when the flow took over
+        flow = leading()
+        flow.reading(-9.7, 51.0, False, T0 + 100)      # a raise too small to set the level: heard 0.3 dB over it
         flow.tick(T0 + 14_999)
         self.assertTrue(flow.sounding)
-        self.assertEqual(flow.gain_db, -2.0 + F.DRAIN_DB)
+        self.assertEqual((flow.level_db, flow.gain_db), (-16.0, -6.0 + F.DRAIN_DB))
         actions = flow.tick(T0 + 15_000)
         self.assertFalse(flow.sounding)
-        self.assertEqual(flow.gain_db, -6.0, 'then the silence clamp')
+        self.assertAlmostEqual(flow.heard_db, -16.0, places=12, msg='then the silence clamp')
         self.assertIn(F.Publish(), actions)
 
     def test_state_has_the_published_fields(self):
@@ -1029,7 +1292,9 @@ class FlyoutRegressions(unittest.TestCase):
         done = flow.reading(db_of(32), 32.0, False, T0 + 1_000)
         actions, _ = flow.key_up(T0 + 1_100)
         done += actions
-        step = of(F.SetWindows, actions)[0]
+        steps = of(F.SetWindows, actions)
+        self.assertEqual(len(steps), 1, 'the gain has no room, so Windows takes the tap')
+        step = steps[0]
         after_pct = pct_of(step.target_db)
         done += flow.set_result(step, 'moved', step.target_db, after_pct, T0 + 1_100)
         done += flow.reading(db_of(after_pct - 2), after_pct - 2, False, T0 + 1_300)
@@ -1053,7 +1318,7 @@ class FlyoutRegressions(unittest.TestCase):
         self.assertEqual(flow.level_db, flow.heard_db)
 
     def test_a_long_drag_is_one_like_at_the_moment_it_began(self):
-        flow = self.start(30.0, -6.0, -30.0)
+        flow = self.start(30.0, -6.0, db_of(30) - 6.0)
         db, now, done = db_of(30), T0 + 1_000, []
         for i in range(20):
             db, now = db + 0.3, now + 150

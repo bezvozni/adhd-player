@@ -33,19 +33,20 @@ MUTANTS = [
     ('R2 drain while silent',
      "        if not (self.lead and self.audible):\n            return\n        self.raise_times",
      "        if not self.lead:\n            return\n        self.raise_times"),
-    ('R3 the settle comes one ms late', "if gesture is None or now - gesture['last_at'] < SETTLE_MS:",
-     "if gesture is None or now - gesture['last_at'] <= SETTLE_MS:"),
+    ('R3 the settle comes one ms late', "now - gesture['last_at'] < SETTLE_MS):",
+     "now - gesture['last_at'] <= SETTLE_MS):"),
     ('R3 a smaller raise is a like', 'RAISE_DB = 0.5 ', 'RAISE_DB = 0.45 '),
-    ('R3 RAISE_DB applied to lowerings', 'elif net <= -LOWER_DB:', 'elif net <= -RAISE_DB:'),
+    ('R3 RAISE_DB applied to lowerings', "if record['net_db'] <= -LOWER_DB:", "if record['net_db'] <= -RAISE_DB:"),
     ('R3 a raise lowers the level after the drain (no max)',
-     "self.levels[self._key] = heard if level is None else max(level, heard)", 'self.levels[self._key] = heard'),
-    ('R3 a gesture counts without sound', "if not gesture['sounded'] or not self.lead:", 'if not self.lead:'),
-    ('R3 sound later in the gesture does not count',
-     "self.gesture['sounded'] = self.gesture['sounded'] or heard_now", 'pass'),
+     'return heard if level is None else max(level, heard)', 'return heard'),
+    ('R3 a gesture counts without sound', 'heard_now = self.sounding and not muted', 'heard_now = not muted'),
+    ('R3 sound later in the gesture does not count', '            if heard_now:\n',
+     '            if heard_now and opened:\n'),
     ('R3 a hundredth is a gesture threshold of 0.05', 'abs(db - self.windows_db) > EPS_DB',
      'abs(db - self.windows_db) > 0.05'),
-    ('R4 the down step is not made up by the gain', 'self.gain_db = min(GAIN_CEIL_DB, self.gain_db + credited)',
-     'self.gain_db = min(GAIN_CEIL_DB, self.gain_db)'),
+    ('R4 the down step is not made up by the gain',
+     'self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, self.gain_db - moved))',
+     'self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, self.gain_db))'),
     ('R4 skip the wait for the page (up step)',
      "if pending['ready_at'] is None and self.applied_db <= pending['target_gain'] + EPS_DB:",
      "if pending['ready_at'] is None:"),
@@ -55,12 +56,12 @@ MUTANTS = [
     ('R4 the down step does not wait for the page',
      "self.pending = {'kind': 'down', 'phase': 'await_apply'", "self.pending = None and {'kind': 'down'"),
     ('R4 the up step keeps the gain Windows did not give',
-     'self.gain_db = min(self.gain_db + max(0.0, want - credited), self._up_gain_before(), GAIN_CEIL_DB)', 'pass'),
+     'self.gain_db = min(self.gain_db + max(0.0, want - gave), self._up_gain_before(), GAIN_CEIL_DB)', 'pass'),
     ('R4 no overshoot correction on an up step',
      '# Overshoot: Windows gave more than asked, so the gain drops by the excess (R1).\n'
      '                self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)', 'pass'),
     ('R4 a step that did not move does not grow the next',
-     'self.stuck = min(MAX_STUCK, self.stuck + 1) if credited < EPS_DB else 0', 'self.stuck = 0'),
+     'self.stuck = min(MAX_STUCK, self.stuck + 1) if gave < EPS_DB else 0', 'self.stuck = 0'),
     ('R4 steps grow without a cap', 'MAX_STUCK = 5', 'MAX_STUCK = 6'),
     ('R4 steps ignore the endpoint increment', 'return math.floor(db / self.inc_db + 1e-9) * self.inc_db', 'return db'),
     ('R4 return on a coarse endpoint', ' or self.inc_db > MAX_INC_FOR_RETURN_DB:', ':'),
@@ -68,7 +69,13 @@ MUTANTS = [
      'if not (self.lead and self.audible)'),
     ('R4 more than one step every 2 s', 'MOVE_EVERY_MS = 2_000', 'MOVE_EVERY_MS = 1_000'),
     ('R4 a wider home band', 'HOME_BAND_PCT = 1.0', 'HOME_BAND_PCT = 2.0'),
-    ('R4 the whole move is credited', 'want + max(self.inc_db, EPS_DB)', 'want + 100'),
+    # The cap the contract once had (want + one increment): rounding further down was not made up, and the music
+    # sank with nobody touching anything (the review of #282).
+    ("R4 a down step's rounding beyond one increment is not made up",
+     'self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, self.gain_db - moved))',
+     'self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, self.gain_db + min(-moved, want + max(self.inc_db, EPS_DB))))'),
+    ('R4 a down step read back higher is not taken off the gain', 'min(GAIN_CEIL_DB, self.gain_db - moved))',
+     'min(GAIN_CEIL_DB, self.gain_db - min(moved, 0.0)))'),
     ('R4 a changed step_up keeps its lowered gain',
      "            if kind == 'step_up':\n                self._restore_up_gain()\n            if kind in STEPS:\n"
      "                self.pending = None\n            self._windows_read",
@@ -78,11 +85,11 @@ MUTANTS = [
     ('R5 a half instead of a third', '(1 - r) / 3', '(1 - r) / 2'),
     ('R5 the gain takes everything', 'to_gain = min(up, -self.gain_db)', 'to_gain = up'),
     ('R5 a tap near the level still raises', 'AT_LEVEL_DB = 0.05', 'AT_LEVEL_DB = 0.0'),
-    ('R5 Windows rises at 100%', 'if not self.routed or self.windows_pct >= 100:', 'if not self.routed:'),
+    ('R5 Windows rises at 100%', 'if not self.routed or self.windows_pct >= 100 or', 'if not self.routed or'),
     ('R5 the tap publishes its gain after the Set', 'isinstance(action, (SetWindows, SetWindowsPct, Like))]',
      'isinstance(action, Like)]'),
     ('R5 a tap while silent', "        if not self.audible:\n            return [], 'silent'", ''),
-    ("R5 the tap's Windows move counts as the hand", "self.gesture['start_db'] += credited", 'pass'),
+    ("R5 the tap's Windows move counts as the hand", "self.gesture['start_db'] += moved", 'pass'),
     ('R5 no overshoot correction on a tap',
      "# A tap's Windows part overshot: the gain drops by the excess, so the tap lands where it was planned.\n"
      '                self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)', 'pass'),
@@ -92,10 +99,10 @@ MUTANTS = [
     ('R7 no clamp in silence', "        if self.lead and not self.audible:\n            self._clamp('silence', out)\n",
      ''),
     ('R7 no clamp when the music starts', "            self._clamp('starts sounding', out)\n", '            pass\n'),
-    ('R7 no clamp at lead entry', "            self._clamp('lead entry', out)\n", '            pass\n'),
+    ('R7 no clamp at lead entry', "        self._clamp('lead entry', out)\n", ''),
     ('R7 no clamp on a device change', "        self._clamp('device', out)\n", ''),
-    ('R7 the clamp ignores the floor', 'gain = max(GAIN_FLOOR_DB, min(self.gain_db, level - self.windows_db))',
-     'gain = min(self.gain_db, level - self.windows_db)'),
+    ('R7 the clamp ignores the floor', 'gain = max(GAIN_FLOOR_DB, min(self.gain_db, ceiling - self.windows_db))',
+     'gain = min(self.gain_db, ceiling - self.windows_db)'),
     ('R7 the page never goes stale', 'SOUNDING_STALE_MS = 15_000', 'SOUNDING_STALE_MS = 15_001'),
     ('R8 no first look', '        self._first_look(out)\n', ''),
     ('R9 the unknown device level is not moved', "self.levels[self.device_id] = self.levels.pop('')", 'pass'),
@@ -107,14 +114,12 @@ MUTANTS = [
     ('the like moment does not move on', "round(moment['pos'] + (now - self._moment_at) / 1000, 3)",
      "round(moment['pos'], 3)"),
     # Found by the independent invariant suite (test_flow_invariants.py) in the cross-check of #282.
-    ("R1 an up step's overshoot beyond one increment is the listener's", 'credited = max(0.0, moved)',
-     'credited = max(0.0, min(moved, want + max(self.inc_db, EPS_DB)))'),
+    ("R1 an up step's overshoot beyond one increment is the listener's", 'excess = gave - want',
+     'excess = min(gave, want + max(self.inc_db, EPS_DB)) - want'),
     ('R4 the up step raises Windows while the music is silent',
-     "if self.audible and self.routed:\n                    pending['phase'] = 'setting'",
-     "if self.routed:\n                    pending['phase'] = 'setting'"),
+     'if self.audible and self.routed and self.readback is None:', 'if self.routed and self.readback is None:'),
     ('R4 the up step raises Windows while the audio plays elsewhere',
-     "if self.audible and self.routed:\n                    pending['phase'] = 'setting'",
-     "if self.audible:\n                    pending['phase'] = 'setting'"),
+     'if self.audible and self.routed and self.readback is None:', 'if self.audible and self.readback is None:'),
     ('R4 an up step waits for the music forever',
      "elif now >= pending['deadline']:\n                    # R4 moves Windows only while audible",
      "elif False:\n                    # R4 moves Windows only while audible"),
@@ -128,6 +133,39 @@ MUTANTS = [
     ('R9 lead entry leaves the unknown device level behind',
      "        self._move_unknown_device_level()\n        if _finite(store.get('ceilingDb')):",
      "        if _finite(store.get('ceilingDb')):"),
+    # The review of #282, step 1: a raise the listener made while the music sounded must survive a pause before it
+    # settles, and a change made only in silence must not come back louder.
+    ('R3 the silence clamp takes back a sounded raise before it settles',
+     'ceiling = self._gesture_level(self.gesture)', 'ceiling = self.level_db'),
+    ('R3 the settle takes heard at the settle, not what the listener heard',
+     "            heard = gesture['heard']['heard_db']\n", '            heard = self.heard_db\n'),
+    ('R3 a raise that goes on in silence counts in full', '            if heard_now:\n',
+     "            if heard_now or self.gesture['sounded']:\n"),
+    ('R3 the gesture keeps its first sounded change, not its last', '            if heard_now:\n',
+     "            if heard_now and not self.gesture['sounded']:\n"),
+    ('R3 follow loses an open gesture', "            self._settle(now, out, why='follow')\n", '            pass\n'),
+    ('R3 a re-adopt loses an open gesture', "            self._settle(now, out, why='adopt')\n", '            pass\n'),
+    # The 'unknown' outcome of a set (the adapter's honest result, #284).
+    ("unknown: a step is undone as if nothing moved", "        if outcome == 'failed':\n",
+     "        if outcome in ('failed', 'unknown'):\n"),
+    ("unknown: the read-back is booked as the listener's", 'if action is not None and self.lead and _finite(db):',
+     'if False:'),
+    ('unknown: another step while a set waits for its read-back',
+     '        if self.readback is not None:\n            return                       # a set still waits',
+     '        if False:\n            return                       # a set still waits'),
+    ('unknown: an up step a tap cancelled still gives its gain back',
+     "        if pending is None or pending['kind'] != 'up':\n            return self.gain_db",
+     "        if pending is None or pending['kind'] != 'up':\n            return GAIN_CEIL_DB"),
+    ('unknown: a hold step while a set waits for its read-back',
+     'or self.windows_pct <= 0 or self.readback is not None:', 'or self.windows_pct <= 0:'),
+    # Spec additions of step 1 that had no test (the review of #282).
+    ("lead entry clamps only when the page has not reported sounding", "        self._clamp('lead entry', out)\n",
+     "        if not self.audible:\n            self._clamp('lead entry', out)\n"),
+    ("follow keeps the old page's sounding report", "        self._page_sounding = False\n        out.append(Log('follow'",
+     "        out.append(Log('follow'"),
+    ("R4 a drain ends a down step's wait in a rest",
+     "self.pending['target_gain'] = min(self.pending['target_gain'], self.gain_db)", 'pass'),
+    ('R4 a step that moved part of the way still grows the next', 'if gave < EPS_DB else 0', 'if gave < 0.2 else 0'),
 ]
 
 
@@ -141,8 +179,17 @@ def load(source):
     return module
 
 
+class StopAtFailure(unittest.TestResult):
+    """Stops at the first failed assertion. A test that only crashes does not stop the run: a mutant killed by a crash
+    alone would survive the next refactor that removes the crash, so the gate wants an assertion to fail."""
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self.stop()
+
+
 def run_suites(source):
-    """Runs the flow's tests against `source` in place of volume/flow.py; stops at the first failure."""
+    """Runs the flow's tests against `source` in place of volume/flow.py; stops at the first failed assertion."""
     saved = sys.modules['volume.flow'], volume.flow
     try:
         volume.flow = load(source)
@@ -152,8 +199,7 @@ def run_suites(source):
             tests = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(tests)
             suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(tests))
-        result = unittest.TestResult()
-        result.failfast = True
+        result = StopAtFailure()
         suite.run(result)
         return result
     finally:
@@ -173,8 +219,9 @@ class MutationGate(unittest.TestCase):
         for rule, old, new in MUTANTS:
             with self.subTest(rule):
                 self.assertEqual(source.count(old), 1, 'the mutant no longer applies to flow.py: update it')
-                self.assertFalse(run_suites(source.replace(old, new)).wasSuccessful(),
-                                 'no test fails when this rule is broken')
+                result = run_suites(source.replace(old, new))
+                self.assertTrue(result.failures, 'no test assertion fails when this rule is broken'
+                                + (f' (only errors: {result.errors[0][0].id()})' if result.errors else ''))
         self.assertLess(time.monotonic() - started, 60)
 
 
