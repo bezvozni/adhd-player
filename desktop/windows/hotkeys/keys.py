@@ -551,8 +551,9 @@ class Keys:
         self.unpeek()
 
     def _start_assign(self):
-        # The skip key's release while the prompt shows does not reach _release, so the pause is over here: else the
-        # next skip tap would only end it, and the answer to a volume tap would not show.
+        # The skip key's release while the prompt shows returns early in _release (assigning), before the pause
+        # branch, so the pause ends here: else the next skip tap would only end it, and the answer to a volume tap
+        # would not show.
         self.holding, self.paused_by_hold = False, False
         self.assigning, self.assigned = True, []
         self.tap.clear()
