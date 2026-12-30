@@ -1330,7 +1330,8 @@ class OpeningThePage(unittest.TestCase):
     """Page.navigate answers only once the browser has the page's response, so a late answer alone cannot say whether
     the worker or the browser held it (#283: one ran past the 10 s of a DevTools call on the runner). The worker
     serving the page to the test first and the navigation may each take PAGE_SLOW_S; slower, the case fails and names
-    the side. Every opening leaves a "page" note in the case's timeline."""
+    the side. The worker must also serve the test at the first try. Every opening leaves a "page" note in the case's
+    timeline."""
 
     URL = "http://127.0.0.1:8791/"
 
@@ -1511,8 +1512,7 @@ class OpeningThePage(unittest.TestCase):
 
     def test_a_navigation_slower_than_a_page_may_take_fails_and_names_the_worker(self):
         events = []
-        with self.served(events, answer(0.01, None, 2, REFUSED, 0.0), answer(0.05, TIMED_OUT, 1, TIMED_OUT, 0.05)), \
-                self.looks_every():
+        with self.served(events, answer(0.01), answer(0.05, TIMED_OUT, 1, TIMED_OUT, 0.05)), self.looks_every():
             page = self.page(NavigatingCdp(events, after=0.5))
             with self.assertRaises(AssertionError) as caught:
                 page.open(self.URL, timeout=5, slow=0.2)
@@ -1521,12 +1521,58 @@ class OpeningThePage(unittest.TestCase):
         self.assertRegex(text, r"the worker did not serve the page to the test at (\d+) of its tries and never served "
                                r"it in \1 of \1 requests, the first failure 0\.\d s in \(" + re.escape(TIMED_OUT) +
                                r"\): the worker stopped answering")
-        self.assertIn(f"after 2 tries that got no page, the first 0.0 s in ({REFUSED})", text)
+        self.assertIn("the worker had served the page to the test in 10 ms just before;", text)
         self.assertNotIn("the browser held", text)
         note = self.note(page)
         self.assertEqual((note["held_by"], note["served_tries_failed"], note["served_first_failure"]),
-                         ("worker", 2, REFUSED))
+                         ("worker", 0, None))
         self.assertEqual(note["failed"], text)
+
+    def test_a_worker_that_served_the_test_only_after_tries_that_got_no_page_fails_before_the_browser_is_asked(self):
+        # The worker had answered /api/ping a moment before, so a try that gets no page is its fault, however soon
+        # the page came after it. Asking the browser then would let a short outage of the worker pass.
+        events = []
+        with self.served(events, answer(0.3, None, 2, REFUSED, 0.0)):
+            page = self.page(NavigatingCdp(events))
+            with self.assertRaises(AssertionError) as caught:
+                page.open(self.URL)
+        text = str(caught.exception)
+        self.assertEqual(text, f"the worker served the page to the test only after 2 tries that got no page, the first "
+                               f"0.0 s in ({REFUSED}), 0.3 s in all: it had answered /api/ping before, so a try that "
+                               f"gets no page is a fault of the worker, and the browser was not asked to open "
+                               f"http://127.0.0.1:8791/")
+        self.assertEqual(events, [("served", self.URL, e2e.PAGE_LOAD_S)], "the browser was asked nothing")
+        note = self.note(page)
+        self.assertEqual((note["served_ms"], note["served_tries_failed"], note["served_first_failure"],
+                          note["held_by"], note["failed"]), (300, 2, REFUSED, "worker", text))
+        self.assertNotIn("navigated_ms", note)
+        self.assertNotIn("looks", note)
+        events = []
+        with self.served(events, answer(0.01, None, 1, TIMED_OUT, 0.0), answer(0.01)), self.looks_every():
+            with self.assertRaises(AssertionError) as caught:
+                self.page(NavigatingCdp(events, after=0.3)).open(self.URL, timeout=5, slow=0.2)
+        self.assertTrue(str(caught.exception).startswith("the worker served the page to the test only after 1 try "
+                                                         f"that got no page, the first 0.0 s in ({TIMED_OUT}), 0.0 s "
+                                                         "in all:"), str(caught.exception))
+        self.assertNotIn("Page.navigate", events, "a page in 10 ms after one try is no excuse either")
+
+    def test_a_real_worker_that_drops_the_tests_request_then_serves_it_fails_naming_the_worker(self):
+        base, hits = self.local_worker()           # "/closed-then-page" closes the first connection, then serves
+        events = []
+        page = self.page(NavigatingCdp(events, after=0.05))
+        with self.assertRaises(AssertionError) as caught:
+            page.open(base + "/closed-then-page")
+        text = str(caught.exception)
+        self.assertRegex(text, r"^the worker served the page to the test only after 1 try that got no page, the first "
+                               r"0\.\d s in \(RemoteDisconnected: [^)]*\), 0\.\d s in all: it had answered /api/ping "
+                               r"before, so a try that gets no page is a fault of the worker, and the browser was not "
+                               r"asked to open http://127\.0\.0\.1:\d+/closed-then-page$")
+        self.assertEqual((events, hits["/closed-then-page"]), ([], 2), "the page came at the second try, and the "
+                         "browser was asked nothing")
+        note = self.note(page)
+        self.assertEqual((note["served_tries_failed"], note["held_by"], note["failed"]), (1, "worker", text))
+        self.assertIn("RemoteDisconnected", note["served_first_failure"])
+        self.assertLess(note["served_ms"], 1000)
 
     def test_a_worker_slower_than_a_page_may_take_to_serve_the_test_fails_before_the_browser_is_asked(self):
         events = []
@@ -1581,14 +1627,28 @@ class OpeningThePage(unittest.TestCase):
         self.assertIn("120 tries, the last: " + REFUSED, str(caught.exception))
         self.assertNotIn("Page.navigate", events)
         self.assertEqual((self.note(page)["failed"], self.note(page)["held_by"]), (str(caught.exception), "worker"))
+        events = []                                     # a shorter wait, well under the 10 s a page may take
+        with self.served(events, answer(0.5, REFUSED, 2, REFUSED, 0.0)):
+            page = self.page(NavigatingCdp(events))
+            with self.assertRaises(AssertionError) as caught:
+                page.open(self.URL, timeout=0.5)
+        self.assertEqual(str(caught.exception), f"the worker did not serve the page {self.URL} to the test within "
+                                                f"0.5 s (2 tries, the last: {REFUSED}), so the browser could not open "
+                                                "it either")
+        self.assertEqual(events, [("served", self.URL, 0.5)])
+        note = self.note(page)
+        self.assertEqual((note["served_ms"], note["held_by"], note["failed"]), (500, "worker", str(caught.exception)))
 
     def test_a_worker_that_answers_with_an_error_fails_at_once(self):
         events = []
         with self.served(events, answer(0.002, "HTTP 500", 1, "HTTP 500", 0.002, wrong=True)):
+            page = self.page(NavigatingCdp(events))
             with self.assertRaises(AssertionError) as caught:
-                self.page(NavigatingCdp(events)).open(self.URL)
+                page.open(self.URL)
         self.assertIn("it answered with HTTP 500, a fault of the worker, not slowness", str(caught.exception))
         self.assertNotIn("Page.navigate", events)
+        self.assertEqual((self.note(page)["held_by"], self.note(page)["failed"]), ("worker", str(caught.exception)),
+                         "an answer in 2 ms that is not the page is put on the worker, not on slowness")
         events = []
         began = time.monotonic()
         with self.served(events, answer(0.01), answer(0.002, "HTTP 500", 1, "HTTP 500", 0.002, wrong=True)), \

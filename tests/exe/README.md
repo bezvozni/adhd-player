@@ -44,15 +44,16 @@ endpoint; a runner that fails this fails the class, not every case. Each case op
 the whole class about four minutes. Before Edge opens the page, the worker serves it to the test, and while Edge
 navigates the test asks the worker for the page every second, trying again when a request gets no answer. Each of
 the two may take `e2e.PAGE_SLOW_S` (10 s). A worker that serves the page to the test before the navigation only after
-more than that fails the case naming the worker, and Edge is not asked to open the page. A navigation slower than
-that fails and names the side that held it: the worker, when one of those requests took more than `e2e.LOOK_SLOW_S`
-(1 s) to get the page or any of its tries got no page, or else the browser. The test waits up to `e2e.PAGE_LOAD_S`
-for either only to learn how long it took. A worker that answers the page's address with anything but the page fails
-at once. Each case's `page` line in `cache/e2e.log`, and the class check's, says how long the two took, how many of
-the test's requests failed or were slow, the first failure and the side; it is saved even when setUp fails, and when
-DevTools fails during the navigation. When a case fails, its readings are in the player's `cache/e2e.log`, Windows'
-own events in `cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact
-and at the end of the job log, which also lists every case's page, whole-case and return lines from `cache/e2e.log`.
+more than that, or only after a try that got no page (it had answered `/api/ping` just before), fails the case naming
+the worker, and Edge is not asked to open the page. A navigation slower than that fails and names the side that held
+it: the worker, when one of those requests took more than `e2e.LOOK_SLOW_S` (1 s) to get the page or any of its tries
+got no page, or else the browser. The test waits up to `e2e.PAGE_LOAD_S` for either only to learn how long it took.
+A worker that answers the page's address with anything but the page fails at once. Each case's `page` line in
+`cache/e2e.log`, and the class check's, says how long the two took, how many of the test's requests failed or were
+slow, the first failure and the side; it is saved even when setUp fails, and when DevTools fails during the
+navigation. When a case fails, its readings are in the player's `cache/e2e.log`, Windows' own events in
+`cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact and at the end
+of the job log, which also lists every case's page, whole-case and return lines from `cache/e2e.log`.
 
 ## Findings
 
