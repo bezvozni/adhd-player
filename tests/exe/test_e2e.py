@@ -936,7 +936,9 @@ class Silence(unittest.TestCase):
 class OwnerLead(unittest.TestCase):
     """A case starts only once the volume owner (#285) leads its page audibly, not as soon as it has a level: the
     owner keeps the level it had while it followed, after the last case's page closed, so a tap right after 'ready'
-    could come before the owner leads the new page (a878a2e, case a1's first attempt)."""
+    could come before the owner leads the new page (a878a2e, case a1's first attempt). And only once the owner has a
+    level after that: a page with no stored level has none at the lead entry until the first look (R8) a tick later
+    (the review of #283: a fresh case whose lead came late found no level at its first self.level())."""
 
     def test_the_owner_leads_only_its_own_audible_page(self):
         leading = {"volume": "owner", "lead": True, "leadPid": 7, "audible": True, "levelDb": -10.5}
@@ -964,11 +966,13 @@ class OwnerLead(unittest.TestCase):
         with mock.patch.object(live, "api", side_effect=AssertionError("asked the worker")):
             self.assertTrue(ear.leads(7))
 
-    def test_set_up_waits_for_the_lead_after_the_level(self):
+    def test_set_up_waits_for_the_level_after_the_lead(self):
         source = inspect.getsource(cases.VolumeRules.setUp)
         level, lead = source.find("self.ear.level() is not None"), source.find("self.ear.leads(pid)")
-        self.assertGreater(level, 0)
-        self.assertGreater(lead, level, "setUp must wait until the owner leads this page before the case begins")
+        self.assertGreater(lead, 0, "setUp must wait until the owner leads this page before the case begins")
+        self.assertGreater(level, lead, "setUp must wait for the level the owner has once it leads this page: the "
+                           "level it kept from the last case's page passes at once, and a fresh page has none until "
+                           "the first look")
 
 
 def old_keys():

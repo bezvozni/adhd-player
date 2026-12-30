@@ -50,12 +50,13 @@ it: the worker, when one of those requests took more than `e2e.LOOK_SLOW_S` (1 s
 got no page, or else the browser. The test waits up to `e2e.PAGE_LOAD_S` for either only to learn how long it took.
 A worker that answers the page's address with anything but the page fails at once. Once the volume owner of #285
 answers `/api/volume/state`, a case begins only when that state says it leads the case's page and hears it (`lead`,
-`leadPid`, `audible`); its level alone may be the one it kept from the last case's page. Each case's `page` line in
-`cache/e2e.log`, and the class check's, says how long the two took, how many of the test's requests failed or were
-slow, the first failure and the side; it is saved even when setUp fails, and when DevTools fails during the
-navigation. When a case fails, its readings are in the player's `cache/e2e.log`, Windows' own events in
-`cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact and at the end
-of the job log, which also lists every case's page, whole-case and return lines from `cache/e2e.log`.
+`leadPid`, `audible`); its level alone may be the one it kept from the last case's page. Only then does the case wait
+for the level the owner has for that page, which a page with no stored level gets a tick after the lead, at the first
+look. Each case's `page` line in `cache/e2e.log`, and the class check's, says how long the two took, how many of the
+test's requests failed or were slow, the first failure and the side; it is saved even when setUp fails, and when
+DevTools fails during the navigation. When a case fails, its readings are in the player's `cache/e2e.log`, Windows' own
+events in `cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact and at
+the end of the job log, which also lists every case's page, whole-case and return lines from `cache/e2e.log`.
 
 ## Findings
 
