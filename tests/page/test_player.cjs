@@ -2090,7 +2090,7 @@ async function testBetGraphRescalesOnQueueGrowth(){
 // looks the same, two tracks look different even when they come from one platform.
 async function testTrackCardBackgroundFollowsTheTrack(){
   const page=gestureHarness(); await page.start();
-  const stage=()=>page.run("blocks['track-stage']"), ambient=page.dom.get('track-ambient'), row=page.dom.get('track-current');
+  const stage=()=>page.run("blocks['track-stage']"), ambient=page.run('document').getElementById('track-ambient'), row=page.run('document').getElementById('track-current');
   const accent=()=>row.style.setProperty?null:row.style['--track-accent'];
   // Pure colour rules.
   const a={artists:'Northern Relay',title:'Amber Lines'}, b={artists:'Mira Holt Trio',title:'Basalt'};
@@ -2130,8 +2130,9 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   const third=created.at(-1);
   created[1].onload(); created[0].onload();
   assert.deepEqual(ambient.children,[created[1]],'Until the new cover loads the old one stays, a late answer changes nothing');
-  assert.equal(accent(),stage().nameColor(b),'The new track has its own colour at once');
+  assert.equal(accent(),stage().nameColor({...a,videoId:'other-cover'}),'The old cover keeps its colour while it is on show');
   third.onload();
+  assert.equal(accent(),stage().nameColor(b),'The colour changes together with the cover');
   assert.deepEqual(ambient.children,[third],'The new cover replaces the old one');
   // A cover that fails both ways leaves only the colour.
   page.run("cur.videoId='broken'; cur.artwork_urls=['https://i.scdn.co/image/broken']; fit()");
@@ -2140,6 +2141,32 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   assert.equal(ambient.dataset.cover,'failed');
   const asked=created.length; page.run('fit(); fit()');
   assert.equal(created.length,asked,'A cover that failed is not asked for again on every redraw');
+  // The next address is tried when the first fails.
+  page.run("cur.videoId='two'; cur.artwork_urls=['https://i.scdn.co/image/gone','https://i.scdn.co/image/good']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(created.at(-1).getAttribute('src'),'https://i.scdn.co/image/good'); assert.equal(created.at(-1).crossOrigin,'anonymous');
+  created.at(-1).onload(); assert.equal(ambient.dataset.cover,'shown');
+  // The fade (agreed with the owner 2026-12-30): the new cover fades in over the old one, which goes when it ends.
+  const fades=[]; let calm=false;
+  const live=page.run('document').createElement;
+  page.run('document').createElement=tag=>{ const e=live(tag); e.animate=(frames,options)=>{ const fade={e,frames,options}; fades.push(fade); return fade }; return e };
+  page.run('window').matchMedia=()=>({matches:calm});
+  const to=name=>{ page.run(`cur.videoId='${name}'; cur.artwork_urls=['https://i.scdn.co/image/${name}']; fit()`); return created.at(-1) };
+  const good=ambient.children[0], one=to('one'); one.onload();
+  assert.deepEqual(ambient.children,[good,one],'The old cover stays under the new one'); assert.equal(fades.length,1);
+  assert.equal(fades[0].options.duration,700); assert.equal(fades[0].frames[0].opacity,0);
+  const two=to('skip2'); two.onload(); const skip3=to('skip3'); skip3.onload();
+  assert.equal(ambient.children.at(-1),skip3); assert(ambient.children.length<=3,'A series of skips does not pile up covers');
+  fades[0].onfinish(); assert.equal(ambient.children.at(-1),skip3,'An older fade that ends takes nothing newer away');
+  fades[2].onfinish(); assert.deepEqual(ambient.children,[skip3]);
+  const loads=created.length; to('never'); to('skip3');
+  assert.equal(created.length,loads+1,'An undone skip keeps the cover still on show'); assert.equal(ambient.dataset.cover,'shown'); assert.equal(fades.length,3);
+  calm=true; const still=to('still'); still.onload();
+  assert.equal(fades.length,3,'Reduced motion never fades'); assert.deepEqual(ambient.children,[still]);
+  page.run('document').createElement=live;
+  // A bright cover is darkened, so the text stays readable; a dark one is left as it is.
+  assert.equal(stage().coverDim(pixels([255,255,255])),.32); assert.equal(stage().coverDim(pixels([30,40,50])),1);
+  assert(stage().coverDim(pixels([230,220,40]))<.4); assert(stage().coverDim(pixels([20,40,200]))>.8,'A strong blue keeps its colour'); assert.match(still.style.filter,/brightness\(0\.32\)$/,'A cover that cannot be read is taken for white');
   // No cover at all: the colour of the name, nothing loaded.
   const before=created.length;
   page.run("cur.videoId='bare'; cur.artwork_urls=[]; fit()");
