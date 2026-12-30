@@ -12,6 +12,7 @@ FEAT_TAIL = re.compile(r"\s(feat|ft|featuring)\.?\s.*$", re.IGNORECASE)
 SQUARE = re.compile(r"\[[^\]]*\]")
 REMASTER = re.compile(r"\s+-\s+.*\bremaster.*$|\(\s*(\d{4}\s+)?remaster[^)]*\)", re.IGNORECASE)
 APOSTROPHE = re.compile(r"['\u2019\u2018`]")
+LEADING_THE = re.compile(r"^\s*the\s+(?=\S)", re.IGNORECASE)
 NOT_WORD = re.compile(r"[\W_]+")
 
 
@@ -58,6 +59,12 @@ def artist_names(artists):
     return [p.strip() for p in parts if normalise(p)]
 
 
+def name_forms(artists):
+    """The whole artists string and each name in it, also without a leading "The"."""
+    names = [artists, *artist_names(artists)]
+    return names + [short for name in names if (short := LEADING_THE.sub("", str(name or ""))) != name]
+
+
 def any_artist_in(text, artists):
     """Is one of the track's artists (or the whole artists string) named in text (a title, a channel)?"""
-    return contains(text, artists) or any(contains(text, name) for name in artist_names(artists))
+    return any(contains(text, name) for name in name_forms(artists))

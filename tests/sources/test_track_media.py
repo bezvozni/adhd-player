@@ -1,7 +1,7 @@
 """Issue #265: the worker finds the current track's music video, a live video, timed lyrics with a Russian
 translation, and Genius notes, and answers GET /api/track-media from its cache.
 
-Offline: YouTube Music (music.anon()) and every web answer (track_media.web.get_json) are fakes holding
+Offline: YouTube Music (music.anon()) and every web answer (track_media.http.get_json) are fakes holding
 recorded-style answers; the cache and the search cache go to a scratch folder under cache/.
 """
 import http.client
@@ -25,6 +25,7 @@ from track_media import genius, lyrics, translate, videos
 from track_media import http as web
 
 ARTIST, TITLE = "Mira Vale", "Liar"
+CLIP_QUERY = f"{ARTIST} {TITLE} official music video"
 OMV, ATV = videos.OMV, videos.ATV
 OK_EMBED = {"status": "OK", "playableInEmbed": True}
 
@@ -102,7 +103,7 @@ def google(q):
 
 
 class FakeWeb:
-    """track_media.web.get_json: LRCLIB, Genius and Google Translate answers by URL; an exception value is raised."""
+    """track_media.http.get_json: LRCLIB, Genius and Google Translate answers by URL; an exception value is raised."""
 
     def __init__(self):
         self.lrclib_get = None
@@ -285,6 +286,11 @@ class LyricsTests(Base):
             self.find_lyrics()
         self.assertEqual((caught.exception.value["source"], caught.exception.value["timed"]), ("LRCLIB", False))
 
+    def test_an_lrclib_search_answer_of_another_shape_is_a_failure(self):
+        self.web.lrclib_search = {"error": "busy"}
+        with self.assertRaises(web.Failed):
+            self.find_lyrics()
+
 
 class WordTimeTests(unittest.TestCase):
     def test_each_word_gets_a_share_proportional_to_its_letters_plus_one(self):
@@ -313,7 +319,7 @@ class VideoTests(Base):
 
     def test_search_skips_lyric_live_and_cover_videos(self):
         self.watch(tracks=[track("liarSong", "Liar", ATV)])
-        self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [
+        self.yt.searches[("videos", CLIP_QUERY)] = [
             hit("lyricVid", "Mira Vale - Liar (Lyrics)"),
             hit("liveVid", "Mira Vale - Liar (Live at Paradiso)"),
             hit("coverVid", "Liar - Mira Vale cover", artist="Someone Else"),
@@ -351,16 +357,69 @@ class VideoTests(Base):
                                      ARTIST, TITLE)
         self.assertGreater(own, reupload)
 
+    def test_a_fan_channel_that_holds_the_artists_name_is_not_the_artist(self):
+        for channel, own in (("Mira Vale", True), ("Mira Vale Official", True), ("The Mira Vale", True),
+                             ("MiraValeVEVO", True), ("Mira Vale - Topic", True), ("Mira Vale Brasil", False),
+                             ("Mira Vale fan channel", False), ("Best of Mira Vale", False)):
+            with self.subTest(channel):
+                clip = hit("x", "Mira Vale - Liar", artist=channel)
+                self.assertEqual((videos.own_channel(clip, ARTIST), bool(videos.clip_score(clip, ARTIST, TITLE))),
+                                 (own, own))
+        fan, own = (hit(n, "Mira Vale - Liar (Live)", artist=a) for n, a in (("fan", "Mira Vale Brasil"), ("own", ARTIST)))
+        self.yt.searches[("videos", f"{ARTIST} {TITLE} live")] = [fan, own]
+        self.assertEqual(videos.live(SONG, ARTIST, TITLE, 200)["id"], vid("own"))
+
+    def test_a_song_title_that_holds_the_artists_name_does_not_name_the_artist(self):
+        cover = hit("x", "Killer Queen (Official Video)", artist="Someone")
+        self.assertFalse(videos.clip_score(cover, "Queen", "Killer Queen"))
+        self.assertFalse(videos.live_ok(hit("x", "Killer Queen live", artist="Someone"), "Queen", "Killer Queen"))
+        self.assertTrue(videos.clip_score(hit("x", "Queen - Killer Queen (Official Video)", artist="A Label"), "Queen",
+                                          "Killer Queen"))
+        self.assertTrue(videos.clip_score(hit("x", "Killer Queen", artist="Queen Official"), "Queen", "Killer Queen"))
+
+    def test_another_performers_official_video_is_not_the_clip(self):
+        for title, good in (("Mira Vale: Liar (Holy Howlers Official Video)", False),
+                            ("Holy Howlers - Liar (Mira Vale) [Official Video]", False),
+                            ("Mira Vale - Liar official fan edit", False),
+                            ("Mira Vale - Liar (Official Video) [4K Remastered]", True),
+                            ("Mira Vale - Liar (Официальный клип, 2019)", True),
+                            ("Mira Vale - Liar (премьера клипа)", True)):
+            with self.subTest(title):
+                self.assertEqual(bool(videos.clip_score(hit("x", title, artist="Uploads"), ARTIST, TITLE)), good)
+        self.assertTrue(videos.clip_score(hit("x", "Cranberries - Zombie (Official Video)", artist="Uploads"),
+                                          "The Cranberries", "Zombie"))
+
+    def test_teasers_albums_and_far_longer_videos_are_not_the_clip(self):
+        for words in ("Full Album", "teaser", "Trailer", "Making Of", "behind the scenes", "Dance Practice", "тизер",
+                      "альбом"):
+            with self.subTest(words):
+                self.assertFalse(videos.clip_score(hit("x", f"Mira Vale - Liar ({words})"), ARTIST, TITLE))
+        for words in ("Audio", "Visualizer"):
+            self.assertFalse(videos.live_ok(hit("x", f"Mira Vale - Liar (Live) {words}"), ARTIST, TITLE))
+        self.yt.searches[("videos", CLIP_QUERY)] = [hit("hour", "Mira Vale - Liar", seconds=3600),
+                                                             hit("right", "Mira Vale - Liar", seconds=260)]
+        found = videos.clip(SONG, ARTIST, TITLE, lambda: {}, 200)
+        self.assertEqual(found["id"], vid("right"))
+
+    def test_a_refusal_to_answer_about_a_video_is_not_a_video_that_may_not_play(self):
+        with patch.object(self.yt, "get_song", lambda v: self.said):
+            for self.said in ({}, None, {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                                               "reason": "Sign in to confirm you\u2019re not a bot"}}):
+                with self.subTest(self.said), self.assertRaises(web.Failed):
+                    videos.embeddable(SONG)
+            self.said = {"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age"}}
+            self.assertFalse(videos.embeddable(SONG))
+
     def test_an_unembeddable_candidate_is_skipped_for_the_next(self):
         self.watch(tracks=[track("liarSong", "Liar", OMV)])
         self.yt.blocked.add(SONG)
-        self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [hit("officVid", "Mira Vale - Liar (Official Video)")]
+        self.yt.searches[("videos", CLIP_QUERY)] = [hit("officVid", "Mira Vale - Liar (Official Video)")]
         found = videos.clip(SONG, ARTIST, TITLE, track_media.Track(SONG, ARTIST, TITLE, 200).watch)
         self.assertEqual(found["id"], vid("officVid"))
         self.assertEqual(self.yt.checked(), [SONG, vid("officVid")])
 
     def test_a_search_hit_found_while_the_official_video_could_not_be_checked_is_tried_again(self):
-        self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [hit("plainVid", "Mira Vale - Liar")]
+        self.yt.searches[("videos", CLIP_QUERY)] = [hit("plainVid", "Mira Vale - Liar")]
         self.watch(tracks=[track("liarSong", "Liar", OMV)])
         self.yt.song_errors[SONG] = ConnectionError("offline")
         with self.assertRaises(web.Partial) as caught:
@@ -380,7 +439,7 @@ class VideoTests(Base):
         self.assertEqual(caught.exception.value["id"], vid("kexp"))
 
     def test_at_most_four_videos_are_checked(self):
-        self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [hit(f"blocked{i}", f"Mira Vale - Liar {i}")
+        self.yt.searches[("videos", CLIP_QUERY)] = [hit(f"blocked{i}", f"Mira Vale - Liar {i}")
                                                              for i in range(6)]
         self.yt.blocked.update(vid(f"blocked{i}") for i in range(6))
         self.assertIsNone(videos.clip(None, ARTIST, TITLE, lambda: {}))
@@ -424,7 +483,7 @@ class TranslateTests(Base):
             self.assertEqual({k: params[k] for k in ("client", "sl", "tl", "dt")},
                              {"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t"})
 
-    def test_a_chunk_that_comes_back_with_another_line_count_goes_line_by_line(self):
+    def test_a_chunk_that_comes_back_with_another_line_count_goes_in_halves(self):
         def merging(q):
             answer = google(q)
             if "\n" in q:   # Google joined two lines into one
@@ -433,7 +492,7 @@ class TranslateTests(Base):
             return answer
         self.web.google = merging
         self.assertEqual(translate.to_russian(["one", "two", "three"]), ["RU one", "RU two", "RU three"])
-        self.assertEqual([c[1]["q"] for c in self.web.calls], ["one\ntwo\nthree", "one", "two", "three"])
+        self.assertEqual([c[1]["q"] for c in self.web.calls], ["one\ntwo\nthree", "one", "two\nthree", "two", "three"])
 
     def test_a_long_note_is_cut_for_the_request_and_joined_back(self):
         note = " ".join(["Это длинное предложение о песне."] * 40) + "\nSecond paragraph."
@@ -448,6 +507,11 @@ class TranslateTests(Base):
         self.assertIsNone(translate.to_russian(["Я был лжецом"]))
         lyr = {"language": "ru", "lines": [{"text": "Я был лжецом"}]}
         self.assertEqual(translate.texts_of(lyr, None), ([], [], ""))
+
+    def test_an_empty_translation_is_a_failure(self):
+        self.web.google = [[], None, "en"]
+        with self.assertRaises(web.Failed):
+            translate.to_russian(["one"])
 
     def test_a_failure_raises_so_nothing_gets_a_russian_line(self):
         self.web.google = web.Failed("HTTP 429")
@@ -706,6 +770,30 @@ class LookupTests(Base):
         track_media.save(track_media.read(SONG))   # saved once the folder takes it again
         self.assertTrue(track_media.cache_path(SONG).exists())
         self.assertEqual(track_media._unsaved, {})
+
+    def test_half_an_emoji_does_not_stop_the_answer_from_being_saved(self):
+        self.yt.lyrics["MPLYt_liar"] = {"lyrics": [LyricLine("Fire \ud83d", 1000, 2000, 1)], "source": None,
+                                        "hasTimestamps": True}
+        track_media.lookup(SONG, ARTIST, TITLE, 200)
+        track_media.run_queued()
+        self.assertTrue(track_media.cache_path(SONG).exists())
+        answer = track_media.lookup(SONG, ARTIST, TITLE, 200)
+        self.assertEqual((answer["pending"], answer["lyrics"]["lines"][0]["text"]), ([], "Fire ?"))
+        with self.assertRaises(ValueError):   # a value that slipped through leaves no tmp file behind
+            track_media.write({"v": "half", "bad": "\ud83d"})
+        self.assertFalse(list(track_media.cache_dir().glob("*.tmp")))
+        track_media.save({"v": "half", "bad": "\ud83d"})
+        self.assertIn("half", track_media._unsaved)
+
+    def test_a_request_without_names_does_not_hide_the_media_from_a_later_one_with_them(self):
+        self.yt.watch.clear()
+        track_media.lookup(SONG)
+        track_media.run_queued()
+        self.assertIsNone(track_media.lookup(SONG)["genius"])
+        self.assertEqual(track_media.lookup(SONG)["pending"], [])
+        self.assertIn("genius", track_media.lookup(SONG, ARTIST, TITLE, 200)["pending"])
+        track_media.run_queued()
+        self.assertTrue(track_media.lookup(SONG, ARTIST, TITLE, 200)["genius"])
 
     def test_a_stale_tmp_file_is_removed_when_the_cache_is_pruned(self):
         track_media.cache_dir().mkdir(parents=True)

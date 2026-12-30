@@ -98,8 +98,10 @@ def from_lrclib(artist, title, duration):
             return None, None, True
     if not (hit and hit.get("syncedLyrics")):
         found = http.get_json(f"{LRCLIB}/search", {"artist_name": artist, "track_name": title}, headers)
-        best = _closest([h for h in found if isinstance(h, dict) and _same_title(h.get("trackName"), title)]
-                        if isinstance(found, list) else [], duration)
+        if found is not None and not isinstance(found, list):
+            raise http.Failed("LRCLIB search: unexpected answer")
+        best = _closest([h for h in found or [] if isinstance(h, dict) and _same_title(h.get("trackName"), title)],
+                        duration)
         if best and best.get("syncedLyrics"):
             hit = best
         elif best and not hit:

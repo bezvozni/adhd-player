@@ -53,7 +53,7 @@ _thread = [None]
 
 def lookup(v, artist="", title="", duration=None):
     """The contract's answer for this track from the cache; what is missing or due is queued for the background."""
-    answer, due = plan(v, read(v), time.time())
+    answer, due = plan(v, known(v, artist, title), time.time())
     if due:
         schedule(v, artist or "", title or "", duration)
     return answer
@@ -145,12 +145,32 @@ def read(v):
     return entry if isinstance(entry, dict) and entry.get("v") == v else {}
 
 
+def known(v, artist, title):
+    """The cached entry. One looked up without the artist and the title found nothing by name: once they are known, its
+    "not found" parts are due again."""
+    entry = read(v)
+    if artist and title and entry and not (entry.get("artist") and entry.get("title")):
+        entry["parts"] = {name: part for name, part in (entry.get("parts") or {}).items() if part.get("value") is not None}
+    return entry
+
+
+def clean(value):
+    """The value with half characters (a lone surrogate from a broken emoji) replaced: they cannot be saved or sent."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {key: clean(each) for key, each in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(each) for each in value]
+    return value
+
+
 def save(entry):
     """write() the entry; when it cannot be saved, keep it in memory (read() answers from there) and go on."""
     v = entry["v"]
     try:
         write(entry)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         with _cond:
             _unsaved[v] = copy.deepcopy(entry)
             _unsaved.move_to_end(v)
@@ -172,7 +192,7 @@ def write(entry):
         new = not path.exists()
         tmp.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
         _replace(tmp, path)
-    except OSError:
+    except (OSError, ValueError):
         try:
             tmp.unlink()
         except OSError:
@@ -300,6 +320,17 @@ class Track:
             raise self._song[1]
         return self._song[0]
 
+    def name(self):
+        """(artist, title), read from YouTube Music when the request did not say them; "" when unknown."""
+        if not (self.artist and self.title):
+            try:
+                tracks = (self.watch() or {}).get("tracks") or []
+            except Exception:
+                tracks = []
+            first = tracks[0] if tracks and isinstance(tracks[0], dict) else {}
+            self.artist, self.title = self.artist or music.names(first), self.title or first.get("title") or ""
+        return self.artist, self.title
+
     def watch(self):
         if self._watch is None:
             try:
@@ -334,7 +365,7 @@ def _find(part, track, parts):
     if part == "lyrics":
         found = lyrics.find(song_id, track.artist, track.title, track.duration, track.watch)
     elif part == "clip":
-        found = videos.clip(song_id, track.artist, track.title, track.watch)
+        found = videos.clip(song_id, track.artist, track.title, track.watch, track.duration)
     elif part == "live":
         clip = (parts.get("clip") or {}).get("value") or {}
         found = videos.live(song_id, track.artist, track.title, track.duration, {track.v, clip.get("id")})
@@ -352,18 +383,20 @@ def _find(part, track, parts):
 
 def work(v, artist, title, duration):
     """Look up what this track is missing, saving each part as soon as it is done."""
-    entry = read(v) or {"v": v}
+    entry = known(v, artist, title) or {"v": v}
+    track = Track(v, artist, title, duration)
+    if not (artist and title):
+        artist, title = track.name()
     entry.update(v=v, artist=artist, title=title, duration=duration)
     parts = entry.setdefault("parts", {})
-    track = Track(v, artist, title, duration)
     for part in PARTS[:4]:
         if not status(parts.get(part), time.time())[1]:
             continue
         try:
-            parts[part] = {"value": _find(part, track, parts), "found_at": time.time()}
+            parts[part] = {"value": clean(_find(part, track, parts)), "found_at": time.time()}
         except http.Partial as e:   # shown now, looked up again after RETRY_S
             now = time.time()
-            parts[part] = {"value": e.value, "found_at": now, "failed_at": now}
+            parts[part] = {"value": clean(e.value), "found_at": now, "failed_at": now}
             music.log(f"track media: {part} for {v} kept a fallback: {str(e)[:160]}")
         except Exception as e:
             parts[part] = dict(parts.get(part) or {}, failed_at=time.time())
@@ -377,7 +410,7 @@ def work(v, artist, title, duration):
     if record.get("of") == key and not status(record, time.time())[1]:
         return
     try:
-        parts["translation"] = {"value": translate.for_track(*texts), "found_at": time.time(), "of": key}
+        parts["translation"] = {"value": clean(translate.for_track(*texts)), "found_at": time.time(), "of": key}
     except Exception as e:
         parts["translation"] = dict(record if record.get("of") == key else {}, failed_at=time.time(), of=key)
         music.log(f"track media: translation for {v} failed: {type(e).__name__} {str(e)[:160]}")

@@ -67,8 +67,11 @@ def _chunk(lines, first):
     if first and language == "ru":
         return None
     out = text.split("\n")
-    if len(out) != len(lines):
-        out = [_ask(line)[0].replace("\n", " ") for line in lines]
+    if len(out) != len(lines):   # halves, not single lines: a long song must not send dozens of requests in a row
+        if len(lines) == 1:
+            return [text.replace("\n", " ").strip()]
+        half = len(lines) // 2
+        return _chunk(lines[:half], first=False) + _chunk(lines[half:], first=False)
     return [line.strip() for line in out]
 
 
@@ -78,6 +81,8 @@ def _ask(text):
     if not isinstance(data, list) or not data or not isinstance(data[0], list):
         raise http.Failed("translation: unexpected answer")
     translated = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and isinstance(seg[0], str))
+    if text.strip() and not translated.strip():
+        raise http.Failed("translation: empty answer")
     language = data[2] if len(data) > 2 and isinstance(data[2], str) else ""
     return translated, language
 
