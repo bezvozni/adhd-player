@@ -32,7 +32,11 @@ endpoint does compare-and-set with several tapers and grids, and a fake page pla
   -40 dB gain floor stops it; the same holds when the music starts sounding, at lead entry and after a device change.
   While a gesture is open, the level here is the one that gesture's record will set. While a failed read left Windows
   unknown, the same holds by the last Windows known at a failed read and a tick while the music is silent (not
-  sounding, or muted), when it starts sounding and at lead entry; music that may sound is not clamped then.
+  sounding, or muted), when it starts sounding and at lead entry; music that may sound is not clamped then. After an
+  in-place page swap (follow(), then lead entry), until the new page's first report after it, the music may still
+  sound: these clamps hold heard to the higher of the level and what was heard just before follow() (by the last
+  Windows known), while no report since said the music stopped, a page reported within 15 s, and Windows is neither
+  muted nor under 2% (the seventh review of #282). So the swap is never an audible drop.
 - A set may come back 'unknown' (it went through, its read-back failed). The rig then reads Windows again, at once or a
   little later; that reading is the set's read-back, and the flow makes no other Windows set until it arrives (a
   device change or follow() ends the wait too). A SetWindows's read-back re-baselines the flow: no gesture, no like,
@@ -42,12 +46,18 @@ endpoint does compare-and-set with several tapers and grids, and a fake page pla
   report (whole percent while reporting 0.03125 dB, 2% steps with no increment), so a read-back can lie well beyond
   any rounding the flow allows: it must still never be louder than planned.
 - A read may fail (reading(None)): a COM error on the same device. The rig fails some ordinary reads by a counter,
-  more often inside a gesture. A failed read is no change: an open gesture stays as it was (the fifth review of #282).
-  The first finite reading after it clamps (R7) with the level an open gesture will set, or with heard at the last
-  Windows known (with the gain from before that reading) when that is higher: it takes off only what rose while
-  Windows was unknown (the sixth review of #282). With no gesture open it opens none. With one open, it is that gesture's next change when the flow made no set since (a plain failed read, or a
-  hold step's failed re-read), and otherwise (the flow's own SetWindows went through unseen) the gesture's start moves
-  by all that moved and nothing else of it changes. No gesture settles at a tick while Windows is unknown.
+  more often inside a gesture, and sends each failed read as unmuted, as #284's adapter does. A failed read knows
+  nothing about mute, so the flow keeps the last mute state known (the seventh review of #282). A failed read is no
+  change: an open gesture stays as it was (the fifth review of #282). The first finite reading after it clamps (R7)
+  with the level an open gesture will set, or with heard as the flow planned it (with the gain from before that
+  reading) when that is higher: the last Windows known, or the target of the flow's own set that went through unseen.
+  It takes off only what rose while Windows was unknown (the sixth and seventh reviews of #282). With no gesture open
+  it opens none. With one open, it is that gesture's next change when the flow made no set since (a plain failed
+  read, or a hold step's failed re-read), and otherwise (the flow's own SetWindows went through unseen) the gesture's
+  start moves by all that moved and nothing else of it changes. No gesture settles at a tick while Windows is
+  unknown.
+- The walks also swap the page in place: follow(), then a lead entry, sometimes while a failed read left Windows
+  unknown, sometimes with a new page that plays louder, its first report before or after the lead entry.
 - A tap plans against the level an open gesture will set (by the rig's own record), and while a raise waits for its
   read-back, from where that raise put Windows (R5).
 - Once a return step moved more than it asked, every step measures one endpoint step where it landed (one percent
@@ -422,7 +432,9 @@ class Rig:
         self.readbacks = 0         # read-backs taken at once; every third of them fails too
         self.reads = 0             # ordinary reads while leading; some of them fail first (see read)
         self.failing_reads = True  # a scenario that places its own failed reads turns the counter off
-        self.gap = None            # (last Windows dB known, the flow's own SetWindows unseen) since a failed read
+        self.gap = None            # since a failed read: (last Windows dB known, own SetWindows unseen, its target)
+        self.swap = None           # heard just before follow() while the music may have sounded (an in-place swap)
+        self.last_report_at = now  # the last page report, for the swap's 15 s
         self.cur_gap = None        # the gap the current finite reading ends
         self.late = False          # the current reading is an open gesture's next change after a failed read
         self.exempt = 0.0
@@ -461,6 +473,15 @@ class Rig:
             return max((v for _, v in self.thist), default=NEG)
         self.fhist = [(t, v) for t, v in self.fhist if t >= cut]
         return max((v for _, v in self.fhist), default=NEG)
+
+    @staticmethod
+    def may_sound(muted, W, pct):
+        """Windows lets the music be heard: not muted, and not known under 2%."""
+        return not muted and (W is None or (pct is not None and pct >= 2.0))
+
+    def swap_kept(self, muted, W, pct):
+        """R7 during an in-place page swap: heard just before follow() while the music may still sound, else None."""
+        return self.swap if self.swap is not None and self.may_sound(muted, W, pct) else None
 
     def fail(self, inv, msg):
         tail = "; ".join(f"{t}ms {lab}: true {th if th is None else round(th, 3)} level "
@@ -548,8 +569,9 @@ class Rig:
             if args[0] is None:
                 if pre.W is not None:
                     # A failed read: the last Windows known, and whether the flow's own SetWindows (not a held key's
-                    # step, which is the listener's) went through with nobody reading where it landed.
-                    self.gap = (pre.W, isinstance(self.cur_readback, flow.SetWindows))
+                    # step, which is the listener's) went through with nobody reading where it landed, and its target.
+                    own = isinstance(self.cur_readback, flow.SetWindows)
+                    self.gap = (pre.W, own, self.cur_readback.target_db if own else None)
             else:
                 self.cur_gap, self.gap = self.gap, None
                 # R3: a failed read inside an open gesture with no own set since: all that moved is the listener's,
@@ -563,6 +585,18 @@ class Rig:
             if name == "device":
                 # A new baseline: the last Windows known was another endpoint's, or this one's before a re-acquire.
                 self.gap = None
+                self.swap = None
+            elif pre.lead:
+                # R7: the page may swap itself in place while the music plays on. What was heard just before, by the
+                # last Windows known, while the music may sound (the page sounds, or an earlier swap still holds; not
+                # muted; Windows not under 2%), holds for the clamps until the new page's first report after the next
+                # lead entry (the seventh review of #282).
+                W = pre.W if pre.W is not None else (self.gap[0] if self.gap else None)
+                may = (pre.sounding or self.swap is not None) and self.may_sound(pre.muted, pre.W, pre.pct)
+                self.swap = W + pre.gain if may and W is not None else None
+        elif name == "tick" and self.swap is not None and self.now - self.last_report_at >= 15_000:
+            # No page has reported for 15 s: the music counts as silent, so the swap no longer holds.
+            self.swap = None
         result = getattr(f, name)(*args)
         said = None
         if name == "key_up":
@@ -576,6 +610,11 @@ class Rig:
             self.fail("API", f"{name} must return a list of actions, got {type(actions).__name__}")
         post = Snap(f)
         self.check_call(name, args, pre, post, actions, said)
+        if name == "page":
+            self.last_report_at = self.now
+            if pre.lead or not args[0]:
+                # The first report after a lead entry ends a swap, and so does any report that the music is silent.
+                self.swap = None
         for action in actions:
             if isinstance(action, flow.Publish):
                 self.page.publish(self.now, f.state())
@@ -628,8 +667,9 @@ class Rig:
             self.readbacks += 1
             if self.readbacks % 3 == 0:
                 # The owner's read-back fails too: the wait ends with Windows unknown, and the next read is a new
-                # baseline that clamps (R7; the fourth review of #282).
-                self.call("reading", None, None, ep.muted, self.now)
+                # baseline that clamps (R7; the fourth review of #282). GetMute fails with it, so #284's adapter sends
+                # the failed read as unmuted.
+                self.call("reading", None, None, False, self.now)
                 self.schedule(self.now + 250, "read")
             else:
                 self.call("reading", ep.db, ep.pct, ep.muted, self.now)
@@ -905,12 +945,14 @@ class Rig:
         # The silence clamp holds heard to the level, and while a gesture is open to the level it will set. While a
         # failed read left Windows unknown it clamps with the last Windows known, but only while the flow knows the
         # music is silent (not sounding, or muted): music that may sound is not clamped (the sixth review of #282).
+        # During an in-place page swap, while the music may sound, heard just before follow() stays.
         ceil = ceiling(post.level, self.g_rec if post.gesture is not None else None)
+        swap = self.swap_kept(post.muted, post.W, post.pct)
         W = post.W
         if W is None and self.gap is not None and (not post.sounding or post.muted):
             W = self.gap[0]
         if post.lead and not post.audible and ceil is not None and W is not None:
-            cap = max(ceil, W + FLOOR) + EPS
+            cap = max(ceil, W + FLOOR, swap if swap is not None else NEG) + EPS
             if W + post.gain > cap + TOL:
                 known = post.W is not None
                 self.fail("I7", f"not audible, yet heard {W + post.gain:.3f} dB (Windows {W:.3f}, known {known}) is "
@@ -922,6 +964,8 @@ class Rig:
             if ceil is not None and W is not None:
                 ceils = [v for v in gesture_levels(post.level, self.g_rec if post.gesture is not None else None)
                          if v is not None] or [ceil]
+                if swap is not None:
+                    ceils = [max(c, swap) for c in ceils]
                 options = [max(FLOOR, min(g, c - W)) for g in options for c in ceils]
             if not any(close(post.gain, g, 1e-6) for g in options):
                 self.fail("R2", f"the gain moved {pre.gain:.4f} -> {post.gain:.4f} at a silent tick (expected one of "
@@ -929,8 +973,12 @@ class Rig:
 
     def check_page(self, args, pre, post, actions, said):
         ceil = ceiling(pre.level, self.g_rec if post.gesture is not None else None)
+        # The first report after an in-place page swap's lead entry: the music may have played on, so heard just
+        # before follow() stays while it may sound (the seventh review of #282).
+        swap = self.swap_kept(pre.muted, pre.W, pre.pct)
+        swap = swap if swap is not None else NEG
         if pre.lead and not pre.sounding and post.sounding and ceil is not None and post.W is not None:
-            cap = max(ceil, post.W + FLOOR) + EPS
+            cap = max(ceil, post.W + FLOOR, swap) + EPS
             if post.heard > cap + TOL:
                 self.fail("I7", f"the music started sounding at {post.heard:.3f} dB over the level {ceil:.3f}")
         if pre.lead and not pre.sounding and post.sounding and ceil is not None and post.W is None and self.gap:
@@ -938,7 +986,7 @@ class Rig:
             # known: a raise the flow saw in silence, then a failed read before the next tick, once let it start up
             # to 34.6 dB over the level (the sixth review of #282).
             last = self.gap[0]
-            cap = max(ceil, last + FLOOR) + EPS
+            cap = max(ceil, last + FLOOR, swap) + EPS
             if last + post.gain > cap + TOL:
                 self.fail("I7", f"the music started sounding while Windows is unknown at {last + post.gain:.3f} dB "
                                 f"by the last Windows known {last:.3f}, over the level {ceil:.3f}")
@@ -952,11 +1000,15 @@ class Rig:
                 # A failed read is no change: dropping the gesture let the next reading's clamp take back what the
                 # listener set while the music sounded (the fifth review of #282).
                 self.fail("I3", f"a failed read changed the open gesture {pre.gesture} -> {post.gesture}")
-            # R7: while the music is silent (the failed read's mute state taken first), the silence clamp comes at
-            # once with the last Windows known, before it is forgotten; music that may sound is never clamped here
-            # (the sixth review of #282). Once Windows is unknown already, "silent" is what the flow knows: not
-            # sounding, or muted.
-            muted = bool(args[2])
+            # A failed read knows nothing about mute: it keeps the last mute state known, and its own can only add
+            # a mute (#284's adapter sends False). Taken as an unmute, a raise seen while muted sounded 6 dB over the
+            # level after the unmute (the seventh review of #282).
+            muted = pre.muted or bool(args[2])
+            if post.muted != muted:
+                self.fail("I3", f"a failed read (muted {args[2]}) after muted {pre.muted} left muted {post.muted}")
+            # R7: while the music is silent, the silence clamp comes at once with the last Windows known, before it is
+            # forgotten; music that may sound is never clamped here (the sixth review of #282). Once Windows is
+            # unknown already, "silent" is what the flow knows: not sounding, or muted.
             last = self.gap[0] if self.gap else None
             if pre.W is not None:
                 silent = not (pre.sounding and not muted and pre.pct is not None and pre.pct >= 2.0)
@@ -965,6 +1017,9 @@ class Rig:
             options = [pre.gain]
             ceils = [v for v in gesture_levels(pre.level, self.g_rec if pre.gesture is not None else None)
                      if v is not None]
+            swap = self.swap_kept(muted, pre.W, pre.pct)
+            if swap is not None:
+                ceils = [max(c, swap) for c in ceils]
             if pre.lead and silent and last is not None and ceils:
                 options = [max(FLOOR, min(pre.gain, c - last)) for c in ceils]
             if not any(same(post.gain, g) if g is None else close(post.gain, g, 1e-6) for g in options):
@@ -1026,14 +1081,17 @@ class Rig:
     def check_known_again_clamp(self, db, pre, post):
         """R7 at that reading, as at a device change: the ceiling is the level an open gesture will set (by the rig's
         own record, after the reading's change went into it), else the level. After a failed read it takes off only
-        what rose while Windows was unknown: heard at the last Windows known, with the gain from before this reading,
-        stays, so older excess is left to the silence clamp, which is never heard (the sixth review of #282)."""
+        what rose while Windows was unknown: heard as the flow planned it, with the gain from before this reading,
+        stays, so older excess is left to the silence clamp, which is never heard (the sixth review of #282). That is
+        heard at the last Windows known after a plain failed read, and at the target of the flow's own SetWindows that
+        went through unseen, up or down (the seventh review of #282)."""
         if not post.lead:
             return
         rec = self.g_rec if post.gesture is not None else None
         ceils = [v for v in gesture_levels(post.level, rec) if v is not None]
         if ceils and self.cur_gap is not None and pre.gain is not None:
-            ceils = [max(c, self.cur_gap[0] + pre.gain) for c in ceils]
+            planned = self.cur_gap[2] if self.cur_gap[1] else self.cur_gap[0]
+            ceils = [max(c, planned + pre.gain) for c in ceils]
         options = [max(FLOOR, min(pre.gain, c - db)) for c in ceils] or [pre.gain]
         if not any(close(post.gain, g, 1e-6) for g in options):
             self.fail("I7", f"Windows known again at {db:.3f}: gain {post.gain}, the clamp gives one of {options}")
@@ -1097,9 +1155,12 @@ class Rig:
                     self.fail("I3", f"a re-adopt replaced the level of {k}: {v} -> {post.levels.get(k)}")
             if pre.gesture is not None:
                 self.check_early_settle("adopt", pre, post, actions)
-            # While a failed read left Windows unknown, the clamp at lead entry uses the last Windows known.
+            # While a failed read left Windows unknown, the clamp at lead entry uses the last Windows known; during an
+            # in-place page swap, heard just before follow() stays while the music may sound.
             W = post.W if post.W is not None else (self.gap[0] if self.gap else None)
-            if post.level is not None and W is not None and W + post.gain > max(post.level, W + FLOOR) + EPS:
+            swap = self.swap_kept(post.muted, post.W, post.pct)
+            cap = max(post.level, swap) if post.level is not None and swap is not None else post.level
+            if post.level is not None and W is not None and W + post.gain > max(cap, W + FLOOR) + EPS:
                 self.fail("I7", f"a re-adopt left heard {W + post.gain:.3f} dB over the level {post.level:.3f}")
             return
         store = report.get("store")
@@ -1124,10 +1185,13 @@ class Rig:
             self.fail("I3", f"adopt: levels {post.levels}, expected {exp} from store {store!r}")
         # R7 at lead entry, whether or not the page reported sounding before adopt (the order must not matter). While a
         # failed read left Windows unknown, with the last Windows known: the page's gain could be louder than the level
-        # there until the next finite reading (the sixth review of #282).
+        # there until the next finite reading (the sixth review of #282). After follow(), while the music may sound,
+        # heard just before follow() stays: an in-place page swap is never an audible drop, and older excess comes off
+        # at the next silence (the seventh review of #282). A page louder than that still comes down to it.
         W = post.W if post.W is not None else (self.gap[0] if self.gap else None)
+        swap = self.swap_kept(post.muted, post.W, post.pct)
         if post.level is not None and W is not None:
-            g = max(FLOOR, min(g, post.level - W))
+            g = max(FLOOR, min(g, max(post.level, swap if swap is not None else NEG) - W))
         if not close(post.gain, g, 1e-6):
             self.fail("I2", f"adopt: gain {post.gain}, expected {g}")
         if isinstance(store, dict):
@@ -1348,7 +1412,8 @@ class Rig:
 
         Some reads fail first, by a counter, not the random generator: a COM error on the same device (the fifth review
         of #282). While a gesture is open every third read fails, elsewhere every tenth; every other failure is read
-        again at once, the rest 250 ms later, so a gesture may also settle while Windows is unknown."""
+        again at once, the rest 250 ms later. A failed read says unmuted, as #284's adapter sends it (GetMute fails with
+        the volume read)."""
         ep = self.ep
         if ep is None:
             self.top("reading (no device)", "reading", None, None, False, self.now)
@@ -1356,7 +1421,7 @@ class Rig:
             if self.awaiting is None and self.flow.lead and self.failing_reads:
                 self.reads += 1
                 if self.reads % (3 if self.flow.gesture is not None else 10) == 0:
-                    self.top("reading (failed)", "reading", None, None, ep.muted, self.now)
+                    self.top("reading (failed)", "reading", None, None, False, self.now)
                     self.page_settle()
                     if self.reads % 2 == 0:
                         self.schedule(self.now + 250, "read")
@@ -1499,6 +1564,27 @@ class Rig:
         self.top("follow", "follow", self.now)
         self.page_settle()
 
+    def page_swap(self, rng):
+        """An in-place page swap: the page gives up the lead and a new one takes it, sometimes while a failed read left
+        Windows unknown, sometimes playing louder than the old page (outside the flow), its first report before the
+        lead entry or after it, at once or a little later (the seventh review of #282)."""
+        if rng.random() < 0.5:
+            self.top("reading (failed, swap)", "reading", None, None, False, self.now)
+            self.schedule(self.now + rng.choice([100, 250, 1_000, 4_500]), "read")
+        self.follow()
+        up = rng.choice([0.0, 0.0, 2.0, 6.0])
+        if up and self.page.applied is not None:
+            self.page.applied = min(0.0, self.page.applied + up)
+            self.page.queue = []
+            self.observe("a new page plays louder (outside the flow)", listener=True)
+        later = rng.choice([0, 0, 60, 300])
+        if rng.random() < 0.5:
+            self.report("swap, before the lead entry")
+            self.schedule(self.now + later, "do", lambda: self.flow.lead or self.adopt())
+        else:
+            self.adopt()
+            self.schedule(self.now + later, "do", lambda: self.report("swap, after the lead entry"))
+
 
 def make_rig(name="rig", taper="log", quant="none", pct=50.0, applied=-6.0, lag=0, store=None, playing=True,
              lead=True):
@@ -1528,8 +1614,8 @@ ODD_STORES = [
 ]
 
 KINDS = ["wait", "hand_small", "hand_large", "drag", "tap", "hold", "pause", "mute", "lag", "freeze", "device",
-         "race", "fail", "lead", "route", "track", "unknown"]
-WEIGHTS = [30, 6, 2, 2, 8, 3, 2, 1, 2, 0.5, 1.5, 2, 1.5, 1, 0.7, 1, 1.5]
+         "race", "fail", "lead", "route", "track", "unknown", "swap"]
+WEIGHTS = [30, 6, 2, 2, 8, 3, 2, 1, 2, 0.5, 1.5, 2, 1.5, 1, 0.7, 1, 1.5, 1]
 
 
 def random_walk(seed, events=1500):
@@ -1619,6 +1705,8 @@ def random_walk(seed, events=1500):
         elif kind == "route" and page.routed:
             rig.route(False)
             rig.schedule(rig.now + rng.choice([2_000, 10_000, 30_000]), "do", lambda: rig.route(True))
+        elif kind == "swap" and rig.flow.lead and ep is not None:
+            rig.page_swap(rng)
         elif kind == "track":
             page.video = f"v{rig.events}"
             page.queue_id += 1
@@ -1888,10 +1976,14 @@ class Scenarios(unittest.TestCase):
     def test_music_that_starts_or_a_page_that_leads_while_windows_is_unknown_is_not_over_the_level(self):
         # The sixth review of #282. Gain -6 dB, Windows 50%, the level what is heard. The listener raises Windows to
         # 51% while the music sounds (0.3 dB, too small to set the level), then a read fails. The music pauses and
-        # starts again (with or without a tick in the pause), or another page takes over, while Windows is still
-        # unknown: R7 holds heard to the level by the last Windows known, so nothing starts over it.
+        # starts again (with or without a tick in the pause), or another page takes over after the music paused, while
+        # Windows is still unknown: R7 holds heard to the level by the last Windows known, so nothing starts over it.
+        # A page that swaps itself in place while the music plays keeps heard as it was just before the swap, also
+        # when it plays 4 dB louder (an in-place swap is never an audible drop; the seventh review of #282), and the
+        # 0.3 dB over the level come off at the next pause.
         level = log_db(50.0) - 6.0
-        for case in ("starts", "tick", "adopt"):
+        before = log_db(51.0) - 6.0
+        for case in ("starts", "tick", "adopt", "swap", "swap louder"):
             with self.subTest(case=case):
                 rig = make_rig(pct=50.0, applied=-6.0, store={"levels": {"A": level}})
                 rig.failing_reads = False
@@ -1899,16 +1991,31 @@ class Scenarios(unittest.TestCase):
                 rig.hand(51.0)
                 rig.top("reading (failed)", "reading", None, None, False, rig.now)
                 self.assertEqual(rig.flow.gain_db, -6.0, "the music sounded: no clamp at the failed read")
+                expected = level
                 if case == "adopt":
+                    rig.play(False)
                     rig.follow()
                     rig.adopt()
+                elif case.startswith("swap"):
+                    rig.follow()
+                    if case == "swap louder":
+                        rig.page.applied += 4.0
+                        rig.page.queue = []
+                        rig.observe("a new page plays louder (outside the flow)", listener=True)
+                    rig.adopt()
+                    rig.report("the first report after the lead entry")
+                    expected = before
                 else:
                     rig.play(False)
                     if case == "tick":
                         rig.tick()
                     rig.play(True)
                 self.assertIsNone(rig.flow.windows_db)
-                self.assertAlmostEqual(log_db(51.0) + rig.flow.gain_db, level, places=9)
+                self.assertAlmostEqual(log_db(51.0) + rig.flow.gain_db, expected, places=9)
+                if case.startswith("swap"):
+                    rig.play(False)
+                    rig.tick()
+                    self.assertAlmostEqual(log_db(51.0) + rig.flow.gain_db, level, places=9)
 
     def test_the_drain_interval_grows_with_raises(self):
         # No raises: one drain step every 10 s. One settled hand raise: every 20 s. The endpoint's 1.5 dB grid is too

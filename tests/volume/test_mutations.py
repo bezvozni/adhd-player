@@ -20,6 +20,18 @@ from tests.paths import ROOT
 FLOW = ROOT / 'volume' / 'flow.py'
 SUITES = [ROOT / 'tests' / 'volume' / 'test_flow.py', ROOT / 'tests' / 'volume' / 'test_flow_invariants.py']
 
+# The clamps at lead entry, when the music starts, at a failed read and at a tick, as several mutants break them.
+LEAD_CLAMP = "        self._clamp('lead entry', out, last_known=True, kept=self._swap_kept())\n"
+STARTS_CLAMP = "            self._clamp('starts sounding', out, last_known=True, kept=self._swap_kept())\n"
+FAILED_READ_CLAMP = ("                self._clamp('silence', out, last_known=not self.sounding or self.muted, "
+                     "kept=self._swap_kept())\n")
+FAILED_READ_COMMENT = (
+    "            # R7 before Windows is forgotten: while the music is silent, the clamp the next tick would have made "
+    "comes\n            # now, with the last Windows known. Otherwise a raise the flow saw in silence would sound "
+    "when the music\n            # starts while Windows is unknown (the sixth review of #282).\n")
+TICK_CLAMP = ("            self._clamp('silence', out, last_known=not self.sounding or self.muted, "
+              "kept=self._swap_kept())\n        self._first_look(out)")
+
 # (the rule it breaks, the text in flow.py, its replacement); the text must occur exactly once.
 MUTANTS = [
     ('R2 the drain comes later', 'DRAIN_MIN_MS = 10_000', 'DRAIN_MIN_MS = 10_250'),
@@ -98,11 +110,11 @@ MUTANTS = [
     ('R6 the hold outlives its lease', 'HOLD_LEASE_MS = 150', 'HOLD_LEASE_MS = 1_000'),
     ('R6 a hold lowers 3 points', 'HOLD_STEP_PCT = 2.0', 'HOLD_STEP_PCT = 3.0'),
     ('R7 no clamp in silence',
-     "            self._clamp('silence', out, last_known=not self.sounding or self.muted)\n        self._first_look(out)",
+     "            self._clamp('silence', out, last_known=not self.sounding or self.muted, kept=self._swap_kept())\n"
+     "        self._first_look(out)",
      "            pass\n        self._first_look(out)"),
-    ('R7 no clamp when the music starts', "            self._clamp('starts sounding', out, last_known=True)\n",
-     '            pass\n'),
-    ('R7 no clamp at lead entry', "        self._clamp('lead entry', out, last_known=True)\n", ''),
+    ('R7 no clamp when the music starts', STARTS_CLAMP, '            pass\n'),
+    ('R7 no clamp at lead entry', LEAD_CLAMP, ''),
     ('R7 no clamp on a device change', "        self._clamp('device', out)\n", ''),
     ('R7 the clamp ignores the floor', 'gain = max(GAIN_FLOOR_DB, min(self.gain_db, ceiling - windows))',
      'gain = min(self.gain_db, ceiling - windows)'),
@@ -166,9 +178,8 @@ MUTANTS = [
     ('unknown: a hold step while a set waits for its read-back',
      'or self.windows_pct <= 0 or self.readback is not None:', 'or self.windows_pct <= 0:'),
     # Spec additions of step 1 that had no test (the review of #282).
-    ("lead entry clamps only when the page has not reported sounding",
-     "        self._clamp('lead entry', out, last_known=True)\n",
-     "        if not self.audible:\n            self._clamp('lead entry', out, last_known=True)\n"),
+    ("lead entry clamps only when the page has not reported sounding", LEAD_CLAMP,
+     "        if not self.audible:\n    " + LEAD_CLAMP),
     ("follow keeps the old page's sounding report", "        self._page_sounding = False\n        out.append(Log('follow'",
      "        out.append(Log('follow'"),
     ("R4 a drain ends a down step's wait in a rest",
@@ -316,7 +327,7 @@ MUTANTS = [
     ("R3 the flow's own unseen set stays in the open gesture's net (its start is not moved)",
      "                    self.gesture['start_db'] += db - gap['db']\n", '                    pass\n'),
     ("R6 a hold step's unseen move is taken for the flow's own, not the held key's",
-     'own=isinstance(action, SetWindows))', 'own=action is not None)'),
+     'own=isinstance(action, SetWindows),', 'own=action is not None,'),
     ('R7 no clamp at the first known reading after the gesture took its change',
      "        if late:\n            # R7 at the first known reading, after the gesture took this change.\n"
      "            self._clamp('windows known', out, kept=kept)\n", ''),
@@ -330,31 +341,28 @@ MUTANTS = [
      "                self._clamp('windows known', out, kept=kept)"),
     # The sixth review of #282: R7 while a failed read left Windows unknown, and the gesture across the gap.
     ('R7 no silence clamp at a failed read (the music starts over the level while Windows is unknown)',
-     "                self._clamp('silence', out, last_known=not self.sounding or self.muted)\n"
-     "            if self.windows_db is not None:",
+     FAILED_READ_CLAMP + "            if self.windows_db is not None:",
      "                pass\n            if self.windows_db is not None:"),
+    # The seventh review of #282: the failed read's own mute state (it can only add a mute) counts before its clamp.
     ("R7 a failed read's clamp looks at the mute state from before it",
-     "            self.muted = bool(muted)\n            if self.lead and not self.audible:\n"
-     "                self._clamp('silence', out, last_known=not self.sounding or self.muted)\n",
-     "            if self.lead and not self.audible:\n"
-     "                self._clamp('silence', out, last_known=not self.sounding or self.muted)\n"
-     "            self.muted = bool(muted)\n"),
+     "            self.muted = self.muted or bool(muted)\n" + FAILED_READ_COMMENT
+     + "            if self.lead and not self.audible:\n" + FAILED_READ_CLAMP,
+     FAILED_READ_COMMENT + "            if self.lead and not self.audible:\n" + FAILED_READ_CLAMP
+     + "            self.muted = self.muted or bool(muted)\n"),
     ('R7 no clamp with the last Windows known when the music starts',
-     "self._clamp('starts sounding', out, last_known=True)", "self._clamp('starts sounding', out)"),
+     "self._clamp('starts sounding', out, last_known=True, kept=", "self._clamp('starts sounding', out, kept="),
     ('R7 no clamp with the last Windows known at lead entry',
-     "self._clamp('lead entry', out, last_known=True)", "self._clamp('lead entry', out)"),
-    ('R7 no silence clamp with the last Windows known at a tick',
-     "            self._clamp('silence', out, last_known=not self.sounding or self.muted)\n        self._first_look(out)",
-     "            self._clamp('silence', out)\n        self._first_look(out)"),
-    ('R7 a tick clamps with the last Windows known while the music may sound (heard)',
-     "            self._clamp('silence', out, last_known=not self.sounding or self.muted)\n        self._first_look(out)",
-     "            self._clamp('silence', out, last_known=True)\n        self._first_look(out)"),
+     "self._clamp('lead entry', out, last_known=True, kept=", "self._clamp('lead entry', out, kept="),
+    ('R7 no silence clamp with the last Windows known at a tick', TICK_CLAMP,
+     "            self._clamp('silence', out, kept=self._swap_kept())\n        self._first_look(out)"),
+    ('R7 a tick clamps with the last Windows known while the music may sound (heard)', TICK_CLAMP,
+     "            self._clamp('silence', out, last_known=True, kept=self._swap_kept())\n        self._first_look(out)"),
     ("R7 a device change keeps the old baseline's last Windows known",
      "        self._gap = None                                # the last Windows known was the old baseline's\n", ''),
     ("R3 a second failed read takes the flow's own unseen set for a plain failure",
-     "                self._gap = {'db': self.windows_db, 'own': own}\n",
-     "                self._gap = {'db': self.windows_db, 'own': own}\n            elif self._gap is not None:\n"
-     "                self._gap['own'] = own\n"),
+     "                self._gap = {'db': self.windows_db, 'own': own, 'target': target}\n",
+     "                self._gap = {'db': self.windows_db, 'own': own, 'target': target}\n"
+     "            elif self._gap is not None:\n                self._gap.update(own=own, target=target)\n"),
     ('R7 the first known reading takes off older excess too (audibly)',
      '        if kept is not None:\n            ceiling = max(ceiling, kept)\n', ''),
     ("R3 the own-set shift moves the gesture's start only upward",
@@ -363,6 +371,50 @@ MUTANTS = [
      ' or self.windows_db is None)):', ')):'),
     ('R3 a device change drops an open gesture', "            self._settle(now, out, why='device')\n",
      '            pass\n'),
+    # The seventh review of #282.
+    ('R7 a failed read unmutes (#284 sends every failed read as unmuted)',
+     "            self.muted = self.muted or bool(muted)\n", "            self.muted = bool(muted)\n"),
+    ('R7 lead entry clamps with the last Windows known only before the page reports sounding (page first)',
+     "self._clamp('lead entry', out, last_known=True, kept=",
+     "self._clamp('lead entry', out, last_known=not self.sounding, kept="),
+    ('R3 a re-adopt does not settle the open gesture while Windows is unknown',
+     "            self._settle(now, out, why='adopt')\n",
+     "            if self.windows_db is not None:\n                self._settle(now, out, why='adopt')\n"),
+    ("R7 the first known reading keeps heard as planned only after a plain failed read, not the flow's own unseen set",
+     "        if gap is not None and self.gain_db is not None:\n            kept =",
+     "        if gap is not None and self.gain_db is not None and not gap['own']:\n            kept ="),
+    ("R7 the first known reading plans the flow's own unseen set from the last Windows known, not from its target",
+     "            kept = (gap['db'] if gap['target'] is None else gap['target']) + self.gain_db",
+     "            kept = gap['db'] + self.gain_db"),
+    ('R7 a second failed read clamps while the music may sound (heard)', FAILED_READ_CLAMP,
+     FAILED_READ_CLAMP.replace('last_known=not self.sounding or self.muted', 'last_known=True')),
+    ('R7 lead entry after follow() takes older excess off while the music may sound', LEAD_CLAMP,
+     LEAD_CLAMP.replace(', kept=self._swap_kept()', '')),
+    ('R7 the first report after a page swap takes older excess off while the music plays', STARTS_CLAMP,
+     STARTS_CLAMP.replace(', kept=self._swap_kept()', '')),
+    ("R7 a tick before a page swap's first report takes older excess off", TICK_CLAMP,
+     TICK_CLAMP.replace(', kept=self._swap_kept()', '')),
+    ("R7 a failed read before a page swap's first report takes older excess off", FAILED_READ_CLAMP,
+     FAILED_READ_CLAMP.replace(', kept=self._swap_kept()', '')),
+    ('R7 a page swap keeps heard from before follow() although the music was known silent then',
+     "            self._swap = self._heard_last_known() if self._may_sound() else None\n",
+     "            self._swap = self._heard_last_known()\n"),
+    ('R7 a page swap outlives the first report after the lead entry',
+     "        if self.lead or not sounding:\n            self._swap = None\n",
+     "        if not sounding:\n            self._swap = None\n"),
+    ('R7 a report that the music is silent does not end a page swap',
+     "        if self.lead or not sounding:\n            self._swap = None\n",
+     "        if self.lead:\n            self._swap = None\n"),
+    ('R7 a page swap outlives a page that stopped reporting',
+     "        if self._swap is not None and now - self._page_at >= SOUNDING_STALE_MS:\n", "        if False:\n"),
+    ('R7 a page swap keeps heard while Windows is muted',
+     "        if not (self.sounding or self._swap is not None) or self.muted:\n",
+     "        if not (self.sounding or self._swap is not None):\n"),
+    ('R7 a device change keeps heard from before a page swap',
+     "        self._swap = None                               # so was heard before a page swap\n", ''),
+    ('R7 a page swap while Windows is unknown keeps nothing (no last Windows known)',
+     "        windows = self.windows_db if self.windows_db is not None else (self._gap or {}).get('db')\n",
+     "        windows = self.windows_db\n"),
 ]
 
 
