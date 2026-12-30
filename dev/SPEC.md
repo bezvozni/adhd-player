@@ -575,8 +575,28 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 ### 11.3 Playlist
 
-- Every card has a fixed height of 84 px (gap 6 px). A shorter window shows fewer cards. Only a lone card that does
-  not fit shrinks. The current card loses height in step with the time left, as if sliding up behind the top edge.
+- Every card is 84 px high (gap 6 px). A shorter window shows fewer cards. Only a lone card that does not fit
+  shrinks. The current card loses height in step with the time left, as if sliding up behind the top edge.
+- A card's rows read from the top: the title with the artist after it, the clock with the status and the notice (the
+  length, in a waiting card), the explanation, the parts of the bet. Rows wrap; the title and the artist share two
+  lines at most, and a longer name ends with an ellipsis. A row that does not fit above the card's bottom edge is
+  hidden whole, never cut, and so is every row after it, so the title of the current track stays until the card is
+  lower than the title: after about 65% of a track for a title on one line in a 400 px window (61% from about 445 px,
+  where its font stops growing), and never in the first quarter (the title's font grows with the window, so a
+  two-line name goes at about 37% of a track in a 400 px window and 30% in a wider one). The title and the artist end
+  2 px below their text's box, where the tails of g, j, p, y and the marks under ș, ţ, ç are drawn, so the edge never
+  cuts them. The title's line goes with the title, ellipsis included, and a name the clamp shortens (a long title, or
+  a long list of artists) is one row: the title and the artist go together, so the ellipsis never stays without its
+  text. While the page flip turns the name in, the rows are read as the line lies flat. The card that says there is
+  no track is fitted the same way and grows to hold its row of the clock, the status and the notice whole (#112;
+  `ui/queue-view.js` `cardRowEnds`, `fitCardRows`, `clockRowRoom`; `test_player.cjs`; visual claim "nothing in the
+  playlist is cut off").
+- While the status line has text, the current card stops sliding out where the row of the clock and the status ends
+  (measured, so a title on two lines raises it; 57 px where nothing can be measured) and goes on when the status is
+  cleared. When that row ends lower than a full card (a title on two lines with a status and a notice that wrap), the
+  card stands taller than 84 px while the status lasts. Informational texts (playing from the library, a Like, a
+  restored track) hold it too. The notice holds no room (#113; `ui/queue-view.js` `clockRowRoom`; `test_player.cjs`;
+  visual states "the listener pauses late in a track", alone and with a long title or a long artist).
 
 ### 11.4 Track card
 
