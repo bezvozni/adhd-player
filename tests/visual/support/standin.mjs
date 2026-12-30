@@ -33,6 +33,8 @@ export const TRACKS = [
   // A title on two lines whose second line the same long artist shares: the ellipsis ends the title's own line (#112).
   ['linden', 'Linden Hall Lights (Extended Night Drive Version) Two Three', 'The Northern Relay Ensemble with the Mira Holt Trio, Okta Vale, Sable North, the Quiet Fuses and the Old Exchange Hall Choir',
     'youtube', 200, 1540, 0.11, 'calm'],
+  // Tails below the letters (g, j, p, y) and marks under them (ș, ţ, ç): a card edge at the text's box would cut them (#112).
+  ['mistral', 'Gypsy Jig, Șoaptă', 'Ştefan Çağlar', 'spotify', 200, 1650, 0.08, 'calm'],
 ].map(([videoId, title, artists, platform, duration_s, hz, bet_score, bet_mood], index) => ({
   videoId, queue_id: index + 1, title, artists, platform, duration_s, hz, bet_score, bet_mood,
   audio_url: '/api/audio?v=' + videoId,

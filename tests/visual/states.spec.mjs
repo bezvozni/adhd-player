@@ -104,6 +104,44 @@ test.describe('sound', () => {
     }
   });
 
+  // Issue #112: the tails of g, j, p, y and the marks under ș, ţ, ç are drawn below the title's text box. At 2:14 of
+  // 3:20 the card is 28 px, where that box ends, so the title has gone whole rather than lose its tails to the edge.
+  test('a track whose title has tails below the letters plays late', async ({ player, standin, page }) => {
+    const mistral = TRACKS.find((track) => track.videoId === 'mistral');
+    standin.catalog = [mistral, ...TRACKS.filter((track) => track !== mistral)];
+    await player.open();
+    await player.untilHeard('mistral');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(134));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(134);
+    const facts = await player.check('tails-late', { hold: 134 });
+    if (facts.shows.layout === 'list') expect(facts.shows.title.seen, 'the title has gone whole').toBe('no');
+  });
+
+  // Issue #112: undoing a skip early in a track turns the restored name back in (the page flip). A turned line
+  // measures larger than it lies (held here where it starts); the name must not be hidden while it turns.
+  test('the listener undoes a skip early in a track with a long artist', async ({ player, standin, page }) => {
+    const kestrel = TRACKS.find((track) => track.videoId === 'kestrel');
+    standin.catalog = [kestrel, ...TRACKS.filter((track) => track !== kestrel)];
+    await player.open();
+    await player.untilHeard('kestrel');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(14.3));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(14);
+    await standin.press('altx');
+    await standin.press('altx');
+    await page.waitForFunction(() => cur?.videoId === 'kestrel' && pageFlip?.playState === 'running');
+    const turning = await page.evaluate(() => {
+      pageFlip.pause(); pageFlip.currentTime = 0; updateListProgress();
+      return { room: document.getElementById('title').dataset.room ?? null,
+        shown: document.getElementById('track-line').checkVisibility({ checkVisibilityCSS: true }) };
+    });
+    expect(turning, 'the name shows while it turns back in').toEqual({ room: null, shown: true });
+    await page.evaluate(() => pageFlip.finish());
+    await player.untilHeard('kestrel');
+    await player.check('undo-long-artist', { hold: 15 });
+  });
+
   test('the next track after a skip', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');
@@ -296,6 +334,20 @@ test.describe('silence', () => {
     await player.untilSilentFor(1);
     await player.untilShown('status', 'Emergency pause · Resume when ready');
     await player.check('paused-late-long-title');
+  });
+
+  // The same with a name the clamp shortens, which is one row (#112): the floor is the clock row under it.
+  test('the listener pauses late in a track with a long artist', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'kestrel');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    await player.open();
+    await player.untilHeard('kestrel');
+    await player.untilDrawn();
+    await player.holdAt(170);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-late-long-artist');
   });
 
   test('the listener pauses the only track there is', async ({ player, standin }) => {
