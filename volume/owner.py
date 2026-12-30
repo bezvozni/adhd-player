@@ -74,17 +74,17 @@ REACQUIRE_MS = 500                # back-off after a failed read or reacquire, d
 REACQUIRE_MAX_MS = 30_000         # ... up to this
 ENDPOINT_RETRY_MS = 30_000        # build the Endpoint again after it failed to build
 STATE_WAIT_S = 10                 # the state long poll
-CMD_WAIT_S = 2                    # /api/cmd waits this long for the owner thread (the keys wait 4 s)
+CMD_WAIT_S = 2                    # /api/cmd waits this long for the owner thread to begin a command
 READ_WAIT_S = 1                   # GET /api/volume waits this long for a fresh read
 SET_WAIT_S = 3                    # POST /api/volume (follow mode) waits this long for the set
 CLAIMED_WAIT_S = 30               # ... and either waits for the answer, up to this, once the owner thread has begun
-#                                   it (a bound for a hung owner thread only: the keys give up after 4 s)
+#                                   it (a bound for a hung owner thread only: the keys give up sooner)
 RETIRE_WAIT_S = 0.5               # retire() waits this long for the owner thread
 ENDED_HOLDS = 16                  # hold ids kept as ended
 LEFT_GENS = 4                     # page generations kept as left, per page
 REPORT_KEEP_MS = 60_000           # the report of a page that is not active is dropped after this
 LOG_MAX_BYTES = 2 * 1024 * 1024   # cache/volume.log moves to volume.log.1 at this size
-MAX_NESTED_READBACKS = 3          # unknown -> re-read chains inside one input
+MAX_NESTED_READBACKS = 3          # a guard only: no read-back today asks for a set (see _readback_after_unknown)
 LIKE_PCT_DB = 0.05                # a like row's percent is that of a reading within this of the like's Windows dB
 
 PID = re.compile(r'[A-Za-z0-9_-]{1,80}')
@@ -369,8 +369,9 @@ class Owner:
 
     def command(self, parsed):
         """A parsed volume command (parse_command) -> (HTTP status, answer). "Busy" only for a command the owner thread
-        never began: one it began is waited for until its answer says what it did. If that takes the keys longer than
-        their 4 s, they get no answer, which says nothing either way; a "busy" would tell them nothing was raised."""
+        never began: one it began is waited for until its answer says what it did. If that takes longer than the keys
+        wait for an answer (keys.py, #286), they get none, which says nothing either way; a "busy" would tell them
+        nothing was raised."""
         box = _Box(self._clock())
         self.events.put(('cmd', parsed, box))
         if not box.done.wait(self.cmd_wait_s) and box.abandon():
@@ -900,7 +901,11 @@ class Owner:
 
     def _readback_after_unknown(self, now):
         """The set went through and its read-back failed: reacquire and read at once, before any other input, and
-        send that reading by the device rule. It is the set's read-back."""
+        send that reading by the device rule. It is the set's read-back.
+
+        The depth guard only protects against a future flow that asks for a Windows set inside a read-back: today the
+        read-back gives the flow reading() or device(), and neither returns a set (sets come only from key_up, key_down
+        and tick), so the depth never passes 1 and every read-back runs."""
         if self._readback_depth >= MAX_NESTED_READBACKS:
             self._log('error', where='readback', repr='too many unknown sets in a row; the next retry reads')
             if self._reacquire_at is None:
@@ -1252,8 +1257,9 @@ class Owner:
     def _key_up(self, now):
         """A tap the flow takes (R5), answered with what it turned out to do: _input has performed key_up's actions by
         then (the Windows set, its set_result and, after 'unknown', the read-back), and the flow's tap_said says
-        'no_room' when that Windows part did not land and nothing else rose. A read-back deferred past
-        MAX_NESTED_READBACKS leaves it 'raised'."""
+        'no_room' when nothing it could see rose: the Windows part did not land, or was never seen to land, and the gain
+        took nothing. A set that went through unseen (its read-back failed too) may still have raised Windows, by up to
+        the part it asked, which is under the level; that part is not liked."""
         if self._input('key_up', now) is None:
             return 500, {'error': 'volume owner failed', 'volume': 'owner'}
         return 200, {'ok': True, 'volume': 'owner', 'said': self.flow.tap_said}

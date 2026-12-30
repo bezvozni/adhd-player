@@ -487,11 +487,11 @@ class VolumeRules(unittest.TestCase):
     # ---- (i) the page's code swapped in place ----
 
     # An update from main swaps the page's code in place (M58) right after the listener raised the Windows volume by
-    # hand, before the raise settles. The old generation tells the volume owner that it leaves, which settles the
-    # raise at once (the owner follows); the new generation reports as a new generation of the same page, and the
-    # owner leads it again with the gain it plays and the level that raise set (#285; R3's follow-settle memory, R7
-    # at the lead entry). Nothing is dropped: the raise is the listener's level, and what is heard never dips while
-    # the code changes hands, beyond the drain.
+    # hand, before the raise settles. The old generation tells the volume owner that it leaves, and the owner keeps
+    # leading, with no change of its own, until the new generation's first report (its hello, 1 s at most); there it
+    # follows, which settles the raise, and leads the new generation of the same page again with the gain it plays
+    # and the level that raise set (#285; R3's follow-settle memory, R7 at the lead entry). Nothing is dropped: the
+    # raise is the listener's level, and what is heard never dips while the code changes hands, beyond the drain.
     @start(windows=50)
     def test_i_a_hand_raise_then_a_page_swap_drops_nothing(self):
         level = self.level()

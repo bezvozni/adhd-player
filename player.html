@@ -1324,7 +1324,8 @@ async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid
    track (the report), keeps the owner's values in localStorage for the next run and for an older page, and draws the
    scale. It sets no Windows volume and keeps no copy of the rules.
    Against an older worker (the state route answers 404) the page plays its stored gain, and a tap raises the gain
-   alone toward the stored level, never Windows (compatibility). A guest plays at full gain; a preview takes no part. */
+   alone toward the stored level, never Windows (compatibility). A guest plays the gain it was handed or the stored one
+   and never changes it; a preview takes no part. */
 const VOLUME_STORE='adhd-player.volume-flow';   // never renamed: the next run and an older page read it
 const VOLUME_PROTOCOL=2;                        // volume/owner.py PROTOCOL: the owner leads a page that speaks it
 const VOLUME_GEN=Math.random().toString(36).slice(2,10)||'g';   // this run of the page code: each generation draws its own
@@ -1541,7 +1542,7 @@ LIVE.handover=()=>{
     ...volumeHandover(),status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
-  sendVolumeLeaving();   // the volume owner follows until the newer page reports
+  sendVolumeLeaving();   // the owner keeps leading, changing nothing itself, until the newer page's hello (1 s at most)
   return handed;
 };
 function liveAdopt(s){

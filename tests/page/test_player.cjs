@@ -805,8 +805,8 @@ async function testVolumeMomentNamesTheSoundingTrack(){
   assert.equal(tap.gain(),gain,'and raises nothing');
 }
 
-// LIVE.handover tells the owner that this generation leaves, once, so it follows until the next one reports; a
-// handover the host has to retry (a skip gesture is open) sends nothing.
+// LIVE.handover tells the owner that this generation leaves, once, so it waits for the next one's hello (1 s at most)
+// with no change of its own; a handover the host has to retry (a skip gesture is open) sends nothing.
 async function testVolumeLeavingOnHandover(){
   const page=volumeHarness(); await page.start(); await drain();
   const gen=page.run('VOLUME_GEN'), before=page.w.reports.length;
