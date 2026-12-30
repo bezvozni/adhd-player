@@ -182,7 +182,7 @@
 }
 @container track-column (max-height:104px){
   .track-info{gap:3px;--track-lines:1}
-  .track-info .track-media,.track-stake{display:none}   /* the artist stays next to the title (#112) */
+  .track-info .track-artist,.track-info .track-media,.track-stake{display:none}
   .track-info .track-secondary{display:block}
 }
 @container track-column (max-height:42px){
@@ -226,38 +226,25 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #player-shell[data-layout="list"] .queue-plot{margin-right:0}
 #player-shell[data-layout="list"] #track-list{flex-flow:column nowrap;padding:0;gap:6px;overflow:hidden}
 #player-shell[data-layout="list"] .track-row[data-inside]{position:static;inline-size:auto}
-/* Issue #112: a playlist card is a stack of lines one line high, read from the top. The first line holds the title,
-   the artist and the time (the clock of the current track, the length of a waiting one). While the status of the
-   current track has something to say, it takes the line under the title together with the clock. Then come the
-   explanation and the parts of the bet. The card of the current track loses height as the track plays: a line that
-   no longer fits goes as a whole, from the bottom up, so no line is ever shown cut, and the title stays until the
-   card is lower than its line. The card has no padding of its own here, so the queries below measure the whole
-   card: 7 px above the first line, 24 px for the title's line (its type is 16 px at most), 19 px for each line under it. */
+/* Issue #112: in the playlist a card is rows read from the top: the title with the artist after it (on the title's
+   last line, or on a line of its own when there is no room), then the clock with the status and the notice (the
+   length, in a waiting card), then the explanation, then the parts of the bet. Rows wrap instead of being cut. The
+   card of the current track loses height as the track plays, and a row that no longer fits goes as a whole:
+   ui/queue-view.js measures where every row ends and marks the ones below the card's edge with data-room="none". So
+   no text is shown cut, and the title stays until the card is lower than the title. The card has no padding of its
+   own here (7 px sit above the first row), so the whole height belongs to the rows and a card can slide out to nothing. */
 #player-shell[data-layout="list"] .track-row[data-inside]{padding-block:0}
 #player-shell[data-layout="list"] .track-row .track-info{flex-direction:column;align-items:stretch;justify-content:flex-start;gap:3px;padding-block-start:7px}
 #player-shell[data-layout="list"] .track-row :is(.track-secondary,.track-meta){display:contents}
-#player-shell[data-layout="list"] .track-row :is(.track-artwork,.track-stake,.track-media,.track-origins,.track-reasons:empty,.track-components:empty){display:none}
-#player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist,.track-reasons,.track-components,.position){
-  display:block;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#player-shell[data-layout="list"] .track-row :is(.track-identity,.track-line){display:flex;flex-wrap:nowrap;align-items:baseline;gap:10px;flex:none}
-#player-shell[data-layout="list"] .track-row .track-line{flex:1 1 auto;min-inline-size:0}
-#player-shell[data-layout="list"] .track-row :is(.track-title,#title){flex:0 1 auto;font-size:clamp(12px,4.5cqi,16px)}
-#player-shell[data-layout="list"] .track-row .track-artist{flex:1 1 0}
-#player-shell[data-layout="list"] .track-row .position{flex:none;max-inline-size:100%}
-#player-shell[data-layout="list"] .track-row .track-identity:has(> .position > small:not(:empty)){flex-direction:column;align-items:stretch;gap:3px}
-@container track-column (height<88px){
-  #player-shell[data-layout="list"] .track-row .track-info:has(.position > small:not(:empty)) .track-components{display:none}
-}
-@container track-column (height<69px){
-  #player-shell[data-layout="list"] .track-row .track-components{display:none}
-  #player-shell[data-layout="list"] .track-row .track-info:has(.position > small:not(:empty)) .track-reasons{display:none}
-}
-@container track-column (height<50px){
-  #player-shell[data-layout="list"] .track-row .track-reasons{display:none}
-  #player-shell[data-layout="list"] .track-row .track-identity:has(> .position > small:not(:empty)){flex-direction:row;align-items:baseline;gap:10px}
-  #player-shell[data-layout="list"] .track-row .position > small{display:none}
-}
-@container track-column (height<31px){#player-shell[data-layout="list"] .track-row .track-info{visibility:hidden}}
+#player-shell[data-layout="list"] .track-row :is(.track-artwork,.track-stake,.track-media,.track-origins,.track-artist:empty,.track-reasons:empty,.track-components:empty){display:none}
+#player-shell[data-layout="list"] .track-row .track-identity{display:block;flex:none}
+#player-shell[data-layout="list"] .track-row .track-line{display:block}
+#player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist,.track-reasons,.track-components){
+  display:block;-webkit-line-clamp:none;overflow:visible;white-space:normal;overflow-wrap:anywhere}
+#player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist){display:inline}
+#player-shell[data-layout="list"] .track-row .track-artist{margin-inline-start:10px}
+#player-shell[data-layout="list"] .track-row .position{display:block;margin:3px 0 0;overflow:visible;white-space:normal}
+#player-shell[data-layout="list"] .track-row [data-room="none"]{visibility:hidden}
 html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the layout adapts instead */
 /* M73 (The owner 2026-12-08): «там в плеере есть пустое место. размести там подробную динамическую информацию о работе
    алгоритма… я хочу хотя бы видеть как он работает». The room under the timeline shows how the current track was

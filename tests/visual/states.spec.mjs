@@ -2,7 +2,7 @@
 // every claim of support/truth.mjs from what is heard and what is shown, and compares the picture with its
 // baseline. `known` marks a claim that does not hold today and names its issue: the test then fails when the
 // claim starts to hold, so the mark goes away in the same change that fixes the page.
-import { test, expect } from './support/player.mjs';
+import { test, expect, TRACKS } from './support/player.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
@@ -35,6 +35,16 @@ test.describe('sound', () => {
     await page.evaluate(() => window.__ear.jump(104));
     await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(104);
     await player.check('past-the-middle', { hold: 104 });
+  });
+
+  // Issue #112: a title and an artist too long for one line wrap; in the playlist no row of the card is cut.
+  test('a track with a long title and artist plays', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'ivory');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    await player.open();
+    await player.untilHeard('ivory');
+    await player.untilDrawn();
+    await player.check('long-title', { hold: 42 });
   });
 
   test('the next track after a skip', async ({ player, standin }) => {

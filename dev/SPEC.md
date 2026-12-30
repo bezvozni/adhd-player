@@ -575,6 +575,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 - Every card has a fixed height of 84 px (gap 6 px). A shorter window shows fewer cards. Only a lone card that does
   not fit shrinks. The current card loses height in step with the time left, as if sliding up behind the top edge.
+- A card's rows read from the top: the title with the artist after it, the clock with the status and the notice (the
+  length, in a waiting card), the explanation, the parts of the bet. Rows wrap. A row that does not fit above the
+  card's bottom edge is hidden whole, never cut, so the title of the current track stays until the card is lower than
+  the title (#112; `ui/queue-view.js` `cardRowEnds`; visual claim "nothing in the playlist is cut off").
 
 ### 11.4 Track card
 

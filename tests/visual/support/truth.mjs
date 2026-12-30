@@ -10,8 +10,9 @@ const readable = (said) => said.text && said.seen === 'yes';
 // lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in
 // the card has to be readable only while the card still has the room for it, and whenever there is no clock. On the
 // timeline: the title in the first half of a track, the status line and the notice in its first 30%. In the playlist
-// the title stays until the card is lower than the title's line, at about 63% of the track (#112), and a line
-// that has no room goes as a whole: nothing in the playlist is ever shown cut off.
+// a row of a card that has no room goes as a whole (#112), so the title of a short track name stays until the card
+// is lower than its line, at about 63% of the track, and no text of the playlist is ever shown cut off (the claim
+// 'nothing in the playlist is cut off' reads every card).
 const KEPT_UNTIL = {
   timeline: { title: 0.5, status: 0.3, notice: 0.3 },
   list: { title: 0.62, status: 0.3, notice: 0.3 },
@@ -76,6 +77,9 @@ export const CLAIMS = {
       if (name !== 'buffer' && slidingOut(shows, name)) continue;
       return `the ${name} "${said.text}" ${said.seen === 'cut' ? 'is cut off' : 'is not visible'}`;
     }
+  },
+  'nothing in the playlist is cut off': ({ shows }) => {
+    if (shows.cut?.length) return 'in the playlist ' + shows.cut.map((text) => `"${text}"`).join(', ') + (shows.cut.length > 1 ? ' are' : ' is') + ' cut off';
   },
   'the page fits the window': ({ shows }) => {
     if (shows.overflow.x > 1 || shows.overflow.y > 1) return `the page is ${Math.max(0, shows.overflow.x)} px wider and ${Math.max(0, shows.overflow.y)} px taller than the window`;
