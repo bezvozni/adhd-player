@@ -1,41 +1,75 @@
 """Player keys without AutoHotkey (desktop/windows/hotkeys/keys.py): the key logic, driven by fake key events."""
 import itertools
+import socket
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from desktop.windows.hotkeys import keys as K
 
 Q, P = K.DEFAULTS              # the default volume / skip keys (left Ctrl, right Ctrl)
 ESC, A = 0x1B, 0x41
+OLD = {"ok": True}             # what a worker without the volume module answers (every worker before #285)
+NEW = {"ok": True, "volume": "owner", "said": "raised"}
+LATER = object()               # Rig answer: the reply waits until the test calls Rig.answer_now()
 
 
 class Rig:
-    def __init__(self, volume=50, keys=K.DEFAULTS):
-        self.level, self.sent, self.shown, self.saved, self.indicated = volume, [], [], [], 0
-        self.window = []
-        self.k = K.Keys(keys, send=self.sent.append, volume=lambda: self.level, set_volume=self.set,
+    """The key logic with a fake worker, a fake Windows volume, a fake corner label and a fake real keyboard."""
+
+    def __init__(self, volume=50, keys=K.DEFAULTS, answer=OLD):
+        self.level, self.sent, self.bodies, self.shown, self.saved = volume, [], [], [], []
+        self.window, self.sets, self.times, self.lines, self.waiting = [], [], [], [], []
+        self.answer = answer   # the worker's answer to a command that wants one; a function of the body, or LATER
+        self.real = set()      # the keys the real keyboard holds now (GetAsyncKeyState)
+        self.k = K.Keys(keys, send=self.send, volume=lambda: self.level, set_volume=self.set,
                         show=lambda t, f: self.shown.append(t), hide=lambda: self.shown.append(None),
-                        save=self.saved.append, indicator=self.indicate,
+                        save=self.saved.append, held=self.real.__contains__, hold_ids=itertools.count(1),
+                        log=self.lines.append,
                         peek=lambda: self.window.append("peek"), unpeek=lambda: self.window.append("unpeek"))
         self.now = 0
 
+    def send(self, body, reply=None):
+        self.bodies.append(body)
+        self.sent.append(body["cmd"])
+        self.times.append(self.now)
+        if reply is not None:
+            answer = self.answer(body) if callable(self.answer) else self.answer
+            self.waiting.append((body, reply)) if answer is LATER else reply(answer)
+
+    def answer_now(self, answer, hold=None):
+        """Answer the commands still waiting (only those of one hold, when given)."""
+        for body, reply in [w for w in self.waiting if hold is None or w[0].get("hold") == hold]:
+            reply(answer)
+            self.waiting.remove((body, reply))
+
     def set(self, level):
+        self.sets.append(level)
         self.level = level
         return level
 
-    def indicate(self):
-        self.indicated += 1
-
-    def press(self, vk, hold=50):
+    def down(self, vk):
+        self.real.add(vk)
         self.k.key_down(vk, self.now)
-        self.run(hold)
+
+    def up(self, vk):
+        self.real.discard(vk)
         self.k.key_up(vk, self.now)
 
-    def run(self, ms):
-        for _ in range(ms // 30):
-            self.now += 30
+    def press(self, vk, hold=50, step=30):
+        self.down(vk)
+        self.run(hold, step)
+        self.up(vk)
+
+    def run(self, ms, step=30):
+        for _ in range(ms // step):
+            self.now += step
             self.k.tick(self.now)
+
+    def voldowns(self):
+        return [b for b in self.bodies if b["cmd"] == "voldown"]
 
 
 class KeyLogic(unittest.TestCase):
@@ -46,19 +80,166 @@ class KeyLogic(unittest.TestCase):
         r.press(P, hold=700)                   # pause on the right key: hold the next-track key
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
 
-    def test_volume_tap_asks_the_player_and_leaves_windows_volume_alone(self):
-        r = Rig(volume=50)
-        r.press(Q)
-        self.assertEqual(r.sent, ["volup"])     # the page gives back its faded gain, up to the hand-set level
-        self.assertEqual(r.level, 50)
-        self.assertEqual(r.indicated, 1)
+    def test_a_volume_tap_sends_volup_and_nothing_else(self):
+        """#278: no Windows volume key presses (they moved the volume), no volume setter: only the command."""
+        for answer in (NEW, OLD, None, K.REFUSED):
+            r = Rig(volume=50, answer=answer)
+            r.press(Q)
+            r.run(1000)
+            self.assertEqual(r.bodies, [{"cmd": "volup"}], answer)
+            self.assertEqual((r.level, r.sets), (50, []), answer)
 
-    def test_hold_volume_lowers(self):
-        r = Rig(volume=50)
+    def test_the_keys_press_no_keys_of_their_own(self):
+        """The flyout came from Volume Up and Volume Down presses in run(), which no unit test drives (#278)."""
+        source = Path(K.__file__).read_text(encoding="utf-8")
+        for call in ("keybd_event", "SendInput"):
+            self.assertNotIn(call, source)
+
+    def test_the_corner_label_says_what_the_worker_answered_for_0_6_s(self):
+        cases = [({"ok": True, "volume": "owner", "said": "raised"}, "Громче"),
+                 ({"ok": True, "volume": "owner", "said": "at_level"}, "Это твой уровень"),
+                 ({"ok": True, "volume": "owner", "said": "silent"}, "Музыка не играет"),
+                 ({"ok": True, "volume": "owner", "said": "no_level"}, "Громче"),
+                 ({"ok": True, "volume": "owner", "said": "forwarded"}, "Громче"),
+                 ({"ok": True, "volume": "owner", "said": ["odd"]}, "Громче"),
+                 (OLD, "Громче"),                                  # an older worker: no 'said'
+                 ({"error": "no player page open"}, "Громче"),
+                 (K.REFUSED, "Музыка не играет")]                  # no worker, so no music from the player
+        for answer, text in cases:
+            r = Rig(answer=answer)
+            r.press(Q)
+            r.run(30)                                              # the answer is read on the next tick
+            self.assertEqual(r.shown, [text], answer)
+            r.run(540)
+            self.assertEqual(r.shown, [text], answer)
+            r.run(60)                                              # 0.6 s after it showed
+            self.assertEqual(r.shown, [text, None], answer)
+
+    def test_no_label_without_an_answer_and_none_over_a_hold(self):
+        r = Rig(answer=None)                                       # a timeout: nothing to say
+        r.press(Q)
+        r.run(1000)
+        self.assertEqual(r.shown, [])
+        r = Rig(answer=lambda body: LATER if body["cmd"] == "volup" else NEW)
+        r.press(Q)
+        r.down(Q)
+        r.run(600)                                                 # the tap's answer comes during the next hold
+        r.answer_now(NEW)
+        r.run(100)
+        self.assertEqual(r.shown, ["Тише"])
+        r.up(Q)
+        r.run(1000)
+        self.assertEqual(r.shown, ["Тише", None])
+
+    def test_a_press_of_0_4_s_is_a_tap(self):
+        r = Rig(answer=OLD)
+        r.press(Q, hold=400, step=10)
+        r.run(1000)
+        self.assertEqual(r.sent, ["volup"])
+        self.assertEqual((r.level, r.sets), (50, []))
+
+    def test_the_hold_starts_at_0_5_s(self):
+        """The owner 2026-12-30: 0.5 s instead of 0.3 s, so a slow tap still raises."""
+        self.assertEqual((K.LOWER_AFTER_MS, K.LOWER_EVERY_MS), (500, 75))
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.run(490, step=10)
+        self.assertEqual((r.sent, r.shown), ([], []))
+        r.run(10, step=10)
+        self.assertEqual(r.bodies, [{"cmd": "voldown", "hold": 1, "n": 1}])
+        self.assertEqual(r.shown, ["Тише"])
+
+    def test_a_hold_sends_voldown_every_75_ms_and_volcancel_on_release(self):
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.run(800, step=5)
+        self.assertEqual(r.voldowns(), [{"cmd": "voldown", "hold": 1, "n": n} for n in range(1, 6)])
+        self.assertEqual(r.times, [500, 575, 650, 725, 800])
+        r.up(Q)
+        self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1})
+        self.assertEqual(r.shown, ["Тише", None])
+        r.run(500)
+        self.assertEqual(r.sent, ["voldown"] * 5 + ["volcancel"])
+        self.assertEqual((r.level, r.sets), (50, []))              # the worker's volume module lowers, not the keys
+        r.press(Q, hold=600)                                       # the next hold has an id of its own
+        self.assertEqual({b["hold"] for b in r.bodies[6:]}, {2})
+        self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 2})
+
+    def test_hold_volume_lowers_windows_itself_with_an_older_worker(self):
+        """Every worker before the volume module (#285) answers without "volume": "owner"; with no page open it
+        answers 409. The keys then lower Windows themselves, as before, after one voldown that told them so."""
+        for answer in (OLD, {"error": "no player page open"}):
+            r = Rig(volume=50, answer=answer)
+            r.down(Q)
+            r.run(500, step=5)
+            self.assertEqual(r.bodies, [{"cmd": "voldown", "hold": 1, "n": 1}])
+            r.run(5, step=5)                                       # the answer is read: the first step at once
+            self.assertEqual(r.sets, [48])
+            r.run(225, step=5)
+            self.assertEqual(r.sets, [48, 46, 44, 42])
+            r.up(Q)
+            self.assertEqual(r.sent, ["voldown", "volcancel"])
+            r.run(500)
+            self.assertEqual(r.level, 42)
+            self.assertIn("hold: the worker has no volume module; the keys lower Windows themselves", r.lines)
+
+    def test_hold_volume_lowers_windows_itself_when_no_worker_listens(self):
+        r = Rig(volume=50, answer=K.REFUSED)
         r.press(Q, hold=900)
-        self.assertLess(r.level, 40)
-        self.assertIn("Тише", r.shown)
-        self.assertEqual(r.sent, [])
+        self.assertLess(r.level, 45)
+        self.assertEqual(r.sent, ["voldown", "volcancel"])
+        self.assertIn("hold: no worker answers; the keys lower Windows themselves", r.lines)
+
+    def test_a_timeout_never_makes_the_keys_lower_windows(self):
+        r = Rig(volume=50, answer=None)
+        r.press(Q, hold=1200)
+        self.assertEqual((r.level, r.sets), (50, []))
+        self.assertGreater(len(r.voldowns()), 5)                   # the hold goes on telling the worker
+        self.assertEqual(r.sent[-1], "volcancel")
+
+    def test_an_answer_that_comes_late_decides_then(self):
+        r = Rig(volume=50, answer=LATER)
+        r.down(Q)
+        r.run(800)
+        self.assertEqual(r.sets, [])
+        self.assertEqual([b["n"] for b in r.voldowns()], [1, 2, 3, 4])
+        r.answer_now(OLD)                                          # four late answers from an older worker
+        r.run(30)
+        self.assertEqual(r.sets, [48])
+        r.up(Q)
+        self.assertEqual(r.sent[-1], "volcancel")
+
+    def test_an_answer_for_a_hold_that_has_ended_changes_nothing(self):
+        r = Rig(volume=50, answer=LATER)
+        r.press(Q, hold=700)                                       # the first hold's answers wait
+        r.run(300)
+        r.down(Q)
+        r.run(700)
+        r.answer_now(OLD, hold=1)                                  # they come during the second hold
+        r.run(300)
+        self.assertEqual(r.sets, [])
+        r.answer_now(OLD, hold=2)
+        r.run(30)
+        self.assertEqual(r.sets, [48])
+        r.up(Q)
+        self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 2})
+
+    def test_another_key_during_a_hold_stops_it(self):
+        for answer in (NEW, OLD):
+            r = Rig(volume=50, answer=answer)
+            r.down(Q)
+            r.run(600)
+            level, count = r.level, len(r.bodies)
+            r.down(A)
+            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1})
+            r.run(300)
+            r.up(A)
+            r.run(300)                                             # the volume key still down: no new hold
+            r.up(Q)
+            r.run(300)
+            self.assertEqual(len(r.bodies), count + 1, answer)
+            self.assertEqual(r.level, level)
+            self.assertEqual(r.shown[-1], None)
 
     def test_auto_repeat_is_one_press(self):
         r = Rig()
@@ -244,6 +425,203 @@ class Defaults(unittest.TestCase):
             r.k.tick(t)
         r.k.key_up(0x43, 900); r.k.key_up(Q, 910)
         self.assertEqual(r.level, 50)
+        self.assertEqual(r.sent, [])
+
+
+class Mouse(unittest.TestCase):
+    """Raw Input also hears the mouse while the volume key is down: Ctrl+click and Ctrl+wheel are shortcuts (#261)."""
+
+    def test_a_press_is_a_button_going_down_or_the_wheel(self):
+        for flags in (0x0001, 0x0004, 0x0010, 0x0040, 0x0100, 0x0400, 0x0800, 0x0401):
+            self.assertTrue(K.mouse_pressed(flags), hex(flags))
+        for flags in (0, 0x0002, 0x0008, 0x0020, 0x0080, 0x0200):   # a move, a button going up
+            self.assertFalse(K.mouse_pressed(flags), hex(flags))
+
+    def test_the_keys_listen_to_the_mouse_only_while_the_volume_key_is_down(self):
+        r = Rig()
+        self.assertFalse(r.k.wants_mouse())
+        r.down(P)
+        self.assertFalse(r.k.wants_mouse())
+        r.up(P)
+        r.down(Q)
+        self.assertTrue(r.k.wants_mouse())
+        r.up(Q)
+        self.assertFalse(r.k.wants_mouse())
+
+    def test_a_mouse_press_cancels_the_tap(self):
+        r = Rig()
+        r.down(Q)
+        r.run(100)
+        r.k.mouse(r.now)
+        r.run(1000)
+        r.up(Q)
+        r.run(300)
+        self.assertEqual((r.sent, r.level), ([], 50))
+
+    def test_a_mouse_press_during_a_hold_stops_it(self):
+        for answer in (NEW, OLD):
+            r = Rig(volume=50, answer=answer)
+            r.down(Q)
+            r.run(700)
+            level, count = r.level, len(r.bodies)
+            self.assertTrue(r.voldowns())
+            r.k.mouse(r.now)
+            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1})
+            r.run(600)
+            r.up(Q)
+            r.run(300)
+            self.assertEqual((len(r.bodies), r.level), (count + 1, level), answer)
+            if answer is OLD:
+                self.assertLess(level, 50)                         # it did lower until the wheel
+
+    def test_the_mouse_leaves_the_skip_key_as_it_was(self):
+        r = Rig()
+        r.down(P)
+        r.k.mouse(r.now)
+        r.run(60)
+        r.up(P)
+        self.assertEqual(r.sent, ["altx"])
+
+
+class ReleaseNeverCame(unittest.TestCase):
+    """#261: Windows delivers no release made over an administrator's window or on the secure desktop. The keys check
+    the keys they think are down against the real keyboard on every tick."""
+
+    def lose_release(self, r, vk):
+        r.real.discard(vk)                                         # let go where the keys cannot see it
+
+    def test_a_volume_key_with_no_release_is_forgotten_without_a_tap(self):
+        r = Rig(answer=OLD)
+        r.down(Q)
+        r.run(90)
+        self.lose_release(r, Q)
+        r.run(60)                                                  # two ticks
+        self.assertNotIn(Q, r.k.down)
+        r.run(2000)
+        self.assertEqual((r.sent, r.level, r.shown), ([], 50, []))
+        self.assertIn("key 0xa2 forgotten: the keyboard has it up, but its release never came", r.lines)
+
+    def test_a_hold_whose_release_never_came_stops(self):
+        for answer in (NEW, OLD):
+            r = Rig(volume=50, answer=answer)
+            r.down(Q)
+            r.run(700)
+            self.lose_release(r, Q)
+            r.run(60)
+            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, answer)
+            level, count = r.level, len(r.bodies)
+            r.run(2000)
+            self.assertEqual((len(r.bodies), r.level), (count, level), answer)
+
+    def test_one_tick_without_the_key_is_not_yet_a_lost_release(self):
+        """A release can reach the keyboard state a moment before its event reaches the keys."""
+        r = Rig()
+        r.down(Q)
+        r.run(60)
+        self.lose_release(r, Q)
+        r.run(30)
+        r.k.key_up(Q, r.now)                                       # the release event, one tick late
+        self.assertEqual(r.sent, ["volup"])
+
+    def test_a_skip_tap_while_the_volume_key_is_stuck_skips(self):
+        r = Rig()
+        r.down(Q)
+        r.run(60)
+        self.lose_release(r, Q)
+        r.run(60)
+        r.press(P)
+        r.run(2000)
+        self.assertEqual((r.sent, r.window, r.k.assigning), (["altx"], [], False))
+
+    def test_a_countdown_stops_when_a_key_is_not_held(self):
+        r = Rig()
+        r.down(Q)
+        r.down(P)
+        r.run(300)
+        self.lose_release(r, Q)
+        r.run(2000)
+        self.assertFalse(r.k.assigning)
+        self.assertEqual(r.window, ["peek", "unpeek"])
+        r.up(P)
+        r.press(P)
+        self.assertEqual((r.sent, r.saved), (["altx"], []))
+
+    def test_a_stuck_foreign_key_lets_a_changed_keys_file_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "x_two-keys.txt")
+            keys_file = K.KeysFile(path)
+            r = Rig()
+            r.down(0xA4)                                           # left Alt, as after Alt+Tab
+            r.run(30)
+            self.lose_release(r, 0xA4)
+            path.write_text("124,125", encoding="utf-8")
+            self.assertFalse(K.reload_if_changed(r.k, keys_file))
+            r.run(60)
+            self.assertTrue(K.reload_if_changed(r.k, keys_file))
+            self.assertEqual((r.k.vol, r.k.skip), (124, 125))
+
+    def test_presses_the_administrator_helper_handed_over_are_not_checked(self):
+        """Their releases come from the helper too (docs/adr/0008)."""
+        r = Rig(answer=NEW)
+        r.real.add(Q)
+        K.handed_over(r.k, Q, False, r.now)
+        r.run(30)
+        r.real.discard(Q)                                          # the keys cannot read it over that window
+        r.run(770)
+        self.assertEqual([b["n"] for b in r.voldowns()], [1, 2, 3, 4])
+        K.handed_over(r.k, Q, True, r.now)
+        self.assertEqual(r.sent[-1], "volcancel")
+
+    def test_a_key_the_keyboard_never_showed_down_works_as_before(self):
+        """One the real keyboard knows by another code than Raw Input: never forgotten, never broken."""
+        r = Rig()
+        r.k.key_down(Q, r.now)
+        r.run(300)
+        r.k.key_up(Q, r.now)
+        self.assertEqual(r.sent, ["volup"])
+
+
+class Post(unittest.TestCase):
+    """post(): the worker's answer, a refused connection (no worker) and no answer (a timeout) are told apart."""
+
+    def serve(self, status, body):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_answers(self):
+        new = b'{"ok": true, "volume": "owner", "said": "at_level"}'
+        self.assertEqual(K.post({"cmd": "volup"}, self.serve(200, new)),
+                         {"ok": True, "volume": "owner", "said": "at_level"})
+        self.assertEqual(K.post({"cmd": "volup"}, self.serve(200, b'{"ok":true}')), {"ok": True})
+        self.assertEqual(K.post({"cmd": "volup"}, self.serve(409, b'{"error":"no player page open"}')),
+                         {"error": "no player page open"})
+        self.assertEqual(K.post({"cmd": "volup"}, self.serve(200, b"not json")), {})
+        self.assertEqual(K.post({"cmd": "volup"}, self.serve(500, b"[1]")), {})
+
+    def test_nothing_listens(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.assertIs(K.post({"cmd": "voldown"}, f"http://127.0.0.1:{port}"), K.REFUSED)
+
+    def test_no_answer_in_time(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)                                            # takes the connection, never answers
+            self.assertIsNone(K.post({"cmd": "voldown"}, f"http://127.0.0.1:{s.getsockname()[1]}", timeout=0.2))
 
 
 if __name__ == "__main__":

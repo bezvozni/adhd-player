@@ -373,7 +373,13 @@ Read the listed files before you change an area. A rule with a date is the owner
   change is inaudible, and the player is never louder than the listener's level (2026-12-04). Windows returns to
   `WINDOWS_HOME` = 50%.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl is volume (tap louder, hold quieter), right Ctrl skips (a quick second tap restores the previous track). Notes
+  Ctrl is volume (tap louder, hold quieter after 500 ms, 2026-12-30), right Ctrl skips (a quick second tap restores
+  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` every 75 ms
+  and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its corner
+  label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
+  `"volume": "owner"` (an older worker) or nothing listens does a hold lower Windows itself, never after a mere
+  timeout. Another key, a mouse button or the wheel while the volume key is down cancels the tap and stops a hold, and
+  a key whose release never came is forgotten (#261). Notes
   about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name "Alt+X" lives on in
   the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
 - **Exe, runtime and updates.** [desktop/windows/exe/README.md](desktop/windows/exe/README.md), `updates.py`, ADR-0002,

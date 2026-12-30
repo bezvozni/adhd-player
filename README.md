@@ -32,12 +32,12 @@ the global keys and system volume. Selection is still being tuned.
 ## Keys (Windows)
 
 The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
-alone: Ctrl+C never touches the player.
+alone: Ctrl+C, Ctrl+click and Ctrl+wheel never touch the player, also after a hold has started.
 
 | Key | Tap | Hold |
 |---|---|---|
 | Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on | 600 ms: pause / resume |
-| Left Ctrl | louder by a third of what is left up to your level; counts as a like | 300 ms: Windows volume down |
+| Left Ctrl | louder by a third of what is left up to your level; counts as a like. A label in the corner says «Громче», «Это твой уровень» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points every 75 ms) until you let go |
 | Both together | show the player window; keep holding to assign new keys | |
 
 Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so

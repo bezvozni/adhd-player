@@ -1,6 +1,7 @@
 """The player keys on a real Windows desktop (tests/exe/README.md): real key presses, Raw Input, the keys' own
 process from the exe's folder, and the Windows volume of a sound card. The worker is a stand-in that records what
-the keys send, so a slow or broken worker cannot make a key test fail.
+the keys send, so a slow or broken worker cannot make a key test fail. It answers as a worker without the volume
+module does (every worker before #285), unless a test makes it answer as one with it (NEW).
 
 tests/desktop/test_keys.py checks the same rules on the key logic alone, anywhere; this file checks that they hold
 when Windows delivers the keys.
@@ -11,6 +12,8 @@ import time
 import unittest
 
 from tests.exe import live
+
+NEW = {"ok": True, "volume": "owner", "said": "raised"}    # a worker whose volume module leads (#285)
 
 
 @live.ONLY_ON_CI
@@ -35,8 +38,8 @@ class PlayerKeys(unittest.TestCase):
     def setUp(self):
         self.keyboard.release_all()
         time.sleep(0.3)
-        self.worker.commands.clear()
-        self.worker.status = 200
+        self.worker.clear()
+        self.worker.status, self.worker.answer = 200, {}
         self.assertIsNone(self.keys.poll(), "the keys process has ended")
 
     def tearDown(self):
@@ -54,12 +57,37 @@ class PlayerKeys(unittest.TestCase):
         self.assertEqual(self.worker.wait_for(1), ["altx"])
         self.assertNothingMore(["altx"], 0.5)
 
-    def test_a_tap_on_left_ctrl_asks_the_page_for_louder_and_leaves_windows_alone(self):
-        live.set_volume(50)
-        self.keyboard.tap("LCTRL")
+    def test_a_tap_on_left_ctrl_sends_volup_and_presses_no_volume_key(self):
+        """#278: the keys used to press Volume Up and Volume Down for Windows' flyout. At 100% that pair leaves 98%
+        (seen on this runner), and at 50% a lone Volume Up would leave 52%: a press of either shows here."""
+        for answer in ({}, NEW):
+            for level in (100, 50):
+                self.worker.answer = answer
+                self.assertEqual(live.set_volume(level), level)
+                self.worker.clear()
+                self.keyboard.tap("LCTRL")
+                self.assertEqual(self.worker.wait_for(1), ["volup"])
+                time.sleep(0.5)
+                self.assertEqual(live.volume(), level, f"a tap moved the Windows volume from {level}% (answer {answer})")
+                self.assertEqual(self.worker.commands, ["volup"])
+
+    def test_a_press_of_0_4_s_on_left_ctrl_is_a_tap(self):
+        """The owner 2026-12-30: a hold starts after 0.5 s, so a slow tap still raises."""
+        live.set_volume(60)
+        self.keyboard.tap("LCTRL", hold=0.4)
         self.assertEqual(self.worker.wait_for(1), ["volup"])
-        time.sleep(1)                               # the keys flash Windows' volume indicator: up one step, down one
-        self.assertEqual(live.volume(), 50)
+        self.assertNothingMore(["volup"], 0.5)
+        self.assertEqual(live.volume(), 60)
+
+    def test_the_corner_label_says_what_the_worker_answered(self):
+        self.assertTrue(live.wait_until(lambda: not live.window_texts(self.keys.pid), 2), "a label from before shows")
+        for said, text in (("raised", "Громче"), ("at_level", "Это твой уровень"), ("silent", "Музыка не играет")):
+            self.worker.answer = dict(NEW, said=said)
+            self.keyboard.tap("LCTRL")
+            shown = live.wait_until(lambda: live.window_texts(self.keys.pid), 1, 0.01)
+            self.assertEqual(shown, [text])
+            gone = live.wait_until(lambda: text not in live.window_texts(self.keys.pid), 1.5, 0.02)
+            self.assertTrue(gone, f"the label {text!r} did not go within 1.5 s (it shows for 0.6 s)")
 
     def test_holding_right_ctrl_pauses_and_does_not_skip(self):
         self.keyboard.down("RCTRL")
@@ -68,15 +96,70 @@ class PlayerKeys(unittest.TestCase):
         self.assertEqual(self.worker.wait_for(1), ["pausetoggle"])
         self.assertNothingMore(["pausetoggle"], 0.5)
 
-    def test_holding_left_ctrl_lowers_the_windows_volume(self):
+    def test_holding_left_ctrl_tells_the_volume_module_and_leaves_windows_alone(self):
+        self.worker.answer = NEW
+        live.set_volume(60)
+        pressed = time.monotonic()
+        self.keyboard.down("LCTRL")
+        time.sleep(1.2)                             # after 500 ms: voldown every 75 ms
+        self.keyboard.up("LCTRL")
+        time.sleep(0.5)
+        bodies = list(self.worker.bodies)
+        downs = [body for _, body in bodies if body.get("cmd") == "voldown"]
+        self.assertTrue(downs, "holding the volume key sent no voldown")
+        hold = downs[0].get("hold")
+        self.assertEqual([body.get("n") for body in downs], list(range(1, len(downs) + 1)))
+        self.assertEqual({body.get("hold") for body in downs}, {hold})
+        self.assertTrue(5 <= len(downs) <= 11, f"{len(downs)} voldowns in 0.7 s, not one every 75 ms")
+        cancels = [(at, body) for at, body in bodies if body.get("cmd") == "volcancel"]
+        self.assertEqual([body for _, body in cancels], [{"cmd": "volcancel", "hold": hold}])
+        # A voldown sent a moment before the release may arrive just after its volcancel; a later one would not.
+        self.assertFalse([body for at, body in bodies if at > cancels[0][0] + 0.05], "the hold went on")
+        first = bodies[0][0] - pressed
+        self.assertTrue(0.45 <= first <= 0.75, f"the hold started {first:.3f} s after the press, not after 0.5 s")
+        self.assertEqual(live.volume(), 60, "the keys moved Windows while the worker's volume module leads")
+
+    def test_holding_left_ctrl_with_an_older_worker_lowers_the_windows_volume(self):
         live.set_volume(60)
         self.keyboard.down("LCTRL")
-        time.sleep(1.2)                             # after 300 ms: 2 points every 75 ms
+        time.sleep(1.2)                             # after 500 ms: 2 points every 75 ms
         self.keyboard.up("LCTRL")
         level = live.volume()
-        self.assertLessEqual(level, 50, "holding the volume key did not lower the Windows volume")
+        self.assertLessEqual(level, 52, "holding the volume key did not lower the Windows volume")
         self.assertGreater(level, 0)
-        self.assertEqual(self.worker.commands, [])
+        time.sleep(0.3)
+        commands = list(self.worker.commands)
+        self.assertEqual((commands[:1], commands[-1:]), (["voldown"], ["volcancel"]), commands)
+        self.assertEqual(set(commands), {"voldown", "volcancel"})
+
+    def test_the_mouse_wheel_during_a_hold_stops_it(self):
+        """Ctrl+wheel is a shortcut: Raw Input hears the mouse while the volume key is down (#261)."""
+        self.worker.answer = NEW
+        self.keyboard.down("LCTRL")
+        time.sleep(0.9)
+        turned = time.monotonic()
+        self.keyboard.wheel()
+        time.sleep(0.8)
+        self.keyboard.up("LCTRL")
+        time.sleep(0.3)
+        bodies = list(self.worker.bodies)
+        cancels = [at for at, body in bodies if body.get("cmd") == "volcancel"]
+        self.assertTrue(any(body.get("cmd") == "voldown" for _, body in bodies), "the hold did not start")
+        self.assertEqual(len(cancels), 1, bodies)
+        self.assertLess(cancels[0] - turned, 0.2, "the hold did not stop at the wheel")
+        self.assertFalse([body for at, body in bodies if at > cancels[0] + 0.05], "the keys went on after the wheel")
+
+        self.worker.clear()
+        self.worker.answer = {}                     # an older worker: the keys lower Windows themselves
+        live.set_volume(60)
+        self.keyboard.down("LCTRL")
+        time.sleep(0.9)                             # about five steps of 2 points
+        self.keyboard.wheel()
+        time.sleep(0.8)                             # about eight more, had it gone on
+        self.keyboard.up("LCTRL")
+        level = live.volume()
+        self.assertLess(level, 60, "the hold did not start")
+        self.assertGreaterEqual(level, 44, "the hold went on after the wheel")
 
     def test_ctrl_with_another_key_is_a_shortcut_not_a_player_key(self):
         for ctrl in ("LCTRL", "RCTRL"):

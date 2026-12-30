@@ -65,7 +65,8 @@ KEYS = {
 
 
 class Keyboard:
-    """Presses keys system-wide with SendInput, as a keyboard would: Raw Input sees them in every process."""
+    """Presses keys system-wide with SendInput, as a keyboard would: Raw Input sees them in every process. Turns the
+    mouse wheel the same way."""
 
     def __init__(self):
         import ctypes
@@ -86,6 +87,7 @@ class Keyboard:
             _fields_ = [("type", wintypes.DWORD), ("u", UNION)]
 
         self._ctypes, self._INPUT, self._KEYBDINPUT, self._UNION = ctypes, INPUT, KEYBDINPUT, UNION
+        self._MOUSEINPUT = MOUSEINPUT
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
         self._user32.SendInput.restype = wintypes.UINT
@@ -94,9 +96,15 @@ class Keyboard:
     def _send(self, name, up):
         vk, scan, extended = KEYS[name]
         flags = (0x0001 if extended else 0) | (0x0002 if up else 0)     # KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP
-        event = self._INPUT(type=1, u=self._UNION(ki=self._KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags)))
+        self._input(name, self._INPUT(type=1, u=self._UNION(ki=self._KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags))))
+
+    def _input(self, name, event):
         if self._user32.SendInput(1, self._ctypes.byref(event), self._ctypes.sizeof(self._INPUT)) != 1:
             raise OSError(f"SendInput refused {name} (error {self._ctypes.get_last_error()})")
+
+    def wheel(self):
+        """One notch of the mouse wheel (MOUSEEVENTF_WHEEL, WHEEL_DELTA away from the listener)."""
+        self._input("the wheel", self._INPUT(type=0, u=self._UNION(mi=self._MOUSEINPUT(mouseData=120, dwFlags=0x0800))))
 
     def down(self, *names):
         for name in names:
@@ -123,6 +131,34 @@ def keys_log_lines():
         return KEYS_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return []
+
+
+def window_texts(pid):
+    """The texts of the visible top-level windows of a process: for the keys, the corner label while it shows."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    found = []
+    PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = (PROC, wintypes.LPARAM)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                           wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+
+    def each(window, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(window):
+            text, result = ctypes.create_unicode_buffer(200), ctypes.c_size_t()
+            # WM_GETTEXT, which Windows carries across processes; SMTO_ABORTIFHUNG, at most 500 ms
+            user32.SendMessageTimeoutW(window, 0x000D, 200, ctypes.cast(text, ctypes.c_void_p).value, 0x0002, 500,
+                                       ctypes.byref(result))
+            found.append(text.value)
+        return True
+
+    user32.EnumWindows(PROC(each), 0)
+    return found
 
 
 def start_keys(timeout=15, ordinary=False):
@@ -288,25 +324,29 @@ def stop(process):
 # ---- a stand-in for the worker --------------------------------------------------------------------------------
 
 class StandInWorker:
-    """Answers on 127.0.0.1:8791 where the worker would, and records every command the keys send to /api/cmd."""
+    """Answers on 127.0.0.1:8791 where the worker would, and records every command the keys send to /api/cmd: its
+    name in `commands`, and (time.monotonic(), body) in `bodies`. It answers `answer`: {} as a worker without the
+    volume module does (every worker before #285), or with "volume": "owner" and a 'said' as one with it."""
 
     def __init__(self):
-        self.commands, self.status = [], 200
+        self.commands, self.bodies, self.status, self.answer = [], [], 200, {}
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 try:
-                    command = json.loads(self.rfile.read(length) or b"{}").get("cmd")
-                except ValueError:
-                    command = "<not json>"
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    command = body.get("cmd")
+                except (ValueError, AttributeError):
+                    body, command = None, "<not json>"
                 if self.path == "/api/cmd":
+                    recorder.bodies.append((time.monotonic(), body))
                     recorder.commands.append(command)
                 self.send_response(recorder.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(json.dumps(recorder.answer).encode())
 
             def do_GET(self):
                 self.send_response(200)
@@ -325,6 +365,10 @@ class StandInWorker:
         """The commands once at least `count` have arrived (or after `timeout` s, whatever arrived)."""
         wait_until(lambda: len(self.commands) >= count, timeout)
         return list(self.commands)
+
+    def clear(self):
+        self.commands.clear()
+        self.bodies.clear()
 
     def close(self):
         self.server.shutdown()

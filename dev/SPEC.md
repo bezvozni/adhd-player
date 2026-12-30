@@ -512,7 +512,7 @@ Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB
 | V2 Listener's level | A hand change of Windows is settled after 4 s without change. Then the heard level becomes the listener's level (`ceilingDb`, "100% for us"). A raise of ≥ 0.5 dB counts as a like. | `SETTLE_MS`, `RAISE_DB` |
 | V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each exactly compensated by the gain. Going down: Windows first, then the gain up. Going up: the gain down first, then Windows, then the gain back by what Windows did not give. A step may dip for an instant, never get louder. If the gain is at 0 dB, Windows stays higher until the drain makes room. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `moveStuck` |
 | V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like but never sets a new level. At the level it does nothing. | `volumeKey()` |
-| V5 Hold to lower | Holding the volume key for 300 ms lowers Windows 2 points every 75 ms until release. Then V2/V3 apply. | `keys.py` `LOWER_*` |
+| V5 Hold to lower | Holding the volume key for 500 ms lowers Windows 2 points every 75 ms until release (section 10). Then V2/V3 apply. | `keys.py` `LOWER_*` |
 | V6 Persistence | Gain and level are kept in `localStorage`, so a new run never starts louder. The live UI swap hands them over. | `VOLUME_STORE` |
 | V7 Mirror | The page holds `/api/volume-wait`; the worker answers as soon as Windows' own volume-change event fires (30 ms check fallback), so the bar follows a hand change within tens of ms. Unknown volume returns at once; the wait gives up after a timeout. | `test_volume.py::returns_as_soon_as_windows_moves`, `windows_change_event_wakes_the_wait` |
 | V8 First look | On the first reading the level is at least what is heard now. | `pollVolume` |
@@ -538,10 +538,23 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 | Key | Tap | Hold |
 |-----|-----|------|
-| Volume | `volup` → V4 | 300 ms: lower Windows (V5). A held shortcut does not lower. |
+| Volume | `volup` to the worker → V4, and nothing else: no Windows volume key presses, so no Windows flyout (#278). The keys' corner label shows the answer's `said` for 0.6 s: `raised` «Громче», `at_level` «Это твой уровень», `silent` «Музыка не играет»; any other, none (an older worker) «Громче»; no worker at all «Музыка не играет»; no answer, no label. | 500 ms (the owner 2026-12-30; a 0.4 s press is a tap): `voldown {hold, n}` every 75 ms while the key is down, `volcancel {hold}` when it ends; label «Тише» (V5). A held shortcut does not lower. |
 | Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 % | 600 ms: `pausetoggle` (2.5) |
 | Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc or letting go early changes nothing. | |
 
+- The worker's volume module does the change (#280); its answer carries `"volume": "owner"`. When the answer lacks
+  it (an older worker, whose page does not know `voldown`) or the connection is refused (no worker), the hold lowers
+  Windows itself, 2 points every 75 ms, with the same start and stop rules. A timeout is no reason to: then the hold
+  goes on sending `voldown` (`test_keys.py` `hold_volume_lowers_windows_itself_*`, `a_timeout_never_*`).
+- Another key, a mouse button or the mouse wheel while the volume key is down cancels its tap, and stops a hold with
+  `volcancel`; the hold does not come back while the key stays down. Raw Input hears the mouse only while the volume
+  key is down (`test_keys.py` `Mouse`). The skip key keeps its rules.
+- Every timer tick (about 30 ms) the keys check the keys they think are down against the real keyboard
+  (`GetAsyncKeyState`). A key the keyboard has shown down and then shows up on two ticks in a row, without its
+  release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
+  stops with `volcancel`, a reassign countdown stops (#261). Not checked: presses the administrator helper handed
+  over (ADR-0008; their releases come from the helper), and a key the keyboard never showed down (`test_keys.py`
+  `ReleaseNeverCame`).
 - Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
