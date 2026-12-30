@@ -1142,14 +1142,39 @@ class Tap(unittest.TestCase):
         self.assertEqual(leading(gain=-6.06).key_up(T0 + 1)[1], 'raised')
 
     def test_nothing_while_silent(self):
-        unknown = leading(gain=-10.0)
-        unknown.reading(None, None, False, T0 + 1)
+        paused_unknown = leading(gain=-10.0, sounding=False)
+        paused_unknown.reading(None, None, False, T0 + 1)
+        muted_unknown = leading(gain=-10.0, muted=True)
+        muted_unknown.reading(None, None, False, T0 + 1)       # a failed read keeps the last mute state known
         cases = {'paused': leading(gain=-10.0, sounding=False), 'muted': leading(gain=-10.0, muted=True),
-                 'below 2%': leading(gain=-10.0, db=-60.0, pct=1.9, level=-50.0), 'unknown': unknown}
+                 'below 2%': leading(gain=-10.0, db=-60.0, pct=1.9, level=-50.0),
+                 'paused, Windows unknown': paused_unknown, 'muted, Windows unknown': muted_unknown}
         for name, flow in cases.items():
             with self.subTest(name):
                 self.assertEqual(flow.key_up(T0 + 2), ([], 'silent'))
-                self.assertEqual(flow.gain_db, -10.0)
+                self.assertEqual((flow.gain_db, flow.tap_said), (-10.0, 'silent'))
+
+    def test_a_tap_while_windows_is_unknown_and_the_music_sounds_says_so(self):
+        # Not 'silent', which the keys show as «Музыка не играет» while the music plays (the review of the keys' join
+        # into #285): a failed read, a tap's set that nobody saw land, and no endpoint at all.
+        failed_read = leading(gain=-10.0)
+        failed_read.reading(None, None, False, T0 + 1)
+        unseen = leading(gain=0.0, level=-14.0, db=-20.0, pct=pct_of(-20.0))
+        tap = of(F.SetWindows, unseen.key_up(T0 + 1)[0])[0]
+        unseen.set_result(tap, 'unknown', None, None, T0 + 2)
+        unseen.reading(None, None, False, T0 + 3)              # its read-back fails too
+        self.assertEqual(unseen.tap_said, 'no_room', 'nothing it could see rose')
+        no_endpoint = leading(gain=-10.0)
+        no_endpoint.device('spk', None, None, False, 0.0, T0 + 1)
+        for name, flow in {'failed read': failed_read, 'unseen set': unseen, 'no endpoint': no_endpoint}.items():
+            with self.subTest(name):
+                gain = flow.gain_db
+                self.assertTrue(flow.sounding)
+                self.assertEqual(flow.key_up(T0 + 700), ([], 'windows_unknown'))
+                self.assertEqual((flow.gain_db, flow.tap_said, flow.raise_times), (gain, 'windows_unknown', []))
+        # Once Windows reads again, the tap raises as before.
+        failed_read.reading(-10.0, 50.0, False, T0 + 800)
+        self.assertEqual(failed_read.key_up(T0 + 900)[1], 'raised')
 
     def test_no_level_and_follow_mode(self):
         self.assertEqual(leading(level=None).key_up(T0 + 1), ([], 'no_level'))
