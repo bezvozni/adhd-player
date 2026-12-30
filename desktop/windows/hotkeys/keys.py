@@ -29,8 +29,8 @@ tick. A hold's commands go out in order from one thread, so a volcancel never ov
 tick the keys check the keys they think are down against the real keyboard (GetAsyncKeyState): a key whose release
 never came is forgotten without a tap, so a hold never runs on by itself (#261). A key the administrator helper hands
 over (docs/adr/0008) is checked once the keyboard has shown it down while handed, or once Raw Input hears a key itself
-again; until then a handed volume key that stops repeating for 1.1 s is forgotten, and taken up again, without a tap,
-if a slow repeat comes after all.
+again (one the keyboard shows up then is forgotten before the heard key counts); until then a handed volume key that
+stops repeating for 1.1 s is forgotten, and taken up again, without a tap, if a slow repeat comes after all.
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
@@ -234,7 +234,7 @@ class Keys:
         if self.lost and self.lost[0] != vk:    # another key went down: the forgotten one repeats no more
             self.lost = None
         if not handed and vk < OTHER_KEY:
-            self._heard()
+            self._heard(vk, now)
         if handed:
             if vk not in self.handed:
                 # Before the auto-repeat return, so this also holds for a key held in an ordinary window whose repeats
@@ -274,7 +274,7 @@ class Keys:
         elif self.lost and self.lost[0] == vk:
             self.lost = None
         if not handed and vk < OTHER_KEY:
-            self._heard()
+            self._heard(vk, now)
         self._release(vk, now)
 
     def _release(self, vk, now):
@@ -405,8 +405,8 @@ class Keys:
         one: a release can reach the keyboard state a moment before its event reaches the keys. A key the real
         keyboard never showed down (one it knows by another code) works as it did before this check; so does a key
         the administrator helper hands over, until the keyboard shows it down while it is handed or Raw Input hears a
-        key itself (_heard). The keys may not read the keyboard over an administrator window: then _check_repeats
-        watches it."""
+        key itself (_heard, which forgets at once one the keyboard shows up). The keys may not read the keyboard over
+        an administrator window: then _check_repeats watches it."""
         if self.held is None:
             return
         for vk in list(self.down):
@@ -431,13 +431,21 @@ class Keys:
                 and now - self.last_down.get(vk, now) >= REPEAT_GAP_MS):
             self._forget(vk, now, f"no repeat for {REPEAT_GAP_MS} ms, and its release never came", by_repeats=True)
 
-    def _heard(self):
-        """Raw Input heard a key itself, so no administrator window is in front and the keyboard can be read: the keys
-        the helper handed over are checked from now on like any other (one whose release was lost over that window is
-        forgotten two ticks later)."""
-        if self.held is not None:
-            for vk in self.handed & self.down:
+    def _heard(self, heard, now):
+        """Raw Input heard a key itself, so no administrator window is in front and the keyboard can be read. A key the
+        helper handed over that the keyboard shows up now was let go over that window where nobody heard it (a secure
+        desktop, or the helper ended): it is forgotten at once, before the heard key counts, so the heard key is not
+        taken for a shortcut or for the second key of the pair. No two ticks of grace as in _check_held: the helper
+        posts its release as a message, and Windows hands posted messages over before keyboard input. The other
+        handed keys, and the heard key itself (its release, or its repeat after that window went), are checked from
+        now on like any other."""
+        if self.held is None:
+            return
+        for vk in sorted(self.handed & self.down):
+            if vk == heard or self.held(vk):
                 self.misses.setdefault(vk, 0)
+            else:
+                self._forget(vk, now, "the keyboard has it up as Raw Input hears a key, and its release never came")
 
     def _forget(self, vk, now, why, by_repeats=False):
         self.log(f"key {vk:#04x} forgotten: {why}")

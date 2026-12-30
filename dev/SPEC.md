@@ -572,7 +572,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261). A key the
   keyboard never showed down works as before. A key the administrator helper hands over (ADR-0008) is checked only
   once the keyboard has shown it down while it is handed, or once Raw Input hears a key itself (then no administrator
-  window is in front), since the keys may not be able to read the keyboard over an administrator window. On the CI
+  window is in front), since the keys may not be able to read the keyboard over an administrator window. A handed key
+  the keyboard shows up when Raw Input hears a key is forgotten at once, before the heard key counts, so a lost
+  release of one player key never swallows the next heard tap of the other (no two ticks of grace: the helper posts
+  its release as a message, which Windows hands over before keyboard input). On the CI
   runner they cannot: an ordinary program there sees neither a held key nor a held mouse button while such a window
   is in front (`test_keys_admin_live.py` prints it). Until then a held key's auto-repeat, which the helper hands over
   too, shows that it is held: a handed volume key that is the key pressed last and gets no key_down for 1.1 s is

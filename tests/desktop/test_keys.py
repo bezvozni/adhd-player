@@ -1075,13 +1075,14 @@ class ReleaseNeverCame(unittest.TestCase):
 
     def test_a_handed_key_another_key_cancelled_is_checked_once_raw_input_hears_a_key(self):
         """Raw Input hears keys only while no administrator window is in front, and then the keys can read the
-        keyboard: a handed key whose release was lost is forgotten two ticks later."""
+        keyboard: a handed key whose release was lost is forgotten at once."""
         r = self.stuck(Q)
         self.assertEqual((r.sent[-1], r.k.wants_mouse()), ("volcancel", True))
         r.press(A)                                                 # typed in an ordinary window
         r.run(30)
         self.assertEqual((r.k.down, r.k.wants_mouse()), (set(), False))
-        self.assertIn("key 0xa2 forgotten: the keyboard has it up, but its release never came", r.lines)
+        self.assertIn("key 0xa2 forgotten: the keyboard has it up as Raw Input hears a key, and its release never came",
+                      r.lines)
         r.press(Q)
         self.assertEqual(r.sent[-1], "volup")
         r = self.stuck(Q)                                          # Alt+Tab from that window: Alt's release is heard
@@ -1120,6 +1121,80 @@ class ReleaseNeverCame(unittest.TestCase):
         r.hand(Q)
         r.hand(Q, up=True)
         self.assertEqual(r.sent, ["volup"])
+
+    def test_a_lost_handed_release_never_swallows_the_other_keys_heard_tap(self):
+        """Fourth review, A1-A3: the stuck handed key is forgotten as the other player key is heard, before that key
+        counts. So the heard tap does what a tap does, with no both-keys countdown and no flash of the player window."""
+        with self.subTest("A1: paused there, release lost, no other key; then left Ctrl in an ordinary window"):
+            r = Rig(answer=NEW)
+            r.hand(P)
+            r.run(720)
+            r.run(3000)
+            self.assertEqual((r.k.down, r.shown[-1]), ({P}, "Пауза / продолжить"))
+            r.down(Q)
+            self.assertEqual((r.k.down, r.k.holding, r.shown[-1]), ({Q}, False, None))
+            r.run(50)
+            r.up(Q)
+            r.run(60)
+            self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle", "volup"], [], set()))
+            self.assertEqual(r.shown[-1], "Громче")
+            self.assertIn("key 0xa3 forgotten: the keyboard has it up as Raw Input hears a key, and its release never"
+                          " came", r.lines)
+        with self.subTest("A2: the same with another key after it"):
+            r = self.stuck(P)
+            r.press(Q)
+            r.run(60)
+            self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle", "volup"], [], set()))
+            self.assertFalse(any(text and text.startswith("Переназначение") for text in r.shown))
+        with self.subTest("A3: left Ctrl stuck after another key, then right Ctrl heard"):
+            r = self.stuck(Q)
+            r.press(P)
+            r.run(60)
+            self.assertEqual((r.sent[-2:], r.window, r.k.down), (["volcancel", "altx"], [], set()))
+            self.assertFalse(any(text and text.startswith("Переназначение") for text in r.shown))
+
+    def test_a_handed_press_whose_release_raw_input_hears_is_released_as_usual(self):
+        """The administrator window went away during a handed press: its release is heard, and the keyboard shows the
+        key up. That is its own release, not a lost one, so a tap still raises or skips."""
+        for vk, cmd in ((Q, "volup"), (P, "altx")):
+            r = Rig(answer=NEW)
+            r.hand(vk)
+            r.run(90)
+            r.k.key_up(vk, r.now)
+            self.assertEqual((r.sent, r.k.down), ([cmd], set()), cmd)
+            self.assertFalse(any("forgotten" in line for line in r.lines), cmd)
+
+    def test_the_repeat_rule_leaves_the_other_handed_key_down(self):
+        """Fourth review, M17: right Ctrl held over an administrator window (paused) and a left Ctrl press there whose
+        repeats stop. The repeat rule forgets left Ctrl as a release nobody heard, not as one Raw Input heard, so
+        right Ctrl, which the keys cannot read there, stays down until its handed release: left Ctrl pressed again
+        meanwhile is the pair again, not a tap."""
+        r = Rig(answer=NEW)
+        r.hand(P)
+        r.repeat(P, 720)
+        self.assertEqual(r.sent, ["pausetoggle"])
+        r.hand(Q)
+        r.repeat(Q, 300)
+        last = r.now
+        self.assertEqual((r.k.down, r.k.holding, r.window), ({Q, P}, True, ["peek"]))
+        r.run(1080)
+        self.assertEqual(r.k.down, {Q, P})
+        r.run(30)                                                  # 1.11 s after its last key_down
+        self.assertEqual((r.k.down, r.k.holding, r.window), ({P}, False, ["peek", "unpeek"]))
+        self.assertIn("key 0xa2 forgotten: no repeat for 1100 ms, and its release never came", r.lines)
+        r.run(300)                                                 # well past two ticks
+        self.assertEqual(r.k.down, {P})
+        r.run(1200)                                                # 2.6 s after left Ctrl's last key_down
+        self.assertGreater(r.now - last, K.SLOW_REPEAT_MS)
+        r.hand(Q)                                                  # while right Ctrl is still held
+        r.run(60)
+        self.assertEqual((r.window, r.k.down, r.k.holding), (["peek", "unpeek", "peek"], {Q, P}, True))
+        r.hand(P, up=True)                                         # right Ctrl first: left Ctrl let go first after
+        r.hand(Q, up=True)                                         # a pause leaves the countdown running (an older
+        r.run(60)                                                  # bug, not this test's)
+        self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle"], ["peek", "unpeek", "peek", "unpeek"], set()))
+        self.assertEqual((r.shown[-1], r.k.holding, r.k.assigning), (None, False, False))
+
 
 class SlowAutoRepeat(unittest.TestCase):
     """Third review: a press over an administrator window whose auto-repeat is slow or missing (Filter Keys with a
