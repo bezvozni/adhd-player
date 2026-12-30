@@ -10,16 +10,17 @@ const readable = (said) => said.text && said.seen === 'yes';
 // lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in
 // the card has to be readable only while the card still has the room for it, and whenever there is no clock. On the
 // timeline: the title in the first half of a track, the status line and the notice in its first 30%. In the playlist
-// a row of a card that has no room goes as a whole (#112), so the title of a short track name stays until the card
-// is lower than its line, at about 63% of the track, and no text of the playlist is ever shown cut off (the claim
-// 'nothing in the playlist is cut off' reads every card). The playlist card stops sliding out while the status has
-// text, so it stays readable to the end of a track (#113). The notice holds no room: it goes with the clock's row.
-const KEPT_UNTIL = {
-  timeline: { title: 0.5, status: 0.3, notice: 0.3 },
-  list: { title: 0.62, status: Infinity, notice: 0.3 },
-};
-const slidingOut = (shows, name) => shows.duration > 0 &&
-  shows.elapsed / shows.duration >= KEPT_UNTIL[shows.layout === 'list' ? 'list' : 'timeline'][name];
+// a row of a card goes as a whole when the card is lower than the row's end (#112): the title has to be readable
+// while the card is at least as tall as the title's row, and the notice while it holds the clock's row, measured in
+// the window (a title on one row goes at about 62% of a track, a title on two rows earlier). The status has to be
+// readable to the end of a track: the playlist card stops sliding out while the status has text (#113). The notice
+// holds no room: it goes with the clock's row. No text of the playlist is ever shown cut off: the claim 'nothing in
+// the playlist is cut off' reads every card.
+const KEPT_UNTIL = { title: 0.5, status: 0.3, notice: 0.3 };
+const ROW = { title: 'title', status: null, notice: 'clock' };
+const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
+  ? !!shows.room && !!ROW[name] && shows.room.height < shows.room[ROW[name]] + 1
+  : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
 
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {

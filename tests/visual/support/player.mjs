@@ -45,6 +45,13 @@ function readWindow() {
       gain: share(node('volume-heard'), node('volume-ours')),
       mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left) },
     queue: [...document.querySelectorAll('#track-list .track-row:not(#track-current) .track-title')].map((el) => el.textContent.trim()),
+    // The playlist card of the current track: its height, and where its title's row and its clock's row end,
+    // measured from its top edge (issue #112: a row goes whole when the card is lower than its end).
+    room: shell.dataset.layout !== 'list' || !node('track-current') ? null : (() => {
+      const card = node('track-current'), top = card.getBoundingClientRect().top;
+      const end = (el) => (el ? el.getBoundingClientRect().bottom - top : Infinity);
+      return { height: card.hidden ? 0 : card.getBoundingClientRect().height, title: end(node('title')), clock: end(card.querySelector('.position')) };
+    })(),
     // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays.
     cut: shell.dataset.layout !== 'list' ? [] : [...document.querySelectorAll('#track-list .track-row:not([hidden]) ' +
       ':is(.track-title, .track-artist, .position, .track-reasons, .track-components)')]
