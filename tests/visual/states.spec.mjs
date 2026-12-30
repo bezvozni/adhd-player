@@ -65,25 +65,45 @@ test.describe('sound', () => {
   });
 });
 
-// The media screens of the track card (#266): the song's position picks the large one.
+// The media screens of the track card (#266): the song's position picks the large one. The docked playlist's card has
+// no room for them, so there it stays as it is.
 test.describe('media screens', () => {
-  for (const [name, large, at] of [['media-lyrics', 'lyrics', 4], ['media-clip', 'clip', 16], ['media-live', 'live', 42], ['media-genius', 'genius', 64]]) {
-    test('the large screen is ' + large, async ({ player, standin, page }, info) => {
-      test.skip(info.project.name === 'docked', 'the playlist card has no room for the screens');
-      standin.findMedia('amber');
-      await player.open();
-      await player.untilHeard('amber');
-      await player.untilDrawn();
-      await page.evaluate((seconds) => window.__ear.jump(seconds), at);
-      await expect(page.locator(`.track-screen[data-screen="${large}"]`)).toHaveAttribute('data-focus', 'true');
-      await expect(page.locator('.track-screen')).toHaveCount(4);
-      await expect(page.locator('.track-screen[data-playing]'), 'both videos play').toHaveCount(2);
-      await player.check(name, { hold: at });
-      const videos = page.frames().filter((frame) => frame.url().includes('/embed/'));
-      for (const video of videos) expect(await video.evaluate(() => commands), 'the video is muted').toContain('mute');
-      expect(videos).toHaveLength(2);
-    });
-  }
+  const show = async ({ player, standin, page }, info, large, at) => {
+    standin.findMedia('amber');
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await page.evaluate((seconds) => window.__ear.jump(seconds), at);
+    await expect.poll(() => standin.asked.get('/api/track-media') ?? 0, { message: 'the page asked for the media' }).toBeGreaterThan(0);
+    const docked = info.project.name === 'docked';
+    await expect(page.locator('.track-screen')).toHaveCount(docked ? 0 : 4);
+    if (docked) return;
+    await expect(page.locator(`.track-screen[data-screen="${large}"]`)).toHaveAttribute('data-focus', 'true');
+    await expect(page.locator('.track-screen[data-playing]'), 'both videos play').toHaveCount(2);
+    const videos = page.frames().filter((frame) => frame.url().includes('/embed/'));
+    expect(videos).toHaveLength(2);
+    for (const video of videos) expect(await video.evaluate(() => commands), 'the video is muted').toContain('mute');
+  };
+
+  test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'lyrics', 4);
+    await player.check('media-lyrics', { hold: 4 });
+  });
+
+  test('the music video is large', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'clip', 16);
+    await player.check('media-clip', { hold: 16 });
+  });
+
+  test('the live performance is large', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'live', 42);
+    await player.check('media-live', { hold: 42 });
+  });
+
+  test('a Genius note is large while its line is sung', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'genius', 64);
+    await player.check('media-genius', { hold: 64 });
+  });
 });
 
 test.describe('silence', () => {
