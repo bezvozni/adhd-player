@@ -1214,6 +1214,16 @@ def callback_delays(sets, events):
     return delays
 
 
+def owner_leads(body, pid):
+    """Whether an answer of GET /api/volume/state says that the volume owner (#285) leads the page `pid` and hears it:
+    lead true, leadPid that page, audible true. Its levelDb alone may be the one it kept while it followed, after the
+    last case's page closed, so a case that starts on it may tap before the owner leads its own page."""
+    if not isinstance(body, dict):
+        return False
+    state = body.get("state") if isinstance(body.get("state"), dict) else body
+    return state.get("lead") is True and state.get("leadPid") == pid and state.get("audible") is True
+
+
 class Ear:
     """What the listener hears and the level they set, read by the harness (see the module's docstring)."""
 
@@ -1290,6 +1300,19 @@ class Ear:
             body = body if isinstance(body, dict) else {}
             return body.get("levelDb", (body.get("state") or {}).get("levelDb"))
         return (self.page.own_volume() or {}).get("ceilingDb")
+
+    def leads(self, pid):
+        """Whether the player's volume flow leads the page `pid` audibly: the volume owner says so (`owner_leads`);
+        the page's own flow (before #285) always leads its page. Notes the owner's answer in the timeline."""
+        if self.level_from != "owner":
+            return True
+        body = live.api("/api/volume/state?token=", timeout=3)[1]
+        state = body.get("state", body) if isinstance(body, dict) else {}
+        state = state if isinstance(state, dict) else {}
+        leads = owner_leads(body, pid)
+        self.timeline.note("lead", pid=pid, lead=state.get("lead"), leadPid=state.get("leadPid"),
+                           audible=state.get("audible"), leads=leads)
+        return leads
 
     def level(self):
         """The listener's level in dB as the player keeps it, or None while it has none."""

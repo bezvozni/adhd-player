@@ -592,8 +592,8 @@ class TheReturnCheck(unittest.TestCase):
         self.assertIn("Windows' events and re-reads since the case began: [{'kind': 'read', ", str(caught.exception))
 
     def test_a_check_that_starts_inside_a_planned_dip_passes(self):
-        # From below, as #285 will step: the gain 0.5 dB down first and Windows up 300 ms later; the check begins
-        # inside the first dip, and one sample there would have made every later step 'louder'.
+        # From below, as the volume owner steps (#285): the gain 0.5 dB down first and Windows up 300 ms later; the
+        # check begins inside the first dip, and one sample there would have made every later step 'louder'.
         self.check(FakeEar(windows_step=+0.5, gain_step=-0.5, lag=-0.3, first_at=0.2))
 
     def test_the_return_starts_after_a_step_period_of_sound(self):
@@ -932,6 +932,44 @@ class Silence(unittest.TestCase):
         self.assertEqual(began, pausing_down)           # from the moment the pausing hold went down
         self.assertGreaterEqual(ended, resuming_up)     # until the music played again, after the resuming hold
         self.assertLessEqual(ended, e2e.clock())
+
+
+class OwnerLead(unittest.TestCase):
+    """A case starts only once the volume owner (#285) leads its page audibly, not as soon as it has a level: the
+    owner keeps the level it had while it followed, after the last case's page closed, so a tap right after 'ready'
+    could come before the owner leads the new page (a878a2e, case a1's first attempt)."""
+
+    def test_the_owner_leads_only_its_own_audible_page(self):
+        leading = {"volume": "owner", "lead": True, "leadPid": 7, "audible": True, "levelDb": -10.5}
+        self.assertTrue(e2e.owner_leads(leading, 7))
+        self.assertTrue(e2e.owner_leads({"state": leading}, 7))
+        for name, body in {"following": dict(leading, lead=False), "another page": dict(leading, leadPid=6),
+                           "no page": dict(leading, leadPid=None), "not audible": dict(leading, audible=False),
+                           "no answer": None, "not an object": [leading], "empty": {}}.items():
+            with self.subTest(name):
+                self.assertFalse(e2e.owner_leads(body, 7))
+
+    def test_the_ear_asks_the_owner_and_notes_its_answer(self):
+        timeline = e2e.Timeline("t")
+        ear = e2e.Ear(None, FakePage(0.5), timeline, level_from="owner")
+        answers = [(200, {"lead": False, "leadPid": None, "audible": False, "levelDb": -10.5}),
+                   (200, {"lead": True, "leadPid": 7, "audible": True, "levelDb": -10.5})]
+        with mock.patch.object(live, "api", side_effect=answers) as api:
+            self.assertEqual((ear.leads(7), ear.leads(7)), (False, True))
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["/api/volume/state?token="] * 2)
+        notes = [item for item in timeline.items if item["what"] == "lead"]
+        self.assertEqual([(n["lead"], n["leadPid"], n["leads"]) for n in notes], [(False, None, False), (True, 7, True)])
+
+    def test_the_pages_own_flow_always_leads_its_page(self):
+        ear = e2e.Ear(None, FakePage(0.5), e2e.Timeline("t"), level_from="page")
+        with mock.patch.object(live, "api", side_effect=AssertionError("asked the worker")):
+            self.assertTrue(ear.leads(7))
+
+    def test_set_up_waits_for_the_lead_after_the_level(self):
+        source = inspect.getsource(cases.VolumeRules.setUp)
+        level, lead = source.find("self.ear.level() is not None"), source.find("self.ear.leads(pid)")
+        self.assertGreater(level, 0)
+        self.assertGreater(lead, level, "setUp must wait until the owner leads this page before the case begins")
 
 
 class KnownMarks(unittest.TestCase):

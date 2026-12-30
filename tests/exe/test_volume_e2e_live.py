@@ -154,6 +154,10 @@ class VolumeRules(unittest.TestCase):
             self.fail(f"the worker does not send the keys' commands to this page ({pid}): {live.api('/api/alive')[1]}")
         self.assertTrue(live.wait_until(lambda: self.ear.level() is not None, 10, 0.25),
                         "the player has no level for the listener. " + self.why())
+        # The owner keeps the level it had while it followed, after the last case's page closed: a level alone is no
+        # sign that it leads this page yet, and a tap before it does is not this case's tap.
+        self.assertTrue(live.wait_until(lambda: self.ear.leads(pid), 10, 0.25),
+                        f"the volume owner does not lead this page ({pid}) audibly. " + self.why())
         self.assertIsNotNone(self.ear.heard(), "nothing is heard although the page plays. " + self.why())
         self.ready_at = e2e.clock()
         self.timeline.note("ready", level_from=self.ear.level_from)
