@@ -334,7 +334,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
 | build | `windows-exe.yml` | PRs touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**`, the workflow itself or `tests/desktop/test_exe_*.py` (not `ui/`); every push to `main`; `exe-v*` tags; manual |
-| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
+| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
 ## 6. Continuous tests and the task loop

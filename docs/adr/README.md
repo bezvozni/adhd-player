@@ -13,6 +13,7 @@ Consequential decisions of this repository, in [MADR](https://adr.github.io/madr
 | [0006](0006-visual-tests-in-a-real-browser.md) | Accepted | The player window is tested in a real browser against a stand-in worker: baseline pictures on Linux, and what the window shows checked against the sound that is measured | `tests/visual/states.spec.mjs`, `tests/repo/test_layout.py` |
 | [0007](0007-exe-live-tests-on-a-windows-runner.md) | Accepted | The exe's keys and volume are tested live on a CI Windows runner only; a repeated failure opens an issue | `tests/exe/test_findings.py` |
 | [0008](0008-keys-over-administrator-windows.md) | Accepted | The player keys stay an ordinary program; over administrator windows a separate minimal helper, turned on by the listener, hands over the two player keys and never says which other key was pressed | `tests/exe/test_keys_admin_live.py`, `tests/desktop/test_windows_exe.py`, `tests/desktop/test_keys.py` |
+| [0009](0009-one-owner-of-the-windows-volume.md) | Accepted | The worker's volume module alone writes the Windows volume and tags its own changes; its rules live in `volume/flow.py`; the page only applies the gain, reports and draws the scale; the keys only send commands; `adhd-player.volume-flow` stays the one store | `tests/volume/test_flow.py`, `tests/volume/test_mutations.py` |
 
 ## Rules
 
