@@ -6,6 +6,9 @@
 //
 // host.cur() is the track on show (null when none), host.artwork(track) its cover addresses (already checked by the
 // queue view), host.reducedMotion() whether the listener asked for less motion.
+// FADE_MS: how long a new cover fades in. Every animation is agreed with the owner first (dev/SPEC.md 11.5); the
+// owner agreed to this one on 2026-12-30.
+const FADE_MS=700;
 export function mount(host, saved){
   const {$}=host;
   // Colours read from covers, kept across a new version of this file: key -> colour.
@@ -61,7 +64,7 @@ export function mount(host, saved){
     const ambient=$('track-ambient');
     for(const old of [...ambient.children]) if(old!==image) old.remove();
     if(image.parentNode!==ambient) ambient.appendChild(image);
-    if(!host.reducedMotion()) image.animate?.([{opacity:0},{opacity:.9}],{duration:700,easing:'ease-out'});
+    if(!host.reducedMotion()) image.animate?.([{opacity:0},{opacity:.9}],{duration:FADE_MS,easing:'ease-out'});
   }
   // First with CORS, so the colour can be read; a cover host without CORS refuses that, then the picture alone.
   function loadCover(key,url,cors){
