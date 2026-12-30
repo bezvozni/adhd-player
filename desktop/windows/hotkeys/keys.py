@@ -8,11 +8,12 @@ touch the player. Raw Input has no hook timeout either, so Windows cannot silent
   volume key (left Ctrl)   tap -> louder: "volup" to the worker, whose volume module raises toward the listener's
                            level (an older worker hands it to the page, dev/volume-flow.md). Nothing else: no Windows
                            volume key presses, so no Windows volume flyout (#278). The keys' corner label shows the
-                           answer for 0.6 s: «Громче», «Это твой уровень» or «Музыка не играет».
+                           answer for 0.6 s: «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет».
                            hold 500 ms (the owner 2026-12-30) -> quieter: "voldown" {hold, n} every 75 ms while the key
                            is really down, "volcancel" {hold} when the hold ends; label «Тише». When the answer does
-                           not say "volume": "owner" (an older worker) or nothing listens (no worker), the hold lowers
-                           Windows itself, 2 points every 75 ms; a mere timeout never makes it do that.
+                           not say "volume": "owner" (an older worker, or a volume module that cannot reach Windows) or
+                           nothing listens (no worker), the hold lowers Windows itself, 2 points every 75 ms; a mere
+                           timeout never makes it do that.
   skip key (right Ctrl)    tap -> next track at once ("altx"); tap again quickly -> the player restores the previous one
                            30% on; hold 600 ms -> pause / resume ("pausetoggle")
   both keys together       the player window shows at once (to look); a countdown with a bar shows when reassigning
@@ -64,8 +65,11 @@ NO_ROOM = "Громче некуда"
 # no_room: the music sounds under the level, but nothing it could see rose: mostly the player's gain is at its top and
 # Windows is at 100% or the music plays on another output; rarely the tap's Windows set failed, was overtaken by the
 # listener's hand or was never seen to land, and then the next tap may raise. One label covers both.
-# Any other 'said', or none (an older worker), is LOUDER; an answer with an 'error' and no 'ok' (409 "no player page
-# open") is NO_MUSIC.
+# Any other 'said', or none (an older worker), is LOUDER. An answer with an 'error' and no 'ok' is NO_MUSIC when it
+# says that no page is open (409 NO_PAGE, from an older worker or the volume module) or comes from an older worker,
+# whose only error that is; any other error of the volume module ("busy": the tap was never carried out, "failed",
+# "still at it") says nothing about the music, so it shows no label, as no answer does.
+NO_PAGE = "no player page open"
 SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL, "no_room": NO_ROOM}
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
@@ -199,8 +203,9 @@ def mouse_used(button_flags):
 
 def lowers_here(outcome):
     """Whether a hold has to lower Windows itself after this outcome of a command: nothing listens (no worker), or
-    the worker answered without "volume": "owner" (an older worker, whose page does not know "voldown"). None, no
-    answer at all (a timeout, a dropped connection), says nothing either way."""
+    the worker answered without "volume": "owner" (an older worker, whose page does not know "voldown", or a volume
+    module that cannot reach Windows, whose answer says "no_system_volume"). None, no answer at all (a timeout, a
+    dropped connection), says nothing either way."""
     if outcome is REFUSED:
         return True
     return isinstance(outcome, dict) and outcome.get("volume") != "owner"
@@ -399,8 +404,13 @@ class Keys:
         if not lowering or lowering["id"] != what or lowering["here"] or not lowers_here(outcome):
             return                              # a hold that has ended, one already lowering here, or the module
         lowering["here"], lowering["last"] = True, None      # the first step here on this very tick
-        self.log("hold: " + ("no worker answers" if outcome is REFUSED else "the worker has no volume module")
-                 + "; the keys lower Windows themselves")
+        if outcome is REFUSED:
+            why = "no worker answers"
+        elif outcome.get("said") == "no_system_volume":
+            why = "the worker's volume module cannot reach Windows"
+        else:
+            why = "the worker has no volume module"
+        self.log(f"hold: {why}; the keys lower Windows themselves")
 
     def _say(self, outcome, now):
         """The corner label with the worker's answer to a tap, unless the corner shows something else by now."""
@@ -409,7 +419,9 @@ class Keys:
         if outcome is REFUSED:
             text = NO_MUSIC                     # no worker, so no music from the player
         elif outcome.get("error") and not outcome.get("ok"):
-            text = NO_MUSIC                     # an older worker with no page open (409): nothing was raised
+            if outcome.get("volume") == "owner" and outcome.get("error") != NO_PAGE:
+                return                          # the volume module busy, failed or still at it: nothing to say
+            text = NO_MUSIC                     # no page open (409): nothing was raised
         else:
             said = outcome.get("said")
             text = SAID.get(said, LOUDER) if isinstance(said, str) else LOUDER
