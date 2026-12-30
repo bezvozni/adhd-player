@@ -30,12 +30,14 @@ outside the player:
   microsecond); the page's log is its Date.now() (the same wall clock as the browser reads it, in whole
   milliseconds), mapped onto clock() by `ClockLink`, which measures the offset at every read of the page, maps each
   line with the reads just before and after it, and knows how far each may be off. Windows calls the observer a
-  moment after each change; the class measures that delay with sets of its own (`callback_delays`). A stretch
-  shorter than the worst of the two (`Ear.shortest`) is too short to put in order, and the checks leave it out. The
+  moment after each change; the class measures that delay with sets of its own (`callback_delays`,
+  `measure_callback`). A stretch shorter than the worst of the two (`Ear.shortest`) is too short to put in order, and
+  the checks leave it out; a delay that would leave out more than CALLBACK_MOST_S fails the check instead. The
   timeline is the order of the commands as Windows and the page logged them; the audio path after them adds its own
   delay, which it cannot see.
 - The listener's level is read at every read of the page, and the waits of a case read the page every quarter of a
-  second (`Ear.wait`), so the level in force at any moment is the last reading before it (`level_in_force`).
+  second (`Ear.wait`), so the level in force at any moment is the last reading before it (`level_in_force`). A short
+  timed key press does not read (the cases' `hold`): no level settles inside it, and a slow read would stretch it.
 
 Everything Windows-only is imported or started inside functions: on Linux this module imports, and
 tests/exe/test_e2e.py checks the parts that need no Windows.
@@ -880,6 +882,21 @@ def above_the_level(segments, levels, gestures, shortest, tolerance=0.05):
     return runs(split(segments, edges), excess, shortest)
 
 
+CALLBACK_MOST_S = 0.025     # the most the timeline allows for Windows calling the observer late (`Ear.callback_s`)
+
+
+def too_late(delays):
+    """The measured delays whose allowance (twice the delay) would pass CALLBACK_MOST_S."""
+    return [delay for delay in delays if 2 * delay > CALLBACK_MOST_S]
+
+
+def late_error(late, count):
+    """The error for delays that `too_late` found among `count` measured ones."""
+    return (f"Windows called the observer up to {max(late) * 1000:.1f} ms after {len(late)} of {count} of the harness's "
+            f"own sets: the timeline would have to leave out stretches up to twice that, more than the "
+            f"{CALLBACK_MOST_S * 1000:.0f} ms it allows, and a louder moment that short would pass unseen")
+
+
 def callback_delays(sets, events):
     """How long after each of the harness's own sets of the Windows volume Windows called the observer: for each
     [percent, before, after] of `hand_steps` (clock() just before and just after SetMasterVolumeLevelScalar), the
@@ -982,20 +999,32 @@ class Ear:
 
     def callback_s(self):
         """How late the timeline allows Windows to call the observer: CALLBACK_S, or twice the worst delay measured
-        after the harness's own sets if that is more."""
-        return max([self.CALLBACK_S] + [2 * delay for delay in self.delays])
+        after the harness's own sets if that is more, but never more than CALLBACK_MOST_S. `shortest` refuses to
+        check with a delay that would need more."""
+        return min(CALLBACK_MOST_S, max([self.CALLBACK_S] + [2 * delay for delay in self.delays]))
 
     def shortest(self):
         """The shortest stretch the timeline can tell from a wrong order of the two clocks: the most any line of the
-        page's log may be off once mapped, plus how late Windows may call the observer."""
+        page's log may be off once mapped, plus how late Windows may call the observer. Fails when one measured
+        delay needs more than CALLBACK_MOST_S: one late call (the hand's process held up between its clock and its
+        set, say) would otherwise widen what the whole case leaves out."""
+        late = too_late(self.delays)
+        if late:
+            raise AssertionError(late_error(late, len(self.delays)))
+        return self._shortest()
+
+    def _shortest(self):
         return self.link.worst_slack(len(self.page_log)) + self.callback_s()
 
     def describe_clocks(self):
-        """The clocks line of a failure message and of cache/e2e.log."""
+        """The clocks line of a failure message and of cache/e2e.log. Never fails: it is part of other failures."""
         measured = (f"Windows called the observer at most {max(self.delays) * 1000:.2f} ms after the harness's own "
                     f"sets ({len(self.delays)} measured)" if self.delays else
                     "Windows' delay in calling the observer was not measured")
-        return (f"{self.link.describe()}; {measured}; stretches shorter than {self.shortest() * 1000:.1f} ms are "
+        late = too_late(self.delays)
+        if late:
+            measured += f", {len(late)} of them too late for the timeline"
+        return (f"{self.link.describe()}; {measured}; stretches shorter than {self._shortest() * 1000:.1f} ms are "
                 "left out")
 
     def segments(self, since, until=None):
@@ -1082,12 +1111,23 @@ def hand_steps(points):
         "print(json.dumps(sets))" % (str(HERE), [(float(percent), float(wait)) for percent, wait in points]))
 
 
-def measure_callback(observer, rounds=5):
+def measure_callback(observer, rounds=5, share=0.8):
     """Windows' delay in calling the observer, measured with sets of the harness's own: 52% and back to 50%, `rounds`
-    times, before the player starts. Returns the delays in seconds (`callback_delays`)."""
+    times, before the player starts. Returns the delays in seconds (`callback_delays`). Fails when Windows reported
+    fewer than `share` of the sets (then the hand and the observer may not watch one endpoint, and every case would
+    run on the default allowance), or when one came later than the timeline allows (CALLBACK_MOST_S)."""
     sets = hand_steps([(52, 0.15), (50, 0.15)] * rounds)
-    time.sleep(0.3)
-    return callback_delays(sets, observer.events(sets[0][1] - 0.01))
+    time.sleep(0.3)                                 # Windows' last events reach the observer's file
+    events = observer.events(sets[0][1] - 0.01)
+    delays = callback_delays(sets, events)
+    if len(delays) < share * len(sets):
+        raise AssertionError(f"Windows reported {len(delays)} of the {len(sets)} sets the class made to measure how "
+                             f"late it calls the observer, fewer than {share:.0%}: do the hand and the observer watch "
+                             f"the same endpoint? Its events then: {events[-12:]}")
+    late = too_late(delays)
+    if late:
+        raise AssertionError(late_error(late, len(delays)))
+    return delays
 
 
 def ramp(start, end, steps=10, seconds=1.0):

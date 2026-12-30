@@ -4,12 +4,15 @@ the timeline of every change and the checks on it, the known marks of the cases,
 stand-in pycaw, the script the page runs, and that the browser starts with its sound on. The harness can only run
 on the Windows runner, so whatever can be caught before that run is caught here."""
 import base64
+import contextlib
 import ctypes
 import inspect
 import io
 import json
 import math
+import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -492,7 +495,7 @@ class FakeEar:
 
     def __init__(self, windows_step=-0.5, gain_step=+0.5, lag=0.03, first_at=0.5, silent_after=None):
         base = e2e.clock()
-        self.asked, self.link, self.levels, self.delays = 0, linked(), [(base - 5, -15.0)], []
+        self.asked, self.link, self.levels, self.delays, self.waits = 0, linked(), [(base - 5, -15.0)], [], []
         windows, log = walk(10, 0.5, windows_step, gain_step, lag, windows=-3.0, gain=-12.0)
         shift = base + first_at - (T0 + 0.5)
         self.windows_log = [(base - 5, -3.0)] + [(t + shift, db) for t, db in windows]
@@ -518,7 +521,7 @@ class FakeEar:
         return -15.0
 
     def wait(self, seconds):
-        pass
+        self.waits.append(seconds)
 
     def shortest(self):
         return 0.006
@@ -566,6 +569,13 @@ class TheReturnCheck(unittest.TestCase):
         # inside the first dip, and one sample there would have made every later step 'louder'.
         self.check(FakeEar(windows_step=+0.5, gain_step=-0.5, lag=-0.3, first_at=0.2))
 
+    def test_the_return_starts_after_a_step_period_of_sound(self):
+        ear = FakeEar()
+        case = offline_case(ear)
+        case.sounding_at = e2e.clock() - 0.5
+        case.assert_the_return_keeps_heard_steady(seconds=5)
+        self.assertTrue(1.4 < ear.waits[0] <= 1.5, ear.waits)
+
     def test_a_return_in_which_nothing_is_heard_fails(self):
         with self.assertRaises(AssertionError) as caught:
             self.check(FakeEar(silent_after=0.5))
@@ -601,6 +611,233 @@ class TheWholeCaseCheck(unittest.TestCase):
             self.tear_down(ear)
         self.assertIn("is known for only", str(caught.exception))
         self.tear_down(FakeEar(silent_after=0.5), silences=[(ear.end - 6, ear.end + 1)])
+
+
+class Watching:
+    """A stand-in for e2e.hand_steps and the observer together: each set is seen `late(k)` s after it, and its line
+    reaches the observer's file `arrives` s after that; the sets numbered in `unseen` make no event. `sleeps`: the
+    hand waits for real; otherwise its sets are placed back in time, as if its waits had gone by."""
+
+    def __init__(self, late=lambda k: 0.001, arrives=0.0, unseen=(), sleeps=False):
+        self.lines, self.late, self.arrives, self.unseen, self.points = [], late, arrives, set(unseen), []
+        self.sleeps = sleeps
+
+    def hand_steps(self, points):
+        self.points.append(list(points))
+        at, sets = e2e.clock() - (0 if self.sleeps else sum(wait for _, wait in points)), []
+        for k, (percent, wait) in enumerate(points):
+            sets.append([percent, at, at + 0.0002])
+            if k not in self.unseen:
+                self.lines.append({"kind": "event", "t": at + self.late(k), "scalar": percent / 100,
+                                   "arrives": at + self.late(k) + self.arrives})
+            if self.sleeps:
+                time.sleep(wait)
+                at = e2e.clock()
+            else:
+                at += wait
+        return sets
+
+    def events(self, since, until=None):
+        now = e2e.clock()
+        return [line for line in self.lines if line["arrives"] <= now and line["t"] >= since
+                and (until is None or line["t"] <= until)]
+
+
+class Calibration(unittest.TestCase):
+    """How late Windows calls the observer: measured by the class with sets of its own before the player starts,
+    added to by the hand of every case, and refused when one call came too late for the timeline."""
+
+    def test_the_class_measures_with_ten_sets_and_waits_for_their_last_events(self):
+        watching = Watching(late=lambda k: 0.001 + k / 10000, arrives=0.2)
+        with mock.patch.object(e2e, "hand_steps", side_effect=watching.hand_steps):
+            delays = e2e.measure_callback(watching)
+        self.assertEqual(watching.points, [[(52, 0.15), (50, 0.15)] * 5])
+        self.assertEqual([round(d, 4) for d in delays], [round(0.001 + k / 10000, 4) for k in range(10)])
+
+    def test_a_calibration_that_saw_too_few_sets_fails(self):
+        watching = Watching(unseen=(1, 4, 7))
+        with mock.patch.object(e2e, "hand_steps", side_effect=watching.hand_steps), \
+                self.assertRaises(AssertionError) as caught:
+            e2e.measure_callback(watching)
+        self.assertIn("Windows reported 7 of the 10 sets", str(caught.exception))
+        watching = Watching(unseen=(1, 4))
+        with mock.patch.object(e2e, "hand_steps", side_effect=watching.hand_steps):
+            self.assertEqual(len(e2e.measure_callback(watching)), 8)
+
+    def test_one_call_too_late_for_the_timeline_fails_rather_than_widening_it(self):
+        watching = Watching(late=lambda k: 0.013 if k == 3 else 0.001)
+        with mock.patch.object(e2e, "hand_steps", side_effect=watching.hand_steps), \
+                self.assertRaises(AssertionError) as caught:
+            e2e.measure_callback(watching)
+        self.assertIn("up to 13.0 ms after 1 of 10 of the harness's own sets", str(caught.exception))
+        ear = e2e.Ear(None, None, e2e.Timeline("t"), level_from="page", delays=[0.001, 0.0124])
+        self.assertAlmostEqual(ear.shortest(), 0.0248)
+        ear.delays.append(0.013)                         # a case's own hand, held up once
+        self.assertAlmostEqual(ear.callback_s(), e2e.CALLBACK_MOST_S)
+        with self.assertRaises(AssertionError) as caught:
+            ear.shortest()
+        self.assertIn("after 1 of 3 of the harness's own sets", str(caught.exception))
+        self.assertIn("(3 measured), 1 of them too late for the timeline; stretches shorter than 25.0 ms",
+                      ear.describe_clocks())             # a failure message that shows it must not fail itself
+
+    def test_a_hand_in_a_case_adds_the_delays_of_its_own_sets(self):
+        watching = Watching(late=lambda k: 0.002, sleeps=True)
+        case = offline_case(types.SimpleNamespace(delays=[0.001], wait=time.sleep))
+        case.observer = watching
+        with mock.patch.object(e2e, "hand_steps", side_effect=watching.hand_steps):
+            begin = case.by_hand((52, 0.02), (50, 0))
+        self.assertEqual([round(d, 4) for d in case.ear.delays], [0.001, 0.002, 0.002])
+        self.assertEqual(len(case.gestures), 1)
+        self.assertEqual(case.gestures[0][0], begin)
+        self.assertGreaterEqual(case.gestures[0][1], e2e.clock() + cases.SETTLE_S - 0.5)
+
+    def test_the_class_measures_before_the_player_starts_and_its_cases_start_from_it(self):
+        order, observer = [], types.SimpleNamespace(stop=lambda: None)
+
+        def measure(watched):
+            order.append(("measure", watched))
+            return [0.001] * 10
+
+        def start_player():
+            order.append(("player", None))
+            return {"pid": 1}
+
+        rules = cases.VolumeRules
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            for target, name, kwargs in (
+                    (e2e, "require_websocket", {}), (e2e, "find_edge", {"return_value": "msedge.exe"}),
+                    (cases.live, "stop_player", {}), (cases.live, "set_volume", {}),
+                    (cases.live, "hotkeys_file", {"return_value": Path(folder) / "none.txt"}),
+                    (e2e, "Observer", {"return_value": observer}), (e2e, "measure_callback", {"side_effect": measure}),
+                    (e2e, "start_player", {"side_effect": start_player}),
+                    (cases.live, "integrity", {"return_value": cases.live.ORDINARY}),
+                    (e2e, "player_processes", {"return_value": [2]}), (cases.live, "Keyboard", {}),
+                    (e2e, "Mouse", {}), (e2e, "Tracks", {}), (rules, "check_the_runner", {}), (time, "sleep", {})):
+                stack.enter_context(mock.patch.object(target, name, **kwargs))
+            try:
+                rules.setUpClass()
+                delays = rules.delays
+            finally:
+                rules.doClassCleanups()
+                for name in ("observer", "delays", "keyboard", "mouse", "tracks"):
+                    if name in vars(rules):
+                        delattr(rules, name)
+        self.assertEqual(order, [("measure", observer), ("player", None)])
+        self.assertEqual(delays, [0.001] * 10)
+
+
+class PressLog:
+    """A keyboard and a mouse that note when each of their events went out (`up_takes`: how long a key-up call
+    takes), and an ear that notes each read of the page and gives `heard` in turn."""
+
+    def __init__(self, up_takes=0.0, heard=(-20.0,)):
+        self.notes, self.up_takes, self.heard_values, self.delays = [], up_takes, list(heard), []
+
+    def note(self, what):
+        self.notes.append((what, e2e.clock()))
+
+    def down(self, *keys):
+        self.note("down")
+
+    def up(self, *keys):
+        time.sleep(self.up_takes)
+        self.note("up")
+
+    def release_all(self):
+        pass
+
+    def wheel(self, clicks):
+        self.note("wheel")
+
+    def over(self, title):
+        return 1, 2
+
+    def owner_at(self, x, y):
+        return 7
+
+    def wait(self, seconds):
+        self.note("read")
+
+    def heard(self):
+        self.note("read")
+        return self.heard_values.pop(0) if len(self.heard_values) > 1 else self.heard_values[0]
+
+    def windows(self):
+        return {"scalar": 0.5, "db": -8.0}
+
+    def describe_clocks(self):
+        return "made up"
+
+    def at(self, what):
+        return [t for name, t in self.notes if name == what]
+
+
+class SlowPage:
+    """A page whose reads take `seconds` in turn, then 5 ms each."""
+
+    def __init__(self, *seconds):
+        self.seconds = list(seconds)
+
+    def state(self, since):
+        time.sleep(self.seconds.pop(0) if self.seconds else 0.005)
+        return {"now": time.time() * 1000, "audio": None, "log": [], "total": 0}
+
+    def own_volume(self):
+        return {"ceilingDb": -10.0}
+
+
+class TimedPresses(unittest.TestCase):
+    """The keys tell a tap from a hold by how long the key stays down (0.3 s today, 0.5 s under #286), so no read of
+    the page goes inside a short timed key press, where one slow read would stretch it."""
+
+    def test_a_short_hold_lasts_what_it_says_although_a_read_is_slow(self):
+        keys = PressLog()
+        case = offline_case(e2e.Ear(FakeObserver(), SlowPage(0.005, 0.3), e2e.Timeline("t"), level_from="page"))
+        case.keyboard = keys
+        down, up = case.hold("LCTRL", 0.4)
+        self.assertLess(up - down, 0.45)
+        self.assertLess(keys.at("up")[0] - keys.at("down")[0], 0.45)
+
+    def run_body(self, name, keys):
+        case = offline_case(keys, name)
+        case.keyboard = case.mouse = keys
+        window = types.SimpleNamespace(pid=7)
+        with mock.patch.object(cases.live, "open_front_window", return_value=window), \
+                mock.patch.object(cases.live, "stop"):
+            try:
+                getattr(cases.VolumeRules, name).__wrapped__(case)       # the body, without live.known around it
+            finally:
+                case.doCleanups()
+
+    def test_left_ctrl_with_the_wheel_reads_nothing_while_the_key_is_down(self):
+        keys = PressLog()
+        self.run_body("test_h1_left_ctrl_with_the_mouse_wheel_does_not_lower", keys)
+        (down,), (up,), wheels = keys.at("down"), keys.at("up"), keys.at("wheel")
+        self.assertEqual([t for t in keys.at("read") if down <= t <= up], [])
+        self.assertLess(wheels[0] - down, 0.15)            # the first wheel well before the 0.5 s of a hold
+        self.assertLess(up - down, 1.3)
+
+    def test_a_slow_tap_stretched_to_a_hold_is_an_error_not_the_rule(self):
+        name = "test_h2_a_slow_tap_of_left_ctrl_is_a_tap_and_does_not_lower"
+        self.run_body(name, PressLog(heard=(-20.0, -18.0)))
+        with self.assertRaises(AssertionError) as caught:
+            self.run_body(name, PressLog(up_takes=0.15, heard=(-20.0, -18.0)))
+        self.assertIn("instead of 0.4 s", str(caught.exception))
+        self.assertNotIn(cases.H2_RULE, str(caught.exception))
+
+
+class Silence(unittest.TestCase):
+    def test_the_pause_of_the_silence_case_is_left_out_of_what_must_be_heard(self):
+        ear, playing = FakeEar(), iter([None] + [{"volume": 0.25}] * 50)
+        case = offline_case(ear, "test_e_a_windows_raise_while_paused_does_not_come_back_louder")
+        case.keyboard = PressLog()
+        case.page = types.SimpleNamespace(playing=lambda: {"audio": next(playing)})
+        with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
+            began = e2e.clock()
+            cases.VolumeRules.test_e_a_windows_raise_while_paused_does_not_come_back_louder.__wrapped__(case)
+        self.assertEqual(len(case.silences), 1)
+        pausing, resumed = case.silences[0]
+        self.assertTrue(began <= pausing <= resumed <= e2e.clock())
 
 
 class KnownMarks(unittest.TestCase):
@@ -679,52 +916,60 @@ console.log(JSON.stringify({ log: window.__e2e.state(0).log, tail: window.__e2e.
         self.assertEqual((out["playing"]["audio"], out["playing"]["log"]), (None, []))
 
 
+def observer_stand_ins():
+    """A stand-in pycaw, comtypes and psutil for volume_observer: one endpoint that reports one event as the observer
+    registers and is at 62% from its third read on, one active msedge.exe session, and a parent that is gone."""
+    guid = (ctypes.c_ubyte * 16)()
+
+    class Endpoint:
+        reads = 0
+
+        def RegisterControlChangeNotify(self, callback):
+            callback.on_notify(0.6, False, ctypes.pointer(guid), 2, None)
+
+        def state(self):
+            return (-7.746, 0.6) if self.reads < 2 else (-7.249, 0.62)
+
+        def GetMasterVolumeLevel(self):
+            return self.state()[0]
+
+        def GetMasterVolumeLevelScalar(self):
+            return self.state()[1]
+
+        def GetMute(self):
+            self.reads += 1
+            return 0
+
+        def GetVolumeRange(self):
+            return (-96.0, 0.0, 0.5)
+
+        def GetVolumeStepInfo(self):
+            return (30, 51)
+
+        def QueryHardwareSupport(self):
+            return 7
+
+    device = types.SimpleNamespace(id="{stand-in}", FriendlyName="Speakers (stand-in)", EndpointVolume=Endpoint())
+    session = types.SimpleNamespace(ProcessId=42, Process=types.SimpleNamespace(name=lambda: "msedge.exe"), State=1)
+    utilities = types.SimpleNamespace(GetSpeakers=lambda: device, GetAllSessions=lambda: [session])
+    return {"comtypes": types.SimpleNamespace(CoInitializeEx=lambda flags: None, COINIT_MULTITHREADED=0),
+            "psutil": types.SimpleNamespace(pid_exists=lambda pid: False),
+            "pycaw": types.ModuleType("pycaw"),
+            "pycaw.callbacks": types.SimpleNamespace(AudioEndpointVolumeCallback=object),
+            "pycaw.pycaw": types.SimpleNamespace(AudioUtilities=utilities)}
+
+
 class ObserverLines(unittest.TestCase):
     """volume_observer.main() and sessions() against a stand-in pycaw, comtypes and psutil: the lines carry what the
     harness reads (WindowsLog, Ear, why() and the runner check), and every time is the observer's clock()."""
 
-    def test_the_lines_carry_the_keys_the_harness_reads(self):
-        guid = (ctypes.c_ubyte * 16)()
-
-        class Endpoint:
-            reads = 0
-
-            def RegisterControlChangeNotify(self, callback):
-                callback.on_notify(0.6, False, ctypes.pointer(guid), 2, None)
-
-            def state(self):
-                return (-7.746, 0.6) if self.reads < 2 else (-7.249, 0.62)
-
-            def GetMasterVolumeLevel(self):
-                return self.state()[0]
-
-            def GetMasterVolumeLevelScalar(self):
-                return self.state()[1]
-
-            def GetMute(self):
-                self.reads += 1
-                return 0
-
-            def GetVolumeRange(self):
-                return (-96.0, 0.0, 0.5)
-
-            def GetVolumeStepInfo(self):
-                return (30, 51)
-
-            def QueryHardwareSupport(self):
-                return 7
-
-        device = types.SimpleNamespace(id="{stand-in}", FriendlyName="Speakers (stand-in)", EndpointVolume=Endpoint())
-        session = types.SimpleNamespace(ProcessId=42, Process=types.SimpleNamespace(name=lambda: "msedge.exe"), State=1)
-        utilities = types.SimpleNamespace(GetSpeakers=lambda: device, GetAllSessions=lambda: [session])
-        stand_ins = {"comtypes": types.SimpleNamespace(CoInitializeEx=lambda flags: None, COINIT_MULTITHREADED=0),
-                     "psutil": types.SimpleNamespace(pid_exists=lambda pid: False),
-                     "pycaw": types.ModuleType("pycaw"),
-                     "pycaw.callbacks": types.SimpleNamespace(AudioEndpointVolumeCallback=object),
-                     "pycaw.pycaw": types.SimpleNamespace(AudioUtilities=utilities)}
+    def setUp(self):
         had_flags = hasattr(sys, "coinit_flags")
+        self.addCleanup(lambda: None if had_flags or not hasattr(sys, "coinit_flags") else delattr(sys, "coinit_flags"))
+
+    def test_the_lines_carry_the_keys_the_harness_reads(self):
         ticks = iter(range(1, 100_000))
-        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, stand_ins), \
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, observer_stand_ins()), \
                 mock.patch.object(volume_observer, "apartment", return_value="MTA"), \
                 mock.patch.object(volume_observer, "clock", side_effect=lambda: 5000.0 + next(ticks) / 1000), \
                 mock.patch.object(volume_observer, "SESSIONS_EVERY_S", 3600):
@@ -734,8 +979,6 @@ class ObserverLines(unittest.TestCase):
             log, listed = e2e.WindowsLog(out), e2e.WindowsLog(sessions)
             log.offset = listed.offset = 0
             lines, session_lines = log.poll(), listed.poll()
-        if not had_flags:
-            del sys.coinit_flags
         kinds = {line["kind"]: line for line in reversed(lines)}
         self.assertEqual(set(kinds), {"start", "event", "read"})      # the sessions are a process of their own
         self.assertEqual([line["kind"] for line in session_lines], ["sessions"])
@@ -751,6 +994,42 @@ class ObserverLines(unittest.TestCase):
         self.assertEqual((kinds["read"]["db"], kinds["read"]["scalar"]), (-7.249, 0.62))
         self.assertEqual(log.latest()["scalar"], 0.62)
         self.assertIsNotNone(listed.session("msedge.exe", 5000.0))
+
+    def test_the_command_line_runs_the_events_or_the_sessions(self):
+        # The script as e2e.Observer starts it, its last argument naming the mode; with none, the events.
+        ole32 = types.SimpleNamespace(CoGetApartmentType=lambda kind, qualifier: 0)
+        for mode, wanted in ((None, {"start", "event", "read"}), ("sessions", {"sessions"})):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.dict(sys.modules, observer_stand_ins()), \
+                    mock.patch.object(ctypes, "oledll", types.SimpleNamespace(ole32=ole32), create=True):
+                out = Path(folder) / "out.log"
+                argv = ["volume_observer.py", str(out), "999999"] + ([mode] if mode else [])
+                with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as ended:
+                    runpy.run_path(volume_observer.__file__, run_name="__main__")
+                log = e2e.WindowsLog(out)
+                log.offset = 0
+                kinds = [line["kind"] for line in log.poll()]
+            self.assertEqual(ended.exception.code, 0, kinds)
+            self.assertEqual(set(kinds), wanted)
+
+    def test_the_observer_runs_one_process_for_the_events_and_one_for_the_sessions(self):
+        started = []
+
+        def popen(args, **kwargs):
+            started.append(args[-3:])
+            if args[-1] == "events":                      # the events' process says it started
+                with open(args[-3], "a", encoding="utf-8") as f:
+                    f.write(json.dumps(line("start", time.time(), -10.0)) + "\n")
+            return types.SimpleNamespace()
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(e2e.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(e2e.live, "stop") as stopped:
+            events, listing = Path(folder) / "e2e-windows.log", Path(folder) / "e2e-sessions.log"
+            observer = e2e.Observer(events, listing, timeout=5)
+            observer.stop()
+        self.assertEqual(started, [[str(events), str(os.getpid()), "events"], [str(listing), str(os.getpid()), "sessions"]])
+        self.assertEqual((observer.path, observer.sessions.path), (events, listing))
+        self.assertEqual(stopped.call_count, 2)
 
 
 class TheHand(unittest.TestCase):

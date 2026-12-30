@@ -20,7 +20,9 @@ where a case needs one, a stored volume flow as an earlier run of the page would
 puts the keys file and the Windows volume back and closes its browser; the worker and the keys run for the class.
 After every case, tearDown checks the whole case at every change of Windows and of the gain: what was heard never
 rose above the listener's level in force, except while the listener's own hand made it louder. A case waits with
-`wait`, which reads the page and the level four times a second, so the level in force is known at every moment.
+`wait`, which reads the page and the level four times a second, so the level in force is known at every moment. Only
+a short timed key press (`hold`, and h1's left Ctrl with the wheel) sleeps instead: the keys tell a tap from a hold
+by its length, and one slow read inside it would stretch it.
 """
 import math
 import os
@@ -32,6 +34,8 @@ from tests.exe import e2e, live, volume_observer
 SETTLE_S = 6.5          # a gesture settles 4 s after its last change, checked at least once a second, plus margin
 EVENT_MARGIN_S = 0.03   # the test and the observer read one clock (e2e.clock); Windows calls the observer a moment late
 KNOWN_SHARE = 0.9       # what was heard must be known for this share of a checked span, or the check saw too little
+READ_IN_PRESS_S = 1.0   # a key press shorter than this is timed by a plain sleep, with no read of the page in it
+PRESS_HOLD_S = 0.5      # the design of #280: a press of the volume key this long is a hold (#286)
 
 # The words of each rule that today's code is known to break (live.known): the rule's assertion carries them, and
 # no other assertion of its case does.
@@ -212,9 +216,17 @@ class VolumeRules(unittest.TestCase):
         self.ear.wait(seconds)
 
     def hold(self, key, seconds):
+        """Hold `key` for `seconds`; returns (when it went down, when it came up) on e2e.clock(). A press shorter
+        than READ_IN_PRESS_S is timed with a plain sleep: one slow read of the page inside it (wait) would stretch it
+        by as long as the read took, and the keys tell a tap from a hold by the press's length. No level settles
+        inside so short a press (a gesture settles seconds after its last change), so the reading before it holds
+        until the next. A longer press reads on the way."""
         down = e2e.clock()
         self.keyboard.down(key)
-        self.wait(seconds)
+        if seconds < READ_IN_PRESS_S:
+            time.sleep(seconds)
+        else:
+            self.wait(seconds)
         self.keyboard.up(key)
         return down, e2e.clock()
 
@@ -425,13 +437,15 @@ class VolumeRules(unittest.TestCase):
         x, y = self.mouse.over("e2e neutral window")
         self.assertEqual(self.mouse.owner_at(x, y), window.pid, "the wheel would not turn over the neutral window")
         heard, before = self.heard(), self.ear.windows()["scalar"]
+        # Timed with plain sleeps, as a short hold() is: a read of the page here could push the first wheel past
+        # the 0.5 s at which the keys of #286 would take the press for a hold.
         down = e2e.clock()
         self.keyboard.down("LCTRL")
-        self.wait(0.1)
+        time.sleep(0.1)
         self.mouse.wheel(-1)
-        self.wait(0.6)
+        time.sleep(0.6)
         self.mouse.wheel(-1)
-        self.wait(0.5)
+        time.sleep(0.5)
         self.keyboard.up("LCTRL")
         up = e2e.clock()
         self.wait(1.2)
@@ -447,6 +461,9 @@ class VolumeRules(unittest.TestCase):
     def test_h2_a_slow_tap_of_left_ctrl_is_a_tap_and_does_not_lower(self):
         heard, before = self.heard(), self.ear.windows()["scalar"]
         down, up = self.hold("LCTRL", 0.4)
+        # A press the harness stretched to the hold's length tests nothing about a slow tap: an error, never the rule.
+        self.assertLess(up - down, PRESS_HOLD_S, f"the harness held left Ctrl for {(up - down) * 1000:.0f} ms instead "
+                        f"of 0.4 s, as long as a hold, so the case cannot tell a slow tap. " + self.why())
         self.wait(1.2)
         self.assertEqual(self.lowered(down, up + 1.0, before - 0.001), [], H2_RULE + ". " + self.why())
         self.assertGreater(self.heard(), heard + 1.0, "a 0.4 s press of the volume key did not raise as a tap. "
