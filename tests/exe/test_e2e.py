@@ -582,18 +582,22 @@ class TheReturnCheck(unittest.TestCase):
         self.assertIn("what was heard is known for only", str(caught.exception))
 
 
+def offline_tear_down(ear, silences=(), gestures=(), case=None):
+    """tearDown's check of the whole case, with the browser, the keys file and the Windows volume left alone."""
+    case = case or offline_case(ear, "test_d1_a_hand_raise_at_full_gain_sets_the_level")
+    case.ready_at, case.silences, case.gestures = ear.end - 7, list(silences), list(gestures)
+    nothing = types.SimpleNamespace(release_all=lambda: None, close=lambda: None, stop=lambda: None)
+    case.keyboard = case.page = case.edge = nothing
+    with mock.patch.object(cases.live, "reset_keys_file", return_value=True), \
+            mock.patch.object(cases.live, "set_volume"), mock.patch.object(case.timeline, "save"):
+        case.tearDown()
+    return case
+
+
 class TheWholeCaseCheck(unittest.TestCase):
     """tearDown's check of the whole case, with the browser, the keys file and the Windows volume left alone."""
 
-    def tear_down(self, ear, silences=(), gestures=()):
-        case = offline_case(ear, "test_d1_a_hand_raise_at_full_gain_sets_the_level")
-        case.ready_at, case.silences, case.gestures = ear.end - 7, list(silences), list(gestures)
-        nothing = types.SimpleNamespace(release_all=lambda: None, close=lambda: None, stop=lambda: None)
-        case.keyboard = case.page = case.edge = nothing
-        with mock.patch.object(cases.live, "reset_keys_file", return_value=True), \
-                mock.patch.object(cases.live, "set_volume"), mock.patch.object(case.timeline, "save"):
-            case.tearDown()
-        return case
+    tear_down = staticmethod(offline_tear_down)
 
     def test_a_case_below_the_level_passes(self):
         case = self.tear_down(FakeEar())
@@ -611,6 +615,42 @@ class TheWholeCaseCheck(unittest.TestCase):
             self.tear_down(ear)
         self.assertIn("is known for only", str(caught.exception))
         self.tear_down(FakeEar(silent_after=0.5), silences=[(ear.end - 6, ear.end + 1)])
+
+
+class LateEar(FakeEar):
+    """A FakeEar with one measured delay too late for the timeline, as Ear.shortest then refuses."""
+
+    def shortest(self):
+        raise AssertionError(e2e.late_error([0.013], 3))
+
+
+class LateCallback(unittest.TestCase):
+    """A delay too late for the timeline fails each check of what was heard with the case so far (why), after a note
+    under the check's name, which cache/e2e.log and the job log's group of every case's checks show."""
+
+    def assert_late(self, case, caught, check):
+        self.assertIn("after 1 of 3 of the harness's own sets", str(caught.exception))
+        self.assertIn("What the case saw:", str(caught.exception))
+        self.assertEqual(case.timeline.items[-1]["what"], check)
+        self.assertIn("after 1 of 3 of the harness's own sets", case.timeline.items[-1]["late"])
+
+    def test_the_whole_case(self):
+        case = offline_case(LateEar(), "test_d1_a_hand_raise_at_full_gain_sets_the_level")
+        with self.assertRaises(AssertionError) as caught:
+            offline_tear_down(case.ear, case=case)
+        self.assert_late(case, caught, "whole case")
+
+    def test_the_return(self):
+        case = offline_case(LateEar())
+        with self.assertRaises(AssertionError) as caught:
+            case.assert_the_return_keeps_heard_steady(seconds=5)
+        self.assert_late(case, caught, "return")
+
+    def test_after_the_silence(self):
+        case = offline_case(LateEar(), SILENCE_CASE)
+        with self.assertRaises(AssertionError) as caught:
+            run_silence_case(case)
+        self.assert_late(case, caught, "after the silence")
 
 
 class Watching:
@@ -681,15 +721,22 @@ class Calibration(unittest.TestCase):
                       ear.describe_clocks())             # a failure message that shows it must not fail itself
 
     def test_a_hand_in_a_case_adds_the_delays_of_its_own_sets(self):
-        watching = Watching(late=lambda k: 0.002, sleeps=True)
+        watching, ended = Watching(late=lambda k: 0.002, sleeps=True), []
+
+        def hand(points):                                # a hand that moves for 0.6 s, as the 1 s ramps do
+            sets = watching.hand_steps(points)
+            ended.append(e2e.clock())
+            return sets
+
         case = offline_case(types.SimpleNamespace(delays=[0.001], wait=time.sleep))
         case.observer = watching
-        with mock.patch.object(e2e, "hand_steps", side_effect=watching.hand_steps):
-            begin = case.by_hand((52, 0.02), (50, 0))
+        with mock.patch.object(e2e, "hand_steps", side_effect=hand):
+            begin = case.by_hand((52, 0.6), (50, 0))
         self.assertEqual([round(d, 4) for d in case.ear.delays], [0.001, 0.002, 0.002])
         self.assertEqual(len(case.gestures), 1)
         self.assertEqual(case.gestures[0][0], begin)
-        self.assertGreaterEqual(case.gestures[0][1], e2e.clock() + cases.SETTLE_S - 0.5)
+        # The listener's own raise is left out until SETTLE_S after the hand's last set, not after its first.
+        self.assertAlmostEqual(case.gestures[0][1], ended[0] + cases.SETTLE_S, delta=0.05)
 
     def test_the_class_measures_before_the_player_starts_and_its_cases_start_from_it(self):
         order, observer = [], types.SimpleNamespace(stop=lambda: None)
@@ -826,18 +873,35 @@ class TimedPresses(unittest.TestCase):
         self.assertNotIn(cases.H2_RULE, str(caught.exception))
 
 
+SILENCE_CASE = "test_e_a_windows_raise_while_paused_does_not_come_back_louder"
+
+
+def run_silence_case(case):
+    """Case e's body on `case`, offline, without live.known around it: the page pauses at the first hold and plays
+    again at the second. Returns (when it went down, when it came up) of each hold."""
+    playing, holds, hold = iter([None] + [{"volume": 0.25}] * 50), [], case.hold
+    case.keyboard = PressLog()
+    case.page = types.SimpleNamespace(playing=lambda: {"audio": next(playing)})
+
+    def timed(key, seconds):
+        holds.append(hold(key, seconds))
+        return holds[-1]
+
+    case.hold = timed
+    with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
+        getattr(cases.VolumeRules, SILENCE_CASE).__wrapped__(case)
+    return holds
+
+
 class Silence(unittest.TestCase):
     def test_the_pause_of_the_silence_case_is_left_out_of_what_must_be_heard(self):
-        ear, playing = FakeEar(), iter([None] + [{"volume": 0.25}] * 50)
-        case = offline_case(ear, "test_e_a_windows_raise_while_paused_does_not_come_back_louder")
-        case.keyboard = PressLog()
-        case.page = types.SimpleNamespace(playing=lambda: {"audio": next(playing)})
-        with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
-            began = e2e.clock()
-            cases.VolumeRules.test_e_a_windows_raise_while_paused_does_not_come_back_louder.__wrapped__(case)
+        case = offline_case(FakeEar(), SILENCE_CASE)
+        (pausing_down, _), (_, resuming_up) = run_silence_case(case)
         self.assertEqual(len(case.silences), 1)
-        pausing, resumed = case.silences[0]
-        self.assertTrue(began <= pausing <= resumed <= e2e.clock())
+        began, ended = case.silences[0]
+        self.assertEqual(began, pausing_down)           # from the moment the pausing hold went down
+        self.assertGreaterEqual(ended, resuming_up)     # until the music played again, after the resuming hold
+        self.assertLessEqual(ended, e2e.clock())
 
 
 class KnownMarks(unittest.TestCase):

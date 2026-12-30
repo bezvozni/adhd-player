@@ -173,7 +173,8 @@ class VolumeRules(unittest.TestCase):
         is known. Stretches shorter than the two clocks can order are left out."""
         self.ear.level()                                # a reading at the end, for the last stretch
         segments = self.ear.segments(self.ready_at)
-        found = e2e.above_the_level(segments, self.ear.levels, self.gestures, self.ear.shortest())
+        shortest = self.shortest("whole case")
+        found = e2e.above_the_level(segments, self.ear.levels, self.gestures, shortest)
         share = e2e.known_share(segments, self.silences)
         unknown = sum(1 for _, _, heard in segments if heard is not None and math.isnan(heard))
         described = [f"{most + 0.05:+.2f} dB above for {(end - start) * 1000:.0f} ms, {start - self.timeline.t0:.3f} s "
@@ -183,6 +184,16 @@ class VolumeRules(unittest.TestCase):
         return described, share
 
     # ---- helpers ----
+
+    def shortest(self, check):
+        """Ear.shortest for the check named `check`. A delay too late for the timeline fails the check with the case
+        so far, after a note under the check's name, so that cache/e2e.log and the job log's group of every case's
+        checks show why the check never ran."""
+        try:
+            return self.ear.shortest()
+        except AssertionError as late:
+            self.timeline.note(check, late=str(late), clock=self.ear.describe_clocks())
+            raise AssertionError(f"{late}. " + self.why()) from None
 
     def why(self):
         """The case so far, for a failure message: the harness's readings, Windows' audio sessions and events, and
@@ -364,7 +375,8 @@ class VolumeRules(unittest.TestCase):
         self.assertTrue(resumed, "the hold did not resume. " + self.why())
         self.wait(3)
         ceiling = max(heard, level)
-        louder = e2e.runs(self.ear.segments(resuming), lambda a, b, value: value - ceiling - 0.05, self.ear.shortest())
+        segments = self.ear.segments(resuming)
+        louder = e2e.runs(segments, lambda a, b, value: value - ceiling - 0.05, self.shortest("after the silence"))
         self.assertEqual(louder, [], f"{E_RULE}: up to {max([m for _, _, m in louder] or [0]) + 0.05:+.2f} dB above "
                          f"what was heard before. " + self.why())
         self.assertLessEqual(self.level(), level + 0.05, "a raise in silence set the listener's level. " + self.why())
@@ -391,8 +403,9 @@ class VolumeRules(unittest.TestCase):
             self.wait(0.4)
         self.wait(e2e.DIP_S)                           # a step's dip that began at the end has time to close
         segments = self.ear.segments(since)
+        shortest = self.shortest("return")
         share = e2e.known_share(segments)
-        problems = e2e.return_problems(segments, first, since, self.ear.shortest())
+        problems = e2e.return_problems(segments, first, since, shortest)
         self.timeline.note("return", first=round(first, 3), changes=len(segments), known=round(share, 3),
                            problems=problems, clock=self.ear.describe_clocks())
         self.assertGreaterEqual(share, KNOWN_SHARE, f"what was heard is known for only {share:.0%} of the return, so "

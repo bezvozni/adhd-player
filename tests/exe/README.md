@@ -37,9 +37,10 @@ The end-to-end volume test also needs the runner's Edge (it ships with the Windo
 runner's Python, which the workflow installs at the exe's pinned version. Before the player starts, the class sets the
 Windows volume ten times itself and measures how late Windows calls the observer; the failure messages give the worst
 delay on their `Clocks:` line. The class fails when Windows reported fewer than eight of those ten sets, and a check
-fails when one measured delay is too long for the timeline to order (`e2e.CALLBACK_MOST_S`). Before its cases, the class checks the runner once: a page in Edge sounds, the worker
-names it the active page, and Windows lists an active msedge.exe audio session on the observed endpoint; a runner
-that fails this fails the class, not every case. Each case opens Edge with a fresh profile and takes about 10-45 s;
+fails when one measured delay is too long for the timeline to order (`e2e.CALLBACK_MOST_S`), with the case so far
+and a note of the error in `cache/e2e.log`. Before its cases, the class checks the runner once: a page in Edge
+sounds, the worker names it the active page, and Windows lists an active msedge.exe audio session on the observed
+endpoint; a runner that fails this fails the class, not every case. Each case opens Edge with a fresh profile and takes about 10-45 s;
 the whole class about four minutes. When a case fails, its readings are in the player's `cache/e2e.log`, Windows'
 own events in `cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact
 and at the end of the job log, which also lists every case's whole-case and return checks from `cache/e2e.log`.
