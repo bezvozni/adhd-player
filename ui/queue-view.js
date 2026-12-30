@@ -228,7 +228,8 @@ export function mount(host){
   //   borders), hence the slack.
   const LIST_CARD_PX=84, LIST_GAP_PX=6, SCREEN_SLACK_PX=48;
   // With no track the card of the current track still says what is going on ("No track ready" and the status
-  // line), so it keeps a height at which both lines can be read.
+  // line), so it keeps a height at which both lines can be read, and grows to hold the row of the clock, the status
+  // and the notice whole when they wrap onto more lines (#112).
   const NO_TRACK_CARD_PX=64;
   // Issue #113: while the status line has text, the card of the current track stops sliding out where the row of the
   // clock and the status ends, so what it says can be read for as long as it stands, late in a track too. That holds
@@ -237,7 +238,8 @@ export function mount(host){
   // notice does not stop the card on the tracks after it. The floor is measured (a long title wraps to two rows and
   // pushes the status down), and when the row ends lower than a full card the card stands taller than 84 px while
   // the status lasts. LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can be
-  // measured the floor is two rows: 7 px above + a 19 px title + 3 px gap + 3 px margin + an 18 px status + 7 px.
+  // measured the floor is two rows: 7 px above + a 23.2 px title line + 3 px margin + a 15.9 px clock row, rounded
+  // up to 50, + 7 px below.
   const LIST_EDGE_PX=7, LIST_SAYS_PX=57;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
@@ -254,8 +256,8 @@ export function mount(host){
     return Math.max(24,(document.documentElement.clientHeight||innerHeight)-top-below-12);
   }
   // The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
-  // time left, as if it moved up behind the top edge, its content adapts (container queries), and the cards below
-  // move up into the room it frees.
+  // time left, its rows go from the bottom as it shrinks (#112, fitCardRows below), and the cards below move up into
+  // the room it frees.
   function layoutList(items){
     $('player-shell').dataset.layout='list';
     view.listState={items};
@@ -304,21 +306,26 @@ export function mount(host){
       if(out!==(element.dataset.room==='none')){ if(out) element.dataset.room='none'; else delete element.dataset.room }
     }
   }
-  // Where the row of the clock and the status ends in the card, for the floor above. Its rows are read from the top,
-  // so the card's own height does not move them; a hidden card is shown for the reading and hidden again.
-  function statusFloor(row){
+  // Where the row of the clock, the status and the notice ends in a card, plus LIST_EDGE_PX, so a card that tall
+  // holds the row whole; 0 where nothing can be measured. Its rows are read from the top, so the card's own height
+  // does not move them; a hidden card is shown for the reading and hidden again. It sizes the card that says there
+  // is no track (#112) and the floor of the current card while the status has text (#113).
+  function clockRowRoom(row){
     const hidden=row.hidden;
     if(hidden) row.hidden=false;
     const end=cardRowEnds(row).find(({element})=>element.classList?.contains('position'))?.end;
     if(hidden) row.hidden=true;
-    return end>0?Math.ceil(end)+LIST_EDGE_PX:LIST_SAYS_PX;
+    return end>0?Math.ceil(end)+LIST_EDGE_PX:0;
   }
   function updateListProgress(artwork=false){
     if(!view.listState||$('player-shell').dataset.layout!=='list') return;
     const {items}=view.listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
-    const floor=current&&$('status')?.textContent?statusFloor($('track-current')):0;
+    const floor=current&&$('status')?.textContent?(clockRowRoom($('track-current'))||LIST_SAYS_PX):0;
     const currentHeight=current?Math.min(room,Math.max(listCurrentHeight(current),floor)):0;
-    const noTrack=host.cur()?0:NO_TRACK_CARD_PX+LIST_GAP_PX;   // the card that says there is no track
+    const noTrackRow=host.cur()?null:$('track-current');   // the card that says there is no track
+    const noTrackHeight=noTrackRow?Math.max(NO_TRACK_CARD_PX,clockRowRoom(noTrackRow)):0;
+    if(noTrackRow&&noTrackRow.style.height!==noTrackHeight+'px') noTrackRow.style.height=noTrackHeight+'px';
+    const noTrack=noTrackRow?noTrackHeight+LIST_GAP_PX:0;
     const rest=room-noTrack-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
     const others=items.length-(current?1:0);
     let fits=Math.max(0,Math.floor((rest+LIST_GAP_PX)/(LIST_CARD_PX+LIST_GAP_PX)));
@@ -341,7 +348,7 @@ export function mount(host){
     });
     // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
     // of the last track would otherwise keep its rows hidden.
-    if(!host.cur()&&!$('track-current').hidden) shownCards.push([$('track-current'),NO_TRACK_CARD_PX]);
+    if(noTrackRow&&!noTrackRow.hidden) shownCards.push([noTrackRow,noTrackHeight]);
     // Measure every card first, then mark: marking only hides, so it moves nothing that was measured.
     shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }

@@ -2441,7 +2441,17 @@ return vm.runInContext('pendingRefill',context);
     cur=null; fit() })()`,context);
   assert.equal(vm.runInContext("$('track-current').style.height",context),'64px');
   assert.equal(vm.runInContext("$('title').dataset.room",context),undefined,'the card that says there is no track shows its rows');
-  vm.runInContext("delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
+  // When the status and a notice share the clock's row and it wraps onto a second line (here it ends at 65 px), the
+  // card grows to hold it whole (7 px below the row, as above the title), and shrinks back once it fits again.
+  vm.runInContext(`(()=>{ const card=$('track-current'), title=$('title');
+    globalThis.clockRow={classList:{contains:c=>c==='position'},dataset:{},parentElement:null,
+      getBoundingClientRect:()=>({top:33,bottom:65,height:32,left:11,right:360,width:349})};
+    card.querySelectorAll=()=>[title,clockRow]; fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'72px','a clock row on two lines makes the no-track card taller');
+  assert.equal(vm.runInContext("clockRow.dataset.room",context),undefined,'and the status and the notice show');
+  vm.runInContext("clockRow.getBoundingClientRect=()=>({top:33,bottom:49,height:16,left:11,right:360,width:349}); fit()",context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'64px','one line again: the card is 64 px again');
+  vm.runInContext("delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.clockRow; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});

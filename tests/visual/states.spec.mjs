@@ -38,23 +38,35 @@ test.describe('sound', () => {
   });
 
   // Issue #112: a title and an artist too long for one line wrap; in the playlist no row of the card is cut.
-  test('a track with a long title and artist plays', async ({ player, standin }) => {
+  test('a track with a long title and artist plays', async ({ player, standin, page }) => {
     const long = TRACKS.find((track) => track.videoId === 'ivory');
     standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
     await player.open();
     await player.untilHeard('ivory');
     await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(42));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(42);
     await player.check('long-title', { hold: 42 });
   });
 
-  // Issue #112: a title longer than the two lines the playlist gives the title and the artist ends with an ellipsis.
-  test('a track with a title too long for two lines plays', async ({ player, standin }) => {
+  // Issue #112: a title longer than the two lines the playlist gives the title and the artist ends with an ellipsis;
+  // past a third of the track the card is lower than those two lines, and they go with the ellipsis.
+  const playJasperTo = async ({ player, standin, page }, at) => {
     const long = TRACKS.find((track) => track.videoId === 'jasper');
     standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
     await player.open();
     await player.untilHeard('jasper');
     await player.untilDrawn();
+    await page.evaluate((s) => window.__ear.jump(s), at);
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(at);
+  };
+  test('a track with a title too long for two lines plays', async ({ player, standin, page }) => {
+    await playJasperTo({ player, standin, page }, 42);
     await player.check('very-long-title', { hold: 42 });
+  });
+  test('a track with a title too long for two lines plays past a third', async ({ player, standin, page }) => {
+    await playJasperTo({ player, standin, page }, 80);
+    await player.check('very-long-title-late', { hold: 80 });
   });
 
   test('the next track after a skip', async ({ player, standin }) => {
@@ -82,6 +94,20 @@ test.describe('sound', () => {
     await player.untilHeard('basalt');
     await player.untilDrawn();
     await player.check('file-missing', { hold: 42 });
+  });
+
+  // Issue #112: the only track there is cannot play. In the playlist the card that says "No track ready" holds the
+  // status and the notice whole, however many lines they take. The timeline's narrow card still cuts the notice off
+  // (#296).
+  test('the file of the only track is missing: no track ready', async ({ player, standin }, testInfo) => {
+    standin.ready(1).loseAudio('amber');
+    player.expectError(/404/);
+    await player.open();
+    await player.untilShown('title', 'No track ready');
+    await player.untilShown('status', 'Downloading the next tracks…');
+    await player.untilDrawn();
+    const known = testInfo.project.name === 'docked' ? {} : { 'what the window says can be read': 296 };
+    await player.check('only-file-missing', { known });
   });
 
   test('the page is replaced in place while a track plays', async ({ player, standin, page }) => {
