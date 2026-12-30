@@ -589,6 +589,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   no track is fitted the same way and grows to hold its row of the clock, the status and the notice whole (#112;
   `ui/queue-view.js` `cardRowEnds`, `fitCardRows`, `clockRowRoom`; `test_player.cjs`; visual claim "nothing in the
   playlist is cut off").
+- While the status line has text, the current card stops sliding out where the row of the clock and the status ends
+  (measured, so a title on two lines raises it; 57 px where nothing can be measured) and goes on when the status is
+  cleared. When that row ends lower than a full card (a title on two lines with a status and a notice that wrap), the
+  card stands taller than 84 px while the status lasts. Informational texts (playing from the library, a Like, a
+  restored track) hold it too. The notice holds no room (#113; `ui/queue-view.js` `clockRowRoom`; `test_player.cjs`;
+  visual states "the listener pauses late in a track", alone and with a long title or a long artist).
 
 ### 11.4 Track card
 

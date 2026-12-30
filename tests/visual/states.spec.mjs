@@ -121,8 +121,9 @@ test.describe('sound', () => {
 
   // Issue #112: undoing a skip turns the restored name back in (the page flip). A turned line measures larger than it
   // lies (held here where it starts); the name must not be hidden while it turns. The skip comes early, at 0:14, and
-  // the undo moves the restored track on by 30% of the time left, to 1:10: there the card is 55 px and the turned
-  // line would end at about 61 px. Everything, the picture included, is judged at 1:10.
+  // the undo moves the restored track on by 30% of the time left, to 1:10: there the card is 55 px without a status
+  // (74 px while the status the undo writes lasts, #113), and the turned line would end at about 61 px. Everything,
+  // the picture included, is judged at 1:10.
   test('the listener undoes a skip early in a track with a long artist', async ({ player, standin, page }) => {
     const kestrel = TRACKS.find((track) => track.videoId === 'kestrel');
     standin.catalog = [kestrel, ...TRACKS.filter((track) => track !== kestrel)];
@@ -147,15 +148,25 @@ test.describe('sound', () => {
     await page.waitForFunction(() => cur && cur.videoId !== 'kestrel' && flippedTrack === (cur.queue_id ?? cur.videoId));
     await standin.press('altx');
     await page.waitForFunction(() => cur?.videoId === 'kestrel' && pageFlip?.playState === 'paused');
-    // Let the restored card take its height at 1:10 before the rows are fitted.
+    // Let the restored card take its height at 1:10 before the rows are fitted. The status the undo writes keeps the
+    // clock's row (#113), which would also make room for the turned line, so the check empties it and judges the
+    // name's own row, as it lies when the status is gone.
     await page.waitForFunction(() => document.getElementById('player-shell').dataset.layout !== 'list' ||
-      parseFloat(document.getElementById('track-current').style.height) < 60);
+      parseFloat(document.getElementById('track-current').style.height) < 84);
     const turning = await page.evaluate(() => {
-      updateListProgress();
-      return { room: document.getElementById('title').dataset.room ?? null,
+      const status = document.getElementById('status'), said = status.textContent;
+      status.textContent = ''; updateListProgress();
+      const list = document.getElementById('player-shell').dataset.layout === 'list';
+      const card = parseFloat(document.getElementById('track-current').style.height);
+      // The clock runs on (55 px until about 1:10.2, then 54 px): the card only has to be lower than the turned line.
+      const result = { lowerThanTurnedLine: !list || card < 60,
+        room: document.getElementById('title').dataset.room ?? null,
         shown: document.getElementById('track-line').checkVisibility({ checkVisibilityCSS: true }) };
+      status.textContent = said; updateListProgress();
+      return result;
     });
-    expect(turning, 'the name shows while it turns back in').toEqual({ room: null, shown: true });
+    expect(turning, 'the name shows while it turns back in, on the card at 1:10')
+      .toEqual({ lowerThanTurnedLine: true, room: null, shown: true });
     await page.evaluate(() => pageFlip.finish());
     await player.untilHeard('kestrel');
     await player.check('undo-long-artist', { hold: 70 });
@@ -327,6 +338,46 @@ test.describe('silence', () => {
     await standin.press('pause');
     await player.untilSilentFor(1);
     await player.check('paused');
+  });
+
+  // Issue #113: late in a track the playlist card has slid nearly out, and the reason for the silence still shows.
+  test('the listener pauses late in a track', async ({ player, standin }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await player.holdAt(150);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-late');
+  });
+
+  // Issue #113: a long title wraps to two rows and pushes the status down; the card still stops where the status ends.
+  test('the listener pauses late in a track with a long title', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'ivory');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    await player.open();
+    await player.untilHeard('ivory');
+    await player.untilDrawn();
+    await player.holdAt(150);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-late-long-title');
+  });
+
+  // The same with a name the clamp shortens, which is one row (#112): the floor is the clock row under it.
+  test('the listener pauses late in a track with a long artist', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'kestrel');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    await player.open();
+    await player.untilHeard('kestrel');
+    await player.untilDrawn();
+    await player.holdAt(170);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-late-long-artist');
   });
 
   test('the listener pauses the only track there is', async ({ player, standin }) => {
