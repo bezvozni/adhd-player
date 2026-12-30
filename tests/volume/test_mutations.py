@@ -333,13 +333,13 @@ MUTANTS = [
      "        if late:\n            # R7 at the first known reading, after the gesture took this change.\n"
      "            self._clamp('windows known', out, kept=kept)\n", ''),
     ('R7 the first known reading keeps the mute state the failed read had',
-     "                self.muted = bool(muted)\n                self._clamp('windows known', out, kept=kept)",
-     "                self._clamp('windows known', out, kept=kept)"),
+     "                self.muted = bool(muted)\n                # R7: with no last Windows known",
+     "                # R7: with no last Windows known"),
     ('R7 the first known reading leaves the percent unknown',
      "                self.windows_pct = float(pct) if _finite(pct) else None\n"
-     "                self.muted = bool(muted)\n                self._clamp('windows known', out, kept=kept)",
+     "                self.muted = bool(muted)\n                # R7: with no last Windows known",
      "                self.windows_pct = None\n                self.muted = bool(muted)\n"
-     "                self._clamp('windows known', out, kept=kept)"),
+     "                # R7: with no last Windows known"),
     # The sixth review of #282: R7 while a failed read left Windows unknown, and the gesture across the gap.
     ('R7 no silence clamp at a failed read (the music starts over the level while Windows is unknown)',
      FAILED_READ_CLAMP + "            if self.windows_db is not None:",
@@ -471,6 +471,17 @@ MUTANTS = [
     ('R7 Windows under 2% (or with no percent) counts as music that may sound',
      "        return self.windows_db is None or (self.windows_pct is not None and self.windows_pct >= SILENT_PCT)\n",
      "        return True\n"),
+    # The ninth review of #282. The first known reading after follow() ended a set's wait keeps the swap's heard while
+    # the music may sound, and only then.
+    ("R7 a read-back after a page swap's lead entry takes older excess off while the music may sound",
+     "                kept = self._swap_kept() if gap is None else kept\n", ''),
+    ("R7 a read-back after a page swap's lead entry keeps the swap's heard while Windows is muted",
+     "kept = self._swap_kept() if gap is None else kept", "kept = " + IGNORE_MAY + " if gap is None else kept"),
+    # The new page's hello right at its lead entry leaves no change waiting for a report.
+    ('R3 a change during a page swap waits for the first report although a report already says the music sounds',
+     '            if heard_now:\n', '            if heard_now and self._swap is None:\n'),
+    ("R3 lead entry forgets the new page's hello reported just before it while following",
+     "        self.lead = True\n", "        self._page_sounding = self._page_sounding and self.lead\n        self.lead = True\n"),
 ]
 
 

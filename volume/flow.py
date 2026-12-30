@@ -45,7 +45,12 @@ R3  Level: the listener sets it with the Windows volume. A gesture settles SETTL
     sounds: a change made then while not muted waits for that report, and the gesture neither settles nor loses that
     change to a silence clamp meanwhile. A first report that says the music sounds makes the change sounded; one that
     says it does not, or no report before the swap ends, leaves it made in silence. A change of lead or of device before
-    that report settles the gesture with the change counted as made in silence (the eighth review of #282).
+    that report settles the gesture with the change counted as made in silence (the eighth review of #282). The flow
+    cannot tell a change made in that window while the music was in fact silent (the new page paused, or not playing
+    yet) from a heard one, so a first report that says the music sounds makes it sounded too, and a raise there can
+    set a higher level and make a like: an accepted cost (the ninth review of #282). The owner closes the window: it
+    passes the new page's sounding state from its hello with page() right at adopt(), so the flow knows at once
+    whether the music sounds and no change has to wait.
 R4  Return: while audible and nothing else is going on, Windows moves toward WINDOWS_HOME (the owner 2026-12-08), one
     step at most every MOVE_EVERY_MS, each step made up by the gain. Down: Windows first, then the gain up by all
     Windows gave, rounding included, as far as the gain's room to 0 dB allows; a move beyond that room only makes the
@@ -78,23 +83,23 @@ R7  Silence clamp: while the music does not sound, at the moment it starts sound
     heard (the sixth and seventh reviews of #282). A Windows raise made in silence, or while the flow could not read
     Windows and no gesture took it (R3), never comes back as louder music, while Windows itself just moves (the owner
     2026-12-29).
-    Lead entry clamps whether or not the page already sounds, and whichever of page() and adopt() comes first. After
-    an in-place page swap (follow(), then lead entry) the music may still sound, so until the new page's first report
-    after that lead entry the clamp there, the one when that report says it sounds, and the silence clamps meanwhile
-    keep heard as it was just before follow(), and as it was right after the last change of a gesture made during the
-    swap (R3), while the music may sound: no report since said it stopped, a page reported within SOUNDING_STALE_MS,
-    and Windows is neither muted nor under SILENT_PCT (the seventh and eighth reviews of #282). The swap's heard ends
-    SOUNDING_STALE_MS after follow() if no lead entry came, whatever reports come meanwhile. So the swap is never an
-    audible drop: older excess over the level comes off at the next silence, and only what is over both (a page that
-    plays louder, Windows raised while nobody led) comes off at once. A re-adopt (adopt while leading, as when the new
-    page's report came before follow() or follow() was lost) while the music may sound (the page sounds or the swap's
-    heard holds; not muted; Windows not known under SILENT_PCT) keeps heard just before it, by the flow's Windows (the
-    last known while a failed read left it unknown) and its own gain: the gain becomes the lower of the flow's and the
-    page's, and the clamp takes nothing more off; during a swap that heard stays kept until the swap ends. A newer,
-    lower level from the store waits for that silence too (an accepted cost: never louder than before). A re-adopt
-    while the music is known silent (paused, muted, Windows under SILENT_PCT, no report for SOUNDING_STALE_MS) clamps
-    to the level, and so does a lead entry after follow() once the swap has ended, or with no swap, even while the
-    music sounds.
+    Lead entry clamps whether or not the page already sounds, and whichever of page() and adopt() comes first. After an
+    in-place page swap (follow(), then lead entry) the music may still sound, so until the new page's first report after
+    that lead entry the clamp there, the one when that report says it sounds, the silence clamps meanwhile and the first
+    known reading when follow() left Windows unknown (a set waited for its read-back) keep heard as it was just before
+    follow(), and as it was right after the last change of a gesture made during the swap (R3), while the music may
+    sound: no report since said it stopped, a page reported within SOUNDING_STALE_MS, and Windows is neither muted nor
+    under SILENT_PCT (the seventh and eighth reviews of #282). The swap's heard ends SOUNDING_STALE_MS after follow() if
+    no lead entry came, whatever reports come meanwhile. So the swap is never an audible drop: older excess over the
+    level comes off at the next silence, and only what is over both (a page that plays louder, Windows raised while
+    nobody led) comes off at once. A re-adopt (adopt while leading, as when the new page's report came before follow()
+    or follow() was lost) while the music may sound (the page sounds or the swap's heard holds; not muted; Windows not
+    known under SILENT_PCT) keeps heard just before it, by the flow's Windows (the last known while a failed read left
+    it unknown) and its own gain: the gain becomes the lower of the flow's and the page's, and the clamp takes nothing
+    more off; during a swap that heard stays kept until the swap ends. A newer, lower level from the store waits for
+    that silence too (an accepted cost: never louder than before). A re-adopt while the music is known silent (paused,
+    muted, Windows under SILENT_PCT, no report for SOUNDING_STALE_MS) clamps to the level, and so does a lead entry
+    after follow() once the swap has ended, or with no swap, even while the music sounds.
 R8  First look: no level known for this device and the music sounds with no gesture open: the level is what is heard
     (dev/SPEC.md V8).
 R9  One level per output device; '' holds a level set before the device was known. The gain is one value.
@@ -304,7 +309,13 @@ class Flow:
         the page's, and the clamp takes nothing more off, so older excess and a level the store filled for a device
         the flow had none for wait for the next silence. Otherwise (the music known silent, or a lead entry once the
         swap has ended or with none) it clamps to the level, even while the music sounds. While a failed read left
-        Windows unknown, it clamps with the last Windows known."""
+        Windows unknown, it clamps with the last Windows known. A re-adopt while a down step waits for the page to play
+        its raised gain takes the page's older gain, so that step's own lowering is never made up: quieter by that
+        step, never louder (an accepted cost, the ninth review of #282).
+
+        The owner passes the sounding state of the report that brings the new page (its hello) with page() right at
+        adopt(): just before it, or right after it with no other input between. Then the flow knows at once whether
+        the music sounds, and no change made after the lead entry waits for a report (R3)."""
         before, out = self.state(), []
         # R7: a re-adopt while the music may sound keeps what is heard just before it (the eighth review of #282).
         heard_before = self._heard_last_known() if self.lead and self._may_sound() else None
@@ -383,7 +394,9 @@ class Flow:
         next lead entry (R7: an in-place page swap), for SOUNDING_STALE_MS if no lead entry comes. A set waiting for
         its read-back stops waiting, and Windows is unknown until the next reading: the owner's read-back, which is
         then a new baseline. The next lead entry clamps with it (R7), or, if the lead entry came first, that reading
-        clamps (Windows known again). Called again while following, it changes nothing."""
+        clamps (Windows known again), keeping heard from before follow() while the swap's heard holds and the music
+        may sound. A down step's own lowering is not made up then: quieter by that step, never louder (an accepted
+        cost). Called again while following, it changes nothing."""
         before, out = self.state(), []
         if self.lead:
             # R3: the lead ends, so the gesture does: what the listener set while the music sounded is kept. The next
@@ -420,7 +433,9 @@ class Flow:
         that gesture's next change when the flow made no Windows set since, else its start moves by all that moved
         (R3). The clamp's ceiling is the level the gesture will set, or heard as the flow planned it when that is
         higher: the last Windows known, or the target of the flow's own set that went through unseen, with the gain
-        now. It takes off only what rose while Windows was unknown."""
+        now. It takes off only what rose while Windows was unknown. With no last Windows known (follow() ended a set's
+        wait), heard just before an in-place page swap is the ceiling instead, while the swap's heard holds and the
+        music may sound (R7)."""
         before, out = self.state(), []
         action, self.readback = self.readback, None
         if action is not None and _finite(db):
@@ -769,6 +784,10 @@ class Flow:
                 self.windows_db = db
                 self.windows_pct = float(pct) if _finite(pct) else None
                 self.muted = bool(muted)
+                # R7: with no last Windows known to plan from (follow() during a set's wait leaves none), heard just
+                # before an in-place page swap stays while the music may sound: older excess waits for the next silence
+                # (the ninth review of #282: 0.8 dB came off at this reading while the music played).
+                kept = self._swap_kept() if gap is None else kept
                 self._clamp('windows known', out, kept=kept)
                 return
         if self.lead and abs(db - self.windows_db) > EPS_DB:

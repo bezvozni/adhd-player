@@ -54,17 +54,18 @@ endpoint does compare-and-set with several tapers and grids, and a fake page pla
   heard before it. A hold step's read-back is the held key's lowering. Some endpoints here round coarser than they
   report (whole percent while reporting 0.03125 dB, 2% steps with no increment), so a read-back can lie well beyond
   any rounding the flow allows: it must still never be louder than planned.
-- A read may fail (reading(None)): a COM error on the same device. The rig fails some ordinary reads by a counter,
-  more often inside a gesture, and sends each failed read as unmuted, as #284's adapter does. A failed read knows
-  nothing about mute, so the flow keeps the last mute state known (the seventh review of #282). A failed read is no
-  change: an open gesture stays as it was (the fifth review of #282). The first finite reading after it clamps (R7)
-  with the level an open gesture will set, or with heard as the flow planned it (with the gain from before that
-  reading) when that is higher: the last Windows known, or the target of the flow's own set that went through unseen.
-  It takes off only what rose while Windows was unknown (the sixth and seventh reviews of #282). With no gesture open
-  it opens none. With one open, it is that gesture's next change when the flow made no set since (a plain failed
-  read, or a hold step's failed re-read), and otherwise (the flow's own SetWindows went through unseen) the gesture's
-  start moves by all that moved and nothing else of it changes. No gesture settles at a tick while Windows is
-  unknown.
+- A read may fail (reading(None)): a COM error on the same device. The rig fails some ordinary reads by a counter, more
+  often inside a gesture, and sends each failed read as unmuted, as #284's adapter does. A failed read knows nothing
+  about mute, so the flow keeps the last mute state known (the seventh review of #282). A failed read is no change: an
+  open gesture stays as it was (the fifth review of #282). The first finite reading after it clamps (R7) with the level
+  an open gesture will set, or with heard as the flow planned it (with the gain from before that reading) when that is
+  higher: the last Windows known, or the target of the flow's own set that went through unseen. It takes off only what
+  rose while Windows was unknown (the sixth and seventh reviews of #282). With no last Windows known (follow() ended a
+  set's wait), heard just before an in-place page swap stays there instead, while the swap holds and the music may sound
+  (the ninth review of #282). With no gesture open it opens none. With one open, it is that gesture's next change when
+  the flow made no set since (a plain failed read, or a hold step's failed re-read), and otherwise (the flow's own
+  SetWindows went through unseen) the gesture's start moves by all that moved and nothing else of it changes. No gesture
+  settles at a tick while Windows is unknown.
 - The walks also swap the page in place: follow(), then a lead entry, sometimes while a failed read left Windows
   unknown, sometimes with a new page that plays louder, its first report before or after the lead entry; sometimes
   with a mute inside the swap, a hand on Windows or a re-adopt before the first report, or the lead entry 16 or 40 s
@@ -1128,7 +1129,9 @@ class Rig:
         what rose while Windows was unknown: heard as the flow planned it, with the gain from before this reading,
         stays, so older excess is left to the silence clamp, which is never heard (the sixth review of #282). That is
         heard at the last Windows known after a plain failed read, and at the target of the flow's own SetWindows that
-        went through unseen, up or down (the seventh review of #282)."""
+        went through unseen, up or down (the seventh review of #282). With no last Windows known (follow() ended a set's
+        wait), heard just before an in-place page swap stays instead, while the swap holds and the music may sound by
+        this reading (the ninth review of #282)."""
         if not post.lead:
             return
         rec = self.clamp_rec(post.gesture is not None)
@@ -1136,6 +1139,10 @@ class Rig:
         if ceils and self.cur_gap is not None and pre.gain is not None:
             planned = self.cur_gap[2] if self.cur_gap[1] else self.cur_gap[0]
             ceils = [max(c, planned + pre.gain) for c in ceils]
+        elif ceils and self.cur_gap is None:
+            swap = self.swap_kept(post.muted, post.W, post.pct)
+            if swap is not None:
+                ceils = [max(c, swap) for c in ceils]
         options = [max(FLOOR, min(pre.gain, c - db)) for c in ceils] or [pre.gain]
         if not any(close(post.gain, g, 1e-6) for g in options):
             self.fail("I7", f"Windows known again at {db:.3f}: gain {post.gain}, the clamp gives one of {options}")
