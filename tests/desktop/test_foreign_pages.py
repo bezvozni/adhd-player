@@ -34,6 +34,9 @@ class LocalApi(unittest.TestCase):
         self.rate = mock.Mock(return_value=None)
         for patcher in (mock.patch.object(page_bus, "send", return_value=True),
                         mock.patch.object(page_bus, "poll_command", return_value=None),
+                        mock.patch.object(page_bus, "sounding"),
+                        mock.patch.object(page_bus, "set_active"),
+                        mock.patch.object(player, "on_event"),
                         mock.patch.object(page_bus, "forget"),
                         mock.patch.object(volume_events, "set_volume", return_value={"volume": 100}),
                         mock.patch.object(updates, "apply", return_value={"applied": True}),
@@ -128,6 +131,15 @@ class PlayerCallers(LocalApi):
         poll = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
         self.assertEqual(self.ask("GET", "/api/cmd?pid=p1", poll)[0], 200)
         page_bus.poll_command.assert_called_once_with("p1")
+        page_bus.sounding.assert_not_called()
+        # Issue #108: a page whose music sounds says so in its poll, and a pressed update waits for the end of the track.
+        self.assertEqual(self.ask("GET", "/api/cmd?pid=p1&playing=1", poll)[0], 200)
+        page_bus.sounding.assert_called_once_with("p1")
+        self.assertEqual(page_bus.poll_command.call_count, 2)
+        # A new page's first poll went out before its first track sounded: the track's start says so too.
+        self.assertEqual(self.ask("POST", "/api/event", self.page(), json.dumps({"kind": "start", "pid": "p2"}))[0], 200)
+        page_bus.sounding.assert_called_with("p2")
+        player.on_event.assert_called_once()
 
     def test_the_page_opens_from_the_exe_the_address_bar_or_a_link(self):
         for site in ("none", "same-origin", "cross-site"):   # cross-site: a link to the player in the README

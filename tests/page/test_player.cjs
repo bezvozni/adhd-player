@@ -470,6 +470,36 @@ async function testEmergencyPause(){
   assert.equal(late.run('X.audio.paused'),true);
   assert.equal(late.events().length,0,'A rejected start cancelled by pause cannot become an unplayable skip');
 }
+// Issue #108: the worker learns from the page's poll for keys whether its music sounds, so an update the listener asked
+// for that restarts the worker waits for the end of the track. A paused page, a finished track and a guest say nothing.
+async function testPollSaysWhetherMusicSounds(){
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var polls=[], answerPoll=null, recordCalls=api;
+    api=(url,body)=>{
+      if(!url.startsWith('/api/cmd?')) return recordCalls(url,body);
+      polls.push(url); return new Promise(resolve=>{ answerPoll=resolve });
+    };
+    poll();
+  `);
+  const pid=page.run('PID'), last=()=>page.run('polls.at(-1)');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','A page whose music sounds says so in its poll');
+  page.run("answerPoll({cmd:'pause'})"); await settle();
+  assert.equal(page.run('X.audio.paused'),true);
+  assert.equal(last(),'/api/cmd?pid='+pid,'Paused: the next poll says nothing');
+  // A browser reports "playing" a moment after play(): the poll right after the resume must not wait for it.
+  page.run("var playingEvent=X.audio.listeners.playing; X.audio.listeners.playing=undefined; answerPoll({cmd:'resume'})");
+  await settle();
+  assert.equal(page.run('X.audio.paused||started'),false);
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','Resumed: it says so again');
+  page.run('X.audio.listeners.playing=playingEvent; playingEvent()');
+  page.run('X.audio.currentTime=X.audio.duration; answerPoll({cmd:null})'); await settle();
+  assert.equal(last(),'/api/cmd?pid='+pid,'A track that has ended sounds no more');
+  assert.equal(page.run('polls.length'),4);
+  const guest=gestureHarness('?guest');
+  assert.equal(guest.run('X={audio:{paused:false,ended:false}}; sounding()'),false,
+    'A guest page never holds an update back: its track ends do not reach the worker');
+}
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits.
   const silentWorker=`
@@ -2254,6 +2284,7 @@ return vm.runInContext('pendingRefill',context);
   await testPlayedRangesBelongToOneOccurrence();
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
+  await testPollSaysWhetherMusicSounds();
   await testWaitingForATrack();
   await testQueueLineFollowsPlayback();
   testAdaptiveVolumeDrain();
