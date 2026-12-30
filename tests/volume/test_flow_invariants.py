@@ -298,7 +298,7 @@ MOVE_EVERY = CONTRACT["MOVE_EVERY_MS"]
 ACK_MARGIN = CONTRACT["ACK_MARGIN_MS"]
 HOLD_EVERY = CONTRACT["HOLD_EVERY_MS"]
 LEASE = CONTRACT["HOLD_LEASE_MS"]
-SAID = {"raised", "at_level", "silent", "no_level", "forward"}
+SAID = {"raised", "at_level", "silent", "no_level", "no_room", "forward"}
 
 
 class Snap:
@@ -445,7 +445,9 @@ class Rig:
         self.readbacks = 0         # read-backs taken at once; every third of them fails too
         self.reads = 0             # ordinary reads while leading; some of them fail first (see read)
         self.failing_reads = True  # a scenario that places its own failed reads turns the counter off
-        self.gap = None            # since a failed read: (last Windows dB known, own SetWindows unseen, its target)
+        # Since a failed read, or since follow() ended a set's wait: (the last Windows dB known, whether the flow's own
+        # SetWindows went through unseen, its target, whether follow() ended that wait).
+        self.gap = None
         self.swap = None           # heard just before follow() while the music may have sounded (an in-place swap)
         self.swap_at = now         # when follow() kept it: with no lead entry it holds 15 s
         self.last_report_at = now  # the last page report, for the swap's 15 s
@@ -492,6 +494,13 @@ class Rig:
     def may_sound(muted, W, pct):
         """Windows lets the music be heard: not muted, and not known under 2%."""
         return not muted and (W is None or (pct is not None and pct >= 2.0))
+
+    def planned_last(self):
+        """Windows as the flow planned it while Windows is unknown: the target of the flow's own set that went through
+        unseen, else the last Windows known (the tenth review of #282); None with no gap."""
+        if self.gap is None:
+            return None
+        return self.gap[0] if self.gap[2] is None else self.gap[2]
 
     def swap_kept(self, muted, W, pct):
         """R7 during an in-place page swap, while the music may still sound: heard just before follow(), or heard right
@@ -595,7 +604,7 @@ class Rig:
                     # A failed read: the last Windows known, and whether the flow's own SetWindows (not a held key's
                     # step, which is the listener's) went through with nobody reading where it landed, and its target.
                     own = isinstance(self.cur_readback, flow.SetWindows)
-                    self.gap = (pre.W, own, self.cur_readback.target_db if own else None)
+                    self.gap = (pre.W, own, self.cur_readback.target_db if own else None, False)
             else:
                 self.cur_gap, self.gap = self.gap, None
                 # R3: a failed read inside an open gesture with no own set since: all that moved is the listener's,
@@ -605,20 +614,35 @@ class Rig:
                              and not self.cur_gap[1])
         elif name in ("device", "follow"):
             # Both end the wait; after follow() Windows is unknown, so a read-back that comes later is a plain reading.
-            self.awaiting = None
+            waiting, self.awaiting = self.awaiting, None
             if name == "device":
                 # A new baseline: the last Windows known was another endpoint's, or this one's before a re-acquire.
                 self.gap = None
                 self.swap = None
             elif pre.lead:
-                # R7: the page may swap itself in place while the music plays on. What was heard just before, by the
-                # last Windows known, while the music may sound (the page sounds, or an earlier swap still holds; not
+                # R7: the page may swap itself in place while the music plays on. What was heard just before, as the
+                # flow planned it, while the music may sound (the page sounds, or an earlier swap still holds; not
                 # muted; Windows not under 2%), holds for the clamps until the new page's first report after the next
-                # lead entry (the seventh review of #282).
-                W = pre.W if pre.W is not None else (self.gap[0] if self.gap else None)
+                # lead entry (the seventh review of #282). As planned (the tenth review of #282): while a SetWindows
+                # waits for its read-back, by its target; while a failed read left Windows unknown after the flow's own
+                # set went through unseen, by that set's target; and an up step still waiting for the page gives its
+                # gain back first, since the old page may still play the gain from before it.
+                if isinstance(waiting, flow.SetWindows):
+                    W = waiting.target_db
+                else:
+                    W = pre.W if pre.W is not None else self.planned_last()
+                gain = pre.gain
+                if pre.pending_up and pre.pending.get("phase") == "await_page":
+                    gain += pre.pending["want"]
                 may = (pre.sounding or self.swap is not None) and self.may_sound(pre.muted, pre.W, pre.pct)
-                self.swap = W + pre.gain if may and W is not None else None
+                self.swap = W + gain if may and W is not None else None
                 self.swap_at = self.now
+            if name == "follow" and waiting is not None and pre.W is not None:
+                # follow() ends a set's wait as a failed re-read does: its move went through unseen (a held key's step
+                # is the listener's own), so until the next reading the clamps use its target, and that reading keeps
+                # heard as the flow planned it while the music may sound (the tenth review of #282).
+                own = isinstance(waiting, flow.SetWindows)
+                self.gap = (pre.W, own, waiting.target_db if own else None, True)
         elif name == "tick" and self.swap is not None and (
                 self.now - self.last_report_at >= 15_000 or (not pre.lead and self.now - self.swap_at >= 15_000)):
             # No page has reported for 15 s: the music counts as silent, so the swap no longer holds, and a change made
@@ -995,7 +1019,7 @@ class Rig:
         swap = self.swap_kept(post.muted, post.W, post.pct)
         W = post.W
         if W is None and self.gap is not None and (not post.sounding or post.muted):
-            W = self.gap[0]
+            W = self.planned_last()
         if post.lead and not post.audible and ceil is not None and W is not None:
             cap = max(ceil, W + FLOOR, swap if swap is not None else NEG) + EPS
             if W + post.gain > cap + TOL:
@@ -1030,7 +1054,7 @@ class Rig:
             # While a failed read left Windows unknown, the music must not start over the level by the last Windows
             # known: a raise the flow saw in silence, then a failed read before the next tick, once let it start up
             # to 34.6 dB over the level (the sixth review of #282).
-            last = self.gap[0]
+            last = self.planned_last()
             cap = max(ceil, last + FLOOR, swap) + EPS
             if last + post.gain > cap + TOL:
                 self.fail("I7", f"the music started sounding while Windows is unknown at {last + post.gain:.3f} dB "
@@ -1054,7 +1078,8 @@ class Rig:
             # R7: while the music is silent, the silence clamp comes at once with the last Windows known, before it is
             # forgotten; music that may sound is never clamped here (the sixth review of #282). Once Windows is
             # unknown already, "silent" is what the flow knows: not sounding, or muted.
-            last = self.gap[0] if self.gap else None
+            # At the failed read itself, Windows is still the reading before it; once unknown, as the flow planned it.
+            last = pre.W if pre.W is not None else self.planned_last()
             if pre.W is not None:
                 silent = not (pre.sounding and not muted and pre.pct is not None and pre.pct >= 2.0)
             else:
@@ -1129,14 +1154,17 @@ class Rig:
         what rose while Windows was unknown: heard as the flow planned it, with the gain from before this reading,
         stays, so older excess is left to the silence clamp, which is never heard (the sixth review of #282). That is
         heard at the last Windows known after a plain failed read, and at the target of the flow's own SetWindows that
-        went through unseen, up or down (the seventh review of #282). With no last Windows known (follow() ended a set's
-        wait), heard just before an in-place page swap stays instead, while the swap holds and the music may sound by
-        this reading (the ninth review of #282)."""
+        went through unseen, up or down (the seventh review of #282). follow() ends a set's wait as a failed re-read
+        does, and then that heard stays only while the music may sound by this reading, whichever reports came since
+        (the ninth and tenth reviews of #282: a page swap is never an audible drop, in either order of the new page's
+        hello). With no last Windows known, heard just before an in-place page swap stays instead, while the swap holds
+        and the music may sound by this reading."""
         if not post.lead:
             return
         rec = self.clamp_rec(post.gesture is not None)
         ceils = [v for v in gesture_levels(post.level, rec) if v is not None]
-        if ceils and self.cur_gap is not None and pre.gain is not None:
+        may = (post.sounding or self.swap is not None) and self.may_sound(post.muted, post.W, post.pct)
+        if ceils and self.cur_gap is not None and pre.gain is not None and (not self.cur_gap[3] or may):
             planned = self.cur_gap[2] if self.cur_gap[1] else self.cur_gap[0]
             ceils = [max(c, planned + pre.gain) for c in ceils]
         elif ceils and self.cur_gap is None:
@@ -1217,7 +1245,7 @@ class Rig:
             if not finite(src):
                 src = store.get("gainDb") if finite(store.get("gainDb")) else 0.0
             g = min(0.0, max(FLOOR, min(pre.gain, float(src))))
-            W = post.W if post.W is not None else (self.gap[0] if self.gap else None)
+            W = post.W if post.W is not None else self.planned_last()
             may = (pre.sounding or self.swap is not None) and self.may_sound(pre.muted, pre.W, pre.pct)
             kept = self.swap if may else None
             if may and W is not None:
@@ -1259,7 +1287,7 @@ class Rig:
         # there until the next finite reading (the sixth review of #282). After follow(), while the music may sound,
         # heard just before follow() stays: an in-place page swap is never an audible drop, and older excess comes off
         # at the next silence (the seventh review of #282). A page louder than that still comes down to it.
-        W = post.W if post.W is not None else (self.gap[0] if self.gap else None)
+        W = post.W if post.W is not None else self.planned_last()
         swap = self.swap_kept(post.muted, post.W, post.pct)
         if post.level is not None and W is not None:
             g = max(FLOOR, min(g, max(post.level, swap if swap is not None else NEG) - W))
@@ -1304,39 +1332,46 @@ class Rig:
                 and W is not None):
             W = max(W, self.awaiting.target_db)
         heard = W + pre.gain if W is not None and pre.gain is not None else None
+        options = raised = None
+        if pre.lead and pre.audible and level is not None and heard < level - AT_LEVEL + 1e-6:
+            up, to_gain, to_windows = tap_plan(heard, level, pre.gain)
+            if not post.routed or pre.pct >= 100 or self.awaiting is not None:
+                # No Windows part for audio elsewhere, at 100%, or while a set still waits for its read-back.
+                options = [0.0]
+            else:
+                options = snap_down(to_windows, pre.inc)
+            # What the tap really raises: the gain's part and the Windows part it sets (the second review of #285).
+            raised = [to_gain + (o if o > EPS else 0.0) for o in options]
         if not pre.lead:
-            expect = "forward"
+            expect = {"forward"}
         elif not pre.audible:
-            expect = "silent"
+            expect = {"silent"}
         elif level is None:
-            expect = "no_level"
-        elif abs(heard - (level - AT_LEVEL)) < 1e-6:
-            expect = said if said in ("at_level", "raised") else "at_level"
-        elif heard >= level - AT_LEVEL:
-            expect = "at_level"
+            expect = {"no_level"}
+        elif heard >= level - AT_LEVEL + 1e-6:
+            expect = {"at_level"}
         else:
-            expect = "raised"
-        if said != expect:
-            return f"key_up said {said}, the contract says {expect} (heard {heard}, level {level})"
+            # A tap with nothing to raise (the gain at 0 dB and no Windows part) says so (the second review of #285).
+            expect = {"raised" if r > EPS + 1e-9 else "no_room" for r in raised}
+            if any(abs(r - EPS) < 1e-6 for r in raised):
+                expect |= {"raised", "no_room"}
+            if abs(heard - (level - AT_LEVEL)) < 1e-6:
+                expect.add("at_level")
+        if said not in expect:
+            return f"key_up said {said}, the contract says {sorted(expect)} (heard {heard}, level {level})"
         if said != "raised":
             if sets or likes or not close(post.gain, pre.gain, 1e-9) and post.gain is not None:
                 return f"a tap that said {said} changed something"
             if post.raise_times != pre.raise_times:
                 return f"a tap that said {said} counted as a raise"
             return None
-        up, to_gain, to_windows = tap_plan(heard, level, pre.gain)
         if not close(post.gain, pre.gain + to_gain, 1e-6):
             return f"tap gain {post.gain:.4f}, expected {pre.gain + to_gain:.4f}"
-        if not post.routed or pre.pct >= 100 or self.awaiting is not None:
-            # No Windows part for audio elsewhere, at 100%, or while a set still waits for its read-back.
-            options = [0.0]
-        else:
-            options = snap_down(to_windows, pre.inc)
         got = sets[0].target_db - sets[0].basis_db if sets else 0.0
         if not any(abs(got - (o if o > EPS else 0.0)) <= 1e-6 or (abs(o - EPS) < 1e-6) for o in options):
             return f"tap Windows part {got:.4f} dB, expected one of {options}"
-        if len(likes) != 1 or likes[0].source != "key" or not close(likes[0].net_db, up, 1e-6):
-            return f"a tap gives one key like with net {up:.4f}, got {likes}"
+        if len(likes) != 1 or likes[0].source != "key" or not close(likes[0].net_db, to_gain + got, 1e-6):
+            return f"a tap gives one key like of what it raised, {to_gain + got:.4f} dB (planned {up:.4f}), got {likes}"
         like = likes[0]
         if not (close(like.windows_db, W + got, 1e-6) and close(like.gain_db, post.gain, 1e-6)
                 and close(like.heard_db, W + got + post.gain, 1e-6)):
@@ -1888,11 +1923,12 @@ class Scenarios(unittest.TestCase):
 
     def test_tap_snaps_the_windows_part_down_to_the_grid(self):
         # Windows -20.25 dB on a 0.75 dB grid, gain -6, level -10: up = 9.039632, the gain takes 6.0 and the
-        # Windows part 3.039632 snaps down to 3.0 (four grid steps), so heard ends at -17.25 dB.
+        # Windows part 3.039632 snaps down to 3.0 (four grid steps), so heard ends at -17.25 dB. The like is the 9.0 dB
+        # the tap raised, never the 9.04 it planned (the second review of #285).
         rig = make_rig(quant="g075", pct=log_pct(-20.25), applied=-6.0, store={"levels": {"A": -10.0}})
         self.assertEqual(rig.ep.db, -20.25)
         self.assertEqual(rig.tap(), "raised")
-        self.assertAlmostEqual(rig.likes[-1][1].net_db, 9.039632, places=5)
+        self.assertAlmostEqual(rig.likes[-1][1].net_db, 9.0, places=9)
         self.assertEqual(rig.ep.db, -17.25)
         self.assertAlmostEqual(rig.flow.heard_db, -17.25, places=9)
 

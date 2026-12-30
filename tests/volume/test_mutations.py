@@ -95,7 +95,9 @@ MUTANTS = [
      "                self.pending = None\n            self._windows_read",
      "            if kind in STEPS:\n                self.pending = None\n            self._windows_read"),
     ('R4 a listener change does not cancel an up step waiting for the page',
-     "if self.pending is not None and self.pending['phase'] == 'await_page':", 'if False:'),
+     "if self.pending is not None and self.pending['phase'] == 'await_page':\n"
+     "                # The listener comes first",
+     "if False:\n                # The listener comes first"),
     ('R5 a half instead of a third', '(1 - r) / 3', '(1 - r) / 2'),
     ('R5 the gain takes everything', 'to_gain = min(up, -self.gain_db)', 'to_gain = up'),
     ('R5 a tap near the level still raises', 'AT_LEVEL_DB = 0.05', 'AT_LEVEL_DB = 0.0'),
@@ -181,8 +183,9 @@ MUTANTS = [
     # Spec additions of step 1 that had no test (the review of #282).
     ("lead entry clamps only when the page has not reported sounding", LEAD_CLAMP,
      "        if not self.audible:\n    " + LEAD_CLAMP),
-    ("follow keeps the old page's sounding report", "        self._page_sounding = False\n        out.append(Log('follow'",
-     "        out.append(Log('follow'"),
+    ("follow keeps the old page's sounding report",
+     "        self._page_sounding = self._reported = False\n        out.append(Log('follow'",
+     "        self._reported = False\n        out.append(Log('follow'"),
     ("R4 a drain ends a down step's wait in a rest",
      "self.pending['target_gain'] = min(self.pending['target_gain'], self.gain_db)", 'pass'),
     ('R4 a step that moved part of the way still grows the next', 'if gave < EPS_DB else 0', 'if gave < 0.2 else 0'),
@@ -333,13 +336,13 @@ MUTANTS = [
      "        if late:\n            # R7 at the first known reading, after the gesture took this change.\n"
      "            self._clamp('windows known', out, kept=kept)\n", ''),
     ('R7 the first known reading keeps the mute state the failed read had',
-     "                self.muted = bool(muted)\n                # R7: with no last Windows known",
-     "                # R7: with no last Windows known"),
+     "                self.muted = bool(muted)\n                # R7: after follow() ended a set's wait",
+     "                # R7: after follow() ended a set's wait"),
     ('R7 the first known reading leaves the percent unknown',
      "                self.windows_pct = float(pct) if _finite(pct) else None\n"
-     "                self.muted = bool(muted)\n                # R7: with no last Windows known",
+     "                self.muted = bool(muted)\n                # R7: after follow() ended a set's wait",
      "                self.windows_pct = None\n                self.muted = bool(muted)\n"
-     "                # R7: with no last Windows known"),
+     "                # R7: after follow() ended a set's wait"),
     # The sixth review of #282: R7 while a failed read left Windows unknown, and the gesture across the gap.
     ('R7 no silence clamp at a failed read (the music starts over the level while Windows is unknown)',
      FAILED_READ_CLAMP + "            if self.windows_db is not None:",
@@ -412,8 +415,9 @@ MUTANTS = [
     ('R7 a device change keeps heard from before a page swap',
      "        self._swap = None                               # so was heard before a page swap\n", ''),
     ('R7 a page swap while Windows is unknown keeps nothing (no last Windows known)',
-     "        windows = self.windows_db if self.windows_db is not None else (self._gap or {}).get('db')\n",
-     "        windows = self.windows_db\n"),
+     "        windows = self._planned_windows()\n        return None if windows is None",
+     "        windows = self._planned_windows() if self.windows_db is not None else None\n"
+     "        return None if windows is None"),
     # The eighth review of #282. A re-adopt while the music may sound keeps heard just before it.
     ('R7 a re-adopt while the music may sound takes older excess off (heard before it is not kept)',
      "        heard_before = self._heard_last_known() if self.lead and self._may_sound() else None\n",
@@ -454,7 +458,10 @@ MUTANTS = [
      "        if False:\n"),
     ('R7 a page swap ends 30 s after follow()', "now - self._swap_at >= SOUNDING_STALE_MS",
      "now - self._swap_at >= 2 * SOUNDING_STALE_MS"),
-    ('R7 follow() does not note when the swap began', "            self._swap_at = now\n", ''),
+    ('R7 follow() does not note when the swap began',
+     "            self._swap = self._heard_last_known() if self._may_sound() else None\n"
+     "            self._swap_at = now\n",
+     "            self._swap = self._heard_last_known() if self._may_sound() else None\n"),
     # The music may sound only while not muted and Windows is not known under SILENT_PCT, at every clamp (the eighth
     # reviewer's Me, Mf, Mm, Mo, Ml, Ma). IGNORE_MAY keeps the swap's heard whatever the music does, and only that.
     ("R7 a tick keeps a page swap's heard while the music is known silent", TICK_CLAMP,
@@ -471,17 +478,69 @@ MUTANTS = [
     ('R7 Windows under 2% (or with no percent) counts as music that may sound',
      "        return self.windows_db is None or (self.windows_pct is not None and self.windows_pct >= SILENT_PCT)\n",
      "        return True\n"),
-    # The ninth review of #282. The first known reading after follow() ended a set's wait keeps the swap's heard while
-    # the music may sound, and only then.
-    ("R7 a read-back after a page swap's lead entry takes older excess off while the music may sound",
-     "                kept = self._swap_kept() if gap is None else kept\n", ''),
-    ("R7 a read-back after a page swap's lead entry keeps the swap's heard while Windows is muted",
-     "kept = self._swap_kept() if gap is None else kept", "kept = " + IGNORE_MAY + " if gap is None else kept"),
+    # The ninth and tenth reviews of #282. follow() ends a set's wait as a failed re-read does, so the first known
+    # reading after it keeps heard as the flow planned it while the music may sound, and only then.
+    ("R7 a read-back after a page swap's lead entry takes older excess off while the music may sound (follow() "
+     "leaves no last Windows known)",
+     "            if self.windows_db is not None:\n                own = isinstance(self.readback, SetWindows)\n",
+     "            if False:\n                own = isinstance(self.readback, SetWindows)\n"),
+    ("R7 a read-back after a page swap's lead entry keeps heard as planned while Windows is muted",
+     "                if gap is not None and gap.get('follow') and not self._may_sound():\n"
+     "                    kept = None\n", ''),
     # The new page's hello right at its lead entry leaves no change waiting for a report.
     ('R3 a change during a page swap waits for the first report although a report already says the music sounds',
      '            if heard_now:\n', '            if heard_now and self._swap is None:\n'),
     ("R3 lead entry forgets the new page's hello reported just before it while following",
      "        self.lead = True\n", "        self._page_sounding = self._page_sounding and self.lead\n        self.lead = True\n"),
+    # The tenth review of #282. Windows as the flow planned it: the target of its own set that went through unseen.
+    ("R7 the clamps and a swap's heard while Windows is unknown take the last Windows known, not the target of the "
+     "flow's own set that went through unseen",
+     "        return gap['db'] if gap['target'] is None else gap['target']\n", "        return gap['db']\n"),
+    ("R7 a clamp while Windows is unknown takes the last Windows known, not the target of the flow's own unseen set",
+     "        if windows is None and last_known:\n            windows = self._planned_windows()\n",
+     "        if windows is None and last_known:\n            windows = (self._gap or {}).get('db')\n"),
+    ("R7 a page swap's heard while Windows is unknown takes the last Windows known, not the target of the flow's own "
+     "unseen set",
+     "        windows = self._planned_windows()\n        return None if windows is None",
+     "        windows = self.windows_db if self.windows_db is not None else (self._gap or {}).get('db')\n"
+     "        windows = self.readback.target_db if isinstance(self.readback, SetWindows) else windows\n"
+     "        return None if windows is None"),
+    ("R7 a page swap's heard while a set waits for its read-back takes the set's start, not its target",
+     "        if isinstance(self.readback, SetWindows):\n            return self.readback.target_db\n", ''),
+    ("R7 lead entry after follow() ended a set's wait clamps nothing (no Windows to clamp with)",
+     "        if windows is None and last_known:\n            windows = self._planned_windows()\n",
+     "        if windows is None and last_known and not (self._gap or {}).get('follow'):\n"
+     "            windows = self._planned_windows()\n"),
+    ("R7 the read-back after follow() keeps heard as planned only while the swap's heard holds (a report right after "
+     "the lead entry ends it)",
+     "if gap is not None and gap.get('follow') and not self._may_sound():",
+     "if gap is not None and gap.get('follow') and self._swap_kept() is None:"),
+    ("R4 follow() takes off an up step's lowering that the old page has not played yet",
+     "                self._restore_up_gain()\n            # R7: the page may swap itself in place",
+     "                pass\n            # R7: the page may swap itself in place"),
+    # A restart under a sounding page keeps heard as the page last played it (the second review of #285).
+    ("R7 a restart's lead entry takes older excess off while the music sounds",
+     "        if (restarted and not reentry and", "        if (False and not reentry and"),
+    ("R7 a lead entry keeps heard as the store last played it although the owner says no restart",
+     "        if (restarted and not reentry and", "        if (not reentry and"),
+    ("R7 a restart keeps the stored heard although Windows moved since",
+     "                and abs(self.windows_db - float(played)) <= EPS_DB and",
+     "                and"),
+    ("R7 a restart keeps the stored heard of another device",
+     "isinstance(store.get('deviceId'), str) and store['deviceId'] == self.device_id",
+     "isinstance(store.get('deviceId'), str)"),
+    ("R7 a restart keeps the stored heard although the hello said the music does not sound",
+     "(self._page_sounding or not self._reported)", "True"),
+    # key_up never says it raised more than it did (the second review of #285).
+    ("R5 a tap's like records what it planned, not what it raised",
+     "        out.append(Like('key', self._moment_now(now), raised,",
+     "        out.append(Like('key', self._moment_now(now), up,"),
+    ("R5 a tap with nothing to raise says raised and records a like",
+     "        if raised <= EPS_DB:\n            # Nothing to raise",
+     "        if False:\n            # Nothing to raise"),
+    ("R5 a tap's like counts the Windows part it planned before the snap",
+     "        if to_windows <= EPS_DB:\n            to_windows = 0.0\n        raised = to_gain + to_windows\n",
+     "        raised = to_gain + up - to_gain\n        if to_windows <= EPS_DB:\n            to_windows = 0.0\n"),
 ]
 
 
