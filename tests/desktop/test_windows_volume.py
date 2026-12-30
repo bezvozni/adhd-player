@@ -462,6 +462,10 @@ class EndpointSetTests(EndpointCase):
         speakers.volume.db, speakers.volume.sets = 0.0, []
         self.assertEqual(endpoint.compare_and_set(0.0, 3.0), ("moved", 0.0, 100.0, False))     # already at the top
         self.assertEqual(speakers.volume.sets, [])
+        speakers.volume.muted = True        # a set with nothing to do still tells the mute
+        self.assertEqual(endpoint.compare_and_set(0.0, 3.0), ("moved", 0.0, 100.0, True))
+        self.assertEqual(speakers.volume.sets, [])
+        speakers.volume.muted = False
         self.assertEqual(endpoint.set_pct(0.0, -5), ("moved", -65.25, 0.0, False))
         self.assertEqual([s[1] for s in speakers.volume.sets], [0.0])
         # A device that gives no increment has no grid, and the range still holds.
