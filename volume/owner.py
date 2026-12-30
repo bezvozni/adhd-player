@@ -85,6 +85,7 @@ LEFT_GENS = 4                     # page generations kept as left, per page
 REPORT_KEEP_MS = 60_000           # the report of a page that is not active is dropped after this
 LOG_MAX_BYTES = 2 * 1024 * 1024   # cache/volume.log moves to volume.log.1 at this size
 MAX_NESTED_READBACKS = 3          # unknown -> re-read chains inside one input
+LIKE_PCT_DB = 0.05                # a like row's percent is that of a reading within this of the like's Windows dB
 
 PID = re.compile(r'[A-Za-z0-9_-]{1,80}')
 GEN = re.compile(r'[A-Za-z0-9_-]{1,40}')
@@ -815,6 +816,7 @@ class Owner:
         what the flow said before its actions were performed (None when it failed); the tap's answer is the flow's
         tap_said after them (see _key_up)."""
         before = self._digest()
+        prior = (self.flow.windows_db, self.flow.windows_pct, self.flow.device_id)
         try:
             result = getattr(self.flow, name)(*args, now, **kw)
         except Exception as error:
@@ -839,10 +841,10 @@ class Owner:
             if said is not None:
                 line['said'] = said
             self._log('in', **line)
-        self._perform(result, now)
+        self._perform(result, now, prior)
         return said
 
-    def _perform(self, actions, now):
+    def _perform(self, actions, now, prior=(None, None, None)):
         sets = 0
         for action in actions:
             if isinstance(action, (F.SetWindows, F.SetWindowsPct)):
@@ -854,7 +856,7 @@ class Owner:
             elif isinstance(action, F.Publish):
                 self._publish()
             elif isinstance(action, F.Like):
-                self._like(action)
+                self._like(action, prior)
             elif isinstance(action, F.Log):
                 self._log('flow', event=action.event, fields=_jsonable(action.fields))
             else:
@@ -933,13 +935,14 @@ class Owner:
             self._snapshot = snap
             self._cond.notify_all()
 
-    def _like(self, action):
-        """A Like from the flow becomes a volume_changes row, written on the recorder thread."""
+    def _like(self, action, prior=(None, None, None)):
+        """A Like from the flow becomes a volume_changes row, written on the recorder thread. prior: the flow's
+        (windows_db, windows_pct, device_id) before the input that brought it."""
         moment = action.moment if isinstance(action.moment, dict) else None
         if not moment or not moment.get('videoId'):
             self._log('like_dropped', source=action.source, why='no moment', net_db=_round(action.net_db))
             return
-        pct = self.flow.windows_pct
+        pct = self._like_pct(action, prior)
         pos = moment.get('pos')
         row = {'videoId': moment['videoId'], 'level': round(pct) if _finite(pct) and not self.portable else None,
                'direction': 'up', 'pos': round(pos, 3) if _finite(pos) and pos >= 0 else None,
@@ -951,6 +954,23 @@ class Owner:
             self._recorder = threading.Thread(target=self._record_likes, name='volume-likes', daemon=True)
             self._recorder.start()
         self._likes.put(row)
+
+    def _like_pct(self, action, prior):
+        """The row's `level`: the Windows percent of the reading the Like's windows_db is, or None. A Like often comes
+        in another input than the reading it counts (the fourth review of #285): a tap whose set the listener's hand
+        overtook likes its gain part at the tap's own Windows, while the flow already holds the hand's; a gesture that
+        device() settles likes the old device's Windows, while the flow already holds the new device's. So the percent
+        is the flow's now when its dB is the Like's on the same device, else the one before that input, else unknown;
+        never the percent of another reading."""
+        flow = self.flow
+        if not _finite(action.windows_db):
+            return None
+        current = (flow.windows_db, flow.windows_pct, flow.device_id)
+        candidates = (current, prior) if current[2] == prior[2] else (prior,)   # after device(): the old device's
+        for db, pct, _device in candidates:
+            if _finite(db) and _finite(pct) and abs(db - action.windows_db) <= LIKE_PCT_DB:
+                return pct
+        return None
 
     def _record_likes(self):
         while True:

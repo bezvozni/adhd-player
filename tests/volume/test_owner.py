@@ -49,7 +49,7 @@ class ActionOrder(unittest.TestCase):
         rig.owner.flow = StubFlow(order, {'key_up': [F.Publish(), tap, F.Like('key', dict(MOMENT), 2.0, -8.0, 0.0, -8.0),
                                                      F.Log('like', {}), second]})
         rig.owner._publish = lambda: order.append('publish')
-        rig.owner._like = lambda action: order.append('like')
+        rig.owner._like = lambda action, prior: order.append('like')
         real_set = rig.ep.compare_and_set
         rig.ep.compare_and_set = lambda basis, target: (order.append('endpoint set'), real_set(basis, target))[1]
         logged = rig.owner._log
@@ -778,6 +778,40 @@ class Likes(unittest.TestCase):
                 self.assertAlmostEqual(row['heard_db'], rig.ep.db, places=3)
                 liked = [row for row in rig.log('in') if any(out.startswith('like:key') for out in row['out'])]
                 self.assertEqual([row['in'] for row in liked], [source])
+
+    def test_a_like_rows_percent_is_that_of_its_own_windows_db(self):
+        # The fourth review of #285: a like row's `level` was the Windows percent at the moment the owner wrote it, and
+        # a Like often comes in another input than the reading it counts. Its percent is the one of its windows_db.
+        # A tap with a gain part whose Windows set the listener's hand overtook (to 70%): its like is the gain part at
+        # the tap's own Windows, 50%.
+        def hand(ep, basis, target):
+            ep.move(pct=70.0)
+            return ('changed',) + ep.now()
+        rig = Rig(self)
+        rig.lead(applied=-0.1, level=db_of(50.0) + 3.0)    # the gain takes 0.1 dB, Windows the rest
+        basis = rig.ep.db
+        rig.ep.sets = [hand]
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'raised')
+        row = rig.recorder.wait(1)[0]
+        self.assertAlmostEqual(row['windows_db'], basis, places=3)
+        self.assertEqual(row['level'], 50, "the row's percent is the hand's, not its windows_db's")
+        # A raise by hand to 60% that a switch to the headphones settles, whose Windows reads the same dB at another
+        # percent (each device has its own curve): the like is the speakers' 60%, not the headphones' 35%.
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
+        rig.run_for(1_000)
+        rig.ep.move(pct=60.0)
+        rig.ep.push_volume()
+        rig.pump()
+        rig.run_for(500)
+        rig.ep.pct = 35.0                                   # the same dB as the speakers' 60%
+        rig.ep.push_device('hp')
+        rig.run_for(1_000)
+        row = rig.recorder.wait(1)[0]
+        self.assertEqual((row['source'], row['level']), ('hand', 60))
+        self.assertAlmostEqual(row['windows_db'], db_of(60.0), places=3)
+        self.assertEqual(rig.flow.device_id, 'hp')
+        self.assertAlmostEqual(rig.flow.windows_db, row['windows_db'], places=3)
 
 
 
