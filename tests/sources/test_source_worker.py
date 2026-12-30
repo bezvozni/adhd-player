@@ -65,5 +65,27 @@ class SourceWorkerTests(unittest.TestCase):
         self.assertIn('diversity._encode', warmup)
         self.assertFalse(any(ast.unparse(n.func) == 'src.step' for n in ast.walk(tree) if isinstance(n, ast.Call)))
 
+    def test_worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting(self):
+        # The page gets no answer while the database is prepared (#89); the log says for how long.
+        import sys
+        import worker
+
+        class Stop(Exception):
+            pass
+        calls = []
+        clock = SimpleNamespace(monotonic=iter([100.0, 102.5]).__next__)
+        with patch.object(worker, '_prepare_process'), \
+                patch.object(worker.desktop, 'single_instance', return_value=object()), \
+                patch.dict(sys.modules, {'updates': SimpleNamespace(watch=lambda: calls.append('updates'))}), \
+                patch.object(worker, '_prepare_database', side_effect=lambda: calls.append('database')), \
+                patch.object(worker, '_start_background_jobs', side_effect=lambda: calls.append('server')), \
+                patch.object(worker, '_keys_watch', side_effect=Stop), \
+                patch.object(worker, 'time', clock), \
+                patch.object(music, 'log', side_effect=lambda *a: calls.append(' '.join(map(str, a)))):
+            with self.assertRaises(Stop):
+                worker.run()
+        self.assertEqual(calls, ['updates', 'database', 'server',
+                                 'worker: database prepared in 2.5 s before the server started'])
+
 if __name__ == '__main__':
     unittest.main()

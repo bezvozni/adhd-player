@@ -444,7 +444,11 @@ database starts with two tracks (README "Постоянная очередь"; `
 - `catalog_entity`, `catalog_observation`, `catalog_relation`, `catalog_latest`, `catalog_refresh`. Playlist
   versions keep exact order and repeats. Tracks share ISRC but keep provider identities. An empty refresh updates
   membership. Artwork uses the largest trusted image (`test_catalog.py`).
-- Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). The source scheduler
+- Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). Each worker start
+  links only the pool rows whose label has no historical edge yet, before the server answers: over a pool that is
+  already linked it runs a few statements and writes nothing. The log line `worker: database prepared in N s before
+  the server started` gives the length of that step (#89;
+  `test_source_graph.py::a_worker_start_links_only_pool_rows_whose_label_has_no_edge_yet`). The source scheduler
   reads that feedback: skips demote repeated sources but keep unexplored ones
   (`test_source_choose.py::skips_demote_a_feed_but_an_unexplored_feed_is_kept`).
 - Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails

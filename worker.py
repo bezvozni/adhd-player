@@ -159,8 +159,11 @@ def run():
         return
     import updates
     updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
-    _prepare_database()
+    started = time.monotonic()
+    _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
+    prepared_s = time.monotonic() - started
     _start_background_jobs()
+    music.log(f"worker: database prepared in {prepared_s:.1f} s before the server started")
     check_keys = _keys_watch()
     check_keys()
     _warm_up_style_model(check_keys)
