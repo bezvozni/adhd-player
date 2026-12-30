@@ -551,19 +551,36 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   key stays down. A key or a mouse button already held as the volume key goes down (Shift+Ctrl, Ctrl during a drag)
   makes that press a shortcut too: no tap and no hold. Such a key counts only when the real keyboard shows it down,
   so a key whose release never came cannot block the volume key. Raw Input hears the mouse only while the volume key
-  is down (`test_keys.py` `Mouse`). Over administrator windows the helper hands over keys only (ADR-0008), so the
-  mouse is not seen there: Ctrl+wheel held past 0.5 s over such a window still lowers. The skip key keeps its rules.
+  is down; while its tap or hold is live, every tick also looks at the five mouse buttons through `GetAsyncKeyState`,
+  which catches a click of a tick or more that Raw Input did not report (`test_keys.py` `Mouse`). The skip key keeps
+  its rules.
+- Over administrator windows the helper hands over keys only (ADR-0008), so Raw Input hears no mouse there: Ctrl+wheel
+  held past 0.5 s over such a window still lowers, and Ctrl+click there still raises, unless the keys can read the
+  mouse buttons over that window and the click lasts a tick or more. Whether an ordinary program can read held keys and
+  mouse buttons while an administrator window is in front is measured on the CI runner and written to the run's log
+  (`test_keys_admin_live.py` `what_an_ordinary_program_reads_*`).
 - A hold's commands go out in order from one thread: a `volcancel` never reaches the worker before the `voldown` sent
-  ahead of it, a `voldown` still waiting when a newer one or the `volcancel` comes is dropped, and a `volcancel` never
-  is. A tap, a skip or a pause goes out on a thread of its own (`test_keys.py` `Sending`). Hold ids only grow (they
-  start from the clock in ms), so the worker can also ignore a `voldown` for a hold at or below the last cancelled one.
+  ahead of it, and a `voldown` still waiting when a newer one or the `volcancel` comes is dropped. A waiting
+  `volcancel` is dropped only when a delivery finds no worker (refused): there is nothing to cancel, and the next
+  hold need not wait behind it. A tap, a skip or a pause goes out on a thread of its own, so a `volup` can overtake a
+  hold's `volcancel` (`test_keys.py` `Sending`). The worker therefore ends any open hold on `volup`. It may ignore a
+  `voldown` for a hold it has already cancelled or ended, matching the exact id and keeping the last few; it never
+  compares ids by size, since each keys process starts them from the wall clock in ms, which can step back.
 - Every timer tick (about 30 ms) the keys check the keys they think are down against the real keyboard
   (`GetAsyncKeyState`). A key the keyboard has shown down and then shows up on two ticks in a row, without its
   release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
-  stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261). Not checked:
-  presses the administrator helper handed over (ADR-0008; their releases come from the helper), also a key held in an
-  ordinary window whose repeats the helper hands over once an administrator window comes to the front, and a key the
-  keyboard never showed down (`test_keys.py` `ReleaseNeverCame`).
+  stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261). A key the
+  keyboard never showed down works as before. A key the administrator helper hands over (ADR-0008) is checked only
+  once the keyboard has shown it down while it is handed, since the keys may not be able to read the keyboard over an
+  administrator window. There a held key's auto-repeat, which the helper hands over too, shows that it is held: a
+  handed volume key that is the key pressed last and gets no key_down for 1.1 s (longer than any keyboard waits before
+  or between repeats) is forgotten, and its hold stops. So a hold whose release a secure desktop took, or that the
+  helper's end cut off, lowers for at most 1.1 s after the last repeat, 0.6 s when it never repeated. A key pressed
+  earlier does not repeat, so the both-keys countdown is left alone. A key forgotten while the helper's first repeat
+  had not come yet (an administrator window came to the front before the auto-repeat began) goes on as it was when a
+  handed repeat or release comes less than 1.1 s after its last key_down and no other key went down in between: a tap
+  stays a tap, a hold starts again with a new id, and a release that comes after a hold or a pause would have started
+  does nothing (`test_keys.py` `ReleaseNeverCame`).
 - Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed

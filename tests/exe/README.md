@@ -9,8 +9,9 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | File | What it checks |
 |---|---|
 | `test_keys_live.py` | `keys.py` from the exe's folder, real key presses, the mouse wheel and a mouse button, a stand-in worker that records the commands and answers as a worker with or without the volume module, the keys' corner label |
-| `test_keys_admin_live.py` | the keys over a window of a program started as administrator, without and with the helper of [ADR-0008](../../docs/adr/0008-keys-over-administrator-windows.md); the keys run without administrator rights there |
+| `test_keys_admin_live.py` | the keys over a window of a program started as administrator, without and with the helper of [ADR-0008](../../docs/adr/0008-keys-over-administrator-windows.md); the keys run without administrator rights there. It also writes to the job log whether an ordinary program reads held keys and mouse buttons while such a window is in front |
 | `front_window.py` | the window those tests put in front |
+| `key_state_probe.py` | reads held keys and mouse buttons through `GetAsyncKeyState` as an ordinary program, for that measurement |
 | `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw; the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
 | `live.py` | the guard `ONLY_ON_CI`, key presses (SendInput), the stand-in worker, the bundled Python |
 | `volume_probe.py` | step by step registration for Windows' volume change events; the volume test runs it when the wait did not wake |

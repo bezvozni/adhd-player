@@ -34,7 +34,8 @@ the global keys and system volume. Selection is still being tuned.
 The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
 alone: Ctrl+C never touches the player. A mouse button or the wheel used while left Ctrl is down, or a key or a mouse
 button already held when it goes down (Ctrl during a drag), cancels its tap and stops a hold; what the hold lowered
-until then stays. Over administrator windows the helper hands over keys only, so the mouse is not seen there.
+until then stays. Over administrator windows the helper hands over keys only, so there Ctrl+wheel past 0.5 s still
+lowers and Ctrl+click still raises, unless Windows lets the keys read the mouse buttons over that window.
 
 | Key | Tap | Hold |
 |---|---|---|

@@ -138,6 +138,15 @@ class Keyboard:
         time.sleep(hold)
         self.up(name)
 
+    def repeat(self, name, seconds, delay=0.5, every=0.033):
+        """Keep a held key repeating as a real keyboard does, for `seconds`: SendInput keys do not repeat by
+        themselves. The first repeat comes after `delay`, then one every `every` s."""
+        end = time.monotonic() + seconds
+        time.sleep(min(delay, seconds))
+        while time.monotonic() < end:
+            self._send(name, up=False)
+            time.sleep(every)
+
     def release_all(self):
         for name in list(self.held):
             self.up(name)
