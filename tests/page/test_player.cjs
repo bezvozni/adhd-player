@@ -134,7 +134,9 @@ assert.equal(created[1].paused,false);
 assert(!html.includes('src="https://sdk.scdn.co/spotify-player.js"'));
 assert(!html.includes('src="https://w.soundcloud.com/player/api.js"'));
 
-function gestureHarness(query=''){
+// prev: the state an older generation handed over (LIVE.handover()). The page code then runs as the newer generation
+// of an in-place update: it takes that state over at its end, as after the #live-host script's swap.
+function gestureHarness(query='',prev=null){
   let now=0, id=0;
   const pending=new Map(), dom=new Map(), handlers=new Map(), beacons=[], frames=[];
   const getElement=key=>{
@@ -160,6 +162,7 @@ function gestureHarness(query=''){
     },
   });
   c.window=c;
+  if(prev) c.playerLive={enter:()=>({alive:()=>true,prev})};
   installBlocks(c);
   const run=code=>vm.runInContext(code,c);
   run(script.replace(/\napplyMode\(\);\s*$/, '\n'));
@@ -2233,6 +2236,38 @@ async function testCurrentInfoStaysInsideItsBetColumn(){
   assert.equal(view.dom.get('track-current').hidden,true,'Final-second metadata must leave with the column');
 }
 
+// Issue #101: the worker writes one "first sound N ms after the page opened" line per page (POST /api/startup). A page
+// whose code is replaced in place is still the same page: the newer generation takes the flag over, and its next track
+// start sends no second line, which would carry the whole age of the page.
+async function testReplacedPageLogsFirstSoundOnce(){
+  const startups=page=>JSON.parse(page.run("JSON.stringify(calls.filter(c=>c.url==='/api/startup').map(c=>c.body.videoId))"));
+  // The newer generation runs for a few seconds, then the track ends by itself and it plays the next one.
+  async function replaced(handed){
+    const page=gestureHarness('',handed);
+    page.run(`
+      q=[...LIVE.prev.q];   // the harness gave this generation its own fixture queue
+      // The command poll waits for a command, as the worker's does, instead of spinning on an answer that comes at once.
+      api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/cmd')?new Promise(()=>{}):Promise.resolve([]) };
+    `);
+    page.tick(3000);
+    page.run('X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+    assert.equal(page.run("cur.videoId+' '+started"),'b true','The newer generation plays the next track');
+    return page;
+  }
+  const older=gestureHarness();
+  await older.run('play()'); await settle(); older.tick(3000);   // start() would clear the calls
+  assert.deepEqual(startups(older),['a'],'The first track start logs the first sound');
+  const handed=older.run('LIVE.handover()');
+  assert.equal(handed.firstSoundLogged,true,'The handover says the first sound is logged');
+  assert.deepEqual(startups(await replaced(handed)),[],'The newer generation logs no second first sound for the same page');
+
+  // A page from before this change hands no flag over: the newer generation takes that as not logged yet.
+  const unflagged=gestureHarness();
+  await unflagged.run('play()'); await settle(); unflagged.tick(3000);
+  const unflaggedState=unflagged.run('LIVE.handover()'); delete unflaggedState.firstSoundLogged;
+  assert.deepEqual(startups(await replaced(unflaggedState)),['b'],'Without the flag the newer generation logs its first track start');
+}
+
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
 vm.runInContext(`
   var releaseRefill, refillCalls=0;
@@ -2296,6 +2331,7 @@ return vm.runInContext('pendingRefill',context);
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
+  await testReplacedPageLogsFirstSoundOnce();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;
