@@ -524,7 +524,9 @@ the Windows width (dim amber = room, bright amber = heard). A white pointer = th
 no in-page slider. No CSS gradients (a test forbids them).
 
 `desktop/windows/volume.py`: master endpoint volume through pycaw, as 0–100 and dB, clamped to the device range,
-COM initialised once per thread (`test_windows_volume.py`).
+COM initialised once per thread (`test_windows_volume.py`). Its `Endpoint` class (compare-and-set, own changes told
+apart, the default device followed) is for one owner thread of the worker; nothing uses it yet (#284), and the owner
+thread arrives with #285.
 
 Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
