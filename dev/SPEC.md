@@ -531,7 +531,7 @@ publishes the gain, which the page it leads plays.
 | V2 Listener's level | A hand change of Windows settles 4 s after its last change, and counts only if the music sounded during it. A net raise of ≥ 0.5 dB is a like and makes the level the higher of the old level and what is heard (a raise never lowers it); a net lowering of ≥ 0.05 dB sets the level to what is heard. A change in silence only moves Windows: the gain comes down by it before the music sounds again, so it never comes back louder. One level per output device (R3, R7, R9). | `SETTLE_MS`, `RAISE_DB`, `LOWER_DB` |
 | V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each made up by the gain. Going down: Windows first, then the gain up by what Windows gave, as far as the gain's room to 0 dB allows, so at 0 dB Windows stays higher until the drain makes room. Going up: the gain down first, Windows only once the page reports that it plays the lower gain, then the gain back by what Windows did not give; a page that does not play it within 2 s makes the return rest 30 s. A step may dip for an instant, never get louder. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6) (R4). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `MAX_STUCK`, `ACK_TIMEOUT_MS`, `REST_MS` |
 | V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like of what really rose (the gain's part and the Windows part as far as its set landed) but never sets a new level. At the level, or while nothing sounds, it does nothing. With nothing to raise (the gain at 0 dB and Windows unable to take the rest), or when its Windows set did not land (or was never seen to land) and nothing else rose, it answers `no_room` and records no like; a set that went through unseen may still have raised Windows by up to the part asked, under the level, and that part is not liked. The owner answers a tap once its set's result is in (R5). | `AT_LEVEL_DB`, `Flow.key_up`, `Flow.tap_said` |
-| V5 Hold to lower | Holding the volume key for 300 ms lowers Windows 2 points every 75 ms until release. Then V2/V3 apply. | `keys.py` `LOWER_*` |
+| V5 Hold to lower | Holding the volume key for 500 ms lowers Windows 2 points every 75 ms until release (section 10). Then V2/V3 apply. | `keys.py` `LOWER_*` |
 | V6 Persistence | The gain, the levels, the raises and the drain time live in the page's `localStorage` (`adhd-player.volume-flow`, never renamed), written only by the page the owner leads or led last. The owner re-reads them from the page's report each time it starts leading, so a new run never starts louder; the worker keeps no volume file. The store also holds the Windows dB and the device the owner last published: the first lead entry after a worker restart keeps what the page was playing while Windows still reads that value on that device and the page says the music sounds, until the next silence (R7). The live UI swap hands them over (2.6). | `VOLUME_STORE`, `Flow.adopt` |
 | V7 Mirror | The page holds `GET /api/volume/state`; the owner's Endpoint callback wakes it at a change of Windows, and a sanity read every 5 s catches a missed event. Unknown volume answers at once. An older page holds `/api/volume-wait`, which the owner thread wakes the same way. | `test_volume_routes.py::test_the_current_token_waits_for_the_next_publish`, `test_volume_wait_wakes_on_a_change`; `test_owner_endpoint.py` |
 | V8 First look | With no level known for the output device, the first moment the music sounds with no gesture open makes what is heard the level (R8). | `Flow._first_look` |
@@ -570,10 +570,63 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 | Key | Tap | Hold |
 |-----|-----|------|
-| Volume | `volup` → V4 | 300 ms: lower Windows (V5). A held shortcut does not lower. |
+| Volume | `volup` to the worker → V4, and nothing else: no Windows volume key presses, so no Windows flyout (#278). The keys' corner label shows the answer's `said` for 0.6 s: `raised` «Громче», `at_level` «Это твой уровень», `silent` «Музыка не играет»; `no_level` «Это твой уровень» (the volume module leads and the music sounds, but it knows no level for this output yet: it raises nothing, and what plays now becomes the level, R8 of the volume flow); `no_room` «Громче некуда» (the music sounds under the level, but nothing the worker could see rose: mostly the gain is at its top and Windows at 100% or the music on another output; rarely the tap's Windows set failed, was overtaken by hand or was never seen to land, and the next tap may raise); any other (`forward`), none (an older worker) «Громче»; an answer with an `error` and no `ok` (an older worker with no page open, 409) and no worker at all «Музыка не играет»; no answer, no label. | 500 ms (the owner 2026-12-30; a 0.4 s press is a tap): `voldown {hold, n}` every 75 ms while the key is down, `volcancel {hold}` when it ends; label «Тише» (V5). A shortcut does not lower. |
 | Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 % | 600 ms: `pausetoggle` (2.5) |
-| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc or letting go early changes nothing. | |
+| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc, or letting go of either key early (also after holding the skip key to pause), changes nothing: a reassign follows only 1.5 s of both keys held without a break (#261). | |
 
+- The worker's volume module does the change (#280); its answer carries `"volume": "owner"`. When the answer lacks
+  it (an older worker, whose page does not know `voldown`) or the connection is refused (no worker), the hold lowers
+  Windows itself, 2 points every 75 ms, with the same start and stop rules. A timeout is no reason to: then the hold
+  goes on sending `voldown` (`test_keys.py` `hold_volume_lowers_windows_itself_*`, `a_timeout_never_*`).
+- Another key, a mouse button going down or up, or the mouse wheel while the volume key is down cancels its tap, and
+  stops a hold with `volcancel`; what the hold lowered until then stays, and the hold does not come back while the
+  key stays down. A key or a mouse button already held as the volume key goes down (Shift+Ctrl, Ctrl during a drag)
+  makes that press a shortcut too: no tap and no hold. Such a key counts only when the real keyboard shows it down,
+  so a key whose release never came cannot block the volume key. Raw Input hears the mouse only while the volume key
+  is down; while its tap or hold is live, every tick also looks at the five mouse buttons through `GetAsyncKeyState`,
+  which catches a click of a tick or more that Raw Input did not report (`test_keys.py` `Mouse`). The skip key keeps
+  its rules.
+- Over administrator windows the helper hands over keys only (ADR-0008), so Raw Input hears no mouse there: Ctrl+wheel
+  held past 0.5 s over such a window still lowers, and Ctrl+click there still raises, unless the keys can read the
+  mouse buttons over that window and the click lasts a tick or more. Whether an ordinary program can read held keys and
+  mouse buttons while an administrator window is in front is measured on the CI runner and written to the run's log
+  (`test_keys_admin_live.py` `what_an_ordinary_program_reads_*`).
+- A hold's commands go out in order from one thread: a `volcancel` never reaches the worker before the `voldown` sent
+  ahead of it, and a `voldown` still waiting when a newer one or the `volcancel` comes is dropped. A waiting
+  `volcancel` is dropped only when a delivery finds no worker (refused): there is nothing to cancel, and the next
+  hold need not wait behind it. A tap, a skip or a pause goes out on a thread of its own, so a `volup` can overtake a
+  hold's `volcancel` (`test_keys.py` `Sending`). The worker therefore ends any open hold on `volup`. It may ignore a
+  `voldown` for a hold it has already cancelled or ended, matching the exact id and keeping the last few; it never
+  compares ids by size, since each keys process starts them from the wall clock in ms, which can step back.
+- Every timer tick (about 30 ms) the keys check the keys they think are down against the real keyboard
+  (`GetAsyncKeyState`). A key the keyboard has shown down and then shows up on two ticks in a row, without its
+  release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
+  stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261), and the
+  reassign does not start on a tick where the keyboard shows a player key up (the next tick has it held again, or
+  forgets it). A player key that is left or right Ctrl counts as shown down from the press Raw Input hears, since the
+  keyboard state knows both by those codes: so one let go within a tick of an administrator window or a secure
+  desktop coming up is forgotten too. Any other key the keyboard never showed down (a reassigned key it may know by
+  another code) works as before. A key the administrator helper hands over (ADR-0008) is checked only
+  once the keyboard has shown it down while it is handed, or once Raw Input hears a key itself (then no administrator
+  window is in front), since the keys may not be able to read the keyboard over an administrator window. On the CI
+  runner they cannot: an ordinary program there sees neither a held key nor a held mouse button while such a window
+  is in front (`test_keys_admin_live.py` prints it). Until then a held key's auto-repeat, which the helper hands over
+  too, shows that it is held: a handed volume key that is the key pressed last and gets no key_down for 1.1 s is
+  forgotten, and its hold stops. So a hold whose release a secure desktop took, or that the helper's end cut off,
+  lowers for at most 1.1 s after the last repeat, 0.6 s when it never repeated. With the usual keyboard settings the
+  first repeat comes within 1 s and the next ones faster; slower ones (Filter Keys with a delay or rate of 1.5 s or
+  2 s, or no repeat; a keyboard at its longest delay) stop the hold after 1.1 s there, and a handed key_down less than
+  2.5 s after the last one, with no release and no other key in between, takes the press up again with no tap: the
+  hold goes on with a new id after a gap, and its release raises nothing (`test_keys.py` `SlowAutoRepeat`). A key
+  pressed earlier does not repeat, so the both-keys countdown is left alone; and a key_down of a handed key that is
+  still down after another key went down is a new press, its release having been lost. A key forgotten while the
+  helper's first repeat had not come yet (an administrator window came to the front before the auto-repeat began)
+  goes on as it was when a handed repeat or release comes less than 1.1 s after its last key_down and no other key went
+  down in between: a tap stays a tap, a hold starts again with a new id, and a release that comes after a hold or a
+  pause would have started does nothing (`test_keys.py` `ReleaseNeverCame`). A handed key the keyboard shows up when
+  Raw Input hears a key is forgotten at once, before the heard key counts, so a lost release of one player key never
+  swallows the next heard tap of the other (no two ticks of grace: the helper posts its release as a message, which
+  Windows hands over before keyboard input).
 - Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
