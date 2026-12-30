@@ -64,10 +64,22 @@ function readWindow() {
       return { height: card.hidden ? 0 : card.getBoundingClientRect().height,
         title: Math.min(end(node('title')), end(node('track-line'))), clock: end(card.querySelector('.position')) };
     })(),
-    // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays.
+    // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays. A
+    // clamped line that has lost its title or its artist must not keep its ellipsis: alone, it is a cut text too.
     cut: shell.dataset.layout !== 'list' ? [] : [...document.querySelectorAll('#track-list .track-row:not([hidden]) ' +
       ':is(.track-title, .track-artist, .position, .track-reasons, .track-components)')]
-      .filter((el) => seen(el) === 'cut').map((el) => el.textContent.trim()),
+      .filter((el) => seen(el) === 'cut').map((el) => el.textContent.trim()).concat(
+        [...document.querySelectorAll('#track-list .track-row:not([hidden]) .track-line')]
+          .filter((line) => {
+            const parts = [...line.children].filter((part) => part.textContent.trim());
+            const shown = parts.filter((part) => part.checkVisibility({ checkVisibilityCSS: true }));
+            if (!line.checkVisibility({ checkVisibilityCSS: true }) || line.scrollHeight <= line.clientHeight + 1 || shown.length === parts.length) return false;
+            // The ellipsis ends the clamp's last line: it shows if the line is drawn below its shown parts.
+            const inset = (/^inset\(([^)]*)\)/.exec(getComputedStyle(line).clipPath)?.[1] ?? '').split(/\s+/).map(parseFloat);
+            const below = inset.length >= 3 ? inset[2] : inset[0] || 0;
+            return line.getBoundingClientRect().bottom - below > Math.max(...shown.map((part) => part.getBoundingClientRect().bottom)) + 1;
+          })
+          .map((line) => '… (the ellipsis of "' + [...line.children].map((part) => part.textContent.trim()).filter(Boolean).join(' · ') + '")')),
     overflow: { x: document.documentElement.scrollWidth - innerWidth, y: document.documentElement.scrollHeight - innerHeight },
   };
 }

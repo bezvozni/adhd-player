@@ -27,6 +27,9 @@ export const TRACKS = [
   // A title too long for the two lines a playlist card gives the title and the artist: it ends with an ellipsis (#112).
   ['jasper', 'Jasper Coast Suite No. 3 in D Minor, Op. 41: IV. Finale – Allegro assai (Live at the Old Exchange Hall, 2019 Remaster, Extended Night Edit)',
     'Okta Vale', 'youtube', 205, 1320, 0.09, 'calm'],
+  // A short title and an artist that wraps past the two lines: the artist's row goes before the title's (#112).
+  ['kestrel', 'Kestrel', 'The Northern Relay Ensemble with the Mira Holt Trio, Okta Vale, Sable North, the Quiet Fuses and the Old Exchange Hall Choir',
+    'soundcloud', 200, 1430, 0.14, 'bright'],
 ].map(([videoId, title, artists, platform, duration_s, hz, bet_score, bet_mood], index) => ({
   videoId, queue_id: index + 1, title, artists, platform, duration_s, hz, bet_score, bet_mood,
   audio_url: '/api/audio?v=' + videoId,
