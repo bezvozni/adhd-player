@@ -5,8 +5,11 @@
 The end-to-end test does not take the player's word for the Windows volume. This process registers with Windows for
 the master volume's change events (IAudioEndpointVolumeCallback) and appends one JSON line to <out.jsonl> for each:
 
-    {"kind": "event", "t": <time.time() when Windows called>, "scalar": 0..1, "muted": bool, "db": <dB or null>,
+    {"kind": "event", "t": <clock() when Windows called>, "scalar": 0..1, "muted": bool, "db": <dB or null>,
      "null_context": <the event's context GUID was GUID_NULL>, "context": "<that GUID>"}
+
+Every "t" is `clock()`: the system's wall clock in seconds since 1970, read to a fraction of a microsecond. The test
+process reads the same clock (tests/exe/e2e.py imports `clock` from here), so their times compare directly.
 
 `db` is read right after the event and is null when Windows had moved on by then (the next line has it). A set made
 with no event context (pycaw with None, as today's player code and a hand stand-in do) arrives with GUID_NULL; a set
@@ -31,6 +34,33 @@ import uuid
 
 NULL_GUID = bytes(16)
 RE_READ_S, SESSIONS_EVERY_S = 0.2, 5.0
+_FILETIME_EPOCH_S = 11644473600          # from 1601-01-01, where Windows counts its time, to 1970-01-01
+
+
+def _precise_clock():
+    if sys.platform != "win32":
+        return None
+    try:
+        function = ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime
+    except AttributeError:                # older than Windows 8
+        return None
+    function.argtypes, function.restype = (ctypes.POINTER(ctypes.c_uint64),), None
+    return function
+
+
+_PRECISE = _precise_clock()
+
+
+def clock():
+    """The wall clock in seconds since 1970, for every time the observer and the end-to-end test compare. On Windows
+    it is GetSystemTimePreciseAsFileTime: Python 3.11's time.time() there reads the coarse system time, which moves
+    only at the timer tick (0.5 to 15.6 ms; on the runner two events half a millisecond apart got one time). Elsewhere
+    it is time.time()."""
+    if _PRECISE is None:
+        return time.time()
+    value = ctypes.c_uint64()
+    _PRECISE(ctypes.byref(value))
+    return value.value / 1e7 - _FILETIME_EPOCH_S
 
 
 def apartment():
@@ -62,7 +92,7 @@ def main(out, parent):
         class Watch(AudioEndpointVolumeCallback):
             def on_notify(self, new_volume, new_mute, event_context, channels, channel_volumes):
                 guid = ctypes.string_at(ctypes.addressof(event_context.contents), 16)
-                events.put((time.time(), float(new_volume), bool(new_mute), guid))
+                events.put((clock(), float(new_volume), bool(new_mute), guid))
 
         device = AudioUtilities.GetSpeakers()
         endpoint = device.EndpointVolume
@@ -76,12 +106,12 @@ def main(out, parent):
         db, scalar, muted = read()
         low, high, inc = (round(float(v), 4) for v in endpoint.GetVolumeRange()[:3])
         step, steps = endpoint.GetVolumeStepInfo()
-        write({"kind": "start", "t": time.time(), "pid": os.getpid(), "db": db, "scalar": scalar, "muted": muted,
+        write({"kind": "start", "t": clock(), "pid": os.getpid(), "db": db, "scalar": scalar, "muted": muted,
                "range": [low, high, inc], "steps": [int(step), int(steps)],
                "hardware": int(endpoint.QueryHardwareSupport()), "device": device.id,
                "name": device.FriendlyName, "apartment": apartment()})
     except Exception:
-        write({"kind": "error", "t": time.time(), "text": traceback.format_exc()})
+        write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
         return 1
 
     def list_sessions():
@@ -91,7 +121,7 @@ def main(out, parent):
         try:
             comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         except Exception:             # the thread still joins the process's multithreaded apartment implicitly
-            write({"kind": "error", "t": time.time(), "text": traceback.format_exc()})
+            write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
         while True:
             try:
                 seen = []
@@ -99,9 +129,9 @@ def main(out, parent):
                     process = session.Process
                     seen.append({"pid": session.ProcessId, "process": process.name() if process else None,
                                  "active": session.State == 1})
-                write({"kind": "sessions", "t": time.time(), "sessions": seen})
+                write({"kind": "sessions", "t": clock(), "sessions": seen})
             except Exception as error:
-                write({"kind": "sessions", "t": time.time(), "error": f"{type(error).__name__}: {error}"})
+                write({"kind": "sessions", "t": clock(), "error": f"{type(error).__name__}: {error}"})
             time.sleep(SESSIONS_EVERY_S)
 
     threading.Thread(target=list_sessions, daemon=True).start()
@@ -118,7 +148,7 @@ def main(out, parent):
             now = None
             if f"{type(error).__name__}: {error}" != failed:     # one line per new error, not five a second
                 failed = f"{type(error).__name__}: {error}"
-                write({"kind": "error", "t": time.time(), "text": traceback.format_exc()})
+                write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
         if item is not None:
             at, scalar, muted, guid = item
             fresh = now is not None and abs(now[1] - scalar) < 1e-6 and now[2] == muted
@@ -128,7 +158,7 @@ def main(out, parent):
             if fresh:
                 last = now
         elif now is not None and now != last:
-            write({"kind": "read", "t": time.time(), "db": now[0], "scalar": now[1], "muted": now[2]})
+            write({"kind": "read", "t": clock(), "db": now[0], "scalar": now[1], "muted": now[2]})
             last = now
         if time.monotonic() - alive_at >= 1.0:
             alive_at = time.monotonic()

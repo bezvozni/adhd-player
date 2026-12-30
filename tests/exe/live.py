@@ -6,6 +6,7 @@ Windows volume, so they run only on a CI Windows runner (`ONLY_ON_CI`), never on
 
 Everything Windows-only is imported inside functions: on Linux this module imports, and the tests are skipped.
 """
+import functools
 import json
 import os
 import subprocess
@@ -23,6 +24,61 @@ ON_CI_WINDOWS = (sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") ==
 ONLY_ON_CI = unittest.skipUnless(
     ON_CI_WINDOWS, "presses global keys and moves the Windows volume: only on a CI Windows runner with "
                    "ADHD_EXE_LIVE=1 (tests/exe/README.md, ADR-0007)")
+
+
+# ---- known findings ---------------------------------------------------------------------------------------------
+
+class NotTheKnownFailure(Exception):
+    """A case marked `known` failed in some other way than its rule: a precondition, the harness or the runner. An
+    error, never a known finding."""
+
+
+class MarkedButPassed(AssertionError):
+    """A case marked `known` passed: the change of its issue has landed, or the case can pass by chance. Either way
+    the mark has to go."""
+
+
+def known(issue, rule):
+    """Marks a case whose rule today's code is known to break, until the change of `issue` fixes it (tests/exe/
+    README.md, "Findings"). Only an AssertionError whose message contains `rule` is the known failure: unittest
+    counts it as an expected failure, and tests/exe/run.py as a known finding. Anything else the case raises (a
+    precondition, a timeout, the harness) is an error, and a pass is a failure that says to remove the mark.
+
+    unittest's own expectedFailure swallows whatever the case raises, so the case body runs here: the rule failure is
+    raised on for unittest to count, while any other outcome is raised from a cleanup, which runs outside the
+    expected-failure scope (after tearDown)."""
+    def mark(method):
+        @functools.wraps(method)
+        def case(self, *args, **kwargs):
+            try:
+                method(self, *args, **kwargs)
+            except unittest.SkipTest:
+                raise
+            except AssertionError as error:
+                if rule in str(error):
+                    raise
+                broken = error
+            except Exception as error:
+                broken = error
+            else:
+                broken = None
+            name = self.id().rsplit(".", 1)[-1]
+            if broken is None:
+                def report():
+                    raise MarkedButPassed(f"{name} passed although it is marked as known for #{issue} ({rule!r}): "
+                                          "remove the mark if that change has landed; otherwise the case can pass by "
+                                          "chance and needs a fix")
+            else:
+                def report():
+                    raise NotTheKnownFailure(f"{name} is marked as known for #{issue} ({rule!r}) but failed otherwise: "
+                                             f"{type(broken).__name__}: {str(broken).splitlines()[0] if str(broken) else ''}"
+                                             ) from broken
+            self.addCleanup(report)
+        case.__unittest_expecting_failure__ = True
+        case.known = (issue, rule)
+        return case
+    return mark
+
 
 EXE_DIR = Path(os.environ.get("ADHD_EXE_DIR") or ".").resolve()
 EXE = EXE_DIR / "ADHDPlayer.exe"

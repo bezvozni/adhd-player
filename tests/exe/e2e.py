@@ -23,6 +23,15 @@ outside the player:
   that plays (found through the page's `Audio` constructor, not through its variables), and what is heard is their
   sum in dB. Only the listener's level exists nowhere else, so it is read from the player: GET /api/volume/state's
   levelDb once the volume owner of #285 answers that route, otherwise the page's own `ceilingDb`.
+- A sample can miss a short moment that is too loud: Windows raised before the page lowered its gain. So the page
+  also logs every change of every audio element's volume (EAR), and `heard_timeline` merges that log with Windows'
+  events into what was heard at every change. Two clocks meet there, and each time says which one it is: the
+  observer's lines and the test's own times are `clock()` (volume_observer.py: the system's wall clock, to a
+  microsecond); the page's log is its Date.now() (the same wall clock as the browser reads it, in whole
+  milliseconds), mapped onto clock() by `ClockLink`, which measures the offset at every read of the page and knows
+  how far it may be off. A stretch shorter than that, plus the moment Windows takes to call the observer
+  (`Ear.shortest`), is too short to put in order, and the checks leave it out. The timeline is the order of the
+  commands as Windows and the page logged them; the audio path after them adds its own delay, which it cannot see.
 
 Everything Windows-only is imported or started inside functions: on Linux this module imports, and
 tests/exe/test_e2e.py checks the parts that need no Windows.
@@ -45,6 +54,7 @@ import urllib.request
 from pathlib import Path
 
 from tests.exe import live
+from tests.exe.volume_observer import clock
 
 HERE = Path(__file__).resolve().parent
 OBSERVER_SCRIPT = HERE / "volume_observer.py"
@@ -210,22 +220,46 @@ class Cdp:
             pass
 
 
-# Runs in the page before any of its scripts: every `new Audio()` the page makes is remembered, so the test finds
-# the element that plays without reading the page's variables. The element itself is untouched, unlike the visual
-# suite's ear (sound.mjs), which routes it through Web Audio: here the sound goes to the sound card as in the player.
+# Runs in the page before any of its scripts. Every `new Audio()` the page makes is remembered, so the test finds the
+# element that plays without reading the page's variables. Every change of any audio element's volume, muted state
+# or playing state goes into a log, read with state(since): [Date.now(), element number, volume, muted, sounding].
+# The volume and muted setters of HTMLMediaElement.prototype are wrapped (each logs after the native setter took the
+# value; a value the browser refuses throws and logs nothing), and "playing" starts sounding while "pause", "ended",
+# "waiting", "emptied", "abort" and "error" end it. So the harness sees every change of the gain, not a sample of it
+# (`heard_timeline`). The times are the page's own clock, Date.now() in whole milliseconds; `ClockLink` maps them onto
+# the test's clock. The element itself is untouched, unlike the visual suite's ear (sound.mjs), which routes it
+# through Web Audio: here the sound goes to the sound card as in the player.
 EAR = r"""
 (() => {
   if (window.__e2e) return;
-  const Native = window.Audio, made = [];
-  window.Audio = function (...args) { const audio = new Native(...args); made.push(audio); return audio; };
+  const Native = window.Audio, made = [], log = [], numbers = new WeakMap(), sounding = new WeakMap();
+  const proto = HTMLMediaElement.prototype;
+  const volume = Object.getOwnPropertyDescriptor(proto, 'volume');
+  const muted = Object.getOwnPropertyDescriptor(proto, 'muted');
+  let count = 0;
+  const note = (a) => log.push([Date.now(), number(a), volume.get.call(a), muted.get.call(a), sounding.get(a) === true]);
+  const number = (a) => {
+    if (numbers.has(a)) return numbers.get(a);
+    numbers.set(a, ++count);
+    a.addEventListener('playing', () => { sounding.set(a, true); note(a); });
+    for (const type of ['pause', 'ended', 'waiting', 'emptied', 'abort', 'error'])
+      a.addEventListener(type, () => { if (sounding.get(a)) { sounding.set(a, false); note(a); } });
+    return count;
+  };
+  Object.defineProperty(proto, 'volume', { configurable: true, enumerable: volume.enumerable, get: volume.get,
+    set(value) { volume.set.call(this, value); note(this); } });
+  Object.defineProperty(proto, 'muted', { configurable: true, enumerable: muted.enumerable, get: muted.get,
+    set(value) { muted.set.call(this, value); note(this); } });
+  window.Audio = function (...args) { const audio = new Native(...args); made.push(audio); note(audio); return audio; };
   window.Audio.prototype = Native.prototype;
   window.__e2e = {
-    playing() {
-      const on = made.filter((a) => !a.paused && !a.ended && a.readyState >= 2);
-      const a = on[0];
-      return { sounding: on.length, elements: made.length,
-               audio: a ? { volume: a.volume, muted: a.muted, position: a.currentTime, src: a.currentSrc } : null };
+    state(since) {
+      const now = Date.now(), on = made.filter((a) => !a.paused && !a.ended && a.readyState >= 2), a = on[0];
+      return { now, sounding: on.length, elements: made.length,
+               audio: a ? { volume: a.volume, muted: a.muted, position: a.currentTime, src: a.currentSrc } : null,
+               log: since === null || since === undefined ? [] : log.slice(since), total: log.length };
     },
+    playing() { return this.state(null); },
   };
 })();
 """
@@ -276,7 +310,7 @@ class Page:
         url = urllib.parse.urlsplit(request.get("url", ""))
         wanted = {k.lower(): v for k, v in (request.get("headers") or {}).items()}.get("range")
         status, head, body = self.tracks.answer(url.path, urllib.parse.parse_qs(url.query), wanted)
-        self.served.append([round(time.time(), 3), url.path + ("?" + url.query if url.query else ""), wanted, status])
+        self.served.append([round(clock(), 3), url.path + ("?" + url.query if url.query else ""), wanted, status])
         self.cdp.send("Fetch.fulfillRequest", {
             "requestId": params["requestId"], "responseCode": status,
             "responseHeaders": [{"name": k, "value": v} for k, v in head.items()],
@@ -289,8 +323,13 @@ class Page:
         return (result.get("result") or {}).get("value")
 
     def playing(self):
-        """{"sounding": elements that play, "elements": made, "audio": the one that plays, or None}."""
+        """{"sounding": elements that play, "elements": made, "audio": the one that plays, or None, "now": the page's
+        Date.now()}."""
         return self.evaluate("window.__e2e ? window.__e2e.playing() : null") or {}
+
+    def state(self, since):
+        """playing(), plus "log": the lines of the page's volume log from number `since` on (EAR)."""
+        return self.evaluate("window.__e2e ? window.__e2e.state(%d) : null" % since) or {}
 
     def pid(self):
         return self.evaluate("globalThis.playerLive?.inspect?.()?.PID ?? null")
@@ -300,7 +339,10 @@ class Page:
 
     def own_volume(self):
         """The page's own volume flow (player.html before #285): its gain, the Windows dB it last saw and the
-        listener's level. None on a page that has no such variables."""
+        listener's level. None on a page that has no such variables. These are the top-level `let` bindings of the
+        page's script, read through the global scope. After a live swap of the page's code (LIVE.handover, M58) they
+        would belong to the retired generation and go stale; nothing swaps the code during a case, because the
+        runner's worker has no update token (updates.py), so it never applies a new main."""
         return self.evaluate("typeof ceilingDb === 'undefined' ? null : "
                              "{ceilingDb, gainDb, lastDb, lastLevel: typeof lastLevel === 'undefined' ? null : lastLevel}")
 
@@ -424,7 +466,7 @@ class WindowsLog:
         return next((line for line in reversed(self.readings()) if line.get("db") is not None), None)
 
     def at(self, moment):
-        """The reading in force at `moment` (time.time()), or None. A reading whose dB was not caught gives None."""
+        """The reading in force at `moment` (clock()), or None. A reading whose dB was not caught gives None."""
         found = None
         for line in self.readings():
             if line["t"] <= moment:
@@ -443,6 +485,29 @@ class WindowsLog:
             now = self.latest()
             return now if now and abs(now["scalar"] - scalar) < 0.006 else None
         return live.wait_until(there, timeout, 0.1)
+
+    def session(self, process, since):
+        """The first "sessions" line written at or after `since` that lists an active audio session of `process`
+        (e.g. "msedge.exe") on the observed endpoint, or None."""
+        for line in self.poll():
+            if line.get("kind") == "sessions" and line["t"] >= since and any(
+                    (s.get("process") or "").lower() == process and s.get("active") for s in line.get("sessions") or []):
+                return line
+        return None
+
+    def db_changes(self):
+        """[(t, dB)] for every reading, in time order. A reading whose dB was not caught (Windows had moved on) gets
+        the dB this endpoint showed at the same scalar elsewhere in the log, or one interpolated between the two
+        nearest scalars within 0.03; otherwise None (not known)."""
+        readings = sorted(self.readings(), key=lambda line: line["t"])
+        known = sorted({round(line["scalar"], 4): line["db"] for line in readings if line.get("db") is not None}.items())
+        changes = []
+        for line in readings:
+            db = line.get("db")
+            if db is None:
+                db = db_at_scalar(known, line["scalar"])
+            changes.append((line["t"], db))
+        return changes
 
 
 class Observer(WindowsLog):
@@ -468,6 +533,20 @@ class Observer(WindowsLog):
         self._errors.close()
 
 
+def db_at_scalar(known, scalar):
+    """The dB of `scalar` on an endpoint from its known [(scalar, dB)] pairs (sorted by scalar): the same scalar, or a
+    straight line between the nearest below and above when both are within 0.03; None otherwise."""
+    scalar = round(scalar, 4)
+    below = [pair for pair in known if pair[0] <= scalar]
+    above = [pair for pair in known if pair[0] >= scalar]
+    if below and below[-1][0] == scalar:
+        return below[-1][1]
+    if below and above and scalar - below[-1][0] <= 0.03 + 1e-9 and above[0][0] - scalar <= 0.03 + 1e-9:
+        (s0, d0), (s1, d1) = below[-1], above[0]
+        return d0 + (d1 - d0) * (scalar - s0) / (s1 - s0)
+    return None
+
+
 # ---- what is heard -----------------------------------------------------------------------------------------------
 
 def heard_db(windows_db, volume):
@@ -483,13 +562,14 @@ def after_tap(heard, level):
 
 
 class Timeline:
-    """What one case saw, in order, for its failure messages and for cache/e2e.log."""
+    """What one case saw, in order, for its failure messages and for cache/e2e.log. "t" is seconds since the case
+    began on clock()."""
 
     def __init__(self, name):
-        self.name, self.items, self.t0 = name, [], time.time()
+        self.name, self.items, self.t0 = name, [], clock()
 
     def note(self, what, **data):
-        self.items.append(dict({"t": round(time.time() - self.t0, 3), "what": what}, **data))
+        self.items.append(dict({"t": round(clock() - self.t0, 3), "what": what}, **data))
 
     def tail(self, count=30):
         return "\n".join(json.dumps(item, ensure_ascii=False) for item in self.items[-count:])
@@ -505,27 +585,223 @@ class Timeline:
             pass
 
 
+class ClockLink:
+    """How the page's clock maps onto the test's clock (`clock()`, which the observer's lines use too).
+
+    The page logs its changes with Date.now(): the same system wall clock, but read by the browser and cut to whole
+    milliseconds. Every read of the page (`Ear.look`) gives a bound: the page read its clock at some moment between
+    `before` and `after` on clock(), and its true time lay in [now, now + 1 ms), so clock() minus the page's clock lies
+    in (before - now - 1 ms, after - now]. The bounds of all reads are intersected. If they ever disagree (a clock
+    was set, or the two drift), the link starts again from the newest read and counts a restart. `slack()` is how far
+    a page time mapped with `to_clock` may be off."""
+
+    def __init__(self):
+        self.low = self.high = None
+        self.restarts = 0
+
+    def add(self, before, page_ms, after):
+        page = page_ms / 1000
+        low, high = before - page - 0.001, after - page
+        if self.low is None or max(low, self.low) > min(high, self.high):
+            self.restarts += self.low is not None
+            self.low, self.high = low, high
+        else:
+            self.low, self.high = max(low, self.low), min(high, self.high)
+
+    def known(self):
+        return self.low is not None
+
+    def offset(self):
+        return (self.low + self.high) / 2
+
+    def slack(self):
+        """Half the width of the bounds, plus half the millisecond that Date.now() drops."""
+        return (self.high - self.low) / 2 + 0.0005
+
+    def to_clock(self, page_ms):
+        return page_ms / 1000 + 0.0005 + self.offset()
+
+    def describe(self):
+        if not self.known():
+            return "the page's clock is not linked yet"
+        return (f"page clock + {self.offset():.4f} s = test clock, within {self.slack() * 1000:.1f} ms "
+                f"({self.restarts} restarts)")
+
+
+def heard_timeline(windows, page_log, link, since, until):
+    """What the listener heard from `since` to `until` (both clock()), at every change: [(start, end, heard)] with
+    one entry for each stretch in which neither Windows nor any audio element changed, in order and without gaps.
+
+    `windows` is WindowsLog.db_changes(); `page_log` the page's volume log (EAR), mapped onto clock() by `link`. An
+    element counts while it sounds and is not muted; heard is Windows' dB plus the loudest such element's gain. heard
+    is None while nothing sounds, and NaN while something sounds but Windows' dB is not known. Before its first log
+    line an element is silent at volume 1, as the browser makes it."""
+    db, elements, changes = None, {}, []
+    for t, value in windows:
+        if t <= since:
+            db = value
+        elif t < until:
+            changes.append((t, 0, value))
+    for line in page_log:
+        t = link.to_clock(line[0])
+        state = (line[2], line[3], line[4])
+        if t <= since:
+            elements[line[1]] = state
+        elif t < until:
+            changes.append((t, 1, (line[1], state)))
+    changes.sort(key=lambda change: change[0])
+
+    def now():
+        playing = [volume for volume, muted, sounding in elements.values() if sounding and not muted]
+        if not playing:
+            return None
+        if db is None:
+            return float("nan")
+        return heard_db(db, max(playing))
+
+    segments, start = [], since
+    for t, kind, value in changes:
+        if t > start:
+            segments.append((start, t, now()))
+            start = t
+        if kind == 0:
+            db = value
+        else:
+            elements[value[0]] = value[1]
+    segments.append((start, until, now()))
+    return segments
+
+
+def split(segments, times):
+    """The same segments, cut at each of `times` that falls inside one."""
+    cuts, out = sorted(times), []
+    for start, end, heard in segments:
+        for t in cuts:
+            if start < t < end:
+                out.append((start, t, heard))
+                start = t
+        out.append((start, end, heard))
+    return out
+
+
+def runs(segments, excess, shortest=0.0):
+    """The stretches of consecutive segments in which `excess(start, end, heard)` is above 0: [(start, end, most)],
+    only those that last `shortest` seconds or more. Silence (None) and unknown (NaN) end a stretch."""
+    found, current = [], None
+    for start, end, heard in segments:
+        over = None if heard is None or math.isnan(heard) else excess(start, end, heard)
+        if over is not None and over > 0:
+            if current and abs(current[1] - start) < 1e-9:
+                current = [current[0], end, max(current[2], over)]
+            else:
+                if current:
+                    found.append(tuple(current))
+                current = [start, end, over]
+        elif current:
+            found.append(tuple(current))
+            current = None
+    if current:
+        found.append(tuple(current))
+    return [run for run in found if run[1] - run[0] >= shortest]
+
+
+DRAIN_STEP_DB = -20 * math.log10(0.995)     # 0.0435 dB: the most the drain takes, once every 10 s (R2 of #280)
+DRAIN_EVERY_S = 10
+DIP_DB = 0.55                               # one step of the return (0.5 dB), and the drain if it falls in the step
+DIP_S = 1.0                                 # how long a step's dip may last before it counts as quieter for good
+
+
+def return_problems(segments, first, since, shortest):
+    """What is wrong with what was heard while Windows went back toward 50% (R4 of #280: every step compensated by
+    the gain, so only the drain is heard), from `since`, when what was heard was `first` dB. A list of sentences,
+    empty when it kept steady:
+    - louder: it rose above `first` + 0.05 dB for `shortest` s or more;
+    - a deep dip: it fell more than DIP_DB below `first` minus the drain so far minus 0.1 dB;
+    - quieter for good: it stayed below `first` minus the drain so far minus 0.1 dB for DIP_S or more. A step's dip
+      (Windows first, then the gain; or the gain first, then Windows) is allowed while it is short.
+    The drain so far is DRAIN_STEP_DB for every DRAIN_EVERY_S begun, at the end of the stretch (the drain may take a
+    step at any moment, the first one at once)."""
+    def floor(t):
+        return first - DRAIN_STEP_DB * ((t - since) // DRAIN_EVERY_S + 1) - 0.1
+
+    problems = []
+    for start, end, most in runs(segments, lambda a, b, heard: heard - first - 0.05, shortest):
+        problems.append(f"louder: {most + 0.05:+.2f} dB above where it started for {(end - start) * 1000:.0f} ms, "
+                        f"{start - since:.3f} s in")
+    for start, end, most in runs(segments, lambda a, b, heard: floor(b) - DIP_DB - heard, shortest):
+        problems.append(f"a dip deeper than a step: {most + DIP_DB:.2f} dB below where it should be for "
+                        f"{(end - start) * 1000:.0f} ms, {start - since:.3f} s in")
+    for start, end, most in runs(segments, lambda a, b, heard: floor(b) - heard, DIP_S):
+        problems.append(f"quieter for good: {most:.2f} dB below where it should be for {end - start:.2f} s, "
+                        f"{start - since:.3f} s in")
+    return problems
+
+
+def level_in_force(levels, start, end):
+    """The listener's level for the stretch from `start` to `end`, from the player's readings [(t, dB)]: the highest
+    of the last reading before it, the readings during it and the first one after it, or None when there is none.
+    The level is read only now and then, so this errs toward the higher level."""
+    values = [v for t, v in levels if v is not None and start <= t <= end]
+    before = [v for t, v in levels if v is not None and t < start]
+    after = [v for t, v in levels if v is not None and t > end]
+    values += before[-1:] + after[:1]
+    return max(values) if values else None
+
+
+def above_the_level(segments, levels, gestures, shortest, tolerance=0.05):
+    """The stretches in which what was heard rose above the listener's level in force (`level_in_force`) by more
+    than `tolerance` dB for `shortest` s or more, outside `gestures`, the spans [(start, end)] in which the
+    listener's own hand made it louder and the level had not settled yet: [(start, end, most)]."""
+    edges = [t for span in gestures for t in span]
+
+    def excess(start, end, heard):
+        if any(a <= start and end <= b for a, b in gestures):
+            return 0
+        level = level_in_force(levels, start, end)
+        return 0 if level is None else heard - level - tolerance
+
+    return runs(split(segments, edges), excess, shortest)
+
+
 class Ear:
     """What the listener hears and the level they set, read by the harness (see the module's docstring)."""
 
     GAP_S = 0.1          # how long Windows' events get to reach the observer's file before a reading is trusted
+    CALLBACK_S = 0.005   # how long after a change Windows may call the observer, and so how far its "t" may be late
 
     def __init__(self, observer, page, timeline, level_from=None):
         self.observer, self.page, self.timeline = observer, page, timeline
+        self.link, self.page_log, self.levels = ClockLink(), [], []
         if level_from is None:
-            level_from = "owner" if live.api("/api/volume/state?token=", timeout=3)[0] == 200 else "page"
+            # The volume owner of #285 answers this route; today's worker answers 404. #285's contract: an empty
+            # or missing token answers at once (level() relies on that); the longer wait here only keeps a slow
+            # first answer from passing for "no owner".
+            status = live.api("/api/volume/state?token=", timeout=12)[0]
+            level_from = "owner" if status is not None and status != 404 else "page"
         self.level_from = level_from
 
     def windows(self):
         return self.observer.latest()
 
+    def look(self):
+        """One read of the page: what plays, and the new lines of its volume log. Links the page's clock."""
+        before = clock()
+        state = self.page.state(len(self.page_log)) or {}
+        after = clock()
+        if state.get("now") is not None:
+            self.link.add(before, state["now"], after)
+        if state.get("total", len(self.page_log)) < len(self.page_log):
+            raise AssertionError(f"the page reloaded during the case: its volume log has {state['total']} lines, "
+                                 f"{len(self.page_log)} were read before")
+        self.page_log.extend(state.get("log") or [])
+        return state, before, after
+
     def heard(self, tries=8):
         """Windows' dB at the moment the playing element's volume was read, plus that volume in dB; None while
         nothing plays. A reading during which Windows changed is dropped and taken again."""
         for _ in range(tries):
-            before = time.time()
-            audio = self.page.playing().get("audio")
-            after = time.time()
+            state, before, after = self.look()
+            audio = state.get("audio")
             if not audio:
                 self.timeline.note("heard", playing=False)
                 return None
@@ -543,12 +819,28 @@ class Ear:
         """The listener's level in dB as the player keeps it, or None while it has none."""
         if self.level_from == "owner":
             status, body = live.api("/api/volume/state?token=", timeout=3)
+            if status is None:
+                raise AssertionError("GET /api/volume/state?token= did not answer within 3 s: the volume owner (#285) "
+                                     "must answer an empty token at once")
             body = body if isinstance(body, dict) else {}
             value = body.get("levelDb", (body.get("state") or {}).get("levelDb"))
         else:
             value = (self.page.own_volume() or {}).get("ceilingDb")
+        self.levels.append((clock(), value))
         self.timeline.note("level", source=self.level_from, level=value)
         return value
+
+    def shortest(self):
+        """The shortest stretch the timeline can tell from a wrong order of the two clocks: the page clock's slack
+        plus Windows' delay in calling the observer."""
+        return (self.link.slack() if self.link.known() else 0.0) + self.CALLBACK_S
+
+    def segments(self, since):
+        """heard_timeline from `since` (clock()) to now, with the page's newest lines and Windows' lines up to now."""
+        until = clock()
+        self.look()
+        time.sleep(self.GAP_S)
+        return heard_timeline(self.observer.db_changes(), self.page_log, self.link, since, until)
 
 
 # ---- keys, mouse and hand -----------------------------------------------------------------------------------------
@@ -606,19 +898,24 @@ class Mouse:
             raise OSError(f"SendInput refused the wheel (error {self._ctypes.get_last_error()})")
 
 
-def hand_ramp(start, end, steps=10, seconds=1.0):
-    """Another program moves the Windows volume as a hand on the slider would: `steps` sets from `start` to `end`
-    percent over `seconds`, with no event context (GUID_NULL). Returns the times of the first and the last set."""
-    return live.bundled(
+def hand_steps(points):
+    """Another program moves the Windows volume as a hand on the slider would: for each (percent, seconds) of
+    `points`, set that percent, then wait that long. With no event context (GUID_NULL), in one process of the exe's
+    Python, so the waits are what they say."""
+    live.bundled(
         "import time\n"
         "from pycaw.pycaw import AudioUtilities\n"
         "endpoint = AudioUtilities.GetSpeakers().EndpointVolume\n"
-        "times = []\n"
-        "for k in range(1, %d + 1):\n"
-        "    endpoint.SetMasterVolumeLevelScalar((%r + (%r - %r) * k / %d) / 100.0, None)\n"
-        "    times.append(time.time())\n"
-        "    time.sleep(%r)\n"
-        "print(json.dumps([times[0], times[-1]]))" % (steps, start, end, start, steps, seconds / steps))
+        "for percent, wait in %r:\n"
+        "    endpoint.SetMasterVolumeLevelScalar(percent / 100.0, None)\n"
+        "    time.sleep(wait)\n"
+        "print('[]')" % ([(float(percent), float(wait)) for percent, wait in points],))
+
+
+def ramp(start, end, steps=10, seconds=1.0):
+    """The points of hand_steps for a hand that moves the Windows volume from `start` to `end` percent in `steps`
+    sets over `seconds`."""
+    return [(start + (end - start) * k / steps, seconds / steps) for k in range(1, steps + 1)]
 
 
 # ---- the player ----------------------------------------------------------------------------------------------------
@@ -636,9 +933,18 @@ def player_processes(fragment):
 def start_player(wait=150):
     """Start the exe's worker the way the CI smoke test does (`--no-window --wait`), but at the listener's integrity
     level, and wait until it answers and its keys listen. Returns /api/ping's answer (with the worker's pid)."""
-    os.environ["MUSIC_NO_INSTALL"] = "1"     # the worker must not start an installation on the runner
     before = len(live.keys_log_lines())
-    exe = live.OrdinaryProcess([str(live.EXE), "--no-window", "--wait", str(wait)], live.EXE_DIR)
+    # The worker must not start an installation on the runner. The exe takes the environment of this process when
+    # it starts (OrdinaryProcess passes none of its own), so the variable is set only around the start.
+    was = os.environ.get("MUSIC_NO_INSTALL")
+    os.environ["MUSIC_NO_INSTALL"] = "1"
+    try:
+        exe = live.OrdinaryProcess([str(live.EXE), "--no-window", "--wait", str(wait)], live.EXE_DIR)
+    finally:
+        if was is None:
+            del os.environ["MUSIC_NO_INSTALL"]
+        else:
+            os.environ["MUSIC_NO_INSTALL"] = was
     ping = live.wait_until(lambda: live.api("/api/ping", timeout=2)[1], wait + 15, 0.5)
     if not ping:
         live.stop(exe)
