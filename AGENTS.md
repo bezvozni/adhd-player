@@ -383,9 +383,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   page or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
   Ctrl is volume (tap louder, hold quieter after 500 ms, 2026-12-30), right Ctrl skips (a quick second tap restores
-  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` every 75 ms
-  and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its corner
-  label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
+  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` about every
+  90 ms, and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its
+  corner label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
   `"volume": "owner"` (an older worker, or a volume owner without the Windows volume) or nothing listens does a hold
   lower Windows itself, never after a mere timeout. Another key, a mouse button or the wheel while the volume key is
   down, or a key or a mouse button already held as it goes down, cancels the tap and stops a hold; what the hold

@@ -8,12 +8,13 @@ touch the player. Raw Input has no hook timeout either, so Windows cannot silent
   volume key (left Ctrl)   tap -> louder: "volup" to the worker, whose volume module raises toward the listener's
                            level (an older worker hands it to the page, dev/volume-flow.md). Nothing else: no Windows
                            volume key presses, so no Windows volume flyout (#278). The keys' corner label shows the
-                           answer for 0.6 s: «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет».
-                           hold 500 ms (the owner 2026-12-30) -> quieter: "voldown" {hold, n} every 75 ms while the key
-                           is really down, "volcancel" {hold} when the hold ends; label «Тише». When the answer does
-                           not say "volume": "owner" (an older worker, or a volume module that cannot reach Windows) or
-                           nothing listens (no worker), the hold lowers Windows itself, 2 points every 75 ms; a mere
-                           timeout never makes it do that.
+                           answer for 0.6 s: «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет», or
+                           nothing when the worker could not carry the tap out.
+                           hold 500 ms (the owner 2026-12-30) -> quieter: "voldown" {hold, n} about every 90 ms (75 ms,
+                           rounded up to the keys' 30 ms timer) while the key is really down, "volcancel" {hold} when
+                           the hold ends; label «Тише». When the answer does not say "volume": "owner" (an older
+                           worker, or a volume module that cannot reach Windows) or nothing listens (no worker), the
+                           hold lowers Windows itself, 2 points at the same pace; a mere timeout never makes it do that.
   skip key (right Ctrl)    tap -> next track at once ("altx"); tap again quickly -> the player restores the previous one
                            30% on; hold 600 ms -> pause / resume ("pausetoggle")
   both keys together       the player window shows at once (to look); a countdown with a bar shows when reassigning
@@ -63,14 +64,18 @@ NO_ROOM = "Громче некуда"
 # The worker's 'said' for a tap. no_level: the volume module leads and the music sounds, but it knows no level for
 # this output yet; it raises nothing, and what plays now becomes the level (R8), so "this is your level" is true.
 # no_room: the music sounds under the level, but nothing it could see rose: mostly the player's gain is at its top and
-# Windows is at 100% or the music plays on another output; rarely the tap's Windows set failed, was overtaken by the
-# listener's hand or was never seen to land, and then the next tap may raise. One label covers both.
+# Windows is at 100%, the music plays on another output, or the share of the way left for Windows is less than one
+# step of the sound card (Windows stays where it is, and further taps say the same); rarely the tap's Windows set
+# failed or was overtaken by the listener's hand, and then the next tap may raise. One label covers all of these.
+# windows_unknown: the music sounds, but the volume module cannot read the Windows volume now (a failed read, a set it
+# never saw land, no sound card yet), so it raised nothing; that says nothing about the music, so no label shows.
 # Any other 'said', or none (an older worker), is LOUDER. An answer with an 'error' and no 'ok' is NO_MUSIC when it
 # says that no page is open (409 NO_PAGE, from an older worker or the volume module) or comes from an older worker,
 # whose only error that is; any other error of the volume module ("busy": the tap was never carried out, "failed",
 # "still at it") says nothing about the music, so it shows no label, as no answer does.
 NO_PAGE = "no player page open"
-SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL, "no_room": NO_ROOM}
+SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL, "no_room": NO_ROOM,
+        "windows_unknown": None}
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
@@ -425,6 +430,8 @@ class Keys:
         else:
             said = outcome.get("said")
             text = SAID.get(said, LOUDER) if isinstance(said, str) else LOUDER
+            if text is None:
+                return                          # windows_unknown: nothing raised, and nothing known about the music
         self._show(text, 1)
         self.said_until = now + SAID_MS
 

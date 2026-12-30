@@ -129,6 +129,17 @@ class KeyLogic(unittest.TestCase):
             r.run(60)                                              # 0.6 s after it showed
             self.assertEqual(r.shown, [text, None], answer)
 
+    def test_a_tap_the_volume_module_could_not_measure_shows_no_label(self):
+        """windows_unknown: the music sounds, but the volume module cannot read the Windows volume (a failed read, a
+        set it never saw land, no sound card yet), so it raised nothing. «Музыка не играет» would be false and «Громче»
+        too, so no label shows, as for a busy module."""
+        r = Rig(answer={"ok": True, "volume": "owner", "said": "windows_unknown"})
+        r.press(Q)
+        r.run(1000)
+        self.assertEqual(r.bodies, [{"cmd": "volup"}])
+        self.assertEqual(r.shown, [])
+        self.assertEqual((r.level, r.sets), (50, []))
+
     def test_only_a_no_page_error_says_no_music(self):
         """An answer with an 'error' and no 'ok' says «Музыка не играет» when no page is open (409), from an older
         worker or from the volume module. Any other error of the volume module says nothing about the music: "busy"
