@@ -109,7 +109,8 @@ class PlayerKeys(unittest.TestCase):
         self.assertTrue(downs, "holding the volume key sent no voldown")
         hold = downs[0].get("hold")
         numbers = [body.get("n") for body in downs]
-        # n counts the voldowns the keys made; one still waiting when a newer one came is dropped, never the first.
+        # n counts the voldowns the keys made; one still waiting when a newer one comes is dropped. Nothing else is
+        # waiting to go here, so the first goes out at once.
         self.assertEqual((numbers[0], numbers), (1, sorted(set(numbers))), numbers)
         self.assertEqual({body.get("hold") for body in downs}, {hold})
         self.assertTrue(5 <= numbers[-1] <= 11, f"{numbers[-1]} voldowns in 0.7 s, not one every 75 ms")
