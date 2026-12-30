@@ -554,8 +554,27 @@ class EndpointSetTests(EndpointCase):
         self.assertIn("0x88890004", result[1])
         self.assertTrue(endpoint.needs_reacquire)
         self.assertEqual(speakers.volume.sets[-1][1], -21.0)
+        self.assertEqual(endpoint.device_id(), before, "a failure changed device_id() before reacquire()")
         self.assertEqual(endpoint.reacquire(), (-26.0, pct(-26.0), False))
         self.assertEqual((before, endpoint.device_id()), ("speakers", "headphones"))
+        # The last device was unplugged right after the set, and Windows has none left. reacquire() finds nothing,
+        # and device_id() is None, which differs from the one before the set: the owner sends flow.device(None,
+        # None, None, False, 0.0, now).
+        headphones = self.windows.devices["headphones"]
+
+        def last_one_unplugged(v):
+            v.broken = DEVICE_INVALIDATED
+            self.windows.default = None
+        headphones.volume.after_set = last_one_unplugged
+        result = endpoint.compare_and_set(-26.0, -27.0)
+        self.assertEqual(result[0], "unknown")
+        self.assertIn("0x88890004", result[1])
+        self.assertEqual(headphones.volume.sets[-1][1], -27.0)
+        self.assertEqual(endpoint.device_id(), "headphones")
+        self.assertIsNone(endpoint.reacquire())
+        self.assertIsNone(endpoint.device_id())
+        self.assertEqual((endpoint.inc_db, endpoint.needs_reacquire, endpoint.last_error),
+                         (0.0, False, "no output device"))
 
     def test_set_pct_only_lowers(self):
         """The hold lowers Windows. A target above the current reading is a slip of the caller: nothing is set."""
