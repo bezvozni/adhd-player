@@ -66,12 +66,15 @@ R5  Key tap: a third of what is left up to the level, the gain first and Windows
     owner 2026-12-08). One like, of what it raised: the gain's part, and the Windows part as far as its set's result
     or read-back shows it landed, so a tap with a Windows part likes when that result comes, and its answer (the
     flow's `tap_said`) becomes no_room when nothing it could see rose (a set nobody saw land may still have raised
-    Windows by about the part asked, under the level, and that is not liked). Never sets the level; nothing while
+    Windows by about the part asked, or by up to one rounding of the endpoint more; whatever that puts over the level
+    comes off at the next known reading's clamp, R7, and none of it is liked). Never sets the level; nothing while
     silent or at the level, and nothing, said so, when it has nothing to raise (the gain at 0 dB, and the share left
     for Windows none or less than one increment of the endpoint) or while Windows is unknown and the music may sound
-    (windows_unknown: the flow cannot tell how far below the level it is). While a gesture is open the level is the
-    one it will set (R3), while a raise waits for its read-back Windows is where that raise put it, and while an up
-    step waits for a page that has not played its lowered gain the tap plans from the gain before that step.
+    (windows_unknown: the flow cannot tell how far below the level it is; Windows stays unknown after a failed read or
+    a set nobody saw land until a reading comes, so it is the next tap that says so, and a tap whose own set went
+    unseen says no_room). While a gesture is open the level is the one it will set (R3), while a raise waits for its
+    read-back Windows is where that raise put it, and while an up step waits for a page that has not played its
+    lowered gain the tap plans from the gain before that step.
 R6  Hold (the key held longer than 500 ms, the owner 2026-12-30; keys.py decides when): Windows down HOLD_STEP_PCT
     points at most every HOLD_EVERY_MS while the keys keep repeating; it is the listener's lowering and settles like
     one (R3).
@@ -659,16 +662,18 @@ class Flow:
         one increment of the endpoint, so further taps say the same) it says no_room, records no like and changes
         nothing, pending steps included (the second review of #285, p3_tap_at_track_start: the tap said 'raised' and
         recorded a like of all it planned, though only the gain's part rose, or nothing at all with the gain at 0 dB).
-        While Windows is unknown (a failed read, a set nobody saw land, no endpoint) and the music may sound (the page
-        says it sounds and the last mute state known is unmuted), it says windows_unknown and changes nothing: heard is
-        unknown, so a raise could go over the level, and 'silent' would tell the listener the music does not play
-        (the review of the keys' join into #285: «Музыка не играет» while the music played).
+        While Windows is unknown (a failed read not read again yet, an earlier set nobody saw land, no endpoint) and
+        the music may sound (the page says it sounds and the last mute state known is unmuted), it says windows_unknown
+        and changes nothing: heard is unknown, so a raise could go over the level, and 'silent' would tell the listener
+        the music does not play (the review of the keys' join into #285: «Музыка не играет» while the music played).
+        A failed read keeps the last mute state known, so after a mute whose unmute was not read it still says
+        'silent' until a reading comes, as it does while muted or paused.
 
         `tap_said` holds the last tap's said as its actions turned out: 'raised' while anything it raised stands, and
         'no_room' once its set's result shows that nothing it could see rose. A set nobody saw land (its read-back
-        failed too, or follow() or device() ended the wait) may still have raised Windows by about the part asked: the
-        target stays under the level, but an endpoint that rounds may land a rounding above it, and the next known
-        reading's clamp (R7) takes that off. It is not liked (the eleventh review of #282, probe11 T1: a failed,
+        failed too, or follow() or device() ended the wait) may still have raised Windows by about the part asked, or
+        by up to one rounding of the endpoint more; whatever that puts over the level comes off at the next known
+        reading's clamp (R7), and none of it is liked (the eleventh review of #282, probe11 T1: a failed,
         pre-empted or half-landed Windows part still counted in the like and the answer). The owner performs the
         actions and then answers the tap with `tap_said`.
 
