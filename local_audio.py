@@ -905,7 +905,15 @@ def finish(con, e):
         con.commit()
 
 
+RANGE_CHUNK = 1024 * 1024
+
+
 def byte_range(value, size):
+    """(start, end, partial) for a Range header: no header is the whole file, a Range answer at most RANGE_CHUNK.
+
+    An audio element asks for `bytes=0-`. Sent the whole rest of a long file, Chromium stops reading a paused preload
+    once it holds about 3 MB and keeps the request open for about 15 s, holding one of the page's six connections to
+    the worker (#290). A 1 MiB answer is read to its end; the browser asks for the next range itself."""
     if not value:
         return 0, size - 1, False
     m = re.fullmatch(r'bytes=(\d*)-(\d*)', value)
@@ -916,4 +924,4 @@ def byte_range(value, size):
     end = min(int(b), size - 1) if a and b else size - 1
     if start >= size or start > end:
         raise ValueError('range outside file')
-    return start, end, True
+    return start, min(end, start + RANGE_CHUNK - 1), True

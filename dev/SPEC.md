@@ -92,7 +92,7 @@ Behaviour:
 | `/api/guest`, `/api/guest-active` | guest catalogue and activation |
 | `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
 | `/api/track` | details of one track |
-| `/api/audio` | the audio bytes, with Range |
+| `/api/audio` | the audio bytes, with Range; one answer to a Range request carries at most 1 MiB (see 3.7) |
 
 Only the player itself may call the API: its page (its own Origin on this server's port, `Sec-Fetch-Site: same-origin`)
 and programs on this machine that send no Origin (the exe, the keys). A foreign or `null` Origin, a cross-site or
@@ -284,6 +284,10 @@ database starts with two tracks (README "Постоянная очередь"; `
 ### 3.7 Ready reserve and preparation
 
 - The page preloads the current file and the next five. The whole remaining tail opens separately (README).
+- `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
+  the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
+  file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's
+  request waited in the browser. A 1 MiB answer is read to its end (`test_audio_ranges.py`, #290).
 - Idle preparation expands new audio without changing the committed queue. The library does not count toward the
   new-audio target. A full idle reserve starts no more downloads (`test_play_queue.py::idle_*`, `library_does_not_satisfy_battle_new_audio_target`).
 - If no new files are ready, a previously saved, never-disliked library track plays (`retained_fallback_keeps_soundcloud_supplemental_and_excludes_playing_track`).
@@ -720,7 +724,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 | Learning | `test_dislike_decay.py`, `test_misskip.py`, `test_bet_forecast.py`, `test_intro.py`, `test_session_mood.py`, `test_section_audio.py`, `test_many_ids.py`, `test_audio_features.py` |
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
-| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
+| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py`, `test_audio_ranges.py` |
 | Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |
