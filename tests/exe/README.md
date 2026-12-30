@@ -41,12 +41,15 @@ fails when one measured delay is too long for the timeline to order (`e2e.CALLBA
 and a note of the error in `cache/e2e.log`. Before its cases, the class checks the runner once: a page in Edge
 sounds, the worker names it the active page, and Windows lists an active msedge.exe audio session on the observed
 endpoint; a runner that fails this fails the class, not every case. Each case opens Edge with a fresh profile and takes about 10-45 s;
-the whole class about four minutes. Before Edge opens the page, the worker serves it to the test; a navigation that
-has no answer within `e2e.PAGE_LOAD_S` fails with whether the worker kept serving the page meanwhile and what the tab
-shows, and each case's `page` line in `cache/e2e.log` says how long the two took. When a case fails, its readings
-are in the player's `cache/e2e.log`, Windows' own events in `cache/e2e-windows.log` and the audio sessions in
-`cache/e2e-sessions.log`, all in the run's artifact and at the end of the job log, which also lists every case's
-whole-case and return checks from `cache/e2e.log`.
+the whole class about four minutes. Before Edge opens the page, the worker serves it to the test, and while Edge
+navigates the test asks the worker for the page every second. A navigation slower than `e2e.PAGE_SLOW_S` (10 s)
+fails and names the side that held it: the worker, when any of those requests got no page, or else the browser. The
+test waits up to `e2e.PAGE_LOAD_S` only to learn how long it took. A worker that answers the page's address with
+anything but the page fails at once. Each case's `page` line in `cache/e2e.log`, and the class check's, says how long
+the two took, how many of the test's requests failed, the first failure and the side; it is saved even when setUp
+fails. When a case fails, its readings are in the player's `cache/e2e.log`, Windows' own events in
+`cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact and at the end
+of the job log, which also lists every case's page, whole-case and return lines from `cache/e2e.log`.
 
 ## Findings
 

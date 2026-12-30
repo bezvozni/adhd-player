@@ -96,9 +96,10 @@ class VolumeRules(unittest.TestCase):
         the active page (so the keys' commands reach it), and Windows lists an active msedge.exe audio session on the
         endpoint the observer watches (so the sound reaches the volume that the cases move). A runner where one of
         these fails fails the class once, which tests/exe/run.py retries as one, instead of every case in turn."""
+        timeline = e2e.Timeline(f"{cls.__module__}.{cls.__qualname__}.check_the_runner")
         edge = e2e.Edge()
         try:
-            page = e2e.Page(edge.port, cls.tracks)
+            page = e2e.Page(edge.port, cls.tracks, timeline=timeline)
             try:
                 page.wait_sounding(30)
                 sounding_at = e2e.clock()
@@ -120,10 +121,14 @@ class VolumeRules(unittest.TestCase):
                 page.close()
         finally:
             edge.stop()
+            timeline.save()                             # its "page" note, also when the page did not open
 
     def setUp(self):
         begin = getattr(getattr(self, self._testMethodName), "start", {"windows": 50, "gain": None})
         self.timeline = e2e.Timeline(self.id())
+        # Saved by a cleanup, which runs after tearDown and also when setUp fails, so that cache/e2e.log and the job
+        # log keep how the page opened (the "page" note, which e2e.Page writes) whatever failed after it.
+        self.addCleanup(self.timeline.save)
         self.gestures = []                  # spans in which the listener's own hand made it louder (`by_hand`)
         self.silences = []                  # spans in which the case paused the music
         self.keyboard.release_all()
@@ -136,9 +141,8 @@ class VolumeRules(unittest.TestCase):
                            endpoint=self.observer.start.get("range"))
         self.edge = e2e.Edge()
         self.addCleanup(self.edge.stop)
-        self.page = e2e.Page(self.edge.port, self.tracks, store)
+        self.page = e2e.Page(self.edge.port, self.tracks, store, timeline=self.timeline)
         self.addCleanup(self.page.close)
-        self.timeline.note("page", **self.page.opened)
         self.page.wait_sounding(30)
         self.sounding_at = e2e.clock()
         self.ear = e2e.Ear(self.observer, self.page, self.timeline, delays=self.delays)
@@ -156,7 +160,6 @@ class VolumeRules(unittest.TestCase):
         try:
             above, share = self.above_the_level()
         finally:
-            self.timeline.save()
             self.page.close()
             self.edge.stop()                            # before Windows goes back, which the page would see
             reset = live.reset_keys_file()

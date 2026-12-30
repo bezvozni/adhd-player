@@ -16,9 +16,10 @@ outside the player:
   page's requests while the test presses keys and reads Windows; one process keeps one clock and one traceback, so no
   second process has to be kept in step.
 - Page.navigate answers only once the browser has the page's response, so a worker slow to serve the page and a
-  browser that holds the navigation look the same there. So the worker serves the page to the test first, the
-  navigation gets PAGE_LOAD_S, and while it waits the test asks the worker for the page every second: a late
-  navigation says whether the worker stopped answering or the browser held it, and what the tab shows (`Page.open`).
+  browser that holds the navigation look the same there. So the worker serves the page to the test first, and while
+  the navigation waits the test asks the worker for the page every second. Each case's "page" note says how long the
+  two took and which side held the navigation, and a navigation slower than PAGE_SLOW_S fails with that side named;
+  the test waits up to PAGE_LOAD_S only to learn how long it took (`Page.open`).
 - The runner's worker has no tracks, so the harness answers /api/next, /api/track and /api/audio itself (Fetch
   interception) with steady tones, ranges included (`Tracks`). Every other request, /api/event, /api/cmd and the
   volume routes among them, reaches the real worker.
@@ -48,6 +49,8 @@ tests/exe/test_e2e.py checks the parts that need no Windows.
 """
 import base64
 import bisect
+import collections
+import http.client
 import itertools
 import json
 import math
@@ -168,9 +171,9 @@ def require_websocket():
 
 
 class Cdp:
-    """One DevTools protocol session over a WebSocket. `call` waits for its answer (`start` sends, `finish` waits);
-    events go to the handler set with `on`, run on the reader thread. `connection`: an open WebSocket to use instead of
-    connecting to `url` (the offline tests)."""
+    """One DevTools protocol session over a WebSocket. `call` waits for its answer (`start` sends, `finish` waits,
+    `arrived` says when the answer came); events go to the handler set with `on`, run on the reader thread.
+    `connection`: an open WebSocket to use instead of connecting to `url` (the offline tests)."""
 
     def __init__(self, url, timeout=10, connection=None):
         if connection is None:
@@ -198,7 +201,7 @@ class Cdp:
                 with self.lock:
                     slot = self.waiting.pop(message["id"], None)
                 if slot:
-                    slot[1] = message
+                    slot[1], slot[2] = message, time.monotonic()
                     slot[0].set()
             elif message.get("method") in self.handlers:
                 try:
@@ -219,7 +222,7 @@ class Cdp:
 
     def start(self, method, params=None):
         """Send a call and return it for `finish`, so the caller can do something else while its answer comes."""
-        number, slot = next(self.ids), [threading.Event(), None]
+        number, slot = next(self.ids), [threading.Event(), None, None]     # done, the answer, when it came
         with self.lock:
             self.waiting[number] = slot
         self.ws.send(json.dumps({"id": number, "method": method, "params": params or {}}))
@@ -236,6 +239,11 @@ class Cdp:
         if "error" in slot[1]:
             raise RuntimeError(f"DevTools {method}: {slot[1]['error']}")
         return slot[1].get("result") or {}
+
+    def arrived(self, pending):
+        """When the answer of a call that `start` sent came, on time.monotonic(), or None before it came: the reader
+        thread notes it, so a caller busy with something else when it came still knows."""
+        return pending[1][2]
 
     def call(self, method, params=None, timeout=10):
         return self.finish(self.start(method, params), timeout)
@@ -309,64 +317,118 @@ def http_json(url, timeout=2):
         return None
 
 
-# How long the page may take to open: the worker serving it to the test, and the browser's navigation to it. The
-# waits around it (the DevTools port, the first sound) give 30 s too. It was the 10 s of any DevTools call until a
-# navigation ran past them on the runner and nothing said whether the worker or the browser held it (#283).
+# How long the page may take to open, and how long the test waits for it. A navigation slower than PAGE_SLOW_S fails
+# its case and names the side that held it: 10 s was the deadline of any DevTools call, the navigation's included,
+# until one ran past it on the runner and nothing said whether the worker or the browser held it (#283). The test
+# waits up to PAGE_LOAD_S for the answer, as long as the waits around it (the DevTools port, the first sound), only so
+# that the failure can say how long the navigation took and who held it; there it stops waiting. A slow page fails as
+# it did before, and its failure now says why.
+PAGE_SLOW_S = 10
 PAGE_LOAD_S = 30
 NAVIGATION_LOOK_S = 1.0     # while a navigation waits, the test asks the worker for the page itself this often
 WORKER_LOOK_S = 5.0         # and gives each of those requests this long
 
+# How one request of the test for the page went (page_served). took: seconds until the page came, or until the
+# request gave up; why: None once the page came, else what its last try said; failed: the tries that did not give the
+# page; first, first_at: what the first of them said, and how many seconds into the request; wrong: the worker
+# answered with something other than the page (a status other than 200, or not HTML).
+Served = collections.namedtuple("Served", "took why failed first first_at wrong")
+
 
 def page_served(url, timeout):
-    """The worker serving the page at `url` to the test, as the browser asks for it: (seconds it took, None) once a
-    200 with HTML came, or (seconds waited, what went wrong) when none came within `timeout` s."""
+    """The worker serving the page at `url` to the test, as the browser asks for it, as a Served. A try that gets no
+    answer (the connection refused, reset or closed, or no answer in time) is tried again until the page comes or
+    `timeout` s have passed, and it is counted, so a page that comes later does not hide it. An answer that is not the
+    page, a status other than 200 or a type other than HTML, ends the request at once: the worker answered, so it is a
+    fault, not slowness."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    began, why = time.monotonic(), "nothing asked"
+    began, failed, first, first_at, why = time.monotonic(), 0, None, None, "nothing asked"
+
+    def into():
+        return round(time.monotonic() - began, 3)
+
     while True:
         left = timeout - (time.monotonic() - began)
         if left <= 0:
-            return round(time.monotonic() - began, 3), why
+            return Served(into(), why, failed, first, first_at, False)
         try:
             with opener.open(url, timeout=left) as response:
                 response.read()
                 kind, status = response.headers.get_content_type(), response.status
-            if status == 200 and kind == "text/html":
-                return round(time.monotonic() - began, 3), None
-            why = f"HTTP {status} with {kind}"
         except urllib.error.HTTPError as error:
-            why = f"HTTP {error.code}"
-        except (OSError, ValueError) as error:
+            kind, status = None, error.code
+            error.close()
+        except (OSError, http.client.HTTPException) as error:
             why = f"{type(error).__name__}: {error}"
-        time.sleep(min(0.25, max(0.0, timeout - (time.monotonic() - began))))
+            failed, first, first_at = failed + 1, first or why, first_at if first else into()
+            time.sleep(min(0.25, max(0.0, timeout - (time.monotonic() - began))))
+            continue
+        if status == 200 and kind == "text/html":
+            return Served(into(), None, failed, first, first_at, False)
+        why = f"HTTP {status} with {kind}" if status == 200 else f"HTTP {status}"
+        return Served(into(), why, failed + 1, first or why, first_at if first else into(), True)
 
 
-def late_navigation(url, waited, served, looks, tab):
-    """The failure of a navigation that had no answer after `waited` s. `served`: the seconds the worker took to serve
-    the page to the test just before; `looks`: [(seconds into the wait, seconds it took, what went wrong or None)] of
-    the test's own requests for the page during the wait; `tab`: what the browser lists for the tab, or None."""
-    text = (f"the browser did not open {url} within {waited:.0f} s (Page.navigate answers once the page's response "
-            f"has come); the worker had served the page to the test in {served * 1000:.0f} ms just before")
-    failed = [(at, why) for at, _, why in looks if why]
-    if failed:
-        text += (f"; during the wait it did not serve it {len(failed)} of {len(looks)} times, first "
-                 f"{failed[0][0]:.1f} s in ({failed[0][1]}): the worker stopped answering")
-    elif looks:
-        slowest = max(took for _, took, _ in looks)
-        text += (f"; during the wait it served it all {len(looks)} times, the slowest in {slowest * 1000:.0f} ms: "
-                 "the worker answered, the browser held the navigation")
-    else:
-        text += "; the test asked the worker nothing during the wait"
+def navigation_verdict(looks):
+    """What the test's own requests for the page during a navigation say (`looks`: [(seconds into the wait, Served)]),
+    for the case's "page" note and for a failure: how many there were ("looks") and how many never got the page
+    ("looks_failed"); how many tries in them did not give it ("tries_failed": one refused and then tried again counts
+    too) and the first of those ("first_failure": seconds into the wait and what it said); how long the slowest request
+    took ("slowest_look_ms"); and which side held the navigation ("held_by"): "worker" when any try failed, "browser"
+    when the worker served the page at every try, None when the test asked nothing."""
+    first = min(((at + look.first_at, look.first) for at, look in looks if look.failed), default=None)
+    tries = sum(look.failed for _, look in looks)
+    return {"looks": len(looks), "looks_failed": sum(1 for _, look in looks if look.why), "tries_failed": tries,
+            "first_failure": None if first is None else {"at": round(first[0], 1), "why": first[1]},
+            "slowest_look_ms": round(max(look.took for _, look in looks) * 1000) if looks else None,
+            "held_by": None if not looks else "worker" if tries else "browser"}
+
+
+def held_by(verdict):
+    """A navigation_verdict in words: which side held the navigation, and how the test knows."""
+    if verdict["held_by"] == "worker":
+        first = verdict["first_failure"]
+        return (f"during the wait the worker did not serve the page to the test at {verdict['tries_failed']} of its "
+                f"tries and never served it in {verdict['looks_failed']} of {verdict['looks']} requests, the first "
+                f"failure {first['at']:.1f} s in ({first['why']}): the worker stopped answering")
+    if verdict["held_by"] == "browser":
+        return (f"during the wait the worker served it all {verdict['looks']} times, the slowest in "
+                f"{verdict['slowest_look_ms']} ms: the worker answered, the browser held the navigation")
+    return "the test asked the worker nothing during the wait"
+
+
+def served_before(served):
+    """How the worker served the page to the test before the navigation, for a failure."""
+    text = f"the worker had served the page to the test in {served.took * 1000:.0f} ms just before"
+    if served.failed:
+        text += (f", after {served.failed} tries that got no page, the first {served.first_at:.1f} s in "
+                 f"({served.first})")
+    return text
+
+
+def late_navigation(url, waited, served, verdict, tab):
+    """The failure of a navigation that had no answer after `waited` s. `served`: the worker serving the page to the
+    test just before (a Served); `verdict`: navigation_verdict of the test's own requests for the page during the
+    wait; `tab`: what the browser lists for the tab, or None."""
     shown = f"the tab shows {tab.get('url')!r} titled {tab.get('title')!r}" if tab else "the browser lists no such tab"
-    return f"{text}; {shown}"
+    return (f"the browser did not open {url} within {waited:.0f} s (Page.navigate answers once the page's response "
+            f"has come); {served_before(served)}; {held_by(verdict)}; {shown}")
+
+
+def slow_navigation(url, took, slow, served, verdict):
+    """The failure of a navigation that answered, but only after `took` s, more than the `slow` s a page may take."""
+    return (f"the browser opened {url} only after {took:.1f} s, more than the {slow} s a page may take (Page.navigate "
+            f"answers once the page's response has come); {served_before(served)}; {held_by(verdict)}")
 
 
 class Page:
-    """The player page in one browser tab, driven over the DevTools protocol, with its tracks answered by `tracks`."""
+    """The player page in one browser tab, driven over the DevTools protocol, with its tracks answered by `tracks`.
+    `timeline`: where the "page" note of how the page opened goes (`open`)."""
 
     PATHS = ("/api/next", "/api/track", "/api/audio")
 
-    def __init__(self, port, tracks, store=None, timeout=30):
-        self.tracks, self.served, self.cdp = tracks, [], None
+    def __init__(self, port, tracks, store=None, timeout=30, timeline=None):
+        self.tracks, self.served, self.cdp, self.timeline = tracks, [], None, timeline
         self.base = base = f"http://127.0.0.1:{port}"
         if not live.wait_until(lambda: http_json(base + "/json/version"), timeout, 0.25):
             raise AssertionError(f"the browser opened no DevTools port {port} within {timeout} s")
@@ -384,34 +446,69 @@ class Page:
                                                     for path in self.PATHS]})
         self.opened = self.open(live.URL + "/")
 
-    def open(self, url, timeout=PAGE_LOAD_S):
-        """Navigate the tab to the page at `url`. Page.navigate answers once the browser has the page's response, so a
-        worker slow to serve the page and a browser that holds the navigation look the same there. So the worker
-        serves the page to the test first, the test asks it for the page again while a navigation waits, and a
-        navigation that fails or runs out of time says which of the two held it. Returns {"served_ms",
-        "navigated_ms", "looks"}: how long the worker took to serve the test, how long the navigation took, and how
-        often the test asked the worker during it."""
-        served, why = page_served(url, timeout)
-        if why:
-            raise AssertionError(f"the worker did not serve the page {url} to the test within {timeout} s ({why}), "
-                                 "so the browser could not open it either")
-        began, looks = time.monotonic(), []
-        pending = self.cdp.start("Page.navigate", {"url": url})
-        while True:
-            try:
-                result = self.cdp.finish(pending, NAVIGATION_LOOK_S)
-                break
-            except TimeoutError:
+    def open(self, url, timeout=PAGE_LOAD_S, slow=PAGE_SLOW_S):
+        """Navigate the tab to the page at `url`, and return how it went: {"served_ms", "served_tries_failed",
+        "served_first_failure"} of the worker serving the page to the test first, "navigated_ms" from the send of
+        Page.navigate to its answer (None without one), the navigation_verdict of the test's requests for the page
+        during the wait, and "failed" with the failure when it failed. The same goes into the timeline as the "page"
+        note, whether the page opened or not.
+
+        Page.navigate answers once the browser has the page's response, so a worker slow to serve the page and a
+        browser that holds the navigation look the same there. So the worker serves the page to the test first, and
+        the test asks it for the page again every NAVIGATION_LOOK_S while the navigation waits. It fails when the
+        worker does not serve the page or answers with something else, when the browser gives up on the page, and when
+        the navigation takes longer than `slow` s, naming the side that held it. It waits up to `timeout` s for the
+        answer only so that a slow navigation's failure can say how long it took."""
+        served = page_served(url, timeout)
+        note = self.opened = {"served_ms": round(served.took * 1000), "served_tries_failed": served.failed,
+                              "served_first_failure": served.first}
+        try:
+            if served.wrong:
+                raise AssertionError(f"the worker did not serve the page {url} to the test: it answered with "
+                                     f"{served.why}, a fault of the worker, not slowness, so the browser was not "
+                                     "asked to open it")
+            if served.why:
+                raise AssertionError(f"the worker did not serve the page {url} to the test within {timeout} s "
+                                     f"({served.failed} tries, the last: {served.why}), so the browser could not open "
+                                     "it either")
+            began, looks = time.monotonic(), []
+            pending = self.cdp.start("Page.navigate", {"url": url})
+
+            def verdict():
+                found, arrived = navigation_verdict(looks), self.cdp.arrived(pending)
+                note.update(found, navigated_ms=None if arrived is None else round((arrived - began) * 1000))
+                return found, arrived
+
+            while True:
+                try:
+                    result = self.cdp.finish(pending, NAVIGATION_LOOK_S)
+                    break
+                except TimeoutError:
+                    pass
                 into = time.monotonic() - began
                 if into >= timeout:
-                    raise AssertionError(late_navigation(url, into, served, looks, self.tab())) from None
-                took, why = page_served(url, min(WORKER_LOOK_S, max(0.5, timeout - into)))
-                looks.append((round(into, 1), took, why))
-        if result.get("errorText"):
-            raise AssertionError(f"the browser could not open {url}: {result['errorText']}; the worker had served "
-                                 f"the page to the test in {served * 1000:.0f} ms just before")
-        return {"served_ms": round(served * 1000), "navigated_ms": round((time.monotonic() - began) * 1000),
-                "looks": len(looks)}
+                    raise AssertionError(late_navigation(url, into, served, verdict()[0], self.tab()))
+                look = page_served(url, min(WORKER_LOOK_S, max(0.5, timeout - into)))
+                looks.append((round(into, 3), look))
+                if look.wrong:
+                    verdict()
+                    raise AssertionError(f"the worker did not serve the page {url} to the test {into:.1f} s into the "
+                                         f"browser's navigation to it: it answered with {look.why}, a fault of the "
+                                         f"worker, not slowness; {served_before(served)}")
+            found, arrived = verdict()
+            if result.get("errorText"):
+                raise AssertionError(f"the browser could not open {url}: {result['errorText']}; "
+                                     f"{served_before(served)}")
+            if arrived - began > slow:
+                raise AssertionError(slow_navigation(url, arrived - began, slow, served, found))
+            return note
+        except Exception as failure:
+            plain = isinstance(failure, AssertionError)
+            note["failed"] = str(failure) if plain else f"{type(failure).__name__}: {failure}"
+            raise
+        finally:
+            if self.timeline is not None:
+                self.timeline.note("page", **note)
 
     def tab(self):
         """What the browser lists for this tab now ({"url", "title"}), or None."""
@@ -703,7 +800,10 @@ class Timeline:
     def tail(self, count=30):
         return "\n".join(json.dumps(item, ensure_ascii=False) for item in self.items[-count:])
 
-    def save(self, path=CASES_LOG):
+    def save(self, path=None):
+        """Add what the case saw to `path` (cache/e2e.log). The cases save from a cleanup, which runs whether setUp,
+        the case or tearDown failed or not."""
+        path = path or CASES_LOG
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a", encoding="utf-8") as f:
