@@ -101,7 +101,7 @@ class PlayerKeys(unittest.TestCase):
         live.set_volume(60)
         pressed = time.monotonic()
         self.keyboard.down("LCTRL")
-        time.sleep(1.2)                             # after 500 ms: voldown every 75 ms
+        time.sleep(1.2)                             # after 500 ms: voldown about every 90 ms
         self.keyboard.up("LCTRL")
         time.sleep(0.5)
         bodies = list(self.worker.bodies)
@@ -113,7 +113,7 @@ class PlayerKeys(unittest.TestCase):
         # waiting to go here, so the first goes out at once.
         self.assertEqual((numbers[0], numbers), (1, sorted(set(numbers))), numbers)
         self.assertEqual({body.get("hold") for body in downs}, {hold})
-        self.assertTrue(5 <= numbers[-1] <= 11, f"{numbers[-1]} voldowns in 0.7 s, not one every 75 ms")
+        self.assertTrue(5 <= numbers[-1] <= 11, f"{numbers[-1]} voldowns in 0.7 s, not one about every 90 ms")
         cancels = [body for _, body in bodies if body.get("cmd") == "volcancel"]
         self.assertEqual(cancels, [{"cmd": "volcancel", "hold": hold}])
         # A hold's commands go out in order from one thread: no voldown reaches the worker after its volcancel.
@@ -125,7 +125,7 @@ class PlayerKeys(unittest.TestCase):
     def test_holding_left_ctrl_with_an_older_worker_lowers_the_windows_volume(self):
         live.set_volume(60)
         self.keyboard.down("LCTRL")
-        time.sleep(1.2)                             # after 500 ms: 2 points every 75 ms
+        time.sleep(1.2)                             # after 500 ms: 2 points about every 90 ms
         self.keyboard.up("LCTRL")
         level = live.volume()
         self.assertLessEqual(level, 52, "holding the volume key did not lower the Windows volume")
