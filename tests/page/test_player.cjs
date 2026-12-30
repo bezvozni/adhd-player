@@ -2233,6 +2233,41 @@ async function testCurrentInfoStaysInsideItsBetColumn(){
   assert.equal(view.dom.get('track-current').hidden,true,'Final-second metadata must leave with the column');
 }
 
+// Issue #103: the browser opens at most six connections to the worker, and every unanswered /api/ui-blocks check holds
+// one (it is sent with cache:'no-store', so the browser does not hold identical requests back). While the worker is
+// slow the 2 s timer must not pile them up: a tick while a check is pending sends nothing, the next tick after the
+// answer (or a failure) asks again, and a block change the dev server pushes meanwhile is checked once the answer is in.
+async function testOneBlocksCheckAtATime(){
+  const page=gestureHarness();
+  page.run(`
+    for(const name of Object.keys(BLOCK_HOSTS)) blockVersions[name]='v1';   // what is mounted is current: nothing loads
+    var blockAsks=[];
+    fetch=(url,options)=>url==='/api/ui-blocks'?new Promise((resolve,reject)=>blockAsks.push({options,resolve,reject}))
+                                                :new Promise(()=>{});
+  `);
+  const asks=()=>page.run('blockAsks.length');
+  const answer=i=>page.run(`blockAsks[${i}].resolve({ok:true,json:async()=>({...blockVersions})})`);
+  const drain=async()=>{ for(let i=0;i<4;i++) await settle() };
+  for(let i=0;i<3;i++){ page.run('checkBlocks()'); await drain() }   // three ticks of the timer, the worker silent
+  assert.equal(asks(),1,'A tick while /api/ui-blocks is pending sends no second request');
+  assert.equal(page.run('blockAsks[0].options.cache'),'no-store');
+  answer(0); await drain();
+  assert.equal(asks(),1,'A skipped tick is not sent later either');
+  page.run('checkBlocks()'); await drain();
+  assert.equal(asks(),2,'The tick after the answer asks again');
+  page.run("blockAsks[1].reject(new TypeError('Failed to fetch'))"); await drain();
+  page.run('checkBlocks()'); await drain();
+  assert.equal(asks(),3,'A failed request frees the next tick too');
+  page.run('checkBlocks(true); checkBlocks(true); checkBlocks()'); await drain();
+  assert.equal(asks(),3,'A pushed change while a check is pending waits for its answer');
+  answer(2); await drain();
+  assert.equal(asks(),4,'and is then checked once more');
+  answer(3); await drain();
+  assert.equal(asks(),4,'once only');
+  assert.equal(page.run("Object.keys(BLOCK_HOSTS).every(name=>blocks[name]&&blockVersions[name]==='v1')"),true,
+    'The mounted blocks stay as they are');
+}
+
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
 vm.runInContext(`
   var releaseRefill, refillCalls=0;
@@ -2296,6 +2331,7 @@ return vm.runInContext('pendingRefill',context);
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
+  await testOneBlocksCheckAtATime();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;

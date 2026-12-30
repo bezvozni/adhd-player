@@ -3,7 +3,8 @@
 A block is a part of the player page kept in its own file, `ui/<name>.js`, so it can be replaced on its own: when the
 file changes, the open page loads the new version and mounts it with the state of the old one. The rest of the page
 code does not run again and the music carries on. This works in the shipped player (the page asks the worker for
-`/api/ui-blocks` every two seconds) and at once under the dev server in `dev/vite/`.
+`/api/ui-blocks` every two seconds, and skips a turn while its previous request is unanswered, #103) and at once under
+the dev server in `dev/vite/`.
 
 ## Contract
 
