@@ -1340,7 +1340,8 @@ let lastLevel=null;   // the Windows volume in percent, for the feedback record
 // A raise is recorded with the second within the track and the queue occurrence, to find the strong moments later.
 // One record goes to the worker at a time (#91): a browser keeps at most six connections to the worker, and each record
 // the worker was slow to answer held one of them, so the next track's audio could not even be asked for. The records
-// wait here in order instead (the latest 20, if the worker stays away that long).
+// wait here in order instead (the latest 20, if the worker stays away that long), and a newer page takes over the ones
+// still waiting.
 const volumeEvents=[];
 let volumeEventSending=false;
 function volumeFeedback(){
@@ -1468,7 +1469,7 @@ LIVE.handover=()=>{
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
-    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
+    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,volumeEvents:[...volumeEvents],status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
 };
@@ -1483,6 +1484,7 @@ function liveAdopt(s){
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;
   if(!Number.isFinite(ceilingDb)) ceilingDb=null;
+  if(Array.isArray(s.volumeEvents)&&s.volumeEvents.length){ volumeEvents.push(...s.volumeEvents.slice(-20)); sendVolumeEvents() }
   s.guestFailed.forEach(v=>guestFailed.add(v)); s.moodTracks.forEach(([k,v])=>moodTracks.set(k,v));
   moodReactions.push(...s.moodReactions);
   Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});

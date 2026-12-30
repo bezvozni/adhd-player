@@ -128,6 +128,60 @@ class VolumeChangeTests(unittest.TestCase):
         self.assertEqual(rows, [(40, None, "up"), (46, 6, "up"), (51, 5, "up"), (56, 5, "up")])
         real.close()
 
+    def test_rows_join_the_queue_in_the_order_of_their_deltas(self):
+        # Two windows can post the same hand move at once: the row whose delta refers to the other must not be stored
+        # before it.
+        import queue
+        import threading
+        import time as clock
+        real_queue, first = queue.SimpleQueue(), threading.Event()
+
+        class SlowQueue:
+            def put(self, row):
+                if not first.is_set():
+                    first.set()
+                    clock.sleep(0.2)     # the first request is slow between its delta and its place in the queue
+                real_queue.put(row)
+
+        alive = Mock()
+        alive.is_alive.return_value = True
+        with patch.object(volume_events, "_rows", SlowQueue()), patch.object(volume_events, "_writer", {"thread": alive}):
+            a = threading.Thread(target=volume_events.queue_volume_change, args=("sp:fixture", 40, "up"))
+            a.start()
+            first.wait(2)
+            b = threading.Thread(target=volume_events.queue_volume_change, args=("sp:fixture", 46, "up"))
+            b.start()
+            a.join(2)
+            b.join(2)
+        rows = [real_queue.get_nowait()[1:3] for _ in range(real_queue.qsize())]
+        self.assertEqual(rows, [(40, None), (46, 6)])
+
+    def test_a_writer_that_died_is_replaced(self):
+        import threading
+        import time as clock
+        real = sqlite3.connect(":memory:", check_same_thread=False)
+        spy = Mock()
+        spy.execute = Mock(side_effect=real.execute)
+        spy.commit = Mock(side_effect=real.commit)
+        spy.close = Mock()
+        dead = threading.Thread(target=lambda: None)
+        dead.start()
+        dead.join()
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", threading.Lock()), \
+             patch.object(volume_events, "_writer", {"thread": dead}):
+            volume_events.queue_volume_change("sp:fixture", 40, "up")
+            deadline = clock.monotonic() + 5
+            stored = 0
+            while clock.monotonic() < deadline and not stored:
+                try:
+                    stored = real.execute("select count(*) from volume_changes").fetchone()[0]
+                except sqlite3.OperationalError:
+                    pass
+                clock.sleep(0.02)
+        self.assertEqual(stored, 1)
+        real.close()
+
     def test_played_segments_are_kept_as_json(self):
         self.assertEqual(player.played_segments([[0, 12.34567], [40, 55.5], ["x", 1], [9, 3]]),
                          '[[0.0, 12.346], [40.0, 55.5]]')

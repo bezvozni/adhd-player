@@ -720,7 +720,11 @@ async function testVolumeRequestsOneAtATime(){
   const t=1e9;
   for(let i=0;i<5;i++) run(`pollVolume(${t+i*1000})`);
   assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'One GET /api/volume while the worker has not answered');
-  run("held.shift().resolve({volume:50, db:-10})");
+  run(`pollVolume(${t+5000},{volume:60, db:-6})`);
+  assert.equal(run('lastDb'),-6,'A change the long poll brought is still handled while a GET waits');
+  run("held.shift().resolve({volume:60, db:-6})");
+  await new Promise(r=>setImmediate(r));
+  run("held.splice(0).forEach(c=>c.resolve({})); volumeEvents.length=0; handStartDb=null");
   await new Promise(r=>setImmediate(r));
   run(`pollVolume(${t+6000})`);
   assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'The next one goes once the last was answered');
@@ -742,6 +746,8 @@ async function testVolumeRequestsOneAtATime(){
   for(let i=0;i<25;i++){ run(`lastLevel=${i}; volumeFeedback()`) }
   assert.equal(run('volumeEvents.length'),20,'While one record waits, the latest 20 stay queued');
   assert.equal(run('volumeEvents[0].level'),5,'The oldest beyond 20 are dropped');
+  assert.deepEqual(JSON.parse(run('JSON.stringify(LIVE.handover().volumeEvents.map(e=>e.level))')),
+    [...Array(20).keys()].map(i=>i+5),'A newer page takes over the records still waiting');
   run("held.splice(0).forEach(c=>c.resolve(c.url==='/api/volume'?{volume:50,db:-10}:{})); volumeEvents.length=0");
   await new Promise(r=>setImmediate(r));
   run("held.splice(0).forEach(c=>c.resolve({})); api=prevApi; lastDb=null; ceilingDb=null; lastLevel=null");
