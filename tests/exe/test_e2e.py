@@ -879,7 +879,8 @@ class TimedPresses(unittest.TestCase):
         with mock.patch.object(cases.live, "open_front_window", return_value=window), \
                 mock.patch.object(cases.live, "stop"):
             try:
-                getattr(cases.VolumeRules, name).__wrapped__(case)       # the body, without live.known around it
+                method = getattr(cases.VolumeRules, name)
+                getattr(method, "__wrapped__", method)(case)    # the body, without a live.known mark around it
             finally:
                 case.doCleanups()
 
@@ -916,7 +917,8 @@ def run_silence_case(case):
 
     case.hold = timed
     with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
-        getattr(cases.VolumeRules, SILENCE_CASE).__wrapped__(case)
+        method = getattr(cases.VolumeRules, SILENCE_CASE)
+        getattr(method, "__wrapped__", method)(case)
     return holds
 
 
@@ -969,13 +971,37 @@ class OwnerLead(unittest.TestCase):
         self.assertGreater(lead, level, "setUp must wait until the owner leads this page before the case begins")
 
 
+def old_keys():
+    """Whether desktop/windows/hotkeys/keys.py is still the keys from before #286: they press Windows' Volume keys for
+    the flyout after a tap (keybd_event) and start a hold at 300 ms. Cases b, c, h1 and h2 fail only with them."""
+    source = (ROOT / "desktop" / "windows" / "hotkeys" / "keys.py").read_text(encoding="utf-8")
+    lower_after = re.search(r"^LOWER_AFTER_MS\b[^=\n]*=\s*(\d+)", source, re.M)
+    return "keybd_event" in source or lower_after is None or int(lower_after.group(1)) < 500
+
+
+def no_volume_owner():
+    """Whether the worker has no volume owner yet (volume/owner.py, #285). Cases a2, d2 and e fail only without it."""
+    return not (ROOT / "volume" / "owner.py").exists()
+
+
 class KnownMarks(unittest.TestCase):
-    """Every case marked as known names its issue and the words of a rule that its own assertion carries."""
+    """Every case marked as known names its issue and the words of a rule that its own assertion carries, and keeps
+    its mark exactly while the change it waits for is not in the tree. A mark left after that change would pass on the
+    runner and fail the run as a MarkedButPassed finding on main (the review of the merge burst: main with #283 and
+    #286 but not #285 kept the marks of b, c, h1 and h2, which the new keys pass)."""
 
     def test_every_mark_names_a_rule_its_case_asserts(self):
         rules = {value: name for name, value in vars(cases).items() if name.endswith("_RULE")}
         marked = {name: method for name, method in vars(cases.VolumeRules).items() if getattr(method, "known", None)}
-        self.assertEqual(len(marked), 7)
+        expected = {}
+        if no_volume_owner():
+            expected.update(a2=285, d2=285, e=285)
+        if old_keys():
+            expected.update(b=286, c=286, h1=286, h2=286)
+        self.assertEqual({name.split("_")[1]: method.known[0] for name, method in marked.items()}, expected,
+                         "a case is marked live.known for an issue exactly while that issue's change is not in the "
+                         "tree: #285 while volume/owner.py does not exist, #286 while keys.py presses Windows' Volume "
+                         "keys or starts a hold before 500 ms")
         for name, method in marked.items():
             with self.subTest(case=name):
                 issue, rule = method.known
