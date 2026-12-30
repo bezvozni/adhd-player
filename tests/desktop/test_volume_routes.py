@@ -214,6 +214,18 @@ class VolumeRoutes(unittest.TestCase):
         self.assertEqual(self.ask('GET', '/api/volume-wait?db=nan')[1]['volume'], 45)
         self.assertLess(time.monotonic() - started, 0.5, 'a seen dB that is not a number answers at once')
 
+    def test_an_older_pages_volume_wait_ends_the_wait_for_a_swaps_hello(self):
+        # A page swaps in place to code from before the owner, which never says hello: its wait on the Windows volume
+        # tells the owner, which follows at once rather than lead the older page's music for a second.
+        self.lead()
+        self.assertEqual(self.ask('POST', '/api/volume/page', page_report(leaving=True))[0], 200)
+        self.until(lambda: '"to": "wait"' in self.owner.log_path.read_text(encoding='utf-8'))
+        started = time.monotonic()
+        self.assertEqual(self.ask('GET', '/api/volume-wait?db=')[0], 200)
+        self.until(lambda: not self.owner.snapshot()['lead'])
+        self.assertLess(time.monotonic() - started, volume_owner.SWAP_PARK_MS / 2000)
+        self.assertIn('"why": "older page (wait)"', self.owner.log_path.read_text(encoding='utf-8'))
+
     def test_no_request_thread_touches_the_system_volume(self):
         def refuse(*args, **kwargs):
             raise AssertionError('a request thread touched the Windows volume')

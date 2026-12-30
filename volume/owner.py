@@ -22,8 +22,10 @@ is not leaving, and its generation has not been replaced. Otherwise the owner fo
 flow, a tap goes to that page, and its GET, wait and POST of /api/volume go through this thread. A hold of the
 volume key lowers Windows in both modes, because this thread is the only writer. When the lead page says it leaves
 while it stays active (its code swaps in place), the flow keeps leading until the new generation's first report, for
-SWAP_PARK_MS at most; that report then brings follow(), adopt() and page() in one step, in that order. Before the
-worker exits for a restart, retire() settles an open gesture and the owner follows to the end.
+SWAP_PARK_MS at most, with no tick meanwhile (so no automatic Windows set the new code might not make up); that report
+then brings follow(), adopt() and page() in one step, in that order, and the lead entry takes the flow's own levels,
+raises and drain time, which are newer than the page's store. Before the worker exits for a restart, retire() settles
+an open gesture and the owner follows to the end; unretire() undoes it when the restart does not go ahead.
 
 Off Windows (portable) there is no Windows volume: the flow gets a virtual device at 0 dB and 100% whose audio is
 never routed there, so the gain alone drains and rises, and the published state says `system: false`.
@@ -71,7 +73,8 @@ STATE_WAIT_S = 10                 # the state long poll
 CMD_WAIT_S = 2                    # /api/cmd waits this long for the owner thread (the keys wait 4 s)
 READ_WAIT_S = 1                   # GET /api/volume waits this long for a fresh read
 SET_WAIT_S = 3                    # POST /api/volume (follow mode) waits this long for the set
-CLAIMED_WAIT_S = 1.5              # ... and either waits this much longer once the owner thread has begun it
+CLAIMED_WAIT_S = 30               # ... and either waits for the answer, up to this, once the owner thread has begun
+#                                   it (a bound for a hung owner thread only: the keys give up after 4 s)
 RETIRE_WAIT_S = 0.5               # retire() waits this long for the owner thread
 ENDED_HOLDS = 16                  # hold ids kept as ended
 LEFT_GENS = 4                     # page generations kept as left, per page
@@ -213,7 +216,8 @@ def parse_command(body) -> dict:
 class _Box:
     """One request thread waiting for the owner thread's answer. The two threads hand it over under a lock: the owner
     thread claims it before it acts, and the request thread gives up only on a box nobody claimed. So a request that
-    answered "busy" never had its command carried out, and one that was carried out always gets its real answer."""
+    answered "busy" never had its command carried out, and one that was carried out gets its real answer, unless the
+    owner thread takes longer than CLAIMED_WAIT_S over it (hung: the answer then says it is still at it)."""
     __slots__ = ('done', 'answer', 'abandoned', 'claimed', 'at', '_lock')
 
     def __init__(self, at):
@@ -288,12 +292,13 @@ class Owner:
         self._ended = deque(maxlen=ENDED_HOLDS)
         self._keys_lower = None           # the hold the keys lower Windows for themselves (no Endpoint when it began)
         self._routed = not self.portable
-        self._swap = None                 # {'pid', 'gain', 'windows_db', 'device', 'at'}: the lead page left for a
-        #                                   new generation of itself (an in-place swap), see _swap_record
+        self._swap = None                 # what the flow had when it stopped leading a page that comes back as itself:
+        #                                   an in-place swap or a retire (see _swap_record)
         self._leaving_at = None           # when the lead page said it leaves while it stays active (see _wait_swap)
         self._retired = False             # retire(): the owner follows from now on, until the process ends
         self._parked = []                 # boxes of taps that wait: an in-place swap, or where the music plays
-        self._sounding_at = None          # when the owner saw the music start sounding (ROUTED_GRACE_MS)
+        self._grace_at = None             # when the music started sounding, or the output changed while it sounded
+        #                                   (ROUTED_GRACE_MS)
         self._ready_ticked = None         # the up step's ready time the owner already ticked for
         self._tick_at = now
         self._sanity_at = now + SANITY_MS
@@ -358,13 +363,14 @@ class Owner:
 
     def command(self, parsed):
         """A parsed volume command (parse_command) -> (HTTP status, answer). "Busy" only for a command the owner thread
-        never began: one it began is waited for a little longer (the keys wait 4 s), so its answer says what it did."""
+        never began: one it began is waited for until its answer says what it did. If that takes the keys longer than
+        their 4 s, they get no answer, which says nothing either way; a "busy" would tell them nothing was raised."""
         box = _Box(self._clock())
         self.events.put(('cmd', parsed, box))
         if not box.done.wait(self.cmd_wait_s) and box.abandon():
             return 503, {'error': 'volume owner busy', 'volume': 'owner'}
         if not box.done.wait(self.claimed_wait_s):
-            return 503, {'error': 'volume owner busy', 'volume': 'owner'}
+            return 504, {'error': 'volume owner still at it', 'volume': 'owner', 'begun': True}
         return box.answer
 
     def fresh_read(self) -> dict:
@@ -385,7 +391,8 @@ class Owner:
             # Given up before the owner thread began it: it is never set later. The older page moves its gain back
             # for a set that did not happen, so a late set would be an automatic change the page no longer makes up.
             return self._windows_answer(self.snapshot()), False
-        # Begun: its answer says whether it set (the older page keeps its gain only then).
+        # Begun: its answer says whether it set (the older page keeps its gain only then), so it is waited for. The
+        # older page's request has no timeout of its own.
         box.done.wait(self.claimed_wait_s)
         if box.done.is_set() and box.answer is not None:
             return box.answer
@@ -398,6 +405,18 @@ class Owner:
         box = _Box(self._clock())
         self.events.put(('retire', box))
         return box.done.wait(timeout)
+
+    def unretire(self, timeout=RETIRE_WAIT_S) -> bool:
+        """The restart did not go ahead (its helper failed to start): the owner leads again as before retire(), from
+        the flow's own levels (see _adopt_report). True once the owner thread did it."""
+        box = _Box(self._clock())
+        self.events.put(('unretire', box))
+        return box.done.wait(timeout)
+
+    def older_page(self, why='wait'):
+        """GET /api/volume-wait: only a page from before the owner waits there. Queued, never waited for (see
+        _older_code)."""
+        self.events.put(('older', why))
 
     @staticmethod
     def _windows_answer(state):
@@ -571,6 +590,13 @@ class Owner:
             self._retired = True
             self._evaluate_lead(now)
             item[1].give(True)
+        elif kind == 'unretire':
+            self._retired = False
+            self._log('lead', to='unretire')
+            self._evaluate_lead(now)
+            item[1].give(True)
+        elif kind == 'older':
+            self._older_code(now, item[1])
         elif kind == 'stop':
             self._stopping = True
         else:
@@ -586,8 +612,16 @@ class Owner:
         if now >= self._tick_at or (ready is not None and now >= ready) or leaving_over:
             self._ready_ticked = ready if ready is not None and now >= ready else self._ready_ticked
             self._tick_at = now + TICK_MS
-            self._input('tick', now)
-            self._evaluate_lead(now)
+            if self._leaving_at is not None:
+                # The swap wait (_wait_swap): the lead first, which follows once the wait is over. No tick while it
+                # still waits: a return step there would lower Windows with a make-up gain that no code plays until
+                # the new generation runs (the music dips for that gap), or never (an older page, whose own flow would
+                # then take the step for the listener's lowering). A gesture that would settle meanwhile settles at
+                # the follow().
+                self._evaluate_lead(now)
+            if self._leaving_at is None:
+                self._input('tick', now)
+                self._evaluate_lead(now)
             self._stale_report(now)
             self._prune(now)
         if self._parked and (now - self._parked[0].at >= SWAP_PARK_MS or not self._park_reason(now)):
@@ -620,14 +654,15 @@ class Owner:
         the music does not use and raise the gain it does use (R4), and a False that comes from a session restarting
         at a track change only pauses the return until the next answer. The browser's session becomes active a little
         after the music starts (up to a second on the Windows runner), so within ROUTED_GRACE_MS of a start a False is
-        asked again after BROWSER_START_MS, and a tap waits for that answer (see _on_cmd). An unreadable answer keeps
-        what was known. A change reaches the flow at once."""
+        asked again after BROWSER_START_MS, and a tap waits for that answer (see _on_cmd); a switch of the output device
+        while the music sounds starts that grace again, as the stream moves to the new device. An unreadable answer
+        keeps what was known. A change reaches the flow at once."""
         endpoint = self.endpoint
         if endpoint is None or not self.flow.sounding:
-            self._browser_at = self._sounding_at = None
+            self._browser_at = self._grace_at = None
             return
-        if self._sounding_at is None:
-            self._sounding_at = now
+        if self._grace_at is None:
+            self._grace_at = now
         if not force and self._browser_at is not None and now < self._browser_at:
             return
         answer, before = endpoint.browser_session_active(), self._routed
@@ -645,8 +680,9 @@ class Owner:
             self._push_routed(now)
 
     def _starting(self, now):
-        """Whether the music started sounding less than ROUTED_GRACE_MS ago."""
-        return self._sounding_at is not None and now - self._sounding_at < ROUTED_GRACE_MS
+        """Whether the music started sounding, or the output device changed while it sounded, less than
+        ROUTED_GRACE_MS ago."""
+        return self._grace_at is not None and now - self._grace_at < ROUTED_GRACE_MS
 
     def _push_routed(self, now):
         """The lead page's last report again, with the routed the owner knows now (the flow learns routed only from
@@ -709,8 +745,13 @@ class Owner:
     def _send_device(self, new, reading, now):
         if new != self._device_id:
             # Where the page's audio plays was asked of the old device: the next pump asks again before its tick, so
-            # no return step lowers the new device while the music stays on the old one (R4).
+            # no return step lowers the new device while the music stays on the old one (R4). The browser's stream
+            # moves to the new default output, and its session there may not be active at once: the routed grace
+            # starts again, as at the start of the music, so a tap waits for the answer rather than lose its Windows
+            # part.
             self._browser_at = None
+            if self.flow.sounding and self.endpoint is not None:
+                self._grace_at = now
         self._device_id = new
         if new is None:
             self._input('device', now, None, None, None, False, 0.0)
@@ -958,7 +999,7 @@ class Owner:
         active = self._active()
         if self._retired:
             if self._lead_pid is not None:
-                self._follow(now, 'retire', gen=None, swap=False)
+                self._follow(now, 'retire', gen=None, keep='retire')
             return
         stored = self._leads(active)
         if stored is None:
@@ -968,7 +1009,7 @@ class Owner:
                 swap = active == was and why in ('leaving', 'generation left')
                 if swap and self._wait_swap(now, was):
                     return
-                self._follow(now, why, gen=None, swap=swap)
+                self._follow(now, why, gen=None, keep='swap' if swap else None)
             return
         report, received = stored
         gen = report['gen']
@@ -976,7 +1017,7 @@ class Owner:
             self._enter(active, report, received, now, 'lead')
         elif self._lead_pid == active and self._lead_gen != gen:
             # The same page in a new generation whose leaving was late or lost: the old generation's lead ends first.
-            self._follow(now, 'new generation', gen=gen, swap=True)
+            self._follow(now, 'new generation', gen=gen, keep='swap')
             self._enter(active, report, received, now, 'new generation')
         elif self._lead_pid != active:
             # Another protocol-2 page became active: re-adopt while leading (the flow's levels win; the lower gain).
@@ -996,39 +1037,57 @@ class Owner:
         return now - self._leaving_at < SWAP_PARK_MS
 
     def _older_code(self, now, why):
-        """A request only a page from before the owner makes (GET or POST /api/volume) while the lead waits for a
-        swap's new generation: the new code is an older page, which runs its own flow and takes the taps itself. The
-        owner follows at once, with no swap to wait for."""
+        """A request only a page from before the owner makes (GET or POST /api/volume, GET /api/volume-wait). While the
+        lead waits for a swap's new generation, the new code is an older page, which runs its own flow and takes the
+        taps itself: the owner follows at once, with no swap to wait for. Once it follows after a swap or a retire, an
+        older page writes its own store (its level in ceilingDb, and no levels), which can be newer than the flow's
+        levels: the next lead entry takes the page's store again."""
         if self._leaving_at is not None and self._lead_pid is not None:
-            self._follow(now, f'older page ({why})', gen=None, swap=False)
+            self._follow(now, f'older page ({why})', gen=None, keep=None)
+        elif self._swap is not None and self._swap['levels'] is not None:
+            self._swap['levels'] = None
+            self._log('swap_levels_dropped', why=why)
 
-    def _follow(self, now, why, gen, swap):
+    def _follow(self, now, why, gen, keep):
+        """follow(); `keep` ('swap' or 'retire') records what the flow had for the page's next lead entry."""
         was = self._lead_pid
         self._leaving_at = None
-        self._swap = self._swap_record(was, now) if swap else None
+        self._swap = self._swap_record(was, now, keep) if keep else None
         self._lead_pid = self._lead_gen = None
         self._log('lead', to='follow', pid=was, gen=gen, why=why)
         self._input('follow', now)
 
-    def _swap_record(self, pid, now):
-        """Before follow() at an in-place swap: the gain the flow last published, for the new generation's lead entry.
-        The new generation plays the gain the old one played, which lags the published one by the page's latency: a
-        return step's make-up, or a tap's gain, published just before the swap would be lost for good, and the music
-        would stay that much quieter. An up step still waiting for the page never moved Windows, so its lowered gain
-        goes back, as at its deadline (R4)."""
+    def _swap_record(self, pid, now, kind):
+        """Before follow() at an in-place swap ('swap') or a retire ('retire'): what the flow had, for the lead entry of
+        the same page that comes next (its new generation, or the same one when the restart does not go ahead).
+        - Its levels, raise times and drain time. The page's store is a copy of what the owner published, written one
+          page latency after each Publish, and the old generation stops writing it when it leaves: a level the flow set
+          just before (a gesture that settled by quiet, a first look) is not in it yet. Taken from the store, that
+          level would be lost, the next tap would raise toward the older one, over the level the listener has just
+          chosen. While the owner follows nobody else changes them (a page writes the store only from the owner's
+          state), except a page from before the owner (see _older_code). A level follow() itself settles is kept by
+          the flow (R3), from these levels as the store's view.
+        - The gain the flow last published, while Windows is known. The new generation plays the gain the old one
+          played, which lags the published one by the page's latency: a return step's make-up, or a tap's gain,
+          published just before the swap would be lost for good, and the music would stay that much quieter. An up
+          step still waiting for the page never moved Windows, so its lowered gain goes back, as at its deadline
+          (R4)."""
         flow = self.flow
         gain = flow.gain_db
-        if gain is None or flow.windows_db is None:
-            return None
-        pending = flow.pending
-        if pending and pending.get('kind') == 'up' and pending.get('phase') == 'await_page':
-            gain = min(F.GAIN_CEIL_DB, gain + pending['want'])
-        return {'pid': pid, 'gain': gain, 'windows_db': flow.windows_db, 'device': flow.device_id, 'at': now}
+        if gain is not None and flow.windows_db is not None:
+            pending = flow.pending
+            if pending and pending.get('kind') == 'up' and pending.get('phase') == 'await_page':
+                gain = min(F.GAIN_CEIL_DB, gain + pending['want'])
+        else:
+            gain = None
+        return {'kind': kind, 'pid': pid, 'at': now, 'levels': dict(flow.levels), 'raise_times': list(flow.raise_times),
+                'last_drain_at': flow.last_drain_at, 'gain': gain, 'windows_db': flow.windows_db,
+                'device': flow.device_id}
 
     def _swapping(self, now):
         """Whether the active page left for a new generation of itself moments ago and the owner follows meanwhile."""
         swap = self._swap
-        return (swap is not None and not self.flow.lead and now - swap['at'] < SWAP_PARK_MS
+        return (swap is not None and swap['kind'] == 'swap' and not self.flow.lead and now - swap['at'] < SWAP_PARK_MS
                 and swap['pid'] == self._active())
 
     def _why_not(self, active):
@@ -1051,7 +1110,11 @@ class Owner:
         self._swap = None
         self._feed(report, received, now)
         if self._parked:
-            self._flush_parked(now)
+            if self.flow.sounding and (not self._routed or self._browser_at is None or now >= self._browser_at):
+                self._browser_check(now, force=True)    # as for a tap that comes now (see _on_cmd)
+            if not self._park_reason(now):
+                self._flush_parked(now)
+            # Else they wait for where the music that has just started plays: _due answers them.
 
     def _feed(self, report, received, now):
         # A stored report older than the flow's staleness says nothing about now: it does not count as sounding.
@@ -1063,23 +1126,28 @@ class Owner:
         self._input('page', now, sounding, moment, report['appliedGainDb'], self._routed)
 
     def _adopt_report(self, report, pid=None, now=None):
-        """The report as adopt() takes it: the store's wall times as flow times. Two things the owner knows better
+        """The report as adopt() takes it: the store's wall times as flow times. Three things the owner knows better
         than the page's report:
         - the store's ceilingDb is the level of the device the store names (deviceId); it fills the current device
           only when that is the same one, or when the store names none (an older page's). The flow fills a device it
           has no level for from ceilingDb (R9): the speakers' level would become the headphones' at their first lead
           entry, and taps would raise toward it.
-        - at an in-place swap (see _swap_record) with Windows where it was, the gain is the higher of the page's and
-          the one the flow published before follow(); the lead entry's clamp still bounds it (R7)."""
+        - at the lead entry of the page whose in-place swap or retire the owner recorded (see _swap_record), within
+          SOUNDING_STALE_MS, the levels, raise times and drain time are the flow's own from before follow(): the page's
+          store is an older copy of them.
+        - there, with Windows where it was, the gain is the higher of the page's and the one the flow published before
+          follow(); the lead entry's clamp still bounds it (R7)."""
         applied = report['appliedGainDb']
         swap = self._swap
-        if (swap is not None and swap['pid'] == pid and now is not None and now - swap['at'] < F.SOUNDING_STALE_MS
-                and swap['device'] == self.flow.device_id and self.flow.windows_db is not None
-                and abs(self.flow.windows_db - swap['windows_db']) <= F.EPS_DB):
+        same = swap is not None and swap['pid'] == pid and now is not None and now - swap['at'] < F.SOUNDING_STALE_MS
+        if (same and swap['gain'] is not None and swap['device'] == self.flow.device_id
+                and self.flow.windows_db is not None and abs(self.flow.windows_db - swap['windows_db']) <= F.EPS_DB):
             applied = swap['gain'] if applied is None else max(applied, swap['gain'])
+        own = same and swap['levels'] is not None
         store = report.get('store')
-        if store is None:
+        if store is None and not own:
             return {'appliedGainDb': applied, 'store': None}
+        store = store or {}
         offset = self._wall() - self._clock()
         clean = {k: store[k] for k in ('gainDb', 'levels') if k in store}
         if 'ceilingDb' in store and store.get('deviceId') in (None, self.flow.device_id):
@@ -1088,6 +1156,9 @@ class Owner:
             clean['raiseTimes'] = [int(t - offset) for t in store['raiseTimes']]
         if 'lastDrainAt' in store:
             clean['lastDrainAt'] = int(store['lastDrainAt'] - offset)
+        if own:
+            clean.update(levels=dict(swap['levels']), raiseTimes=list(swap['raise_times']),
+                         lastDrainAt=swap['last_drain_at'])
         return {'appliedGainDb': applied, 'store': clean}
 
     # ---- commands ----

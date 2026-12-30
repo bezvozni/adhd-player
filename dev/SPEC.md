@@ -193,8 +193,9 @@ previous one (`test_player.cjs`).
   audio elements, dwell, heard ranges, gesture state, the volume owner's state, its token and the gain, plus the
   older volume fields an older page reads). The old generation tells the volume owner that it leaves, and the new one
   reports under a new generation of the same page at once, at the end of its code, with the handed track's sounding,
-  so the owner goes on leading with the gain it plays. The owner keeps leading between the two, up to 1 s, then
-  follows and adopts the new generation in one step (dev/volume-flow.md "A swap in place"). A pending
+  so the owner goes on leading with the gain it plays. The owner keeps leading between the two, up to 1 s, with no
+  change of its own, then follows and adopts the new generation in one step, keeping its own levels
+  (dev/volume-flow.md "A swap in place"). A pending
   skip gesture blocks the handover until it finishes (`player.html` end; `test_live_ui.py`; `test_player.cjs`
   `testVolumeLeavingOnHandover`, `testV2HandoverServesAnOlderPage`).
 - A page from before #285 hands over its own gain and level; the new code merges them into the store before its first

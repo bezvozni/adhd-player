@@ -51,8 +51,10 @@ it serves an older page's `GET` and `POST /api/volume` with the desktop module's
 
 A request thread hands its command or set to the owner thread under a lock: the owner thread claims it before it
 acts, and the request gives up (`503 busy` after 2 s; an older page's set after 3 s) only on one that was not
-claimed. One that was claimed is waited for 1.5 s more, so an answer never says "busy" or "not set" for something
-that happened.
+claimed. One that was claimed is waited for until it is done, so "busy" or "not set" never answers something that
+happened; a tap whose Windows set takes longer than the keys' 4 s gets no answer there, which says nothing either way.
+Only an owner thread still at it 30 s after the claim (hung) answers a command `504` with `"begun": true`, and an
+older page's set with "not set".
 
 Where the page's audio plays (`routed`): the owner asks Windows whether a browser has an active audio session on the
 controlled output as soon as the music sounds, before the tick that could make a return step, then every 5 s, and 1 s
@@ -61,8 +63,11 @@ answer that it plays elsewhere stops the return at once, and the flow hears it a
 would lower an output the music does not use and raise the gain it does use. The browser's session becomes active a
 little after the page says the music plays (on the Windows runner the first answer said elsewhere and the next one,
 a second later, here), so for the first second of the music an answer of elsewhere is asked again every 250 ms, and
-a tap waits for it up to the end of that second instead of losing its Windows part. When the owner feeds the page's
-last report again with a new `routed`, the music still counts as silent 15 s after that report itself.
+a tap waits for it up to the end of that second instead of losing its Windows part. A switch of the output device
+while the music sounds starts that second again: the browser's stream moves to the new default output, and its
+session there may not be active at once. A tap that waits for that answer goes on waiting through a lead entry. When
+the owner feeds the page's last report again with a new `routed`, the music still counts as silent 15 s after that
+report itself.
 
 ## The page and the owner (protocol 2)
 
@@ -95,17 +100,28 @@ last report again with a new `routed`, the music still counts as silent 15 s aft
   `tests/volume/test_owner.py` `Lead`, and `tests/visual/swap.spec.mjs`). The leaving normally comes first, tens of
   ms before the hello: the flow keeps leading in that gap, up to 1 s, so a change by hand there is a gesture of the
   music that plays, not a new baseline that the lead entry would take off (`test_owner.py`
-  `test_a_change_by_hand_between_the_leaving_and_the_hello_is_kept`). With no hello within 1 s, or a request only an
-  older page makes, the owner follows. A tap that comes after that, before the new generation leads, waits up to 1 s
-  more for it; forwarded, that generation would leave it to the owner and nothing would rise.
+  `test_a_change_by_hand_between_the_leaving_and_the_hello_is_kept`). It makes no change of its own there (no tick:
+  no return step, drain or settle by quiet), because no code plays its gain until the new generation runs, and an
+  older page never does: a return step would dip the music for the gap, or for good
+  (`test_the_wait_for_the_hello_makes_no_automatic_windows_set`). A gesture that would settle meanwhile settles at
+  the hello's `follow()`. The new generation's lead entry takes the flow's own levels, raise times and drain time,
+  not the store's: the page writes the store one latency after each state and stops at the leaving, so a level the
+  flow set just before the swap (a hold or a raise by hand that settled by quiet, a first look) would be lost, and the
+  next tap would raise over the level the listener had just chosen
+  (`test_a_level_the_flow_set_just_before_the_swap_is_kept`). With no hello within 1 s, or a request only an older
+  page makes (`GET` or `POST /api/volume`, `GET /api/volume-wait`), the owner follows; after such a request the next
+  lead entry takes the store again, because an older page writes its own level there. A tap that comes after the
+  owner follows, before the new generation leads, waits up to 1 s more for it; forwarded, that generation would leave
+  it to the owner and nothing would rise.
 - **A worker restart** (an update that changes worker code, applied by itself or by hand, or a crash). Before the
   worker exits for an update (`updates.restart_worker`), the owner settles an open gesture and publishes it, then
   follows: the page stores the level a raise by hand has just set, and the next owner's lead entry keeps it
-  (`test_owner.py` `Retire`). What is not kept yet, an accepted cost until the flow can take the page's last heard at
-  a lead entry after a restart (#282): a raise under 0.5 dB, a raise made while the worker is down, and any raise
-  before a crash come off at the next owner's lead entry even while a track plays, because a new owner's lead entry
-  clamps to the level; and an up step of the return that the restart stopped leaves the music up to one step (0.5 dB)
-  under the level, never over it.
+  (`test_owner.py` `Retire`). If the helper that restarts the worker does not start, the worker runs on and its owner
+  leads again (`unretire()`), from the flow's own levels. What is not kept yet, an accepted cost until the flow can
+  take the page's last heard at a lead entry after a restart (#282): a raise under 0.5 dB, a raise made while the
+  worker is down, and any raise before a crash come off at the next owner's lead entry even while a track plays,
+  because a new owner's lead entry clamps to the level; and an up step of the return that the restart stopped leaves
+  the music up to one step (0.5 dB) under the level, never over it.
 - **The store's ceiling.** `ceilingDb` is the level of the device the store names (`deviceId`). The owner passes it
   to the flow only for that device, or when the store names none (an older page's), so the speakers' level never
   becomes the headphones' at their first lead entry; a device with no level gets one at the first look (R8).
@@ -148,7 +164,8 @@ past 4 MiB the file starts over in place. Line kinds: `in` (a flow input that di
 lead, with why), `cmd` (each key command and what it did), `legacy_set` (an older page's `POST /api/volume`),
 `device_event`, `reacquire`, `endpoint` and `routed` (the device and where the page's audio goes), and `like`,
 `like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked` (a tap that waits for a swap, or for where the music that
-has just started plays), `report_dropped`, `error`.
+has just started plays), `report_dropped`, `swap_levels_dropped` (an older page's request after a swap: the next lead
+entry takes the page's store), `error`.
 
 ## History
 

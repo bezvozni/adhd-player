@@ -266,9 +266,11 @@ def get_volume(h, qs):
 
 
 def get_volume_wait(h, qs):
-    """An older page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
+    """An older page keeps this open; it returns as soon as the Windows volume differs from what the page last saw.
+    Only a page from before the owner asks it, so the owner hears of that page first (a swap in place to older code)."""
     owner = volume_owner.running()
     if owner:
+        owner.older_page('wait')
         return h._json(owner.wait_windows(_seen_db(qs), 10.0))
     return h._json(volume_events.wait_volume_change(_seen_db(qs)))
 
