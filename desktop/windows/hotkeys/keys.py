@@ -66,9 +66,11 @@ NO_ROOM = "Громче некуда"
 # no_room: the music sounds under the level, but nothing it could see rose: mostly the player's gain is at its top and
 # Windows is at 100%, the music plays on another output, or the share of the way left for Windows is less than one
 # step of the sound card (Windows stays where it is, and further taps say the same); rarely the tap's Windows set
-# failed or was overtaken by the listener's hand, and then the next tap may raise. One label covers all of these.
-# windows_unknown: the music sounds, but the volume module cannot read the Windows volume now (a failed read, a set it
-# never saw land, no sound card yet), so it raised nothing; that says nothing about the music, so no label shows.
+# failed or was overtaken by the listener's hand, and then the next tap may raise, or was never seen to land, and then
+# the next tap shows no label until the volume module reads Windows again. One label covers all of these.
+# windows_unknown: the music sounds, but the volume module cannot read the Windows volume now (a failed read not read
+# again yet, an earlier set it never saw land, no sound card yet), so it raised nothing; that says nothing about the
+# music, so no label shows.
 # Any other 'said', or none (an older worker), is LOUDER. An answer with an 'error' and no 'ok' is NO_MUSIC when it
 # says that no page is open (409 NO_PAGE, from an older worker or the volume module) or comes from an older worker,
 # whose only error that is; any other error of the volume module ("busy": the tap was never carried out, "failed",
