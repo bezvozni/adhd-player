@@ -393,6 +393,51 @@ class KeyLogic(unittest.TestCase):
         r.press(P)
         self.assertEqual(r.sent, ["altx"])
 
+    def test_letting_go_of_both_keys_early_changes_nothing_in_either_order_also_after_a_pause(self):
+        """#261, fifth review: right Ctrl held past 0.6 s pauses, and left Ctrl pressed as well starts the countdown.
+        Letting go of both before it ends changes nothing, whichever goes up first, heard or handed over by the
+        administrator helper: no reassign starts from keys that are not held, the next keys typed stay keys, and a
+        right Ctrl tap skips again. While one of the two is still held, the countdown goes on."""
+        for paused in (True, False):
+            for handed in (False, True):
+                for first, last in ((Q, P), (P, Q)):
+                    case = f"paused {paused}, handed {handed}, {first:#04x} up first"
+                    r = Rig(answer=NEW)
+                    press = r.hand if handed else r.down
+                    let_go = (lambda vk: r.hand(vk, up=True)) if handed else r.up
+                    press(P)
+                    r.run(720 if paused else 90)
+                    press(Q)
+                    r.run(200)
+                    self.assertEqual((r.k.holding, r.window), (True, ["peek"]), case)
+                    let_go(first)
+                    r.run(60)
+                    let_go(last)
+                    r.run(2000)
+                    before = ["pausetoggle"] if paused else []
+                    self.assertEqual((r.sent, r.window, r.k.down), (before, ["peek", "unpeek"], set()), case)
+                    self.assertEqual((r.k.holding, r.k.assigning, r.shown[-1]), (False, False, None), case)
+                    r.press(A)
+                    r.press(0x42)
+                    self.assertEqual((r.saved, r.k.vol, r.k.skip), ([], Q, P), case)
+                    r.press(P)
+                    r.press(Q)
+                    self.assertEqual(r.sent, before + ["altx", "volup"], case)
+                    self.assertFalse(any("forgotten" in line for line in r.lines), case)
+        for first, last in ((Q, P), (P, Q)):                     # one key still held: the countdown goes on
+            r = Rig(answer=NEW)
+            r.down(P)
+            r.run(720)
+            r.down(Q)
+            r.run(200)
+            r.up(first)
+            self.assertTrue(r.shown[-1].startswith("Переназначение через"), hex(first))   # the label stays up
+            r.run(1500)
+            self.assertEqual((r.k.assigning, r.window, r.k.down), (True, ["peek"], {last}), hex(first))
+            r.press(ESC)
+            r.up(last)
+            self.assertEqual((r.saved, r.k.assigning, r.window), ([], False, ["peek", "unpeek"]), hex(first))
+
     def test_settings_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "x_two-keys.txt")
@@ -1164,6 +1209,23 @@ class ReleaseNeverCame(unittest.TestCase):
             self.assertEqual((r.sent, r.k.down), ([cmd], set()), cmd)
             self.assertFalse(any("forgotten" in line for line in r.lines), cmd)
 
+    def test_a_heard_key_checks_only_the_handed_keys_still_down(self):
+        """Fifth review, G3: both keys handed over, left Ctrl let go there with its handed release, right Ctrl still
+        held. The window goes and a key is heard: right Ctrl, which the keyboard shows down, stays down, and left Ctrl,
+        already up, is not forgotten again. So the countdown goes on, as for any one key still held."""
+        r = Rig(answer=NEW)
+        r.hand(Q)
+        r.hand(P)
+        r.repeat(P, 300)
+        r.hand(Q, up=True)
+        r.run(100)
+        self.assertEqual((r.k.down, r.k.holding, r.window), ({P}, True, ["peek"]))
+        r.real.add(P)
+        r.press(A)
+        r.run(100)
+        self.assertEqual((r.k.down, r.k.holding, r.window), ({P}, True, ["peek"]))
+        self.assertFalse(any("forgotten" in line for line in r.lines))
+
     def test_the_repeat_rule_leaves_the_other_handed_key_down(self):
         """Fourth review, M17: right Ctrl held over an administrator window (paused) and a left Ctrl press there whose
         repeats stop. The repeat rule forgets left Ctrl as a release nobody heard, not as one Raw Input heard, so
@@ -1189,9 +1251,9 @@ class ReleaseNeverCame(unittest.TestCase):
         r.hand(Q)                                                  # while right Ctrl is still held
         r.run(60)
         self.assertEqual((r.window, r.k.down, r.k.holding), (["peek", "unpeek", "peek"], {Q, P}, True))
-        r.hand(P, up=True)                                         # right Ctrl first: left Ctrl let go first after
-        r.hand(Q, up=True)                                         # a pause leaves the countdown running (an older
-        r.run(60)                                                  # bug, not this test's)
+        r.hand(Q, up=True)
+        r.hand(P, up=True)
+        r.run(60)
         self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle"], ["peek", "unpeek", "peek", "unpeek"], set()))
         self.assertEqual((r.shown[-1], r.k.holding, r.k.assigning), (None, False, False))
 

@@ -540,7 +540,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 |-----|-----|------|
 | Volume | `volup` to the worker → V4, and nothing else: no Windows volume key presses, so no Windows flyout (#278). The keys' corner label shows the answer's `said` for 0.6 s: `raised` «Громче», `at_level` «Это твой уровень», `silent` «Музыка не играет»; `no_level` «Это твой уровень» (the volume module leads and the music sounds, but it knows no level for this output yet: it raises nothing, and what plays now becomes the level, R8 of the volume flow); any other (`forward`), none (an older worker) «Громче»; an answer with an `error` and no `ok` (an older worker with no page open, 409) and no worker at all «Музыка не играет»; no answer, no label. | 500 ms (the owner 2026-12-30; a 0.4 s press is a tap): `voldown {hold, n}` every 75 ms while the key is down, `volcancel {hold}` when it ends; label «Тише» (V5). A shortcut does not lower. |
 | Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 % | 600 ms: `pausetoggle` (2.5) |
-| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc or letting go early changes nothing. | |
+| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc, or letting go of both keys early in either order (also after holding the skip key to pause), changes nothing. | |
 
 - The worker's volume module does the change (#280); its answer carries `"volume": "owner"`. When the answer lacks
   it (an older worker, whose page does not know `voldown`) or the connection is refused (no worker), the hold lowers
@@ -572,10 +572,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261). A key the
   keyboard never showed down works as before. A key the administrator helper hands over (ADR-0008) is checked only
   once the keyboard has shown it down while it is handed, or once Raw Input hears a key itself (then no administrator
-  window is in front), since the keys may not be able to read the keyboard over an administrator window. A handed key
-  the keyboard shows up when Raw Input hears a key is forgotten at once, before the heard key counts, so a lost
-  release of one player key never swallows the next heard tap of the other (no two ticks of grace: the helper posts
-  its release as a message, which Windows hands over before keyboard input). On the CI
+  window is in front), since the keys may not be able to read the keyboard over an administrator window. On the CI
   runner they cannot: an ordinary program there sees neither a held key nor a held mouse button while such a window
   is in front (`test_keys_admin_live.py` prints it). Until then a held key's auto-repeat, which the helper hands over
   too, shows that it is held: a handed volume key that is the key pressed last and gets no key_down for 1.1 s is
@@ -590,7 +587,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   helper's first repeat had not come yet (an administrator window came to the front before the auto-repeat began)
   goes on as it was when a handed repeat or release comes less than 1.1 s after its last key_down and no other key went
   down in between: a tap stays a tap, a hold starts again with a new id, and a release that comes after a hold or a
-  pause would have started does nothing (`test_keys.py` `ReleaseNeverCame`).
+  pause would have started does nothing (`test_keys.py` `ReleaseNeverCame`). A handed key the keyboard shows up when
+  Raw Input hears a key is forgotten at once, before the heard key counts, so a lost release of one player key never
+  swallows the next heard tap of the other (no two ticks of grace: the helper posts its release as a message, which
+  Windows hands over before keyboard input).
 - Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed

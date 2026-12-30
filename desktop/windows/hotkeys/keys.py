@@ -284,17 +284,21 @@ class Keys:
             self.handed.clear()
         if self.assigning or vk not in (self.vol, self.skip):
             return
-        if vk == self.vol and self.lowering:
-            return self._stop_lowering()
         if vk == self.skip and self.paused_by_hold:
             self.paused_by_hold = False
             self.tap.discard(vk)
-            return self._hide()
+            if not self.holding:
+                return self._hide()
         other = self.skip if vk == self.vol else self.vol
         if self.holding:
-            if other not in self.down:          # let go before the countdown ended: nothing changes
+            # Let go before the countdown ended: nothing changes. Every release of a player key comes here, also the
+            # skip key's after a pause, so whichever key goes up last ends the countdown: no reassign starts from keys
+            # that are not held (#261). While one of the two is still held, the countdown goes on.
+            if other not in self.down:
                 self._cancel_hold()
             return
+        if vk == self.vol and self.lowering:    # never during a countdown: both keys down stop a hold
+            return self._stop_lowering()
         if vk in self.tap:
             self.tap.discard(vk)
             if other not in self.down:
@@ -432,11 +436,11 @@ class Keys:
             self._forget(vk, now, f"no repeat for {REPEAT_GAP_MS} ms, and its release never came", by_repeats=True)
 
     def _heard(self, heard, now):
-        """Raw Input heard a key itself, so no administrator window is in front and the keyboard can be read. A key the
-        helper handed over that the keyboard shows up now was let go over that window where nobody heard it (a secure
-        desktop, or the helper ended): it is forgotten at once, before the heard key counts, so the heard key is not
-        taken for a shortcut or for the second key of the pair. No two ticks of grace as in _check_held: the helper
-        posts its release as a message, and Windows hands posted messages over before keyboard input. The other
+        """Raw Input heard a key itself, so normally no administrator window is in front and the keyboard can be read.
+        A key the helper handed over that the keyboard shows up now was let go over that window where nobody heard it
+        (a secure desktop, or the helper ended): it is forgotten at once, before the heard key counts, so the heard key
+        is not taken for a shortcut or for the second key of the pair. No two ticks of grace as in _check_held: the
+        helper posts its release as a message, and Windows hands posted messages over before keyboard input. The other
         handed keys, and the heard key itself (its release, or its repeat after that window went), are checked from
         now on like any other."""
         if self.held is None:
