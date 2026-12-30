@@ -105,24 +105,25 @@ test.describe('sound', () => {
   });
 
   // Issue #112: the tails of g, j, p, y and the marks under ș, ţ, ç are drawn up to 2 px below the title's text box.
-  // At 2:11 of 3:20 the card is 29 px: the box ends at 28 px and the tails at 30, so the title has gone whole rather
-  // than lose the bottom of its tails to the edge (an allowance of 1 px would keep it and cut the comma under Ș).
+  // At 2:10 of 3:20 the card is 29 px (until 2:12): the box ends at 28 px and the tails at 30, so the title has gone
+  // whole rather than lose the bottom of its tails to the edge (1 px of room would keep it and cut the comma under Ș).
   test('a track whose title has tails below the letters plays late', async ({ player, standin, page }) => {
     const mistral = TRACKS.find((track) => track.videoId === 'mistral');
     standin.catalog = [mistral, ...TRACKS.filter((track) => track !== mistral)];
     await player.open();
     await player.untilHeard('mistral');
     await player.untilDrawn();
-    await page.evaluate(() => window.__ear.jump(131));
-    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(131);
-    const facts = await player.check('tails-late', { hold: 131 });
+    await page.evaluate(() => window.__ear.jump(130));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(130);
+    const facts = await player.check('tails-late', { hold: 130 });
     if (facts.shows.layout === 'list') expect(facts.shows.title.seen, 'the title has gone whole').toBe('no');
   });
 
   // Issue #112: undoing a skip turns the restored name back in (the page flip). A turned line measures larger than it
   // lies (held here where it starts); the name must not be hidden while it turns. The skip comes early, at 0:14, and
-  // the undo moves the restored track on by 30% of the time left, to 1:10: there the card is 55 px and the turned
-  // line would end at about 61 px. Everything, the picture included, is judged at 1:10.
+  // the undo moves the restored track on by 30% of the time left, to 1:10: there the card is 55 px without a status
+  // (74 px while the status the undo writes lasts, #113), and the turned line would end at about 61 px. Everything,
+  // the picture included, is judged at 1:10.
   test('the listener undoes a skip early in a track with a long artist', async ({ player, standin, page }) => {
     const kestrel = TRACKS.find((track) => track.videoId === 'kestrel');
     standin.catalog = [kestrel, ...TRACKS.filter((track) => track !== kestrel)];
@@ -144,13 +145,16 @@ test.describe('sound', () => {
       const status = document.getElementById('status'), said = status.textContent;
       status.textContent = ''; updateListProgress();
       const list = document.getElementById('player-shell').dataset.layout === 'list';
-      const result = { card: list ? document.getElementById('track-current').style.height : '55px',
+      const card = parseFloat(document.getElementById('track-current').style.height);
+      // The clock runs on (55 px until about 1:10.2, then 54 px): the card only has to be lower than the turned line.
+      const result = { lowerThanTurnedLine: !list || card < 60,
         room: document.getElementById('title').dataset.room ?? null,
         shown: document.getElementById('track-line').checkVisibility({ checkVisibilityCSS: true }) };
       status.textContent = said; updateListProgress();
       return result;
     });
-    expect(turning, 'the name shows while it turns back in, on the card at 1:10').toEqual({ card: '55px', room: null, shown: true });
+    expect(turning, 'the name shows while it turns back in, on the card at 1:10')
+      .toEqual({ lowerThanTurnedLine: true, room: null, shown: true });
     await page.evaluate(() => pageFlip.finish());
     await player.untilHeard('kestrel');
     await player.check('undo-long-artist', { hold: 70 });
