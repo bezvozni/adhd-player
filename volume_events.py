@@ -70,11 +70,12 @@ def set_volume(body):
 
 
 def volume_row(videoId, level, direction=None, pos=None, queue_id=None):
-    """The volume_changes row for one change, or None for a level that is not a number. Its delta is taken from the
-    previous row in the order the changes arrived, so two at once cannot both get no delta (#91)."""
-    try:
-        level = int(level)
-    except (TypeError, ValueError):
+    """The volume_changes row for one change, or None for a level that is not a whole percent 0..100. Its delta is
+    taken from the previous row in the order the changes arrived, so two at once cannot both get no delta (#91). The
+    previous level moves on when the row is taken, not when it is stored: a delta is the change the listener made,
+    whether or not the row before it could be written."""
+    level = number(level, int)
+    if level is None or not 0 <= level <= 100:
         return None
     pos = number(pos)
     pos = round(pos, 3) if pos is not None and pos >= 0 else None
@@ -85,44 +86,60 @@ def volume_row(videoId, level, direction=None, pos=None, queue_id=None):
     delta = None if prev is None else level - prev
     if direction not in ("up", "down"):
         direction = None if delta is None else ("up" if delta > 0 else ("down" if delta < 0 else "same"))
-    return (videoId or "", level, delta, direction, pos, queue_id)
+    return (videoId if isinstance(videoId, str) else "", level, delta, direction, pos, queue_id)
 
 
 def write_volume_rows(rows):
     con = music.db()
     try:
         with music._lock:
-            volume_table(con)
-            for row in rows:
-                con.execute("insert into volume_changes(videoId,at,level,delta,direction,pos_s,queue_id) "
-                            "values(?,datetime('now'),?,?,?,?,?)", row)
-            con.commit()
+            try:
+                volume_table(con)
+                for row in rows:
+                    con.execute("insert into volume_changes(videoId,at,level,delta,direction,pos_s,queue_id) "
+                                "values(?,datetime('now'),?,?,?,?,?)", row)
+                con.commit()
+            except Exception:
+                con.rollback()   # none of these rows, so they can be tried again one by one
+                raise
     finally:
         con.close()
 
 
 def record_volume_change(videoId, level, direction=None, pos=None, queue_id=None):
     """Persist a volume change while a track is playing (an engagement cue), with the second within the track and the
-    queue occurrence. The volume key raises what the listener hears, so the page says direction="up" itself."""
+    queue occurrence, before returning. The volume key raises what the listener hears, so the page says direction="up"
+    itself. The worker's routes use queue_volume_change, which does not wait for the database; this one is for callers
+    that can wait."""
     row = volume_row(videoId, level, direction, pos, queue_id)
     if row is not None:
         write_volume_rows([row])
 
 
-def _write_queued():
+def _write_queued(waiting):
+    """The writer thread: store the rows of `waiting` (the queue it was started for), all that wait in one go."""
     while True:
-        rows = [_rows.get()]
+        rows = [waiting.get()]
         while True:
             try:
-                rows.append(_rows.get_nowait())
+                rows.append(waiting.get_nowait())
             except queue.Empty:
                 break
         try:
             write_volume_rows(rows)
-        except Exception as error:   # the next rows still get their turn
+            continue
+        except Exception:
+            pass
+        lost, error = 0, None
+        for row in rows:   # one row that cannot be stored does not take the others with it
             try:
-                music.log(f"volume: {len(rows)} volume change(s) not stored: {error}")
-            except Exception:
+                write_volume_rows([row])
+            except Exception as e:
+                lost, error = lost + 1, e
+        if lost:
+            try:
+                music.log(f"volume: {lost} volume change(s) not stored: {error}")
+            except Exception:   # the next rows still get their turn
                 pass
 
 
@@ -137,5 +154,5 @@ def queue_volume_change(videoId, level, direction=None, pos=None, queue_id=None)
         _rows.put(row)
         writer = _writer["thread"]
         if writer is None or not writer.is_alive():
-            _writer["thread"] = threading.Thread(target=_write_queued, name="volume-changes", daemon=True)
+            _writer["thread"] = threading.Thread(target=_write_queued, args=(_rows,), name="volume-changes", daemon=True)
             _writer["thread"].start()

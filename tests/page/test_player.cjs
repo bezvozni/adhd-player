@@ -712,16 +712,39 @@ async function testVolumeFlow(){
 }
 // The browser keeps at most six connections to the worker. A worker that answers slowly must not get a pile of volume
 // requests from the page, or the next track's audio cannot be asked for (#91, #181).
+// A newer page sends the volume records the older one still held, one at a time and in order, once it has started.
+async function testReplacedPageSendsTheVolumeRecordsLeft(){
+  const page=gestureHarness(); await page.start();
+  page.run(`var handed=LIVE.handover(), held=[];
+    handed.volumeEvents=[61,62,63].map(level=>({level,direction:'up',videoId:'a',pos:null,queue_id:null}));
+    poll=async()=>{};
+    api=(url,body)=>url==='/api/volume-event'?new Promise(resolve=>held.push({body,resolve})):Promise.resolve([]);
+    liveAdopt(handed);`);
+  assert.equal(page.run('held.length'),0,'Nothing is sent while the new page is still starting');
+  page.tick(0); await settle();
+  const levels=[];
+  for(let i=0;i<3;i++){
+    assert.equal(page.run('held.length'),1,'One record at a time');
+    levels.push(page.run('held[0].body.level'));
+    page.run('held.shift().resolve({})'); await settle();
+  }
+  assert.deepEqual(levels,[61,62,63],'The records the older page held are sent, in order');
+  assert.equal(page.run('held.length'),0);
+}
 async function testVolumeRequestsOneAtATime(){
   const run=code=>vm.runInContext(code,context);
   run(`var held=[], prevApi=api;
     api=(url,body)=>new Promise(resolve=>held.push({url,body,resolve}));
-    gainDb=0; lastDb=-10; lastLevel=50; ceilingDb=-10; handStartDb=null; volumeSetting=false; volumeAsking=false;`);
+    gainDb=0; lastDb=-10; lastLevel=50; ceilingDb=-10; handStartDb=null; volumeSetting=false; volumeAsked=null;
+    volumeEventSent=null; volumeEvents.length=0;`);
   const t=1e9;
   for(let i=0;i<5;i++) run(`pollVolume(${t+i*1000})`);
   assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'One GET /api/volume while the worker has not answered');
   run(`pollVolume(${t+5000},{volume:60, db:-6})`);
   assert.equal(run('lastDb'),-6,'A change the long poll brought is still handled while a GET waits');
+  run(`pollVolume(${t+10000})`);
+  assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),2,
+    'A GET the worker has not answered for 10 s no longer holds the next back');
   run("held.shift().resolve({volume:60, db:-6})");
   await new Promise(r=>setImmediate(r));
   run("held.splice(0).forEach(c=>c.resolve({})); volumeEvents.length=0; handStartDb=null");
@@ -742,6 +765,17 @@ async function testVolumeRequestsOneAtATime(){
     await new Promise(r=>setImmediate(r));
   }
   assert.deepEqual(levels,[51,52,53,54,55],'Every raise is recorded, in order');
+  assert.equal(events().length,0);
+  // A record the worker does not answer holds the others back for 10 s at most, and its sender then stops.
+  run('lastLevel=70; volumeFeedback()');
+  run('volumeEventSent=Date.now()-VOLUME_WAIT_MS-1; lastLevel=71; volumeFeedback(); lastLevel=72; volumeFeedback()');
+  assert.deepEqual(Array.from(events(),c=>c.body.level),[70,71],'A record unanswered for 10 s no longer holds the next back');
+  const answer=level=>{ run(`held.splice(held.findIndex(c=>c.url==='/api/volume-event'&&c.body.level===${level}),1)[0].resolve({})`) };
+  answer(70); await new Promise(r=>setImmediate(r));
+  assert.deepEqual(Array.from(events(),c=>c.body.level),[71],'The sender of the hung record stops when it is answered');
+  answer(71); await new Promise(r=>setImmediate(r));
+  assert.deepEqual(Array.from(events(),c=>c.body.level),[72],'The current sender goes on');
+  answer(72); await new Promise(r=>setImmediate(r));
   assert.equal(events().length,0);
   for(let i=0;i<25;i++){ run(`lastLevel=${i}; volumeFeedback()`) }
   assert.equal(run('volumeEvents.length'),20,'While one record waits, the latest 20 stay queued');
@@ -2302,6 +2336,7 @@ return vm.runInContext('pendingRefill',context);
   testAdaptiveVolumeDrain();
   await testVolumeFlow();
   await testVolumeRequestsOneAtATime();
+  await testReplacedPageSendsTheVolumeRecordsLeft();
   await testJevUsageRefresh();
   await testFfmpegRow();
   await testAltXChartTransition();
