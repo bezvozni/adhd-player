@@ -22,7 +22,7 @@ def number(value, cast=float):
     """`value` as a number, or None for missing, boolean or non-numeric values."""
     try:
         return None if value is None or isinstance(value, bool) else cast(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # OverflowError: int() of an infinity the JSON body may carry
         return None
 
 
@@ -70,7 +70,8 @@ def set_volume(body):
 
 
 def volume_row(videoId, level, direction=None, pos=None, queue_id=None):
-    """The volume_changes row for one change, or None for a level that is not a whole percent 0..100. Its delta is
+    """The volume_changes row for one change, or None for a level that is not a number 0..100 (stored as a whole
+    percent). Its delta is
     taken from the previous row in the order the changes arrived, so two at once cannot both get no delta (#91). The
     previous level moves on when the row is taken, not when it is stored: a delta is the change the listener made,
     whether or not the row before it could be written."""
@@ -103,7 +104,10 @@ def write_volume_rows(rows):
                 con.rollback()   # none of these rows, so they can be tried again one by one
                 raise
     finally:
-        con.close()
+        try:
+            con.close()
+        except Exception:   # the rows are committed: a failing close must not have them tried again
+            pass
 
 
 def record_volume_change(videoId, level, direction=None, pos=None, queue_id=None):

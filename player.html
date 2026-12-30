@@ -371,13 +371,15 @@ function platformLink(url,platform,label){
     return `<a href="${attr(u.href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
   }catch(error){ return text }
 }
-async function api(path, body){
+// `timeout` (ms) gives up on a request the worker has not answered and closes its connection.
+async function api(path, body, {timeout}={}){
   if(!LIVE.alive()&&path!=='/api/event') throw new Error('replaced by a newer page');
+  const signal=timeout?globalThis.AbortSignal?.timeout?.(timeout):undefined;
   const response=await fetch(path, body?{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body)
-  }:{});
+    body:JSON.stringify(body), signal
+  }:{signal});
   if(!response.ok) throw new Error('HTTP '+response.status);
   return response.json();
 }
@@ -1341,9 +1343,9 @@ let lastLevel=null;   // the Windows volume in percent, for the feedback record
 // One record goes to the worker at a time (#91): a browser keeps at most six connections to the worker, and each record
 // the worker was slow to answer held one of them, so the next track's audio could not even be asked for. The records
 // wait here in order instead (the latest 20, if the worker stays away that long), and a newer page takes over the ones
-// still waiting. A record the worker has not answered for VOLUME_WAIT_MS no longer holds the others back.
+// still waiting. A record the worker has not answered in VOLUME_WAIT_MS is given up, and its connection closed.
 const volumeEvents=[], VOLUME_WAIT_MS=10000;
-let volumeEventSent=null, volumeEventRun=0;   // when the record on its way was sent; the sender that is current
+let volumeEventSending=false;
 function volumeFeedback(){
   volumeEvents.push({level:lastLevel, direction:'up', videoId:cur?.videoId||'',
     pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null, queue_id:cur?.queue_id??null});
@@ -1351,12 +1353,11 @@ function volumeFeedback(){
   sendVolumeEvents();
 }
 async function sendVolumeEvents(){
-  if(volumeEventSent!==null&&Date.now()-volumeEventSent<VOLUME_WAIT_MS) return;
-  const run=++volumeEventRun;   // a sender whose record hung stops once it is answered: the newer one goes on
-  try{ while(volumeEvents.length&&LIVE.alive()&&run===volumeEventRun){ const record=volumeEvents.shift();
-    volumeEventSent=Date.now();
-    try{ await api('/api/volume-event',record) }catch(e){} } }
-  finally{ if(run===volumeEventRun) volumeEventSent=null }
+  if(volumeEventSending) return;
+  volumeEventSending=true;
+  try{ while(volumeEvents.length&&LIVE.alive()){ const record=volumeEvents.shift();
+    try{ await api('/api/volume-event',record,{timeout:VOLUME_WAIT_MS}) }catch(e){} } }
+  finally{ volumeEventSending=false }
 }
 async function setSystem(body){
   volumeSetting=true;
@@ -1425,15 +1426,15 @@ async function volumeKey(){
 }
 // One GET /api/volume at a time (#181): the 1 s timer used to send the next one before the last was answered, so a
 // worker that took seconds to answer piled them up and, with the two long polls, held every connection the browser
-// keeps to the worker. The next track's audio then waited for them. One the worker has not answered for VOLUME_WAIT_MS
-// no longer holds the next back.
-let volumeAsked=null;   // when the GET still waiting was sent
+// keeps to the worker. The next track's audio then waited for them. One the worker has not answered in VOLUME_WAIT_MS
+// is given up, and its connection closed.
+let volumeAsking=false;
 async function pollVolume(now=Date.now(),seen=null){
-  if(GUEST||volumeSetting||!LIVE.alive()||(!seen&&volumeAsked!==null&&now-volumeAsked<VOLUME_WAIT_MS)) return;
+  if(GUEST||volumeSetting||!LIVE.alive()||(!seen&&volumeAsking)) return;
   try{
     let data=seen;
-    if(!data){ const asked=volumeAsked=now;
-      try{ data=await api('/api/volume') }finally{ if(volumeAsked===asked) volumeAsked=null } }
+    if(!data){ volumeAsking=true;
+      try{ data=await api('/api/volume',null,{timeout:VOLUME_WAIT_MS}) }finally{ volumeAsking=false } }
     if(!LIVE.alive()) return;   // the gain of the shared files belongs to the newer page now
     const db=data?.db;
     if(!Number.isFinite(db)||volumeSetting) return;

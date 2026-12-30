@@ -712,6 +712,20 @@ async function testVolumeFlow(){
 }
 // The browser keeps at most six connections to the worker. A worker that answers slowly must not get a pile of volume
 // requests from the page, or the next track's audio cannot be asked for (#91, #181).
+// api(path, body, {timeout}) gives the request an AbortSignal.timeout, so the browser closes a connection the worker
+// does not answer (#91); without a timeout nothing changes.
+async function testApiGivesUpWithItsTimeout(){
+  const page=gestureHarness();
+  page.run(`api=savedApi; var fetched=[];
+    AbortSignal={timeout:ms=>({timeoutMs:ms})};
+    fetch=async(path,opts)=>{ fetched.push({path,opts}); return {ok:true,status:200,json:async()=>({})} };`);
+  await page.run("api('/api/volume',null,{timeout:10000})");
+  await page.run("api('/api/volume-event',{level:5},{timeout:10000})");
+  await page.run("api('/api/next')");
+  assert.equal(page.run('fetched[0].opts.signal.timeoutMs'),10000,'A GET gets the timeout');
+  assert.equal(page.run("fetched[1].opts.method+' '+fetched[1].opts.signal.timeoutMs"),'POST 10000','A POST gets it too');
+  assert.equal(page.run('fetched[2].opts.signal'),undefined,'Without a timeout a request waits as long as it takes');
+}
 // A newer page sends the volume records the older one still held, one at a time and in order, once it has started.
 async function testReplacedPageSendsTheVolumeRecordsLeft(){
   const page=gestureHarness(); await page.start();
@@ -734,17 +748,18 @@ async function testReplacedPageSendsTheVolumeRecordsLeft(){
 async function testVolumeRequestsOneAtATime(){
   const run=code=>vm.runInContext(code,context);
   run(`var held=[], prevApi=api;
-    api=(url,body)=>new Promise(resolve=>held.push({url,body,resolve}));
-    gainDb=0; lastDb=-10; lastLevel=50; ceilingDb=-10; handStartDb=null; volumeSetting=false; volumeAsked=null;
-    volumeEventSent=null; volumeEvents.length=0;`);
+    api=(url,body,opts)=>new Promise((resolve,reject)=>held.push({url,body,opts,resolve,reject}));
+    gainDb=0; lastDb=-10; lastLevel=50; ceilingDb=-10; handStartDb=null; volumeSetting=false; volumeAsking=false;
+    volumeEventSending=false; volumeEvents.length=0;`);
   const t=1e9;
   for(let i=0;i<5;i++) run(`pollVolume(${t+i*1000})`);
   assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'One GET /api/volume while the worker has not answered');
   run(`pollVolume(${t+5000},{volume:60, db:-6})`);
   assert.equal(run('lastDb'),-6,'A change the long poll brought is still handled while a GET waits');
-  run(`pollVolume(${t+10000})`);
-  assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),2,
-    'A GET the worker has not answered for 10 s no longer holds the next back');
+  assert.equal(run("held.find(c=>c.url==='/api/volume').opts?.timeout"),10000,
+    'A GET the worker does not answer is given up after 10 s, with its connection');
+  run(`pollVolume(${t+12000})`);
+  assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'Until then no second GET is sent');
   run("held.shift().resolve({volume:60, db:-6})");
   await new Promise(r=>setImmediate(r));
   run("held.splice(0).forEach(c=>c.resolve({})); volumeEvents.length=0; handStartDb=null");
@@ -766,17 +781,32 @@ async function testVolumeRequestsOneAtATime(){
   }
   assert.deepEqual(levels,[51,52,53,54,55],'Every raise is recorded, in order');
   assert.equal(events().length,0);
-  // A record the worker does not answer holds the others back for 10 s at most, and its sender then stops.
-  run('lastLevel=70; volumeFeedback()');
-  run('volumeEventSent=Date.now()-VOLUME_WAIT_MS-1; lastLevel=71; volumeFeedback(); lastLevel=72; volumeFeedback()');
-  assert.deepEqual(Array.from(events(),c=>c.body.level),[70,71],'A record unanswered for 10 s no longer holds the next back');
-  const answer=level=>{ run(`held.splice(held.findIndex(c=>c.url==='/api/volume-event'&&c.body.level===${level}),1)[0].resolve({})`) };
-  answer(70); await new Promise(r=>setImmediate(r));
-  assert.deepEqual(Array.from(events(),c=>c.body.level),[71],'The sender of the hung record stops when it is answered');
-  answer(71); await new Promise(r=>setImmediate(r));
-  assert.deepEqual(Array.from(events(),c=>c.body.level),[72],'The current sender goes on');
-  answer(72); await new Promise(r=>setImmediate(r));
+  // A record the worker does not answer is given up after 10 s (the request is aborted), and the next one goes.
+  run('lastLevel=70; volumeFeedback(); lastLevel=71; volumeFeedback()');
+  assert.equal(run("held.find(c=>c.url==='/api/volume-event').opts?.timeout"),10000,'A record is given up after 10 s');
+  run("held.splice(held.findIndex(c=>c.url==='/api/volume-event'),1)[0].reject(new Error('The operation timed out'))");
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(Array.from(events(),c=>c.body.level),[71],'The next record goes once the last was given up');
+  run("held.splice(held.findIndex(c=>c.url==='/api/volume-event'),1)[0].resolve({})");
+  await new Promise(r=>setImmediate(r));
   assert.equal(events().length,0);
+  // A worker that never answers: with every request given up after 10 s, a minute of polling and raises never holds
+  // more than one GET and one record (#91: each held request took one of the browser's six connections).
+  { let most=0; run('var sent={gets:0, records:0}');
+    for(let sec=0;sec<=60;sec++){
+      // Only a request sent with a timeout is ever given up, as with AbortSignal.timeout.
+      run(`held.filter(c=>c.opts?.timeout&&c.at+c.opts.timeout<=${sec*1000}).forEach(c=>{ held.splice(held.indexOf(c),1); c.reject(new Error('timeout')) })`);
+      await new Promise(r=>setImmediate(r));
+      run(`pollVolume(${t+20000+sec*1000}); ${sec%5===0?'lastLevel=60; volumeFeedback();':''}
+        held.forEach(c=>{ if(c.at===undefined){ c.at=${sec*1000}; c.url==='/api/volume'?sent.gets++:sent.records++ } })`);
+      most=Math.max(most,run("held.filter(c=>c.url==='/api/volume').length"),run("held.filter(c=>c.url==='/api/volume-event').length"));
+    }
+    assert.equal(most,1,'A worker that never answers holds one GET and one record at most');
+    assert(run('sent.gets')>=6&&run('sent.records')>=6,`and the page keeps asking: ${run('JSON.stringify(sent)')}`);
+    run("held.splice(0).forEach(c=>c.reject(new Error('timeout'))); volumeEvents.length=0");
+    await new Promise(r=>setImmediate(r)); await new Promise(r=>setImmediate(r));
+    run("held.splice(0).forEach(c=>c.reject(new Error('timeout')))");
+    await new Promise(r=>setImmediate(r)); }
   for(let i=0;i<25;i++){ run(`lastLevel=${i}; volumeFeedback()`) }
   assert.equal(run('volumeEvents.length'),20,'While one record waits, the latest 20 stay queued');
   assert.equal(run('volumeEvents[0].level'),5,'The oldest beyond 20 are dropped');
@@ -2337,6 +2367,7 @@ return vm.runInContext('pendingRefill',context);
   await testVolumeFlow();
   await testVolumeRequestsOneAtATime();
   await testReplacedPageSendsTheVolumeRecordsLeft();
+  await testApiGivesUpWithItsTimeout();
   await testJevUsageRefresh();
   await testFfmpegRow();
   await testAltXChartTransition();

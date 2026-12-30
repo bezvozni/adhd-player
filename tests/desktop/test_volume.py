@@ -39,6 +39,20 @@ def _stored(real, lock, count, columns="level, delta, direction"):
     return rows
 
 
+def _until(done, seconds=5):
+    """Wait until `done()` is true, or `seconds` pass."""
+    import time as clock
+    deadline = clock.monotonic() + seconds
+    while not done() and clock.monotonic() < deadline:
+        clock.sleep(0.01)
+    return done()
+
+
+def _writer_done(spy):
+    """True once every write the writer began has closed its connection, so a test may take its patches away."""
+    return spy.close.call_count >= spy.commit.call_count + spy.rollback.call_count
+
+
 def _spy():
     """Return (real_connection, mock_connection): the mock forwards writes to the real one but close() is a no-op."""
     real = sqlite3.connect(":memory:")
@@ -145,6 +159,7 @@ class VolumeChangeTests(unittest.TestCase):
             self.assertFalse(any("insert" in str(c) for c in spy.execute.call_args_list), "nothing written while the lock is held")
             busy.release()
             rows = _stored(real, busy, 4)
+            self.assertTrue(_until(lambda: _writer_done(spy)))
         self.assertEqual(rows, [(40, None, "up"), (46, 6, "up"), (51, 5, "up"), (56, 5, "up")])
         real.close()
 
@@ -190,6 +205,7 @@ class VolumeChangeTests(unittest.TestCase):
              patch.object(volume_events, "_writer", {"thread": dead}):
             volume_events.queue_volume_change("sp:fixture", 40, "up")
             self.assertEqual(_stored(real, lock, 1), [(40, None, "up")])
+            self.assertTrue(_until(lambda: _writer_done(spy)))
         real.close()
 
     def test_a_failing_log_line_does_not_end_the_writer(self):
@@ -217,6 +233,7 @@ class VolumeChangeTests(unittest.TestCase):
             thread = writer["thread"]
             volume_events.queue_volume_change("sp:fixture", 46, "up")
             self.assertEqual(_stored(real, lock, 1), [(46, 6, "up")])
+            self.assertTrue(_until(lambda: _writer_done(spy)))
             log.assert_called_once()
             self.assertIs(writer["thread"], thread, "the same writer stored the next row")
             self.assertTrue(thread.is_alive())
@@ -234,7 +251,7 @@ class VolumeChangeTests(unittest.TestCase):
 
         spy.execute = Mock(side_effect=execute)
         lock = threading.Lock()
-        lock.acquire()   # the three rows wait together and are written in one go
+        lock.acquire()   # the rows wait behind the lock: the writer takes the first alone and the other two together
         with patch.object(volume_events.music, "db", return_value=spy), \
              patch.object(volume_events.music, "log") as log, \
              patch.object(volume_events.music, "_lock", lock), \
@@ -244,6 +261,7 @@ class VolumeChangeTests(unittest.TestCase):
                 volume_events.queue_volume_change("sp:fixture", level, "up")
             lock.release()
             rows = _stored(real, lock, 2, "level")
+            self.assertTrue(_until(lambda: log.called and _writer_done(spy)))
         self.assertEqual(rows, [(10,), (16,)])
         log.assert_called_once()
         self.assertIn("1 volume change(s) not stored", log.call_args[0][0])
@@ -255,6 +273,17 @@ class VolumeChangeTests(unittest.TestCase):
         self.assertIsNone(volume_events.volume_row("sp:fixture", True))
         self.assertIsNone(volume_events.volume_row("sp:fixture", "loud"))
         self.assertEqual(volume_events.volume_row({"id": 1}, "40")[:2], ("", 40))
+        self.assertIsNone(volume_events.volume_row("sp:fixture", float("inf")))
+        self.assertIsNone(volume_events.volume_row("sp:fixture", 40, queue_id=float("inf"))[5])
+
+    def test_a_close_that_fails_after_the_commit_stores_the_rows_once(self):
+        real, spy = _threaded_spy()
+        spy.close = Mock(side_effect=OSError("close failed"))
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", nullcontext()):
+            volume_events.write_volume_rows([("sp:fixture", 40, None, "up", None, None)])
+        self.assertEqual(real.execute("select level from volume_changes").fetchall(), [(40,)])
+        real.close()
 
     def test_a_level_set_for_a_track_answers_while_the_database_is_busy(self):
         import queue
@@ -276,6 +305,7 @@ class VolumeChangeTests(unittest.TestCase):
             busy.release()
             self.assertFalse(alive, "the answer waited for music._lock")
             self.assertEqual(_stored(real, busy, 1, "videoId, level"), [("sp:fixture", 50)])
+            self.assertTrue(_until(lambda: _writer_done(spy)))
         real.close()
 
     def test_played_segments_are_kept_as_json(self):

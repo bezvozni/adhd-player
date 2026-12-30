@@ -80,9 +80,9 @@ Behaviour:
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
 | `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
-| `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level; the page asks one at a time, or again after 10 s without an answer (#181) |
+| `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level; the page asks one at a time and gives a request up after 10 s without an answer (#181) |
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
-| `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence; answers at once, one writer thread stores the rows in order (#91), and a row it cannot store does not take the others with it; the page sends one at a time, or the next after 10 s without an answer, and a newer page sends the ones an older page still held |
+| `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence; answers at once, one writer thread stores the rows in order (#91), and a row it cannot store does not take the others with it; the page sends one at a time and gives one up after 10 s without an answer, and a newer page sends the ones an older page still held |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
 | `GET /api/ui-version` | the page file's version, for live UI swap |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
