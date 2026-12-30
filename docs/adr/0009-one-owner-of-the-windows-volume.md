@@ -1,6 +1,6 @@
 # ADR-0009: One owner of the Windows volume
 
-- **Status:** Accepted
+- **Status:** Proposed
 - **Date:** 2026-12-30
 - **Decided by:** the owner decided on 2026-12-30 to build the volume module first, as the single owner of the
   Windows volume ([#280](https://github.com/bezvozni/adhd-player/issues/280)); the design is the agent's, in the
@@ -44,8 +44,13 @@ the first module design then found 13 blockers, which the design this ADR record
 - Forbidden: any other writer of the Windows volume (the page, `keys.py`, a route that sets it for someone else), and
   a second copy of the rules in the page or the keys.
 
-Until the switch (a later step of #280) wires the module in, `volume/flow.py` runs nowhere and today's page flow and
-`keys.py` keep working unchanged; new volume behaviour goes into `volume/flow.py`, not into them.
+Until the switch ([#285](https://github.com/bezvozni/adhd-player/issues/285), step 4 of #280) wires the module in,
+`volume/flow.py` runs nowhere and today's page flow and `keys.py` keep working unchanged; new volume behaviour goes into
+`volume/flow.py`, not into them.
+
+This ADR stays Proposed until then. What the tests below check today is that the rules live in `volume/flow.py` and
+hold there. The single-writer part (nothing but `volume/` writes the Windows volume) has no check yet, because the page
+and `keys.py` still write it. The switch adds that check, names it under Verification and marks this ADR Accepted.
 
 ## Alternatives
 
@@ -72,17 +77,18 @@ Until the switch (a later step of #280) wires the module in, `volume/flow.py` ru
   the page's in-place swap. The page and the worker need a small protocol (a state long poll, a page report, the
   acknowledgement by the gain the page plays); a return step up waits for the page, and a page that does not answer
   in 2 s makes the module rest for 30 s. The switch changes the worker, the page and the keys at once and merges as
-  one burst. The check that nothing else writes the Windows volume arrives with the switch.
+  one burst. The check that nothing else writes the Windows volume arrives with the switch (#285).
 
 ## Verification
 
 - `tests/volume/test_flow.py` — an exact example for every rule and edge case of `volume/flow.py`: the drain, the
   settle and the like threshold, the level, the silence clamp, the first look, a level per device, the return with the
-  page's acknowledgement, the key tap, the hold, compare-and-set results, lead entry from old and broken stores, and
-  the flyout regressions of draft PR #276.
+  page's acknowledgement, the key tap, the hold, compare-and-set results (an 'unknown' read-back included), lead entry
+  in either order and from old and broken stores, and the flyout regressions of draft PR #276.
 - `tests/volume/test_flow_invariants.py` — an independent suite written from the flow's contract alone: seeded random
   walks against fake endpoints (two tapers, four grids, compare-and-set) and a page that plays each gain late or never,
   checking after every event that the music is never louder than what the listener already heard or their level,
-  that the level moves only by the listener, and that Windows moves only while the music is audible.
-- `tests/volume/test_mutations.py` — more than 60 single-rule mutations of `volume/flow.py`, each of which must fail
-  one of the two suites above, while the unmutated module passes them all.
+  that the level moves only through gestures the listener made (never at the read-back of the flow's own set), and
+  that Windows moves only while the music is audible.
+- `tests/volume/test_mutations.py` — more than 75 single-rule mutations of `volume/flow.py`, each of which must fail
+  an assertion in one of the two suites above, while the unmutated module passes them all.
