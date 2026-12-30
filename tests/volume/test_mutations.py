@@ -1,6 +1,6 @@
 """A mutation gate for volume/flow.py: breaking any one volume rule must fail a test.
 
-The audit of 2026-12-29 found that 11 of 18 deliberate rule breaks passed the page tests (V19). Here each mutant is a
+The audit of 2026-12-29 found that 11 of 18 deliberate rule breaks passed the page tests. Here each mutant is a
 small edit of the flow's source that breaks one rule; it is loaded in place of `volume.flow`, the flow's tests run
 against it, and at least one of them must fail. The tests are the pinned examples (test_flow.py) and the independent
 invariant walks written from the contract alone (test_flow_invariants.py). The unmutated source must pass them all, so
@@ -99,7 +99,7 @@ MUTANTS = [
      "                # The listener comes first",
      "if False:\n                # The listener comes first"),
     ('R5 a half instead of a third', '(1 - r) / 3', '(1 - r) / 2'),
-    ('R5 the gain takes everything', 'to_gain = min(up, -self.gain_db)', 'to_gain = up'),
+    ('R5 the gain takes everything', 'to_gain = min(up, -gain)', 'to_gain = up'),
     ('R5 a tap near the level still raises', 'AT_LEVEL_DB = 0.05', 'AT_LEVEL_DB = 0.0'),
     ('R5 Windows rises at 100%', 'if not self.routed or self.windows_pct >= 100 or', 'if not self.routed or'),
     ('R5 the tap publishes its gain after the Set', 'isinstance(action, (SetWindows, SetWindowsPct, Like))]',
@@ -290,8 +290,8 @@ MUTANTS = [
     ("R4 a down step's rounding beyond the gain's room is not logged",
      '            if gave > self.gain_db - gain_was + EPS_DB:\n', '            if False:\n'),
     ('follow makes Windows unknown even when no set waits',
-     '        if self.readback is not None:\n            # The set went through to somewhere',
-     '        if True:\n            # The set went through to somewhere'),
+     "        if self.readback is not None:\n            # R5: nobody saw where a tap's Windows part landed",
+     "        if True:\n            # R5: nobody saw where a tap's Windows part landed"),
     ("R4 the endpoint's step is measured from the wrong reading",
      'return abs(db - basis_db) / abs(pct - self.windows_pct)',
      'return abs(db - self.windows_db) / abs(pct - self.windows_pct) + 0.01'),
@@ -334,7 +334,9 @@ MUTANTS = [
      'own=isinstance(action, SetWindows),', 'own=action is not None,'),
     ('R7 no clamp at the first known reading after the gesture took its change',
      "        if late:\n            # R7 at the first known reading, after the gesture took this change.\n"
-     "            self._clamp('windows known', out, kept=kept)\n", ''),
+     "            self._clamp('windows known', out, kept=kept)\n",
+     "        if late:\n            # R7 at the first known reading, after the gesture took this change.\n"
+     "            pass\n"),
     ('R7 the first known reading keeps the mute state the failed read had',
      "                self.muted = bool(muted)\n                # R7: after follow() ended a set's wait",
      "                # R7: after follow() ended a set's wait"),
@@ -420,12 +422,18 @@ MUTANTS = [
      "        return None if windows is None"),
     # The eighth review of #282. A re-adopt while the music may sound keeps heard just before it.
     ('R7 a re-adopt while the music may sound takes older excess off (heard before it is not kept)',
-     "        heard_before = self._heard_last_known() if self.lead and self._may_sound() else None\n",
-     "        heard_before = None\n"),
+     "            heard_before = self.heard_db if self.windows_db is not None else self._heard_last_known()\n",
+     "            heard_before = None\n"),
     ('R7 a re-adopt keeps heard before it although the music is known silent',
-     "if self.lead and self._may_sound() else None", "if self.lead else None"),
+     "        if self.lead and self._may_sound():\n            heard_before",
+     "        if self.lead:\n            heard_before"),
     ('R7 a re-adopt while Windows is unknown keeps nothing (no last Windows known)',
-     "self._heard_last_known() if self.lead and self._may_sound()", "self.heard_db if self.lead and self._may_sound()"),
+     "if self.windows_db is not None else self._heard_last_known()\n", "if self.windows_db is not None else None\n"),
+    # The eleventh review of #282 (probe11b): heard before a re-adopt measured as the clamp measures Windows.
+    ("R7 a re-adopt while a down step's set waits for its read-back takes older excess off (heard before it by the "
+     "set's target, the clamp by Windows as read)",
+     "heard_before = self.heard_db if self.windows_db is not None else self._heard_last_known()\n",
+     "heard_before = self._heard_last_known()\n"),
     ('R7 a re-adopt during a page swap does not keep what it kept until the swap ends',
      "                self._swap = max(self._swap, heard_before)\n", "                pass\n"),
     # A change made during a page swap waits for the new page's first report.
@@ -533,14 +541,77 @@ MUTANTS = [
      "(self._page_sounding or not self._reported)", "True"),
     # key_up never says it raised more than it did (the second review of #285).
     ("R5 a tap's like records what it planned, not what it raised",
-     "        out.append(Like('key', self._moment_now(now), raised,",
-     "        out.append(Like('key', self._moment_now(now), up,"),
+     "tap = {'action': None, 'to_gain': to_gain, 'to_windows': to_windows,",
+     "tap = {'action': None, 'to_gain': up - to_windows, 'to_windows': to_windows,"),
     ("R5 a tap with nothing to raise says raised and records a like",
-     "        if raised <= EPS_DB:\n            # Nothing to raise",
+     "        if to_gain + to_windows <= EPS_DB:\n            # Nothing to raise",
      "        if False:\n            # Nothing to raise"),
-    ("R5 a tap's like counts the Windows part it planned before the snap",
-     "        if to_windows <= EPS_DB:\n            to_windows = 0.0\n        raised = to_gain + to_windows\n",
-     "        raised = to_gain + up - to_gain\n        if to_windows <= EPS_DB:\n            to_windows = 0.0\n"),
+    ("R5 a tap with a gain part of a hundredth or less and no Windows part says raised",
+     "        if to_gain + to_windows <= EPS_DB:\n            # Nothing to raise",
+     "        if to_gain + to_windows <= 0:\n            # Nothing to raise"),
+    # The eleventh review of #282 (probe11 T1): a tap's like and its answer are what its Windows part really raised.
+    ("R5 a tap with a Windows part likes its plan at once, whatever its set does",
+     "            self._tap = tap\n        else:\n            self._tap_like(tap, 0.0, out)\n",
+     "            self._tap_like(tap, to_windows, out)\n        else:\n            self._tap_like(tap, 0.0, out)\n"),
+    ("R5 a tap's like counts its planned Windows part whatever the set did",
+     "        part = 0.0 if landed is None else max(0.0, min(tap['to_windows'], landed))\n",
+     "        part = tap['to_windows']\n"),
+    ("R5 a tap's like counts a Windows part nobody saw land",
+     "        part = 0.0 if landed is None else", "        part = tap['to_windows'] if landed is None else"),
+    ("R5 a tap's like counts what landed beyond the part it asked (an overshoot that comes off the gain)",
+     "max(0.0, min(tap['to_windows'], landed))", "max(0.0, landed)"),
+    ("R5 a tap's like counts a landing below the basis against its gain part",
+     "max(0.0, min(tap['to_windows'], landed))", "min(tap['to_windows'], landed)"),
+    ("R5 a failed tap set leaves its like waiting",
+     "            self._tap_result(action, 0.0, out)\n            return self._finish(before, out)\n"
+     "        if outcome == 'unknown':",
+     "            return self._finish(before, out)\n        if outcome == 'unknown':"),
+    ("R5 a pre-empted ('changed') tap set leaves its like waiting",
+     "            self._tap_result(action, 0.0, out)          # a tap's Windows part did not happen\n", ""),
+    ("R5 a tap set that moved leaves its like waiting",
+     "        self._tap_result(action, after_db - action.basis_db if _finite(after_db) else None, out)\n", ""),
+    ("R5 a tap's read-back leaves its like waiting",
+     "            self._tap_result(action, float(db) - action.basis_db, out)\n", ""),
+    ("R5 a tap's failed re-read leaves its like waiting", "            self._tap_result(action, None, out)\n", ""),
+    ("R5 follow() during a tap's wait leaves its like waiting",
+     "            self._tap_result(self.readback, None, out)\n            # The set went through",
+     "            # The set went through"),
+    ("R5 a device change during a tap's wait leaves its like waiting",
+     "        self._tap_result(self.readback, None, out)      # R5:", "        pass      # R5:"),
+    ("R5 a tap that raised nothing in total still records a like",
+     "        if raised <= EPS_DB:\n            return False", "        if raised < 0:\n            return False"),
+    ("R5 a tap's like takes no raise time", "        self.raise_times.append(tap['at'])\n", ""),
+    ("R5 a tap whose set raised nothing still answers raised",
+     "            self.tap_said = 'raised' if liked else 'no_room'", "            self.tap_said = 'raised'"),
+    ("R5 an earlier tap's set result changes a later tap's answer", "        if tap['last']:", "        if True:"),
+    ("R5 key_up leaves tap_said as it was", "        self.tap_said = said\n        return actions, said",
+     "        return actions, said"),
+    # The eleventh review of #282 (probe11 T2): a tap plans from the gain a page that has not played an up step's lower
+    # gain may still play.
+    ("R5 a tap while an up step waits for the page plans from the lowered gain the page has not played",
+     "        restore = (pending is not None and", "        restore = False and (pending is not None and"),
+    ("R5 a tap gives an up step's gain back although the page plays the lower gain",
+     "pending['phase'] == 'await_page'\n                   and pending['ready_at'] is None)",
+     "pending['phase'] == 'await_page')"),
+    ("R5 a tap with nothing to raise gives a waiting up step's gain back",
+     "with no like.\n            return [], 'no_room'", "with no like.\n            self._restore_up_gain()\n"
+     "            return [], 'no_room'"),
+    ("R5 a tap with nothing to raise clears a pending step",
+     "with no like.\n            return [], 'no_room'", "with no like.\n            self.pending = None\n"
+     "            return [], 'no_room'"),
+    ("R5 a Windows part of a hundredth or less is still sent",
+     "        if to_windows <= EPS_DB:\n            to_windows = 0.0\n",
+     "        if to_windows <= 0:\n            to_windows = 0.0\n"),
+    # The eleventh review of #282 (probe11 R1): a Windows raise made in silence is clamped at its reading.
+    ("R7 a Windows raise made in silence waits for the next tick's clamp (a restart right after it keeps it)",
+     "        elif rose and self.lead and not self.audible:\n", "        elif False:\n"),
+    # The eleventh review of #282: the four points its own mutants found untested.
+    ("R7 a re-adopt counts restarted (heard as the page last played it kept at a re-adopt)",
+     "        if (restarted and not reentry and", "        if (restarted and"),
+    ("R7 a read-back after follow() keeps heard as planned while the hello says the music is paused (only a mute "
+     "counts as silent)",
+     "if gap is not None and gap.get('follow') and not self._may_sound():",
+     "if gap is not None and gap.get('follow') and self.muted:"),
 ]
 
 
@@ -556,7 +627,22 @@ def load(source):
 
 class StopAtFailure(unittest.TestResult):
     """Stops at the first failed assertion. A test that only crashes does not stop the run: a mutant killed by a crash
-    alone would survive the next refactor that removes the crash, so the gate wants an assertion to fail."""
+    alone would survive the next refactor that removes the crash, so the gate wants an assertion to fail. It notes in
+    `times` the longest each test has taken, by test_key."""
+
+    def __init__(self, times=None):
+        super().__init__()
+        self.times = {} if times is None else times
+        self._started = None
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._started = time.monotonic()
+
+    def stopTest(self, test):
+        key = test_key(test)
+        self.times[key] = max(self.times.get(key, 0.0), time.monotonic() - self._started)
+        super().stopTest(test)
 
     def addFailure(self, test, err):
         super().addFailure(test, err)
@@ -569,19 +655,55 @@ class StopAtFailure(unittest.TestResult):
             self.stop()
 
 
-def run_suites(source):
-    """Runs the flow's tests against `source` in place of volume/flow.py; stops at the first failed assertion."""
+_CODE = {}
+
+
+def suite_code(path):
+    """The compiled test file, compiled once per run of the gate: only the flow changes between mutants."""
+    if path not in _CODE:
+        _CODE[path] = compile(path.read_text(encoding='utf-8'), str(path), 'exec')
+    return _CODE[path]
+
+
+def flat(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from flat(test)
+        else:
+            yield test
+
+
+def test_key(test):
+    """A test method's id without its module's gate name or a subtest's parameters, the same for every mutant."""
+    test = getattr(test, 'test_case', test)
+    return test.id().split('._gate_', 1)[-1]
+
+
+def run_suites(source, first=(), times=None):
+    """Runs the flow's tests against `source` in place of volume/flow.py; stops at the first failed assertion. The
+    tests named in `first` (by test_key) run first, in that order, then every other test, the quickest first by
+    `times` (the longest each has taken, which the run updates; a test not run yet counts as quick). The set is always
+    all of them, only the order changes, so a mutant that no test fails still runs every test."""
+    times = {} if times is None else times
     saved = sys.modules['volume.flow'], volume.flow
     try:
         volume.flow = load(source)
-        suite = unittest.TestSuite()
+        tests = []
         for path in SUITES:
-            spec = importlib.util.spec_from_file_location(f'tests.volume._gate_{path.stem}', path)
-            tests = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(tests)
-            suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(tests))
-        result = StopAtFailure()
-        suite.run(result)
+            name = f'tests.volume._gate_{path.stem}'
+            spec = importlib.util.spec_from_loader(name, loader=None, origin=str(path))
+            module = importlib.util.module_from_spec(spec)
+            module.__file__ = str(path)
+            sys.modules[name] = module
+            try:
+                exec(suite_code(path), module.__dict__)
+            finally:
+                del sys.modules[name]
+            tests.extend(flat(unittest.defaultTestLoader.loadTestsFromModule(module)))
+        rank = {key: i for i, key in enumerate(first)}
+        tests.sort(key=lambda test: (rank.get(test_key(test), len(rank)), times.get(test_key(test), 0.0)))
+        result = StopAtFailure(times)
+        unittest.TestSuite(tests).run(result)
         return result
     finally:
         sys.modules['volume.flow'], volume.flow = saved
@@ -594,15 +716,23 @@ class MutationGate(unittest.TestCase):
         self.assertGreater(result.testsRun, 50)
 
     def test_every_mutant_fails_a_test(self):
+        # Each mutant runs the whole set of tests until the first failed assertion. To keep that short, the tests that
+        # failed earlier mutants run first, the quickest of them first, and then the rest, also the quickest first (the
+        # eleventh review of #282: the gate took 55 s of its 60 s limit on a quiet machine and failed once on a loaded
+        # one; most of that was one slow test that ran before the killer of nearly every mutant).
         source = FLOW.read_text(encoding='utf-8')
         self.assertGreaterEqual(len(MUTANTS), 20)
         started = time.monotonic()
+        killers, times = set(), {}
         for rule, old, new in MUTANTS:
             with self.subTest(rule):
                 self.assertEqual(source.count(old), 1, 'the mutant no longer applies to flow.py: update it')
-                result = run_suites(source.replace(old, new))
+                first = sorted(killers, key=lambda key: times.get(key, 0.0))
+                result = run_suites(source.replace(old, new), first=first, times=times)
                 self.assertTrue(result.failures, 'no test assertion fails when this rule is broken'
                                 + (f' (only errors: {result.errors[0][0].id()})' if result.errors else ''))
+                if result.failures:
+                    killers.add(test_key(result.failures[0][0]))
         self.assertLess(time.monotonic() - started, 60)
 
 

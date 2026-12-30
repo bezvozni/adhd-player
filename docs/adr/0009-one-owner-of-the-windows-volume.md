@@ -56,8 +56,8 @@ and `keys.py` still write it. The switch adds that check, names it under Verific
 
 - **The rules in the page, as a JavaScript module.** The page cannot be the single writer: several pages can be open,
   a page swaps itself in place on an update and the live host reruns the old code when the new one fails, so two
-  generations or two windows move Windows at once (audit V5). The page only sees Windows through polls, so it has to
-  guess which changes were its own (V2, V11).
+  generations or two windows move Windows at once (#180). The page only sees Windows through polls, so it has to
+  guess which changes were its own, and the audit of 2026-12-29 found it guessing wrong.
 - **The keys process as the owner.** `keys.py` has no HTTP server, restarts whenever its code changes, and cannot know
   whether music sounds or which page leads.
 - **A volume state file in the worker.** It goes stale while an old page leads, and publishing it as the gain makes
