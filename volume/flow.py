@@ -41,6 +41,11 @@ R3  Level: the listener sets it with the Windows volume. A gesture settles SETTL
     and the gesture settles SETTLE_MS after it. When the flow's own SetWindows went through unseen (a second failed
     read keeps that), that reading moves the gesture's start by all that moved meanwhile, up or down, so none of it
     counts. A first hold step whose re-read fails opens no gesture (none is open yet): its lowering sets no level.
+    During an in-place page swap, from the new page's lead entry to its first report, nobody knows whether the music
+    sounds: a change made then while not muted waits for that report, and the gesture neither settles nor loses that
+    change to a silence clamp meanwhile. A first report that says the music sounds makes the change sounded; one that
+    says it does not, or no report before the swap ends, leaves it made in silence. A change of lead or of device before
+    that report settles the gesture with the change counted as made in silence (the eighth review of #282).
 R4  Return: while audible and nothing else is going on, Windows moves toward WINDOWS_HOME (the owner 2026-12-08), one
     step at most every MOVE_EVERY_MS, each step made up by the gain. Down: Windows first, then the gain up by all
     Windows gave, rounding included, as far as the gain's room to 0 dB allows; a move beyond that room only makes the
@@ -76,12 +81,20 @@ R7  Silence clamp: while the music does not sound, at the moment it starts sound
     Lead entry clamps whether or not the page already sounds, and whichever of page() and adopt() comes first. After
     an in-place page swap (follow(), then lead entry) the music may still sound, so until the new page's first report
     after that lead entry the clamp there, the one when that report says it sounds, and the silence clamps meanwhile
-    keep heard as it was just before follow(), while the music may sound: no report since said it stopped, a page
-    reported within SOUNDING_STALE_MS, and Windows is neither muted nor under SILENT_PCT (the seventh review of #282).
-    So the swap is never an audible drop: older excess over the level comes off at the next silence, and only what is
-    over both (a page that plays louder, Windows raised while nobody led) comes off at once. A newer, lower level from
-    the store waits for that silence too (an accepted cost: never louder than before the swap). Otherwise, a re-adopt
-    included, lead entry clamps to the level even while the music sounds.
+    keep heard as it was just before follow(), and as it was right after the last change of a gesture made during the
+    swap (R3), while the music may sound: no report since said it stopped, a page reported within SOUNDING_STALE_MS,
+    and Windows is neither muted nor under SILENT_PCT (the seventh and eighth reviews of #282). The swap's heard ends
+    SOUNDING_STALE_MS after follow() if no lead entry came, whatever reports come meanwhile. So the swap is never an
+    audible drop: older excess over the level comes off at the next silence, and only what is over both (a page that
+    plays louder, Windows raised while nobody led) comes off at once. A re-adopt (adopt while leading, as when the new
+    page's report came before follow() or follow() was lost) while the music may sound (the page sounds or the swap's
+    heard holds; not muted; Windows not known under SILENT_PCT) keeps heard just before it, by the flow's Windows (the
+    last known while a failed read left it unknown) and its own gain: the gain becomes the lower of the flow's and the
+    page's, and the clamp takes nothing more off; during a swap that heard stays kept until the swap ends. A newer,
+    lower level from the store waits for that silence too (an accepted cost: never louder than before). A re-adopt
+    while the music is known silent (paused, muted, Windows under SILENT_PCT, no report for SOUNDING_STALE_MS) clamps
+    to the level, and so does a lead entry after follow() once the swap has ended, or with no swap, even while the
+    music sounds.
 R8  First look: no level known for this device and the music sounds with no gesture open: the level is what is heard
     (dev/SPEC.md V8).
 R9  One level per output device; '' holds a level set before the device was known. The gain is one value.
@@ -183,7 +196,7 @@ class Flow:
         self.eff_inc_db = 0.0             # R4: the endpoint's step where the last step landed, 0.0 = not learned
         self.eff_at_db = None             # R4: where that was; the step counts only while Windows is still there
         self.routed = True                # the page's audio goes to this endpoint
-        self.gesture = None               # R3: {'start_db', 'last_at', 'sounded', 'heard', 'moment', 'source'}
+        self.gesture = None               # R3: {'start_db', 'last_at', 'sounded', 'heard', 'maybe', 'moment', 'source'}
         self.pending = None               # R4: {'kind', 'phase', 'target_gain', 'want', 'deadline', 'ready_at'}
         self.hold = None                  # R6: {'id', 'last_repeat'}
         self.readback = None              # a SetWindows or SetWindowsPct whose outcome was 'unknown'
@@ -206,6 +219,7 @@ class Flow:
         # R7: heard just before follow(), by the last Windows known, while the music may have sounded then; the clamps
         # keep it until the new page's first report after the next lead entry (an in-place page swap). None otherwise.
         self._swap = None
+        self._swap_at = now               # R7: when follow() kept it; with no lead entry it ends 15 s later
 
     # ---- what the rules read ----
 
@@ -246,8 +260,24 @@ class Flow:
         return None if windows is None or self.gain_db is None else windows + self.gain_db
 
     def _swap_kept(self) -> float | None:
-        """R7 during an in-place page swap: heard just before follow(), while the music may still sound; else None."""
-        return self._swap if self._swap is not None and self._may_sound() else None
+        """R7 during an in-place page swap, while the music may still sound: heard just before follow(), or heard right
+        after the last change of a gesture made during the swap when that is higher (R3: its change waits for the first
+        report); else None."""
+        if self._swap is None or not self._may_sound():
+            return None
+        maybe = self.gesture['maybe'] if self.gesture is not None else None
+        return self._swap if maybe is None else max(self._swap, maybe['heard_db'])
+
+    def _end_swap(self, sounded: bool) -> None:
+        """R3, R7: an in-place page swap ends. A change a gesture made during it while not muted was waiting for the
+        new page's first report: it counts as sounded only when the report that ends the swap says the music sounds,
+        else as made in silence (no report before the swap ends included; the eighth review of #282)."""
+        gesture = self.gesture
+        if gesture is not None and gesture['maybe'] is not None:
+            if sounded:
+                gesture['heard'], gesture['sounded'] = gesture['maybe'], True
+            gesture['maybe'] = None
+        self._swap = None
 
     def state(self) -> dict:
         return {'lead': self.lead, 'gainDb': self.gain_db, 'levelDb': self.level_db, 'levels': dict(self.levels),
@@ -265,13 +295,19 @@ class Flow:
         A level the flow's own follow() just settled stays when the store's view of that device (its levels after its
         '' level moved and its ceilingDb filled) still holds the level from before the settle, or nothing when there
         was none (R3). It ends with the silence clamp (R7) whether or not the page sounds, so the result is the same
-        whichever of page() and adopt() the owner calls first. After follow(), while the music may sound, the clamp
-        keeps heard as it was just before follow() (an in-place page swap is never an audible drop): it lowers the page
-        only by what is over both that and the level, a page that plays louder or Windows raised while nobody led
-        (audit V14). Otherwise (a re-adopt, music known silent) it clamps to the level, a level the store filled for a
-        device the flow had none for included. While a failed read left Windows unknown, it clamps with the last
-        Windows known."""
+        whichever of page() and adopt() the owner calls first. After follow(), while the swap's heard holds and the
+        music may sound, the clamp keeps heard as it was just before follow() (an in-place page swap is never an
+        audible drop): it lowers the page only by what is over both that and the level, a page that plays louder or
+        Windows raised while nobody led (audit V14). A re-adopt while the music may sound (the page sounds or the swap's
+        heard holds; not muted; Windows not known under SILENT_PCT) keeps heard just before it, the flow's Windows (the
+        last known while a failed read left it unknown) plus its own gain: the gain becomes the lower of the flow's and
+        the page's, and the clamp takes nothing more off, so older excess and a level the store filled for a device
+        the flow had none for wait for the next silence. Otherwise (the music known silent, or a lead entry once the
+        swap has ended or with none) it clamps to the level, even while the music sounds. While a failed read left
+        Windows unknown, it clamps with the last Windows known."""
         before, out = self.state(), []
+        # R7: a re-adopt while the music may sound keeps what is heard just before it (the eighth review of #282).
+        heard_before = self._heard_last_known() if self.lead and self._may_sound() else None
         if self.lead:
             # R3: a re-adopt ends an open gesture; it settles now, so the clamp below cannot undo the listener's raise.
             self._settle(now, out, why='adopt')
@@ -328,17 +364,26 @@ class Flow:
         out.append(Log('adopt', {'gain_db': self.gain_db, 'level_db': self.level_db}))
         # R7 at lead entry; while a failed read left Windows unknown, with the last Windows known: the page's gain may
         # be louder than the level there, and nothing else would clamp before Windows is read again. After follow(),
-        # while the music may sound, heard just before it stays (the seventh review of #282).
-        self._clamp('lead entry', out, last_known=True, kept=self._swap_kept())
+        # while the music may sound, heard just before it stays (the seventh review of #282); at a re-adopt, heard just
+        # before the re-adopt: a page swap whose follow() was lost, or whose new page reported first, is never an
+        # audible drop either (the eighth review of #282).
+        kept = self._swap_kept()
+        if heard_before is not None:
+            kept = heard_before if kept is None else max(kept, heard_before)
+            if self._swap is not None:
+                # A re-adopt during a swap: what it keeps stays kept until the swap ends, so the next silence clamp
+                # does not take off a change it settled as made in silence while the music may still sound.
+                self._swap = max(self._swap, heard_before)
+        self._clamp('lead entry', out, last_known=True, kept=kept)
         return self._finish(before, out, always=True)
 
     def follow(self, now: int) -> list:
         """Lead off: an old page runs its own flow. Levels, raises and Windows are kept; an open gesture settles now.
         While the music may sound, heard just before this (by the last Windows known) is kept for the clamps of the
-        next lead entry (R7: an in-place page swap). A set waiting for its read-back stops waiting, and Windows is
-        unknown until the next reading: the owner's read-back, which is then a new baseline. The next lead entry clamps
-        with it (R7), or, if the lead entry came first, that reading clamps (Windows known again). Called again while
-        following, it changes nothing."""
+        next lead entry (R7: an in-place page swap), for SOUNDING_STALE_MS if no lead entry comes. A set waiting for
+        its read-back stops waiting, and Windows is unknown until the next reading: the owner's read-back, which is
+        then a new baseline. The next lead entry clamps with it (R7), or, if the lead entry came first, that reading
+        clamps (Windows known again). Called again while following, it changes nothing."""
         before, out = self.state(), []
         if self.lead:
             # R3: the lead ends, so the gesture does: what the listener set while the music sounded is kept. The next
@@ -349,6 +394,7 @@ class Flow:
             # R7: the page may swap itself in place while the music plays on (the seventh review of #282). Heard just
             # before the swap is kept for the clamps until the new page's first report after the next lead entry.
             self._swap = self._heard_last_known() if self._may_sound() else None
+            self._swap_at = now
         if self.readback is not None:
             # The set went through to somewhere the flow has not read: Windows is unknown until the next reading, so
             # that reading is never taken for the listener's change, even if a new lead entry comes before it.
@@ -416,7 +462,7 @@ class Flow:
     def page(self, sounding: bool, moment: dict | None, applied_db: float | None, routed: bool, now: int) -> list:
         """A report from the active page: whether music sounds, where it is, the gain it plays, where its audio goes.
         The first report after a lead entry ends a page swap's kept heard (R7), and so does any report that the music
-        does not sound."""
+        does not sound; it also says whether a change a gesture made during the swap sounded (R3)."""
         before, out = self.state(), []
         sounding = bool(sounding)
         if sounding and not self.sounding:
@@ -425,7 +471,8 @@ class Flow:
             # in-place page swap's lead entry keeps heard from before the swap: the music may have played on.
             self._clamp('starts sounding', out, last_known=True, kept=self._swap_kept())
         if self.lead or not sounding:
-            self._swap = None
+            # R3, R7: this report ends the swap, and it judges a change made during it (the eighth review of #282).
+            self._end_swap(sounding)
         self._page_sounding = sounding
         self._page_at = now
         self._moment = dict(moment) if isinstance(moment, dict) else None
@@ -546,8 +593,13 @@ class Flow:
             self._page_sounding = False
             out.append(Log('stale', {'since_ms': now - self._page_at}))
         if self._swap is not None and now - self._page_at >= SOUNDING_STALE_MS:
-            # The same for a page swap: no new page has reported for 15 s, so the music no longer may sound (R7).
-            self._swap = None
+            # The same for a page swap: no new page has reported for 15 s, so the music no longer may sound (R7), and a
+            # change made during the swap was made in silence (R3).
+            self._end_swap(False)
+        if self._swap is not None and not self.lead and now - self._swap_at >= SOUNDING_STALE_MS:
+            # The swap's heard belongs to an in-place swap: with no lead entry 15 s after follow() it ends, whatever
+            # reports come while following. Kept through a long follow, it weakened V14 (the eighth review of #282).
+            self._end_swap(False)
         self._pending_tick(now, out)
         if self.hold is not None:
             if now - self.hold['last_repeat'] > HOLD_LEASE_MS:
@@ -559,7 +611,8 @@ class Flow:
         if self.lead and not self.audible:
             # R7. While a failed read left Windows unknown, with the last Windows known, but only while the flow knows
             # the music is silent (not sounding, or muted): music that may sound is not clamped, so nothing is heard.
-            # After an in-place page swap, before the new page's first report, heard from before the swap stays.
+            # After an in-place page swap, before the new page's first report, heard from before the swap stays, and
+            # so does heard right after a change made during it.
             self._clamp('silence', out, last_known=not self.sounding or self.muted, kept=self._swap_kept())
         self._first_look(out)
         self._drain(now, out)
@@ -723,14 +776,21 @@ class Flow:
             opened = self.gesture is None
             if opened:
                 self.gesture = {'start_db': self.windows_db, 'last_at': now, 'sounded': False, 'heard': None,
-                                'moment': self._moment_now(now), 'source': source}
+                                'maybe': None, 'moment': self._moment_now(now), 'source': source}
             self.gesture['last_at'] = now
+            record = {'net_db': db - self.gesture['start_db'], 'windows_db': db, 'gain_db': self.gain_db,
+                      'heard_db': db + self.gain_db}
             if heard_now:
                 # R3: what the listener heard right after their last change while the music sounded decides the
                 # gesture. A change made after it in silence just moves Windows, so it does not touch this record.
                 self.gesture['sounded'] = True
-                self.gesture['heard'] = {'net_db': db - self.gesture['start_db'], 'windows_db': db,
-                                         'gain_db': self.gain_db, 'heard_db': db + self.gain_db}
+                self.gesture['heard'] = record
+            elif not muted and self._swap is not None:
+                # R3: during an in-place page swap, before the new page's first report, nobody knows whether the music
+                # sounds. The change waits for that report (see _end_swap); meanwhile the gesture does not settle and
+                # the silence clamps keep it (the eighth review of #282: taken as silent, a raise to 40% was lost and
+                # the next tick took 3.8 dB off while the music played).
+                self.gesture['maybe'] = record
             if self.pending is not None and self.pending['phase'] == 'await_page':
                 # The listener comes first: an up step still waiting for the page is dropped, its gain stays lower.
                 self.pending = None
@@ -742,10 +802,20 @@ class Flow:
             # R7 at the first known reading, after the gesture took this change.
             self._clamp('windows known', out, kept=kept)
 
-    def _verdict(self, gesture) -> str | None:
-        """R3: what a gesture says by its last change while the music sounded: 'raise', 'lower' or None (too small,
-        or no sound at any moment of it; the owner 2026-12-29, #104)."""
-        record = gesture['heard'] if gesture is not None else None
+    @staticmethod
+    def _record(gesture, maybe=False) -> dict | None:
+        """R3: a gesture's record of its last change while the music sounded. maybe: with none yet, the last change
+        made during an in-place page swap, which waits for the new page's first report (the clamps keep it)."""
+        if gesture is None:
+            return None
+        if gesture['heard'] is None and maybe:
+            return gesture['maybe']
+        return gesture['heard']
+
+    @staticmethod
+    def _verdict(record) -> str | None:
+        """R3: what a gesture says by its record: 'raise', 'lower' or None (too small, or no sound at any moment of
+        it; the owner 2026-12-29, #104)."""
         if record is None:
             return None
         if record['net_db'] >= RAISE_DB:
@@ -754,25 +824,32 @@ class Flow:
             return 'lower'
         return None
 
-    def _gesture_level(self, gesture) -> float | None:
-        """R3: the level once this gesture settles. A raise never lowers it (the owner 2026-12-30, #104)."""
-        verdict, level = self._verdict(gesture), self.level_db
+    def _gesture_level(self, gesture, maybe=False) -> float | None:
+        """R3: the level once this gesture settles (maybe: if a change waiting for a page swap's first report turns
+        out sounded). A raise never lowers it (the owner 2026-12-30, #104)."""
+        record = self._record(gesture, maybe)
+        verdict, level = self._verdict(record), self.level_db
         if verdict == 'raise':
-            heard = gesture['heard']['heard_db']
+            heard = record['heard_db']
             return heard if level is None else max(level, heard)
         if verdict == 'lower':
-            return gesture['heard']['heard_db']
+            return record['heard_db']
         return level
 
     def _settle(self, now, out, why='quiet') -> None:
         """R3: a gesture with no change for SETTLE_MS is done (or ends with the lead or the device); its record
         decides. Not for quiet while a failed read left Windows unknown: the listener may be moving Windows unseen,
-        and the first known reading is that gesture's next change, so the settle comes SETTLE_MS after it."""
+        and the first known reading is that gesture's next change, so the settle comes SETTLE_MS after it. Not for
+        quiet either while a change made during an in-place page swap waits for the new page's first report; follow(),
+        adopt() and device() settle it with that change counted as made in silence."""
         gesture = self.gesture
         if gesture is None or (why == 'quiet' and (now - gesture['last_at'] < SETTLE_MS or self.windows_db is None)):
             return
+        if why == 'quiet' and gesture['maybe'] is not None:
+            return                        # R3: the first report after the swap says whether the change sounded
         self.gesture = None
-        level, verdict, record = self.level_db, self._verdict(gesture), gesture['heard']
+        record = gesture['heard']
+        level, verdict = self.level_db, self._verdict(record)
         if record is not None:
             net = record['net_db']
         else:
@@ -796,13 +873,15 @@ class Flow:
         left where it is. last_known: while a failed read left Windows unknown, clamp with the last Windows known
         (without it, no clamp then). kept: heard at or under this stays even over the level (the first known reading
         after a failed read takes off only what rose meanwhile; an in-place page swap takes off nothing heard before
-        it)."""
+        it, nor what a change during it left heard; a re-adopt takes off nothing heard before it)."""
         windows = self.windows_db
         if windows is None and last_known and self._gap is not None:
             windows = self._gap['db']
         if not self.lead or windows is None or self.gain_db is None:
             return
-        ceiling = self._gesture_level(self.gesture)
+        # A change made during an in-place page swap counts here until the new page's first report says whether it
+        # sounded (R3): no silence clamp takes it off meanwhile (the eighth review of #282).
+        ceiling = self._gesture_level(self.gesture, maybe=True)
         if ceiling is None:
             return
         if kept is not None:

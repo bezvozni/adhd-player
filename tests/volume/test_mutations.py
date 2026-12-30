@@ -21,7 +21,7 @@ FLOW = ROOT / 'volume' / 'flow.py'
 SUITES = [ROOT / 'tests' / 'volume' / 'test_flow.py', ROOT / 'tests' / 'volume' / 'test_flow_invariants.py']
 
 # The clamps at lead entry, when the music starts, at a failed read and at a tick, as several mutants break them.
-LEAD_CLAMP = "        self._clamp('lead entry', out, last_known=True, kept=self._swap_kept())\n"
+LEAD_CLAMP = "        self._clamp('lead entry', out, last_known=True, kept=kept)\n"
 STARTS_CLAMP = "            self._clamp('starts sounding', out, last_known=True, kept=self._swap_kept())\n"
 FAILED_READ_CLAMP = ("                self._clamp('silence', out, last_known=not self.sounding or self.muted, "
                      "kept=self._swap_kept())\n")
@@ -29,6 +29,7 @@ FAILED_READ_COMMENT = (
     "            # R7 before Windows is forgotten: while the music is silent, the clamp the next tick would have made "
     "comes\n            # now, with the last Windows known. Otherwise a raise the flow saw in silence would sound "
     "when the music\n            # starts while Windows is unknown (the sixth review of #282).\n")
+IGNORE_MAY = '(self._swap if self._swap_kept() is None else self._swap_kept())'
 TICK_CLAMP = ("            self._clamp('silence', out, last_known=not self.sounding or self.muted, "
               "kept=self._swap_kept())\n        self._first_look(out)")
 
@@ -151,9 +152,9 @@ MUTANTS = [
     # The review of #282, step 1: a raise the listener made while the music sounded must survive a pause before it
     # settles, and a change made only in silence must not come back louder.
     ('R3 the silence clamp takes back a sounded raise before it settles',
-     'ceiling = self._gesture_level(self.gesture)', 'ceiling = self.level_db'),
+     'ceiling = self._gesture_level(self.gesture, maybe=True)', 'ceiling = self.level_db'),
     ('R3 the settle takes heard at the settle, not what the listener heard',
-     "            heard = gesture['heard']['heard_db']\n", '            heard = self.heard_db\n'),
+     "            heard = record['heard_db']\n", '            heard = self.heard_db\n'),
     ('R3 a raise that goes on in silence counts in full', '            if heard_now:\n',
      "            if heard_now or self.gesture['sounded']:\n"),
     ('R3 the gesture keeps its first sounded change, not its last', '            if heard_now:\n',
@@ -388,8 +389,8 @@ MUTANTS = [
      "            kept = gap['db'] + self.gain_db"),
     ('R7 a second failed read clamps while the music may sound (heard)', FAILED_READ_CLAMP,
      FAILED_READ_CLAMP.replace('last_known=not self.sounding or self.muted', 'last_known=True')),
-    ('R7 lead entry after follow() takes older excess off while the music may sound', LEAD_CLAMP,
-     LEAD_CLAMP.replace(', kept=self._swap_kept()', '')),
+    ('R7 lead entry after follow() takes older excess off while the music may sound',
+     '        kept = self._swap_kept()\n', '        kept = None\n'),
     ('R7 the first report after a page swap takes older excess off while the music plays', STARTS_CLAMP,
      STARTS_CLAMP.replace(', kept=self._swap_kept()', '')),
     ("R7 a tick before a page swap's first report takes older excess off", TICK_CLAMP,
@@ -399,12 +400,10 @@ MUTANTS = [
     ('R7 a page swap keeps heard from before follow() although the music was known silent then',
      "            self._swap = self._heard_last_known() if self._may_sound() else None\n",
      "            self._swap = self._heard_last_known()\n"),
-    ('R7 a page swap outlives the first report after the lead entry',
-     "        if self.lead or not sounding:\n            self._swap = None\n",
-     "        if not sounding:\n            self._swap = None\n"),
+    ('R7 a page swap outlives the first report after the lead entry (a change made during it is never judged)',
+     "        if self.lead or not sounding:\n", "        if not sounding:\n"),
     ('R7 a report that the music is silent does not end a page swap',
-     "        if self.lead or not sounding:\n            self._swap = None\n",
-     "        if self.lead:\n            self._swap = None\n"),
+     "        if self.lead or not sounding:\n", "        if self.lead:\n"),
     ('R7 a page swap outlives a page that stopped reporting',
      "        if self._swap is not None and now - self._page_at >= SOUNDING_STALE_MS:\n", "        if False:\n"),
     ('R7 a page swap keeps heard while Windows is muted',
@@ -415,6 +414,63 @@ MUTANTS = [
     ('R7 a page swap while Windows is unknown keeps nothing (no last Windows known)',
      "        windows = self.windows_db if self.windows_db is not None else (self._gap or {}).get('db')\n",
      "        windows = self.windows_db\n"),
+    # The eighth review of #282. A re-adopt while the music may sound keeps heard just before it.
+    ('R7 a re-adopt while the music may sound takes older excess off (heard before it is not kept)',
+     "        heard_before = self._heard_last_known() if self.lead and self._may_sound() else None\n",
+     "        heard_before = None\n"),
+    ('R7 a re-adopt keeps heard before it although the music is known silent',
+     "if self.lead and self._may_sound() else None", "if self.lead else None"),
+    ('R7 a re-adopt while Windows is unknown keeps nothing (no last Windows known)',
+     "self._heard_last_known() if self.lead and self._may_sound()", "self.heard_db if self.lead and self._may_sound()"),
+    ('R7 a re-adopt during a page swap does not keep what it kept until the swap ends',
+     "                self._swap = max(self._swap, heard_before)\n", "                pass\n"),
+    # A change made during a page swap waits for the new page's first report.
+    ('R3 a change during a page swap is taken as made in silence at once (lost, and clamped while it may sound)',
+     "                self.gesture['maybe'] = record\n", "                pass\n"),
+    ('R3 a first report that says the music is silent still makes a change during the swap sounded',
+     "            if sounded:\n                gesture['heard']",
+     "            if True:\n                gesture['heard']"),
+    ('R3 a gesture settles while its change during a page swap waits for the first report',
+     "        if why == 'quiet' and gesture['maybe'] is not None:\n", "        if False:\n"),
+    ('R3 a silence clamp takes off a change during a page swap while muted, before the first report says',
+     "ceiling = self._gesture_level(self.gesture, maybe=True)", "ceiling = self._gesture_level(self.gesture)"),
+    ('R7 a small change during a page swap is taken off while the music may sound',
+     "        return self._swap if maybe is None else max(self._swap, maybe['heard_db'])\n",
+     "        return self._swap\n"),
+    ('R3 a page swap that ends with no report keeps its waiting change for a later report',
+     "            # change made during the swap was made in silence (R3).\n            self._end_swap(False)\n",
+     "            # change made during the swap was made in silence (R3).\n            self._swap = None\n"),
+    ('R3 the first known reading after a failed read takes off a change during a page swap before the first report',
+     "        ceiling = self._gesture_level(self.gesture, maybe=True)\n",
+     "        ceiling = self._gesture_level(self.gesture, maybe=why != 'windows known')\n"),
+    ('R3 a change made while muted during a page swap waits for the first report too',
+     "            elif not muted and self._swap is not None:\n", "            elif self._swap is not None:\n"),
+    ('R3 a change of lead settles a change made during a page swap as sounded',
+     "        record = gesture['heard']\n        level, verdict",
+     "        record = self._record(gesture, maybe=True)\n        level, verdict"),
+    # The swap's heard ends SOUNDING_STALE_MS after follow() without a lead entry, whatever reports come.
+    ('R7 a page swap outlives a long follow while reports come',
+     "        if self._swap is not None and not self.lead and now - self._swap_at >= SOUNDING_STALE_MS:\n",
+     "        if False:\n"),
+    ('R7 a page swap ends 30 s after follow()', "now - self._swap_at >= SOUNDING_STALE_MS",
+     "now - self._swap_at >= 2 * SOUNDING_STALE_MS"),
+    ('R7 follow() does not note when the swap began', "            self._swap_at = now\n", ''),
+    # The music may sound only while not muted and Windows is not known under SILENT_PCT, at every clamp (the eighth
+    # reviewer's Me, Mf, Mm, Mo, Ml, Ma). IGNORE_MAY keeps the swap's heard whatever the music does, and only that.
+    ("R7 a tick keeps a page swap's heard while the music is known silent", TICK_CLAMP,
+     TICK_CLAMP.replace('kept=self._swap_kept()', 'kept=' + IGNORE_MAY)),
+    ("R7 lead entry keeps a page swap's heard while the music is known silent",
+     '        kept = self._swap_kept()\n', '        kept = ' + IGNORE_MAY + '\n'),
+    ("R7 a failed read keeps a page swap's heard while the music is known silent", FAILED_READ_CLAMP,
+     FAILED_READ_CLAMP.replace('kept=self._swap_kept()', 'kept=' + IGNORE_MAY)),
+    ("R7 the first report keeps a page swap's heard while Windows is muted", STARTS_CLAMP,
+     STARTS_CLAMP.replace('kept=self._swap_kept()', 'kept=' + IGNORE_MAY)),
+    ('R7 follow() keeps heard whenever the page sounds, muted or under 2% too',
+     "            self._swap = self._heard_last_known() if self._may_sound() else None\n",
+     "            self._swap = self._heard_last_known() if self.sounding else None\n"),
+    ('R7 Windows under 2% (or with no percent) counts as music that may sound',
+     "        return self.windows_db is None or (self.windows_pct is not None and self.windows_pct >= SILENT_PCT)\n",
+     "        return True\n"),
 ]
 
 
