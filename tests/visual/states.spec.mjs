@@ -105,17 +105,17 @@ test.describe('sound', () => {
   });
 
   // Issue #112: the tails of g, j, p, y and the marks under ș, ţ, ç are drawn up to 2 px below the title's text box.
-  // At 2:11 of 3:20 the card is 29 px: the box ends at 28 px and the tails at 30, so the title has gone whole rather
-  // than lose the bottom of its tails to the edge (an allowance of 1 px would keep it and cut the comma under Ș).
+  // At 2:10 of 3:20 the card is 29 px (until 2:12): the box ends at 28 px and the tails at 30, so the title has gone
+  // whole rather than lose the bottom of its tails to the edge (1 px of room would keep it and cut the comma under Ș).
   test('a track whose title has tails below the letters plays late', async ({ player, standin, page }) => {
     const mistral = TRACKS.find((track) => track.videoId === 'mistral');
     standin.catalog = [mistral, ...TRACKS.filter((track) => track !== mistral)];
     await player.open();
     await player.untilHeard('mistral');
     await player.untilDrawn();
-    await page.evaluate(() => window.__ear.jump(131));
-    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(131);
-    const facts = await player.check('tails-late', { hold: 131 });
+    await page.evaluate(() => window.__ear.jump(130));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(130);
+    const facts = await player.check('tails-late', { hold: 130 });
     if (facts.shows.layout === 'list') expect(facts.shows.title.seen, 'the title has gone whole').toBe('no');
   });
 
