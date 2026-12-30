@@ -53,7 +53,7 @@ These rules come from the owner and override convenience in any rewrite:
 | HTTP server | `127.0.0.1:8791`, JSON API plus the page and `/api/audio` with byte Range. | `player.py` |
 | Volume owner | One thread of the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It runs the volume rules and leads the active page's gain (section 9, ADR-0009). | `volume/owner.py`, `volume/flow.py` |
 | Page | `player.html`, one self-contained file with no framework. It owns playback and the layout, plays the gain the volume owner gives, and reports every real event to the worker. | `player.html` |
-| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands through `/api/cmd`: the worker hands the volume commands to the volume owner while it leads, and the rest to the page. | `keys.py`, `desktop/windows/__init__.py` |
+| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands through `/api/cmd`: the worker hands the volume commands to the volume owner whenever it runs (it handles a hold itself and sends a tap to the page while it follows), and the rest to the page. | `keys.py`, `desktop/windows/__init__.py` |
 | Window | Windows exe shell (C# WinForms + WebView2) with its own title bar and tray. Alternatives kept: Chrome `--app` PWA window and an Electron shell. | `desktop/windows/exe/*.cs`, `app/`, `desktop/main.js` |
 | Desktop adapter | The only code that knows the OS. Everything else calls `desktop.*`. | `desktop/__init__.py`, `desktop/windows/`, `desktop/portable.py` |
 
@@ -80,7 +80,7 @@ Behaviour:
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
-| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner while it leads, and its answer says `volume: "owner"` and what the tap did (`said`) |
+| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner whenever it runs, and its answer says `volume: "owner"` and what the tap did (`said`); with no Windows endpoint it answers a new hold without `volume: "owner"`, so the keys lower Windows themselves |
 | `GET /api/volume/state?token=` | the volume owner's state (section 9); an empty, stale or other-boot token answers at once, the current one waits up to 10 s for the next change; 404 when no owner runs |
 | `POST /api/volume/page` | the page's report `{pid, gen, protocol, sounding, appliedGainDb, moment, store, leaving?}`; `{ok: true}` at once, 400 on bad types, 404 when no owner runs |
 | `GET/POST /api/volume` | system volume `{volume 0–100, db}`, read on the owner thread; POST sets `db` or level only while the owner follows an older page, and sets nothing while it leads |
@@ -532,12 +532,12 @@ publishes the gain, which the page it leads plays.
 | V6 Persistence | The gain, the levels, the raises and the drain time live in the page's `localStorage` (`adhd-player.volume-flow`, never renamed), written only by the page the owner leads or led last. The owner re-reads them from the page's report each time it starts leading, so a new run never starts louder; the worker keeps no volume file. The live UI swap hands them over (2.6). | `VOLUME_STORE`, `Flow.adopt` |
 | V7 Mirror | The page holds `GET /api/volume/state`; the owner's Endpoint callback wakes it at a change of Windows, and a sanity read every 5 s catches a missed event. Unknown volume answers at once. An older page holds `/api/volume-wait`, which the owner thread wakes the same way. | `test_volume_routes.py::test_the_current_token_waits_for_the_next_publish`, `test_volume_wait_wakes_on_a_change`; `test_owner_endpoint.py` |
 | V8 First look | With no level known for the output device, the first moment the music sounds with no gesture open makes what is heard the level (R8). | `Flow._first_look` |
-| V9 Guest | Guest and preview pages play at 0 dB, report nothing and are never led. | `GUEST`, `PREVIEW`; `testVolumeGuestAndPreview` |
+| V9 Guest | A guest plays at 0 dB (V25); a preview keeps the stored gain and draws no scale. Neither reports, writes the store or is led. | `GUEST`, `PREVIEW`; `testVolumeGuestAndPreview` |
 
 Lead and follow: the owner leads the active page (`page_bus.py`, the one that gets the key commands) once that page's
 latest report on `POST /api/volume/page` says protocol 2, it is not leaving, and its generation was not replaced.
 Otherwise it follows: an older page runs its own flow through `/api/volume`, and a protocol-2 page that is not led
-keeps the gain it plays. The page reports what sounds (`moment`: the track that sounds, its queue occurrence and
+keeps the gain it plays (while the owner leads another window, that window's gain). The page reports what sounds (`moment`: the track that sounds, its queue occurrence and
 position, never the next track that has not started, #319) and the gain it plays, at once on a change and every 5 s
 while the music sounds (`testVolumeReportCadence`, `testVolumeMomentNamesTheSoundingTrack`). Against an older worker,
 whose owner routes answer 404, the page plays its stored gain, draws the scale from `GET /api/volume`, and a tap

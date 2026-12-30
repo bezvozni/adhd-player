@@ -54,8 +54,9 @@ PROTOCOL = 2                      # the page protocol the owner leads
 COMMANDS = ('volup', 'voldown', 'volcancel')
 TICK_MS = 250                     # flow.tick and the lead check
 SANITY_MS = 5_000                 # a plain read even with no event, in both modes
-BROWSER_MS = 5_000                # browser_session_active() while the music sounds
-ROUTED_FALSE_AFTER = 2            # consecutive False answers before the page's audio counts as elsewhere
+BROWSER_MS = 5_000                # browser_session_active() while the music sounds ...
+BROWSER_RECHECK_MS = 1_000        # ... and this soon again after it said the audio plays elsewhere
+SWAP_PARK_MS = 1_000              # a tap during an in-place page swap waits this long for the new generation's lead
 DEVICE_QUIET_MS = 300             # reacquire this long after the last device event
 REACQUIRE_MS = 500                # back-off after a failed read or reacquire, doubling ...
 REACQUIRE_MAX_MS = 30_000         # ... up to this
@@ -257,8 +258,12 @@ class Owner:
         self._lead_pid = self._lead_gen = self._last_lead_pid = None
         self._hold_id = None
         self._ended = deque(maxlen=ENDED_HOLDS)
+        self._keys_lower = None           # the hold the keys lower Windows for themselves (no Endpoint when it began)
         self._routed = not self.portable
-        self._routed_false = 0
+        self._swap = None                 # {'pid', 'gain', 'windows_db', 'device', 'at'}: the lead page left for a
+        #                                   new generation of itself (an in-place swap), see _swap_record
+        self._parked = []                 # boxes of taps that came during an in-place swap, see _on_cmd
+        self._ready_ticked = None         # the up step's ready time the owner already ticked for
         self._tick_at = now
         self._sanity_at = now + SANITY_MS
         self._browser_at = None
@@ -344,7 +349,11 @@ class Owner:
         and the answer is the reading after it."""
         box = _Box(self._clock())
         self.events.put(('legacy_set', parsed, box))
-        if box.done.wait(self.set_wait_s) and box.answer is not None:
+        if not box.done.wait(self.set_wait_s):
+            # Given up: the owner thread must not set it later. The older page has already moved its gain for this
+            # set, so a late set would be an automatic change the page no longer makes up.
+            box.abandoned = True
+        if box.done.is_set() and box.answer is not None:
             return box.answer
         return self._windows_answer(self.snapshot()), False
 
@@ -397,6 +406,9 @@ class Owner:
             except Exception as error:
                 self._log('error', where='run', repr=repr(error)[:500])
                 time.sleep(0.05)
+        parked, self._parked = self._parked, []
+        for box in parked:
+            self._answer_unhandled(('cmd', {'cmd': 'volup'}, box))
         self._close_endpoint()
 
     def _close_endpoint(self):
@@ -411,10 +423,22 @@ class Owner:
         due = [self._tick_at]
         if self.endpoint is not None:
             due.append(self._sanity_at)
-        for at in (self._browser_at, self._device_at, self._reacquire_at, self._endpoint_retry_at):
+        for at in (self._browser_at, self._device_at, self._reacquire_at, self._endpoint_retry_at, self._step_ready()):
             if at is not None:
                 due.append(at)
+        if self._parked:
+            due.append(self._parked[0].at + SWAP_PARK_MS)
         return min(due)
+
+    def _step_ready(self):
+        """When an up step the page has acknowledged may set Windows (the flow's ready_at), if the owner has not
+        ticked for it yet: the tick comes then, not up to TICK_MS later, so the gain's dip is no longer than it has
+        to be (R4)."""
+        pending = getattr(self.flow, 'pending', None)
+        if not isinstance(pending, dict) or pending.get('phase') != 'await_page':
+            return None
+        ready = pending.get('ready_at')
+        return None if ready is None or ready == self._ready_ticked else ready
 
     def pump(self, now, first=()):
         """Handle every queued item in order, then the timed duties. Public so a test can drive the owner with a fake
@@ -437,16 +461,25 @@ class Owner:
                 self._read_due = due
                 continue
             if self._read_due is not None:
-                self._read(now, 'event')
+                self._event_read(now)
             try:
                 self._handle(item, now)
             except Exception as error:
+                # One failing item is logged and answered; the rest of the batch is still handled.
                 self._log('error', where=item[0], repr=repr(error)[:500])
                 self._answer_unhandled(item, error)
         if self._read_due is not None:
-            self._read(now, 'event')
+            self._event_read(now)
         if not self._stopping:
             self._due(now)
+
+    def _event_read(self, now):
+        """The read that answers the volume events since the last one. A read that raises (a bug: the Endpoint returns
+        None for a failure) is logged and loses no other item of the batch."""
+        try:
+            self._read(now, 'event')
+        except Exception as error:
+            self._log('error', where='event', repr=repr(error)[:500])
 
     def _answer_unhandled(self, item, error=None):
         box = item[-1] if item and isinstance(item[-1], _Box) else None
@@ -455,6 +488,8 @@ class Owner:
         if item[0] == 'cmd':
             box.give((500 if error else 503, {'error': 'volume owner failed' if error else 'volume owner stopped',
                                              'volume': 'owner'}))
+        elif item[0] == 'legacy_set':
+            box.give((self._windows_answer(self._snapshot), False))
         else:
             box.give(None)
 
@@ -471,15 +506,21 @@ class Owner:
                 self._log('stale_cmd', cmd=parsed.get('cmd'), hold=parsed.get('hold'), waited=now - box.at)
                 box.give((503, {'error': 'volume owner busy', 'volume': 'owner'}))
                 return
-            status, answer = self._on_cmd(parsed, now)
-            self._log('cmd', cmd=parsed['cmd'], hold=parsed.get('hold'), n=parsed.get('n'), said=answer.get('said'),
-                      status=status)
-            box.give((status, answer))
+            result = self._on_cmd(parsed, now, box)
+            if result is not None:
+                self._give_cmd(box, parsed, result)
         elif kind == 'read':
             reading = self._read(now, 'route')
             item[1].give(None if reading is None else {'volume': round(reading[1]), 'db': reading[0]})
         elif kind == 'legacy_set':
-            item[2].give(self._on_legacy_set(item[1], now))
+            parsed, box = item[1], item[2]
+            if box.abandoned or now - box.at > self.set_wait_s * 1000:
+                # Its request gave up: the older page has moved its gain for this set already, so setting it now
+                # would make Windows louder or quieter with nothing to make it up.
+                self._log('stale_legacy_set', waited=now - box.at, **{k: _jsonable(v) for k, v in parsed.items()})
+                box.give((self._windows_answer(self._snapshot), False))
+                return
+            box.give(self._on_legacy_set(parsed, now))
         elif kind == 'stop':
             self._stopping = True
         else:
@@ -488,11 +529,17 @@ class Owner:
     # ---- timed duties ----
 
     def _due(self, now):
-        if now >= self._tick_at:
+        # Where the page's audio plays is asked before the tick, so the first tick of the music already knows it (R4).
+        self._browser_check(now)
+        ready = self._step_ready()
+        if now >= self._tick_at or (ready is not None and now >= ready):
+            self._ready_ticked = ready if ready is not None and now >= ready else self._ready_ticked
             self._tick_at = now + TICK_MS
             self._input('tick', now)
             self._evaluate_lead(now)
             self._prune(now)
+        if self._parked and (now - self._parked[0].at >= SWAP_PARK_MS or not self._swapping(now)):
+            self._flush_parked(now)
         endpoint = self.endpoint
         if endpoint is not None and now >= self._sanity_at:
             self._sanity_at = now + SANITY_MS
@@ -501,7 +548,6 @@ class Owner:
                 self._reacquire(now, 'no device')
             elif self._device_id is not None:
                 self._read(now, 'sanity')
-        self._browser_check(now)
         if self._device_at is not None and now >= self._device_at:
             self._device_at = None
             self._reacquire(now, 'device')
@@ -516,24 +562,35 @@ class Owner:
             self._open_endpoint(now)
 
     def _browser_check(self, now):
-        """Whether the page's audio plays on the controlled endpoint (routed), asked every BROWSER_MS while the music
-        sounds. One False is not enough (a session restarts at a track change); an unreadable answer keeps it."""
+        """Whether the page's audio plays on the controlled endpoint (routed), asked as soon as the music sounds, then
+        every BROWSER_MS, and BROWSER_RECHECK_MS after an answer that it plays elsewhere. One False is enough: until
+        the flow knows, every return step would lower an endpoint the music does not use and raise the gain it does
+        use (R4), and a False that comes from a session restarting at a track change only pauses the return until the
+        next answer. An unreadable answer keeps what was known. A change reaches the flow at once."""
         endpoint = self.endpoint
         if endpoint is None or not self.flow.sounding:
             self._browser_at = None
             return
         if self._browser_at is not None and now < self._browser_at:
             return
-        self._browser_at = now + BROWSER_MS
         answer, before = endpoint.browser_session_active(), self._routed
         if answer is True:
-            self._routed, self._routed_false = True, 0
+            self._routed = True
         elif answer is False:
-            self._routed_false += 1
-            if self._routed_false >= ROUTED_FALSE_AFTER:
-                self._routed = False
+            self._routed = False
+        self._browser_at = now + (BROWSER_MS if self._routed else BROWSER_RECHECK_MS)
         if self._routed != before:
             self._log('routed', routed=self._routed)
+            self._push_routed(now)
+
+    def _push_routed(self, now):
+        """The lead page's last report again, with the routed the owner knows now (the flow learns routed only from
+        page())."""
+        if not self.flow.lead or self._lead_pid is None:
+            return
+        stored = self._reports.get(self._lead_pid)
+        if stored is not None and stored[0]['gen'] == self._lead_gen and not stored[0]['leaving']:
+            self._feed(stored[0], stored[1], now)
 
     def _prune(self, now):
         active = self._active()
@@ -639,6 +696,11 @@ class Owner:
         if name == 'key_up':
             result, said = result
         after = self._digest()
+        if (name in ('reading', 'set_result') and after['windowsDb'] != before['windowsDb'] and after['lead']
+                and not after['audible']):
+            # Windows moved while the music is silent: the silence clamp (R7, the tick's) comes in this pump, not up
+            # to TICK_MS later, so music that resumes right after a raise in silence never starts over the level.
+            self._tick_at = min(self._tick_at, now)
         if result or after != before:
             line = {'in': name, 'args': [_jsonable(a) for a in args], 'out': [_summary(a) for a in result],
                     'state': after}
@@ -817,9 +879,8 @@ class Owner:
         if stored is None:
             if self._lead_pid is not None:
                 was, why = self._lead_pid, self._why_not(active)
-                self._lead_pid = self._lead_gen = None
-                self._log('lead', to='follow', pid=was, gen=None, why=why)
-                self._input('follow', now)
+                # The lead page said it is leaving while it stays the active page: its code swaps in place (M58).
+                self._follow(now, why, gen=None, swap=active == was and why in ('leaving', 'generation left'))
             return
         report, received = stored
         gen = report['gen']
@@ -827,15 +888,41 @@ class Owner:
             self._enter(active, report, received, now, 'lead')
         elif self._lead_pid == active and self._lead_gen != gen:
             # The same page in a new generation whose leaving was late or lost: the old generation's lead ends first.
-            self._lead_pid = self._lead_gen = None
-            self._log('lead', to='follow', pid=active, gen=gen, why='new generation')
-            self._input('follow', now)
+            self._follow(now, 'new generation', gen=gen, swap=True)
             self._enter(active, report, received, now, 'new generation')
         elif self._lead_pid != active:
             # Another protocol-2 page became active: re-adopt while leading (the flow's levels win; the lower gain).
             self._enter(active, report, received, now, 'another page')
         elif fresh is report:
             self._feed(report, received, now)
+
+    def _follow(self, now, why, gen, swap):
+        was = self._lead_pid
+        self._swap = self._swap_record(was, now) if swap else None
+        self._lead_pid = self._lead_gen = None
+        self._log('lead', to='follow', pid=was, gen=gen, why=why)
+        self._input('follow', now)
+
+    def _swap_record(self, pid, now):
+        """Before follow() at an in-place swap: the gain the flow last published, for the new generation's lead entry.
+        The new generation plays the gain the old one played, which lags the published one by the page's latency: a
+        return step's make-up, or a tap's gain, published just before the swap would be lost for good, and the music
+        would stay that much quieter. An up step still waiting for the page never moved Windows, so its lowered gain
+        goes back, as at its deadline (R4)."""
+        flow = self.flow
+        gain = flow.gain_db
+        if gain is None or flow.windows_db is None:
+            return None
+        pending = flow.pending
+        if pending and pending.get('kind') == 'up' and pending.get('phase') == 'await_page':
+            gain = min(F.GAIN_CEIL_DB, gain + pending['want'])
+        return {'pid': pid, 'gain': gain, 'windows_db': flow.windows_db, 'device': flow.device_id, 'at': now}
+
+    def _swapping(self, now):
+        """Whether the active page left for a new generation of itself moments ago and the owner follows meanwhile."""
+        swap = self._swap
+        return (swap is not None and not self.flow.lead and now - swap['at'] < SWAP_PARK_MS
+                and swap['pid'] == self._active())
 
     def _why_not(self, active):
         if active is None:
@@ -852,30 +939,54 @@ class Owner:
     def _enter(self, pid, report, received, now, why):
         self._lead_pid, self._lead_gen, self._last_lead_pid = pid, report['gen'], pid
         self._log('lead', to='lead', pid=pid, gen=report['gen'], why=why)
-        self._input('adopt', now, self._adopt_report(report))
+        self._input('adopt', now, self._adopt_report(report, pid, now))
+        self._swap = None
         self._feed(report, received, now)
+        if self._parked:
+            self._flush_parked(now)
 
     def _feed(self, report, received, now):
         # A stored report older than the flow's staleness says nothing about now: it does not count as sounding.
         sounding = report['sounding'] and now - received < F.SOUNDING_STALE_MS
-        self._input('page', now, sounding, report['moment'], report['appliedGainDb'], self._routed)
+        moment = report['moment']
+        if moment is not None and moment['playing'] and moment['pos'] is not None and now > received:
+            # The flow counts a moment from when it gets it: a stored report's position moved on meanwhile.
+            moment = dict(moment, pos=round(moment['pos'] + (now - received) / 1000, 3))
+        self._input('page', now, sounding, moment, report['appliedGainDb'], self._routed)
 
-    def _adopt_report(self, report):
-        """The report as adopt() takes it: the store's wall times as flow times."""
+    def _adopt_report(self, report, pid=None, now=None):
+        """The report as adopt() takes it: the store's wall times as flow times. Two things the owner knows better
+        than the page's report:
+        - the store's ceilingDb is the level of the device the store names (deviceId); it fills the current device
+          only when that is the same one, or when the store names none (an older page's). The flow fills a device it
+          has no level for from ceilingDb (R9): the speakers' level would become the headphones' at their first lead
+          entry, and taps would raise toward it.
+        - at an in-place swap (see _swap_record) with Windows where it was, the gain is the higher of the page's and
+          the one the flow published before follow(); the lead entry's clamp still bounds it (R7)."""
+        applied = report['appliedGainDb']
+        swap = self._swap
+        if (swap is not None and swap['pid'] == pid and now is not None and now - swap['at'] < F.SOUNDING_STALE_MS
+                and swap['device'] == self.flow.device_id and self.flow.windows_db is not None
+                and abs(self.flow.windows_db - swap['windows_db']) <= F.EPS_DB):
+            applied = swap['gain'] if applied is None else max(applied, swap['gain'])
         store = report.get('store')
         if store is None:
-            return {'appliedGainDb': report['appliedGainDb'], 'store': None}
+            return {'appliedGainDb': applied, 'store': None}
         offset = self._wall() - self._clock()
-        clean = {k: store[k] for k in ('gainDb', 'ceilingDb', 'levels') if k in store}
+        clean = {k: store[k] for k in ('gainDb', 'levels') if k in store}
+        if 'ceilingDb' in store and store.get('deviceId') in (None, self.flow.device_id):
+            clean['ceilingDb'] = store['ceilingDb']
         if 'raiseTimes' in store:
             clean['raiseTimes'] = [int(t - offset) for t in store['raiseTimes']]
         if 'lastDrainAt' in store:
             clean['lastDrainAt'] = int(store['lastDrainAt'] - offset)
-        return {'appliedGainDb': report['appliedGainDb'], 'store': clean}
+        return {'appliedGainDb': applied, 'store': clean}
 
     # ---- commands ----
 
-    def _on_cmd(self, parsed, now):
+    def _on_cmd(self, parsed, now, box=None):
+        """A volume command -> (HTTP status, answer), or None when a tap waits for an in-place swap (_flush_parked
+        answers it)."""
         cmd = parsed['cmd']
         if cmd == 'volup':
             if self._hold_id is not None:
@@ -884,25 +995,63 @@ class Owner:
                 self._input('key_cancel', now, hold)
                 self._end_hold(hold)
             if self.flow.lead:
-                said = self._input('key_up', now)
-                if said is None:
-                    return 500, {'error': 'volume owner failed', 'volume': 'owner'}
-                return 200, {'ok': True, 'volume': 'owner', 'said': said}
-            if self.bus.send('volup'):
-                return 200, {'ok': True, 'volume': 'owner', 'said': 'forward'}
-            return 409, {'error': 'no player page open', 'volume': 'owner'}
+                return self._key_up(now)
+            if box is not None and self._swapping(now):
+                # The lead page is swapping its code in place: the old generation left, the new one has not reported.
+                # Forwarded, the tap would reach the new generation, which leaves taps to the owner, and be lost.
+                self._parked.append(box)
+                self._log('cmd_parked', cmd=cmd)
+                return None
+            return self._forward_volup()
         hold = parsed['hold']
         if cmd == 'voldown':
             if hold in self._ended:
                 return 200, {'ok': True, 'volume': 'owner', 'said': 'ended'}
+            if hold == self._keys_lower or (self.endpoint is None and not self.portable):
+                # No Endpoint (it failed to build): the owner cannot set Windows, and would answer for a hold that
+                # lowers nothing. An answer without "volume": "owner" makes the keys lower Windows themselves for this
+                # hold, to its end, so there is still one writer even if the Endpoint comes back meanwhile.
+                if self._hold_id is not None and self._hold_id != hold:
+                    self._end_hold(self._hold_id)
+                self._keys_lower = hold
+                return 200, {'ok': True, 'said': 'no_system_volume'}
             if self._hold_id is not None and self._hold_id != hold:
                 self._end_hold(self._hold_id)
             self._hold_id = hold
             self._input('key_down', now, hold)
             return 200, {'ok': True, 'volume': 'owner', 'said': 'lowering'}
+        if hold == self._keys_lower:
+            self._end_hold(hold)
+            return 200, {'ok': True}
         self._input('key_cancel', now, hold)
         self._end_hold(hold)
         return 200, {'ok': True, 'volume': 'owner'}
+
+    def _key_up(self, now):
+        said = self._input('key_up', now)
+        if said is None:
+            return 500, {'error': 'volume owner failed', 'volume': 'owner'}
+        return 200, {'ok': True, 'volume': 'owner', 'said': said}
+
+    def _forward_volup(self):
+        if self.bus.send('volup'):
+            return 200, {'ok': True, 'volume': 'owner', 'said': 'forward'}
+        return 409, {'error': 'no player page open', 'volume': 'owner'}
+
+    def _give_cmd(self, box, parsed, result):
+        status, answer = result
+        self._log('cmd', cmd=parsed['cmd'], hold=parsed.get('hold'), n=parsed.get('n'), said=answer.get('said'),
+                  status=status)
+        box.give((status, answer))
+
+    def _flush_parked(self, now):
+        """Answer the taps that waited for an in-place swap: the flow's tap once the new generation leads, else (it
+        did not report within SWAP_PARK_MS) forwarded as before."""
+        parked, self._parked = self._parked, []
+        for box in parked:
+            if box.abandoned or box.done.is_set():
+                continue
+            self._give_cmd(box, {'cmd': 'volup'}, self._key_up(now) if self.flow.lead else self._forward_volup())
 
     def _end_hold(self, hold):
         """A hold id that was cancelled, overtaken by a tap or replaced: its later voldowns are ignored. Ids are
@@ -911,6 +1060,8 @@ class Owner:
             self._ended.append(hold)
         if self._hold_id == hold:
             self._hold_id = None
+        if self._keys_lower == hold:
+            self._keys_lower = None
 
     def _on_legacy_set(self, parsed, now):
         """An older page's POST /api/volume while the owner follows: the old setter on this thread, then a read."""
@@ -946,12 +1097,21 @@ class Owner:
         with self._log_lock:
             try:
                 path = self.log_path
+                mode = 'a'
                 try:
-                    if path.stat().st_size + len(text) > self.log_max_bytes:
-                        os.replace(path, path.with_name(path.name + '.1'))
+                    size = path.stat().st_size
+                    if size + len(text) > self.log_max_bytes:
+                        try:
+                            os.replace(path, path.with_name(path.name + '.1'))
+                        except OSError:
+                            # On Windows a reader that holds either file (Get-Content -Wait while diagnosing) stops
+                            # the move. The line still goes in, and the next line tries again; past twice the cap the
+                            # file starts over in place, so the disk stays bounded.
+                            if size + len(text) > 2 * self.log_max_bytes:
+                                mode = 'w'
                 except FileNotFoundError:
                     path.parent.mkdir(parents=True, exist_ok=True)
-                with open(path, 'a', encoding='utf-8') as out:
+                with open(path, mode, encoding='utf-8') as out:
                     out.write(text)
             except OSError:
                 pass

@@ -41,7 +41,8 @@ class MovingClock:
 class OwnerOnEndpoint(unittest.TestCase):
     def setUp(self):
         self.windows = FakeWindows()
-        self.speakers = self.windows.add('speakers', db=-32.625)        # 50% on the fake's linear scale
+        self.windows.names = {10: 'msedgewebview2.exe'}                 # the exe's page, playing on the speakers
+        self.speakers = self.windows.add('speakers', db=-32.625, sessions=[(10, 1)])   # 50% on the fake's scale
         modules = patch.dict(sys.modules, self.windows.modules())
         modules.start()
         self.addCleanup(modules.stop)
@@ -90,9 +91,10 @@ class OwnerOnEndpoint(unittest.TestCase):
         self.assertEqual(method, 'SetMasterVolumeLevel')
         self.assertTrue(guid.startswith(self.owner.endpoint.guid_prefix), 'the set carries no own event id')
         self.assertGreater(value, -32.625)
-        # Windows tells about the owner's own change: a read, and no gesture.
-        notify(self.speakers.volume.callbacks[-1], pct(value) / 100, False, guid)
+        # Windows tells about the owner's own change: a read, and no gesture. (Counted before the event: the owner's
+        # thread may read before this thread counts.)
         reads = len([c for c in self.windows.calls if c[1] == 'GetMasterVolumeLevel'])
+        notify(self.speakers.volume.callbacks[-1], pct(value) / 100, False, guid)
         self.until(lambda: len([c for c in self.windows.calls if c[1] == 'GetMasterVolumeLevel']) > reads, 'no read')
         self.assertFalse(self.owner.snapshot()['gesture'])
         self.assertEqual(self.errors(), [])

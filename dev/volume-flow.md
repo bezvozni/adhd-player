@@ -34,10 +34,23 @@ report says protocol 2, it is not leaving, and its generation has not been repla
 
 - An older page (from before #285) runs its own flow. Its `GET`, `POST /api/volume` and `/api/volume-wait` go through
   the owner thread, and a tap goes to that page.
-- A protocol-2 page that is not led keeps the gain it plays and does not write the store.
+- A protocol-2 page that is not led keeps the gain it plays (while the owner leads another window, that window's
+  gain), and writes the store only if it was the page led last.
 
 While it leads, `POST /api/volume` sets nothing and `POST /api/volume-event` is dropped: a like comes only from the
-flow (`volume_events.py` records it with its source and dBs).
+flow (`volume_events.py` records it with its source and dBs). An older page's `POST /api/volume` whose request gave up
+(3 s) is never set later: that page has already moved its gain for it.
+
+`volup`, `voldown` and `volcancel` on `/api/cmd` go to the owner whenever it runs, and its answers carry
+`"volume": "owner"`. It handles a hold itself in both modes. A tap goes to the flow while the owner leads, and to the
+page while it follows (`said: "forward"`), except during a swap in place (below). With no `Endpoint` (it failed to
+build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold without
+`"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that hold.
+
+Where the page's audio plays (`routed`): the owner asks Windows whether a browser has an active audio session on the
+controlled output as soon as the music sounds, before the tick that could make a return step, then every 5 s, and 1 s
+after an answer that it plays elsewhere. One such answer stops the return at once, and the flow hears it at once:
+until it knows, each step would lower an output the music does not use and raise the gain it does use.
 
 ## The page and the owner (protocol 2)
 
@@ -59,11 +72,23 @@ flow (`volume_events.py` records it with its source and dBs).
   the gain, plus the older fields an older page reads (`lastDb`, `ceilingDb`, `raiseTimes`, `lastDrainAt`), and tells
   the owner it leaves (`leaving: true`). The new generation reports under a new `gen` of the same `pid`. The flow
   settles an open gesture when the lead changes and keeps its level through the swap (R3), so a raise by hand just
-  before an update is not lost (`tests/exe/test_volume_e2e_live.py` case i).
+  before an update is not lost (`tests/exe/test_volume_e2e_live.py` case i), and the music that plays on is not
+  lowered (R7). The new generation plays the gain the old one played, which lags the published gain by the page's
+  latency, so when Windows has not moved since, the owner's lead entry takes the higher of that and the gain the
+  flow published before the swap: a return step's make-up or a tap's gain is not lost, and an up step the swap
+  stopped before Windows rose gives its gain back. A tap that comes between the two generations waits up to 1 s for
+  the new one to lead; forwarded, that generation would leave it to the owner and nothing would rise.
+- **The store's ceiling.** `ceilingDb` is the level of the device the store names (`deviceId`). The owner passes it
+  to the flow only for that device, or when the store names none (an older page's), so the speakers' level never
+  becomes the headphones' at their first lead entry; a device with no level gets one at the first look (R8).
 - **An older worker.** When the owner's routes answer 404 the page plays its stored gain, draws the scale from
-  `GET /api/volume` (checked again every 5 s), and a tap raises the gain alone by a third toward the stored level and
-  reports `POST /api/volume-event` as before. It never sets Windows and never waits on `/api/volume-wait`.
-- **Guest and preview** pages play at 0 dB and report nothing.
+  `GET /api/volume`, and a tap raises the gain alone by a third toward the stored level and reports
+  `POST /api/volume-event` as before. It never sets Windows and never waits on `/api/volume-wait`. It checks the
+  state route and `GET /api/volume` again every 5 s, not every 30 s as the design had it: the scale then follows a
+  hand change within 5 s, a restarted worker's owner leads within 5 s, and the load is a fifth of the page before
+  #285, which read `GET /api/volume` every second.
+- **A guest** plays at 0 dB (V25); **a preview** keeps the stored gain and draws no scale. Neither polls the state,
+  reports or writes the store.
 
 ## The scale
 
@@ -89,11 +114,13 @@ draggable, and hidden while Windows is unknown.
 ## Diagnosis
 
 `cache/volume.log` (git-ignored, on the PC only: it holds track ids): one JSON line per decision of the owner thread,
-moved to `volume.log.1` at 2 MiB. Line kinds: `in` (a flow input that did something, with the state after it), `set`
+moved to `volume.log.1` at 2 MiB. While a reader holds the file on Windows the move waits and the lines still go in;
+past 4 MiB the file starts over in place. Line kinds: `in` (a flow input that did something, with the state after it), `set`
 (every Windows set and its outcome), `flow` (the flow's own notes: drain, step, settle, clamp), `lead` (a change of
 lead, with why), `cmd` (each key command and what it did), `legacy_set` (an older page's `POST /api/volume`),
 `device_event`, `reacquire`, `endpoint` and `routed` (the device and where the page's audio goes), and `like`,
-`like_dropped`, `stale_cmd`, `report_dropped`, `error`.
+`like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked` (a tap that waits for a swap), `report_dropped`,
+`error`.
 
 ## History
 
