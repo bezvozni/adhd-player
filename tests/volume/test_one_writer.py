@@ -1,11 +1,13 @@
 """ADR-0009: one owner of the Windows volume. Only the volume owner's thread and the fallbacks for when no owner runs
-may call a Windows volume setter; any other module that sets Windows would be a second writer again (#180, #280)."""
+may call a Windows volume setter; any other module that sets Windows would be a second writer again (#180, #280). The
+page plays the gain the owner publishes and keeps no copy of the rules (#285)."""
 
 import re
 import subprocess
 import unittest
 
 from tests.paths import ROOT
+from volume import flow, owner
 
 SETTERS = re.compile(r'\b(set_system_volume|set_system_volume_db|SetMasterVolumeLevel|SetMasterVolumeLevelScalar|'
                      r'SetMute|compare_and_set|set_pct)\b')
@@ -35,6 +37,36 @@ class OneWriter(unittest.TestCase):
                 found.add(name)
         self.assertEqual(sorted(found - set(ALLOWED)), [], 'a second writer of the Windows volume (ADR-0009)')
         self.assertIn('volume/owner.py', found)
+
+
+class ThePage(unittest.TestCase):
+    """player.html after the switch (#285): it reads the owner's state, reports what it plays, and sets nothing."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / 'player.html').read_text(encoding='utf-8')
+
+    def test_the_page_never_posts_a_windows_volume(self):
+        # GET /api/volume (an older worker's scale) takes no body; a POST there would set Windows past the owner.
+        self.assertEqual(re.findall(r"""['"]/api/volume['"]\s*,""", self.html), [], 'the page sets the Windows volume')
+        self.assertNotIn('/api/volume-wait', self.html, 'the page waits on Windows itself instead of the owner state')
+
+    def test_the_page_constants_are_the_flows(self):
+        def const(name):
+            found = re.search(r'\b' + name + r'\s*=\s*(-?[0-9.]+)', self.html)
+            self.assertIsNotNone(found, name + ' is gone from player.html')
+            return float(found.group(1))
+        self.assertEqual(const('WINDOWS_HOME'), flow.WINDOWS_HOME)
+        self.assertEqual(const('GAIN_FLOOR_DB'), flow.GAIN_FLOOR_DB)
+        self.assertEqual(const('AT_LEVEL_DB'), flow.AT_LEVEL_DB)
+        self.assertEqual(const('VOLUME_PROTOCOL'), owner.PROTOCOL)
+        self.assertRegex(self.html, r"VOLUME_STORE\s*=\s*'adhd-player\.volume-flow'",
+                         'the store key is read by the next run and by an older page')
+
+    def test_the_page_keeps_no_copy_of_the_rules(self):
+        names = ('DRAIN_DB', 'SETTLE_MS', 'MOVE_STEP_DB', 'RAISE_WINDOW_MS', 'moveStep', 'drainTick', 'handSettled')
+        for name in names:
+            self.assertNotRegex(self.html, r'\b' + name + r'\b', name + ': the rules live in volume/flow.py (ADR-0009)')
 
 
 if __name__ == '__main__':

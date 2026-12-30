@@ -73,13 +73,18 @@ export class StandIn {
     this.catalog = TRACKS;
     this.readyCount = TRACKS.length;   // how many tracks the worker has ready to play
     this.started = new Set();          // tracks the page reported as started: the worker does not offer them again
-    this.mode = { next: 'answer', event: 'answer', volumeSet: 'answer' };
+    this.mode = { next: 'answer', event: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
+    // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
+    // protocol 2, adopts the gain the page plays and its stored level, and publishes them. No drain and no return to
+    // 50%, so the pictures stay still. `old`: a worker from before the owner (its state and report routes are 404).
+    this.owner = { old: false, follows: false, lead: false, leadPid: null, lastLeadPid: null, gen: null, gainDb: null,
+      levelDb: null, n: 0, since: Date.now(), reports: [], timers: new Set() };
     this.events = [];                  // what the page reported to /api/event
     this.asked = new Map();            // path -> how many times the page asked
     this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
-    this.held = { next: [], event: [], cmd: [], volume: [], audio: [], volumeSet: [] };
+    this.held = { next: [], event: [], cmd: [], volume: [], audio: [], state: [] };
     this.active = null;                // the page the worker names as the one that plays (/api/alive)
     this.commands = [];
     this.pageEdits = [];
@@ -101,9 +106,17 @@ export class StandIn {
   holdAudio(videoId) { this.audio.set(videoId, 'hold'); return this }
   async releaseAudio(videoId) { this.audio.delete(videoId); await this.flush('audio', (route) => this.sendAudio(route)) }
   loseAudio(videoId) { this.audio.set(videoId, 'missing'); return this }
-  holdVolumeSet() { this.mode.volumeSet = 'hold'; return this }   // the worker takes its time over a volume step
-  async releaseVolumeSet() { this.mode.volumeSet = 'answer'; await this.flush('volumeSet', (route) => this.json(route, this.volume())) }
-  setWindows(level) { this.windows = level == null ? null : { level }; this.flush('volume', (route) => this.json(route, this.volume())); return this }
+  setWindows(level) {
+    this.windows = level == null ? null : { level };
+    this.flush('volume', (route) => this.json(route, this.volume()));
+    this.publish();
+    return this;
+  }
+  // The volume owner publishes another gain (its drain, a tap, a return step); `lead(false)`: it follows the page
+  // whatever the page reports, as it follows a page it does not lead (another window plays, or an older page).
+  setGain(db) { this.owner.gainDb = db; this.publish(); return this }
+  lead(on) { this.owner.follows = !on; this.owner.lead = on && this.owner.leadPid != null; this.publish(); return this }
+  oldWorker(on = true) { this.owner.old = on; return this }
   // A hotkey: the worker hands the command to the page that waits on /api/cmd.
   async press(cmd) {
     const waiting = this.held.cmd.shift();
@@ -121,6 +134,34 @@ export class StandIn {
   volume() {
     if (!this.windows) return { volume: null, db: null };
     return { volume: this.windows.level, db: +(40 * Math.log10(Math.max(this.windows.level, 0.01) / 100)).toFixed(2) };
+  }
+
+  // The owner's state, as GET /api/volume/state answers it (all at the top level, as volume/owner.py does).
+  state() {
+    const o = this.owner, windows = this.volume();
+    return { volume: 'owner', token: 'standin-' + o.n, lead: o.lead, leadPid: o.lead ? o.leadPid : null, lastLeadPid: o.lastLeadPid,
+      gainDb: o.gainDb, levelDb: o.levelDb, levels: o.levelDb == null ? {} : { standin: o.levelDb },
+      raiseTimes: [], lastDrainAt: o.since, windowsDb: windows.db, windowsPct: windows.volume, muted: false,
+      deviceId: 'standin', sounding: o.lead, audible: o.lead, routed: true, gesture: false, pending: null, system: true, now: Date.now() };
+  }
+  publish() { this.owner.n++; this.flush('state', (route) => this.json(route, this.state())) }
+  // A page's report: a new page or generation that speaks protocol 2 is led from the gain it plays and its store.
+  report(body) {
+    const o = this.owner;
+    o.reports.push(body);
+    if (body?.leaving) {
+      if (o.lead && body.pid === o.leadPid && body.gen === o.gen) { o.lead = false; this.publish() }
+      return;
+    }
+    if (o.follows || body?.protocol !== 2 || (o.lead && body.pid === o.leadPid && body.gen === o.gen)) return;
+    const store = body.store ?? {}, windows = this.volume();
+    const gain = Number.isFinite(body.appliedGainDb) ? body.appliedGainDb : Number.isFinite(store.gainDb) ? store.gainDb : 0;
+    o.gainDb = Math.max(-40, Math.min(0, gain));
+    const stored = Number.isFinite(store.levels?.standin) ? store.levels.standin : store.ceilingDb;
+    if (Number.isFinite(stored)) o.levelDb = stored;
+    else if (o.levelDb == null && windows.db != null) o.levelDb = windows.db + o.gainDb;   // the first look
+    Object.assign(o, { lead: true, leadPid: body.pid, lastLeadPid: body.pid, gen: body.gen });
+    this.publish();
   }
 
   next(route) {
@@ -183,11 +224,28 @@ export class StandIn {
       if (cmd) return this.json(route, { cmd });
       this.held.cmd.push(route); return;
     }
+    if (path === '/api/volume/state') {
+      if (this.owner.old) return this.json(route, { error: 'no volume owner' }, 404);
+      if (url.searchParams.get('token') !== 'standin-' + this.owner.n) return this.json(route, this.state());
+      this.held.state.push(route);   // held until the state changes, 10 s at most
+      const timer = setTimeout(() => {
+        this.owner.timers.delete(timer);
+        const at = this.held.state.indexOf(route);
+        if (at >= 0 && !this.closed) { this.held.state.splice(at, 1); this.json(route, this.state()).catch(() => {}) }
+      }, 10_000);
+      this.owner.timers.add(timer);
+      return;
+    }
+    if (path === '/api/volume/page') {
+      if (this.owner.old) return this.json(route, { error: 'no volume owner' }, 404);
+      this.report(request.postDataJSON());
+      return this.json(route, { ok: true });
+    }
     if (path === '/api/volume') {
-      if (request.method() === 'POST' && this.windows) {
+      // An older worker sets what a page asks; the owner sets nothing for a page (it is the only writer).
+      if (request.method() === 'POST' && this.windows && this.owner.old) {
         const body = request.postDataJSON();
         if (Number.isFinite(body?.db)) this.windows.level = Math.max(0, Math.min(100, Math.round(100 * 10 ** (body.db / 40))));
-        if (this.mode.volumeSet === 'hold') { this.held.volumeSet.push(route); return }
       }
       return this.json(route, this.volume());
     }
@@ -211,6 +269,7 @@ export class StandIn {
   // The page is going away: let go of everything that was kept waiting.
   async close() {
     this.closed = true;
+    for (const timer of this.owner.timers) clearTimeout(timer);
     for (const routes of Object.values(this.held)) for (const route of routes.splice(0)) await route.abort().catch(() => {});
   }
 }

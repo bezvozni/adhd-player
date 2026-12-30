@@ -65,21 +65,31 @@ test.describe('the replaced page code', () => {
     await player.untilShown('status', 'Playing in another window · This window is paused');
   });
 
-  // The player moves the system volume in small steps by itself. A step on its way when the code is replaced must not
-  // look like the listener's hand to the newer page: that would be reported as a raise and change the listener's level.
-  test('a volume step of the player is not taken for the listener\'s hand', async ({ player, standin, page }) => {
-    standin.setWindows(30);                       // below the home level: the player raises the system volume itself
-    await player.open();
+  // The worker's volume owner leads the gain (#285). The replaced code tells it that it leaves, the newer code
+  // reports as a new generation of the same page, and the owner leads it with the gain it plays: nothing is heard
+  // change, and no page sets the system volume or reports a raise.
+  test('a page swap keeps the gain and the worker keeps leading', async ({ player, standin, page }) => {
+    await player.open({ stored: { gainDb: -12, ceilingDb: -20 } });
     await player.untilHeard('amber');
+    await until('the worker leads the page', () => standin.owner.lead);
+    const before = (await player.sound()).volume;
+    expect(before, 'the stored gain is heard').toBeCloseTo(10 ** (-12 / 20), 3);
+    const first = standin.owner.reports.find((r) => !r.leaving);
     await hostKnowsVersion(standin);
-    standin.holdVolumeSet();
-    await until('a volume step is on its way', () => standin.held.volumeSet.length >= 1, 15_000);
     standin.editPage(nextVersion);
-    await page.waitForTimeout(1500);              // the host waits for the step before it swaps
-    await standin.releaseVolumeSet();
     await untilVersion(page, 2);
-    await page.waitForTimeout(2000);
+    await until('the newer code reports', () => standin.owner.reports.some((r) => !r.leaving && r.gen !== first.gen));
+    for (let i = 0; i < 10; i++) {
+      expect(Math.abs((await player.sound()).volume - before), 'the gain heard stays through the swap').toBeLessThanOrEqual(0.001);
+      await page.waitForTimeout(200);
+    }
+    const leaving = standin.owner.reports.filter((r) => r.leaving);
+    expect(leaving.map((r) => [r.pid, r.gen]), 'the replaced code says once that it leaves').toEqual([[first.pid, first.gen]]);
+    const newer = standin.owner.reports.filter((r) => !r.leaving && r.gen !== first.gen);
+    expect(newer.every((r) => r.pid === first.pid && r.protocol === 2), 'the newer code reports as the same page').toBe(true);
+    expect(standin.owner.lead && standin.owner.gen === newer[0].gen, 'the worker leads the newer code').toBe(true);
     expect(standin.asked.get('/api/volume-event') ?? 0, 'no raise is reported: the listener did not touch the volume').toBe(0);
+    expect(standin.asked.get('/api/volume') ?? 0, 'no page sets or reads the system volume itself').toBe(0);
   });
 
   // Issue #93, case 2, and issue #92: the old code waited for its first track when it was replaced. Its answer comes
