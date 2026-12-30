@@ -495,9 +495,21 @@ class Endpoint:
         ('failed', text): nothing was set: no device, a basis or target that is not a finite number, or Windows
             failed the reading before the set or refused the set (these two set `needs_reacquire`).
         ('unknown', text): the set went through, but Windows could not be read back, even on a second try; then
-            `needs_reacquire`. The owner calls reacquire() while `needs_reacquire` is set, reads Windows again
-            (reacquire() returns that reading; read() gives it otherwise) and passes that reading to the flow,
-            which treats it as this set's read-back (set_result outcome 'unknown').
+            `needs_reacquire`. The owner notes device_id() before every set, and after 'unknown' it:
+            1. calls flow.set_result(action, 'unknown', None, None, now), with no reading in it;
+            2. reads Windows again at once: reacquire() while `needs_reacquire` is set (always, after 'unknown'),
+               which returns (db, pct, muted) or None, otherwise read();
+            3. if device_id() now differs from the device before the set (the likeliest cause of a read-back that
+               fails twice is a device that went away), sends flow.device(device_id(), db, pct, muted, inc_db, now),
+               with None, None, False when there is no reading. A new device is a new baseline: it ends the wait,
+               and nothing of the set's move is credited;
+            4. otherwise sends flow.reading(db, pct, muted, now), or flow.reading(None, None, False, now) when there
+               is no reading. The flow takes that reading as the set's read-back; Flow.reading says how much of the
+               move it credits as its own.
+
+        The flow's set_result takes no muted. After set_result(action, 'changed', db, pct, now) the owner passes the
+        same 'changed' reading to flow.reading(db, pct, muted, now): its db is the one set_result just took, so it is
+        no new change, and it brings muted.
         """
         self._check_thread()
         now, early = self._begin(basis_db, target_db)
@@ -514,9 +526,10 @@ class Endpoint:
         reading sets nothing and returns ('failed', text), so a slip in the caller can never make an automatic
         raise.
 
-        The results and the rule after 'unknown' are those of compare_and_set. The target is not snapped to the
-        device's dB steps: Windows gives no percent-to-dB mapping before a set. On a device with hardware volume
-        steps the level heard can then sit up to half a step from the one read back (Microsoft, GetVolumeRange)."""
+        The results, the steps after 'unknown' and the way muted reaches the flow are those of compare_and_set.
+        The target is not snapped to the device's dB steps: Windows gives no percent-to-dB mapping before a set. On
+        a device with hardware volume steps the level heard can then sit up to half a step from the one read back
+        (Microsoft, GetVolumeRange)."""
         self._check_thread()
         now, early = self._begin(basis_db, target_pct)
         if early is not None:

@@ -534,7 +534,24 @@ class EndpointSetTests(EndpointCase):
             self.assertTrue(endpoint.needs_reacquire)
             # What the owner does next: reacquire, which reads Windows again; the set had gone through.
             self.assertEqual(endpoint.reacquire(), (speakers.volume.db, pct(speakers.volume.db), False))
+            self.assertEqual(endpoint.device_id(), "speakers")      # the same device: a flow.reading read-back
         self.assertEqual([s[1] for s in speakers.volume.sets], [-19.5, -18.75, 0.4])
+        # The device went away right after the set. reacquire() opens the new default, and device_id() differs
+        # from the one before the set, so the owner sends flow.device and no read-back of the old device's move.
+        self.windows.add("headphones", db=-26.0)
+
+        def unplugged(v):
+            v.broken = DEVICE_INVALIDATED
+            self.windows.default = "headphones"
+        speakers.volume.db, speakers.volume.after_set = -20.0, unplugged
+        before = endpoint.device_id()
+        result = endpoint.compare_and_set(-20.0, -21.0)
+        self.assertEqual(result[0], "unknown")
+        self.assertIn("0x88890004", result[1])
+        self.assertTrue(endpoint.needs_reacquire)
+        self.assertEqual(speakers.volume.sets[-1][1], -21.0)
+        self.assertEqual(endpoint.reacquire(), (-26.0, pct(-26.0), False))
+        self.assertEqual((before, endpoint.device_id()), ("speakers", "headphones"))
 
     def test_set_pct_only_lowers(self):
         """The hold lowers Windows. A target above the current reading is a slip of the caller: nothing is set."""
