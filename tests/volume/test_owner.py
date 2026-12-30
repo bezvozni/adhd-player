@@ -11,8 +11,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tests.volume.owner_fakes import MOMENT, T0, FakeBus, FakeEndpoint, FlowSpy, Recorder, Rig, db_of, pct_of, report
+from tests.volume.owner_fakes import (MOMENT, T0, FakeBus, FakeEndpoint, FakeLegacy, FlowSpy, Recorder, Rig, db_of,
+                                      pct_of, report)
 from volume import flow as F
 from volume import owner as O
 
@@ -274,6 +276,94 @@ class Routed(unittest.TestCase):
         self.assertLessEqual(rig.flow.gain_db, -10.0, 'the gain the music uses rose')
         self.assertFalse(rig.flow.routed)
 
+    def test_a_device_switch_asks_again_before_any_return_step(self):
+        # The listener makes the headphones (at 80%) the default output, and the page's audio stays on the speakers
+        # (pinned in Windows' mixer). The answer from before the switch was the speakers': kept for up to 5 s, return
+        # steps would lower the headphones and raise the gain the speakers play.
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
+        self.assertTrue(rig.flow.routed)
+        rig.run_for(1_000)
+        rig.mark()
+        rig.ep.browser_default = False
+        rig.ep.move(pct=80.0)
+        rig.ep.push_device('hp')
+        rig.run_for(8_000, step=10)
+        self.assertEqual(rig.flow.device_id, 'hp')
+        self.assertFalse(rig.flow.routed)
+        self.assertEqual([c for c in rig.ep_since() if c[0] == 'compare_and_set'], [],
+                         'a return step lowered the headphones while the music plays on the speakers')
+
+    def test_a_tap_just_after_the_music_starts_waits_for_where_it_plays(self):
+        # On the Windows runner the browser's audio session became active up to a second after the page said the music
+        # plays: the first answer said elsewhere and the next one here. A tap in that second keeps its Windows part.
+        cases = (
+            ('the tap asks again: here', [False, True], True),
+            ('the tap waits for the next answer: here', [False, False, True], True),
+            ('elsewhere until the grace is over', [False] * 12, False),
+        )
+        for name, answers, windows_part in cases:
+            with self.subTest(name):
+                rig = Rig(self)
+                rig.lead(applied=0.0, level=db_of(50.0) + 3.0, sounding=False)
+                rig.ep.browser = list(answers)
+                rig.send_report(applied=0.0, sounding=True)
+                rig.pump()                              # the music starts: the first answer says elsewhere
+                started = rig.clock()
+                self.assertFalse(rig.flow.routed)
+                rig.pump(100)
+                rig.mark()
+                box = rig.command({'cmd': 'volup'})
+                while not box.done.is_set() and rig.clock() - started < 2 * O.ROUTED_GRACE_MS:
+                    rig.pump(10)
+                self.assertLessEqual(rig.clock() - started, O.ROUTED_GRACE_MS + O.TICK_MS, 'the tap waited too long')
+                self.assertEqual(box.answer[0], 200)
+                sets = [c for c in rig.ep_since() if c[0] == 'compare_and_set']
+                self.assertEqual(bool(sets), windows_part, sets)
+                if windows_part:
+                    self.assertEqual(box.answer[1]['said'], 'raised')
+                    self.assertGreater(rig.ep.db, db_of(50.0) + 1.0, 'the tap raised nothing at full gain')
+        # Past the first second of the music a tap does not wait, but it asks again rather than take an old False.
+        rig = Rig(self)
+        rig.lead(applied=0.0, level=db_of(50.0) + 3.0)
+        rig.ep.browser = [False, True]
+        rig.run_for(5_000)                              # the 5 s answer: elsewhere
+        self.assertFalse(rig.flow.routed)
+        rig.mark()
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'raised')
+        self.assertTrue([c for c in rig.ep_since() if c[0] == 'compare_and_set'])
+
+    def test_a_re_feed_never_makes_a_page_that_stopped_reporting_sound_longer(self):
+        # The page's last report said it sounds, then nothing (frozen, or gone without a word). Where its audio plays
+        # flips 10 s later, and the owner feeds that report again with the new routed: the flow must still count the
+        # music as silent SOUNDING_STALE_MS after the report itself, not after the re-feed.
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=-2.0)
+        last = rig.clock()
+        rig.ep.browser = [True, False]                  # asked at 5 s and at 10 s
+        rig.mark()
+        rig.run_for(F.SOUNDING_STALE_MS + O.TICK_MS, step=50)
+        self.assertTrue([c for c in rig.since() if c[0] == 'page'], 'routed never flipped')
+        self.assertGreaterEqual(rig.clock() - last, F.SOUNDING_STALE_MS + O.TICK_MS)
+        self.assertFalse(rig.flow.sounding, 'a page that stopped reporting still counts as sounding')
+
+    def test_routed_is_never_fed_with_a_page_that_is_no_longer_active(self):
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=-2.0)              # the next answer is due 5 s after this, with a tick
+        led = rig.clock()
+        rig.send_report(pid='p2', gen='h1', applied=-6.0, moment=dict(MOMENT, videoId='other-window'))
+        rig.pump()
+        rig.run_for(4_950, step=50)
+        rig.pump(led + 4_990 - rig.clock())
+        rig.bus.active = 'p2'                           # page_bus switched pages just before the answer flips
+        rig.ep.browser = [False]
+        rig.mark()
+        rig.pump(10)
+        rig.run_for(500)
+        fed = [(c[0], c[1][1]['videoId'] if c[0] == 'page' else None) for c in rig.since() if c[0] in ('page', 'adopt')]
+        self.assertEqual(fed[0][0], 'adopt', fed)
+        self.assertEqual({video for name, video in fed if name == 'page'}, {'other-window'}, fed)
+
 
 class Lead(unittest.TestCase):
     def test_lead_follows_the_active_pages_protocol(self):
@@ -306,7 +396,10 @@ class Lead(unittest.TestCase):
         rig.run_for(5_000, step=250)
         self.assertEqual(rig.names().count('follow'), 1)
 
-    def test_leaving_follows_at_once_and_a_fresh_generation_leads_again(self):
+    def test_leaving_waits_for_the_new_generation_and_it_follows_and_adopts_in_one_step(self):
+        # The old generation's leaving comes first as a rule, the new one's hello at the end of its code. Until the
+        # hello (SWAP_PARK_MS at most) the flow keeps leading, so a change by hand in that gap is a gesture of the music
+        # that plays; then follow(), adopt() and page() come in one step, whichever request came first.
         sequences = []
         for leaving_first in (True, False):
             with self.subTest(leaving_first=leaving_first):
@@ -317,9 +410,10 @@ class Lead(unittest.TestCase):
                 fresh = report(gen='g2', applied=rig.flow.gain_db)
                 for item in ((leaving, fresh) if leaving_first else (fresh, leaving)):
                     rig.owner.page_report(item)
-                    rig.pump()
+                    rig.pump(60)
                     if item is leaving and leaving_first:
-                        self.assertFalse(rig.flow.lead, 'leaving did not end the lead at once')
+                        self.assertTrue(rig.flow.lead, 'the leaving ended the lead before the new generation came')
+                        self.assertNotIn('follow', rig.names())
                 sequences.append([n for n in rig.names() if n in ('adopt', 'follow', 'page')])
                 self.assertTrue(rig.flow.lead)
                 self.assertEqual(rig.owner._lead_gen, 'g2')
@@ -331,6 +425,27 @@ class Lead(unittest.TestCase):
                 self.assertTrue(rig.log('report_dropped'))
         self.assertEqual(sequences[0], ['follow', 'adopt', 'page'])
         self.assertEqual(sequences[1], sequences[0], 'the order of the two requests matters')
+        # No new generation within SWAP_PARK_MS (it is slow, or an older page that never reports): the owner follows.
+        rig = Rig(self)
+        rig.lead(gen='g1')
+        rig.mark()
+        rig.owner.page_report(report(gen='g1', leaving=True))
+        rig.pump()
+        rig.run_for(O.SWAP_PARK_MS - 50, step=50)
+        self.assertTrue(rig.flow.lead)
+        rig.pump(50)
+        self.assertFalse(rig.flow.lead, 'the lead waited past SWAP_PARK_MS')
+        self.assertEqual(rig.names().count('follow'), 1)
+        # An older page's code reads GET /api/volume: the owner follows at once.
+        rig = Rig(self)
+        rig.lead(gen='g1')
+        rig.owner.page_report(report(gen='g1', leaving=True))
+        rig.pump()
+        box = O._Box(rig.clock())
+        rig.owner.events.put(('read', box))
+        rig.pump(10)
+        self.assertFalse(rig.flow.lead)
+        self.assertEqual(box.answer, {'volume': 50, 'db': db_of(50.0)})
 
     def test_another_active_v2_page_is_re_adopted_without_follow(self):
         rig = Rig(self)
@@ -554,6 +669,58 @@ class Modes(unittest.TestCase):
         self.assertEqual(holder['ep'].names().count('set_pct'), 1)
 
 
+class OldFunctions(unittest.TestCase):
+    def test_with_no_endpoint_an_older_page_reads_and_sets_through_the_old_functions(self):
+        # The Endpoint failed to build (its callbacks could not be registered); the desktop module's old functions need
+        # none. On the owner thread they keep one writer, and an older page's own flow is not left blind.
+        def factory(events):
+            raise OSError('registering the volume callback failed')
+        rig = Rig(self, factory=factory, active=None)
+
+        class Old:
+            def __init__(self):
+                self.db, self.pct, self.calls = db_of(50.0), 50.0, []
+
+            def system_volume(self):
+                return round(self.pct)
+
+            def system_volume_db(self):
+                return self.db
+
+            def set_system_volume_db(self, db):
+                self.calls.append(('db', db, threading.current_thread().name))
+                self.db, self.pct = db, pct_of(db)
+
+            def set_system_volume(self, level):
+                self.calls.append(('level', level, threading.current_thread().name))
+                self.db, self.pct = db_of(float(level)), float(level)
+        old = rig.owner.legacy = Old()
+        box = O._Box(rig.clock())
+        rig.owner.events.put(('read', box))
+        rig.pump()
+        self.assertEqual(box.answer, {'volume': 50, 'db': db_of(50.0)})
+        box = O._Box(rig.clock())
+        rig.owner.events.put(('legacy_set', {'db': db_of(40.0)}, box))
+        rig.pump()
+        self.assertEqual(box.answer, ({'volume': 40, 'db': db_of(40.0)}, True))
+        self.assertEqual([c[:2] for c in old.calls], [('db', db_of(40.0))])
+        # While the owner leads, nothing is set that way either.
+        rig.bus.active = 'p1'
+        rig.lead(applied=-6.0)
+        box = O._Box(rig.clock())
+        rig.owner.events.put(('legacy_set', {'db': db_of(30.0)}, box))
+        rig.pump()
+        self.assertFalse(box.answer[1])
+        self.assertEqual(len(old.calls), 1)
+        # Portable has no Windows volume at all: nothing is read or set.
+        rig2 = Rig(self, portable=True, active=None)
+        old2 = rig2.owner.legacy = Old()
+        box = O._Box(rig2.clock())
+        rig2.owner.events.put(('legacy_set', {'db': -3.0}, box))
+        rig2.pump()
+        self.assertEqual((box.answer[1], old2.calls), (False, []))
+
+
 class Waiters(unittest.TestCase):
     def test_the_state_token_and_waiters(self):
         rig = Rig(self)
@@ -681,6 +848,37 @@ class Swap(unittest.TestCase):
                 self.assertTrue(rig.flow.lead)
                 self.assertEqual(rig.flow.gain_db, gain, 'the swap took the small raise off while the music plays')
 
+    def test_a_change_by_hand_between_the_leaving_and_the_hello_is_kept(self):
+        # The old generation's leaving reaches the owner first, the new one's hello tens of ms later (60 ms here). A
+        # raise by hand in that gap, while the music plays on, is the listener's: it is neither taken off at the new
+        # generation's lead entry nor lost from the level. A hold step in the gap lowers the level like any other.
+        for name, change in (('a raise', 'raise'), ('a hold', 'hold')):
+            with self.subTest(name):
+                rig = Rig(self)
+                rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
+                rig.run_for(1_000)
+                gain = rig.flow.gain_db
+                store = {'gainDb': gain, 'levels': dict(rig.flow.levels), 'deviceId': 'spk'}
+                rig.owner.page_report(report(gen='g1', leaving=True, applied=gain, store=store))
+                rig.pump(10)
+                if change == 'raise':
+                    rig.ep.move(pct=56.0)
+                    rig.ep.push_volume()
+                    rig.pump(30)
+                else:
+                    rig.answer({'cmd': 'voldown', 'hold': 5, 'n': 0})
+                    rig.pump(30)
+                    rig.answer({'cmd': 'volcancel', 'hold': 5})
+                set_by_hand = rig.ep.db + gain
+                rig.owner.page_report(report(gen='g2', applied=gain, store=store))
+                rig.pump(20)
+                self.assertTrue(rig.flow.lead)
+                self.assertEqual(rig.flow.gain_db, gain, 'the new generation\'s lead entry took the change off')
+                rig.run_for(F.SETTLE_MS + 500)
+                self.assertAlmostEqual(rig.flow.level_db, set_by_hand, places=3)
+                if change == 'raise':
+                    self.assertEqual([row['source'] for row in rig.recorder.wait(1)], ['hand'])
+
     def test_a_raise_by_hand_then_a_device_switch_keeps_the_raise(self):
         rig = Rig(self, pct=40.0)
         rig.lead(applied=-6.0, level=db_of(40.0) - 6.0)
@@ -726,10 +924,18 @@ class Swap(unittest.TestCase):
                 self.assertAlmostEqual(rig.flow.windows_db + rig.flow.gain_db, heard, places=3)
 
     def test_a_tap_during_a_swap_waits_for_the_new_generation(self):
+        # While the lead waits for the new generation, the flow still leads: a tap is its tap at once.
         rig = Rig(self)
         rig.lead(applied=-6.0, level=-2.0)
         rig.owner.page_report(report(gen='g1', leaving=True, applied=-6.0))
         rig.pump(10)
+        self.assertEqual(rig.answer({'cmd': 'volup'}), (200, {'ok': True, 'volume': 'owner', 'said': 'raised'}))
+        # Once that wait is over the owner follows, and a tap waits for the new generation's lead.
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=-2.0)
+        rig.owner.page_report(report(gen='g1', leaving=True, applied=-6.0))
+        rig.pump(10)
+        rig.run_for(O.SWAP_PARK_MS, step=50)
         self.assertFalse(rig.flow.lead)
         box = rig.command({'cmd': 'volup'})
         self.assertFalse(box.done.is_set(), 'the tap was answered before the new generation reported')
@@ -744,10 +950,62 @@ class Swap(unittest.TestCase):
         rig2.lead(applied=-6.0, level=-2.0)
         rig2.owner.page_report(report(gen='g1', leaving=True, applied=-6.0))
         rig2.pump(10)
+        rig2.run_for(O.SWAP_PARK_MS, step=50)
         box = rig2.command({'cmd': 'volup'})
         rig2.run_for(O.SWAP_PARK_MS, step=50)
         self.assertEqual(box.answer, (200, {'ok': True, 'volume': 'owner', 'said': 'forward'}))
         self.assertEqual(rig2.bus.sent, ['volup'])
+
+
+class Retire(unittest.TestCase):
+    def test_a_restart_keeps_a_raise_by_hand_the_listener_just_made(self):
+        # A raise by hand while a track plays, and the worker restarts for an update a moment later (the gesture is
+        # still open). Settled and published before the exit, the level reaches the page's store, and the next owner's
+        # lead entry keeps the raise instead of taking it off while the music plays.
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
+        rig.run_for(1_000)
+        rig.ep.move(pct=60.0)
+        rig.ep.push_volume()
+        rig.pump()
+        raised = rig.ep.db - 6.0
+        self.assertTrue(rig.flow.gesture)
+        rig.run_for(1_000)
+        self.assertFalse(rig.owner.retire(timeout=0))   # no thread here: the test pumps
+        rig.pump()
+        state = rig.owner.snapshot()
+        self.assertEqual((state['lead'], state['lastLeadPid']), (False, 'p1'))
+        self.assertAlmostEqual(state['levelDb'], raised, places=3)
+        self.assertEqual([row['source'] for row in rig.recorder.wait(1)], ['hand'])
+        rig.send_report(applied=-6.0)                   # until the process ends the owner never leads again
+        rig.run_for(1_000)
+        self.assertFalse(rig.flow.lead)
+        # What the page stores from that state (storeVolumeState), and the next owner leading from it.
+        store = {'gainDb': -6.0, 'ceilingDb': state['levelDb'], 'levels': state['levels'],
+                 'raiseTimes': state['raiseTimes'], 'lastDrainAt': state['lastDrainAt'],
+                 'windowsDb': state['windowsDb'], 'deviceId': state['deviceId']}
+        rig2 = Rig(self, pct=60.0)
+        rig2.lead(applied=-6.0, store=store)
+        adopted = [row for row in rig2.log('in') if row['in'] == 'adopt'][0]
+        self.assertEqual(adopted['state']['gainDb'], -6.0, 'the next owner took the raise off while the music plays')
+        self.assertAlmostEqual(rig2.ep.db + rig2.flow.gain_db, raised, places=3)
+
+    def test_restart_worker_retires_the_owner_before_it_exits(self):
+        import updates
+        order = []
+
+        class Running:
+            def retire(self):
+                order.append('retire')
+                return True
+        real = O._running
+        O._running = Running()
+        self.addCleanup(setattr, O, '_running', real)
+        with mock.patch.object(updates.time, 'sleep', lambda s: order.append('sleep')), \
+                mock.patch.object(updates.subprocess, 'Popen', lambda *a, **k: order.append('helper')), \
+                mock.patch.object(updates.os, '_exit', lambda code: order.append('exit')):
+            updates.restart_worker()
+        self.assertEqual(order, ['retire', 'sleep', 'helper', 'exit'])
 
 
 class StoreDevice(unittest.TestCase):
@@ -848,6 +1106,79 @@ class Robustness(unittest.TestCase):
         rig.owner.events.put(('legacy_set', {'db': before + 0.5}, box))
         rig.pump()
         self.assertEqual([c[:2] for c in rig.legacy.calls], [('db', before + 0.5)])
+
+    def threaded(self, active='p1'):
+        """A running owner thread on a FakeEndpoint (built on that thread) and the old setters."""
+        built = []
+
+        def build(events):
+            built.append(FakeEndpoint(events))
+            return built[0]
+        legacy = FakeLegacy(lambda: built[0])
+        owner = O.Owner(_temporary(self), endpoint_factory=build, bus=FakeBus(active), record=Recorder(),
+                        legacy=legacy)
+        owner.start()
+        self.addCleanup(owner.stop)
+        deadline = time.monotonic() + 2
+        while not built and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return owner, built[0], legacy
+
+    def test_a_tap_the_owner_began_is_never_answered_busy(self):
+        # The request gives up after cmd_wait_s; here the owner thread has begun the tap by then and its Windows set
+        # is slow. The answer must say what happened: "busy" with Windows raised would show the keys a false label.
+        owner, ep, _ = self.threaded()
+        owner.page_report(report(applied=0.0, store={'levels': {'spk': db_of(50.0) + 3.0}}))
+        deadline = time.monotonic() + 2
+        while not owner.snapshot()['lead'] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(owner.snapshot()['lead'])
+
+        def slow(endpoint, basis, target):
+            time.sleep(0.4)
+            endpoint.move(db=round(target, 3))
+            return ('moved',) + endpoint.now()
+        ep.sets = [slow]
+        owner.cmd_wait_s = 0.15
+        before = ep.db
+        status, answer = owner.command({'cmd': 'volup'})
+        self.assertGreater(ep.db, before + 0.5, 'the tap did not raise Windows')
+        self.assertEqual((status, answer.get('said')), (200, 'raised'))
+
+    def test_an_older_pages_set_the_owner_began_says_it_set(self):
+        # The same for an older page's POST /api/volume: told "not set", that page gives its gain back while Windows
+        # moved by the step, and the music jumps.
+        owner, ep, legacy = self.threaded(active=None)
+        real = legacy.set_system_volume_db
+
+        def slow(db):
+            time.sleep(0.4)
+            real(db)
+        legacy.set_system_volume_db = slow
+        owner.set_wait_s = 0.15
+        target = ep.db + 1.0
+        answer, did_set = owner.legacy_set({'db': target})
+        self.assertAlmostEqual(ep.db, target, places=3)
+        self.assertTrue(did_set, 'the set happened but the older page was told it did not')
+        self.assertAlmostEqual(answer['db'], target, places=3)
+
+    def test_a_command_nobody_began_is_answered_busy_and_never_carried_out(self):
+        owner, ep, _ = self.threaded()
+        gate = threading.Event()
+        real = ep.read
+
+        def stuck():
+            gate.wait(2)
+            return real()
+        ep.read = stuck
+        ep.push_volume()                                # the owner thread is now in a long read
+        owner.cmd_wait_s, owner.claimed_wait_s = 0.1, 0.1
+        status, answer = owner.command({'cmd': 'voldown', 'hold': 9, 'n': 0})
+        self.assertEqual((status, answer['error']), (503, 'volume owner busy'))
+        before = ep.pct
+        gate.set()
+        time.sleep(0.3)
+        self.assertEqual(ep.pct, before, 'a command answered busy was carried out later')
 
     def test_the_log_goes_on_while_a_reader_holds_it(self):
         rig = Rig(self)

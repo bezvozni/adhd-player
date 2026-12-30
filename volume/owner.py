@@ -20,7 +20,10 @@ What it promises the flow (volume/flow.py's contract):
 When it leads. The page that page_bus counts as active leads the volume when its latest report says protocol 2, it
 is not leaving, and its generation has not been replaced. Otherwise the owner follows: an older page runs its own
 flow, a tap goes to that page, and its GET, wait and POST of /api/volume go through this thread. A hold of the
-volume key lowers Windows in both modes, because this thread is the only writer.
+volume key lowers Windows in both modes, because this thread is the only writer. When the lead page says it leaves
+while it stays active (its code swaps in place), the flow keeps leading until the new generation's first report, for
+SWAP_PARK_MS at most; that report then brings follow(), adopt() and page() in one step, in that order. Before the
+worker exits for a restart, retire() settles an open gesture and the owner follows to the end.
 
 Off Windows (portable) there is no Windows volume: the flow gets a virtual device at 0 dB and 100% whose audio is
 never routed there, so the gain alone drains and rises, and the published state says `system: false`.
@@ -55,8 +58,11 @@ COMMANDS = ('volup', 'voldown', 'volcancel')
 TICK_MS = 250                     # flow.tick and the lead check
 SANITY_MS = 5_000                 # a plain read even with no event, in both modes
 BROWSER_MS = 5_000                # browser_session_active() while the music sounds ...
-BROWSER_RECHECK_MS = 1_000        # ... and this soon again after it said the audio plays elsewhere
-SWAP_PARK_MS = 1_000              # a tap during an in-place page swap waits this long for the new generation's lead
+BROWSER_RECHECK_MS = 1_000        # ... and this soon again after it said the audio plays elsewhere ...
+BROWSER_START_MS = 250            # ... or this soon while the music started less than ROUTED_GRACE_MS ago
+ROUTED_GRACE_MS = 1_000           # the browser's audio session can become active this long after the music starts
+SWAP_PARK_MS = 1_000              # an in-place page swap: the lead waits this long for the new generation, and so
+#                                   does a tap that comes once the owner follows
 DEVICE_QUIET_MS = 300             # reacquire this long after the last device event
 REACQUIRE_MS = 500                # back-off after a failed read or reacquire, doubling ...
 REACQUIRE_MAX_MS = 30_000         # ... up to this
@@ -65,6 +71,8 @@ STATE_WAIT_S = 10                 # the state long poll
 CMD_WAIT_S = 2                    # /api/cmd waits this long for the owner thread (the keys wait 4 s)
 READ_WAIT_S = 1                   # GET /api/volume waits this long for a fresh read
 SET_WAIT_S = 3                    # POST /api/volume (follow mode) waits this long for the set
+CLAIMED_WAIT_S = 1.5              # ... and either waits this much longer once the owner thread has begun it
+RETIRE_WAIT_S = 0.5               # retire() waits this long for the owner thread
 ENDED_HOLDS = 16                  # hold ids kept as ended
 LEFT_GENS = 4                     # page generations kept as left, per page
 REPORT_KEEP_MS = 60_000           # the report of a page that is not active is dropped after this
@@ -203,14 +211,34 @@ def parse_command(body) -> dict:
 # ---- the owner ----
 
 class _Box:
-    """One request thread waiting for the owner thread's answer."""
-    __slots__ = ('done', 'answer', 'abandoned', 'at')
+    """One request thread waiting for the owner thread's answer. The two threads hand it over under a lock: the owner
+    thread claims it before it acts, and the request thread gives up only on a box nobody claimed. So a request that
+    answered "busy" never had its command carried out, and one that was carried out always gets its real answer."""
+    __slots__ = ('done', 'answer', 'abandoned', 'claimed', 'at', '_lock')
 
     def __init__(self, at):
         self.done = threading.Event()
         self.answer = None
         self.abandoned = False
+        self.claimed = False
         self.at = at
+        self._lock = threading.Lock()
+
+    def claim(self) -> bool:
+        """The owner thread, before it acts: False when the request has given up (then nothing is done)."""
+        with self._lock:
+            if self.abandoned:
+                return False
+            self.claimed = True
+            return True
+
+    def abandon(self) -> bool:
+        """The request thread, when its wait is over: False when the owner thread has begun (its answer comes)."""
+        with self._lock:
+            if self.claimed:
+                return False
+            self.abandoned = True
+            return True
 
     def give(self, answer):
         self.answer = answer
@@ -245,7 +273,7 @@ class Owner:
         self.log_path = Path(log_path) if log_path else self.root / 'cache' / 'volume.log'
         self.log_max_bytes = LOG_MAX_BYTES
         self.state_wait_s, self.cmd_wait_s = STATE_WAIT_S, CMD_WAIT_S
-        self.read_wait_s, self.set_wait_s = READ_WAIT_S, SET_WAIT_S
+        self.read_wait_s, self.set_wait_s, self.claimed_wait_s = READ_WAIT_S, SET_WAIT_S, CLAIMED_WAIT_S
         self._log_lock = threading.Lock()
 
         now = self._clock()
@@ -262,7 +290,10 @@ class Owner:
         self._routed = not self.portable
         self._swap = None                 # {'pid', 'gain', 'windows_db', 'device', 'at'}: the lead page left for a
         #                                   new generation of itself (an in-place swap), see _swap_record
-        self._parked = []                 # boxes of taps that came during an in-place swap, see _on_cmd
+        self._leaving_at = None           # when the lead page said it leaves while it stays active (see _wait_swap)
+        self._retired = False             # retire(): the owner follows from now on, until the process ends
+        self._parked = []                 # boxes of taps that wait: an in-place swap, or where the music plays
+        self._sounding_at = None          # when the owner saw the music start sounding (ROUTED_GRACE_MS)
         self._ready_ticked = None         # the up step's ready time the owner already ticked for
         self._tick_at = now
         self._sanity_at = now + SANITY_MS
@@ -326,13 +357,14 @@ class Owner:
         self.events.put(('report', report))
 
     def command(self, parsed):
-        """A parsed volume command (parse_command) -> (HTTP status, answer)."""
+        """A parsed volume command (parse_command) -> (HTTP status, answer). "Busy" only for a command the owner thread
+        never began: one it began is waited for a little longer (the keys wait 4 s), so its answer says what it did."""
         box = _Box(self._clock())
         self.events.put(('cmd', parsed, box))
-        if not box.done.wait(self.cmd_wait_s):
-            box.abandoned = True
-            if not box.done.is_set():
-                return 503, {'error': 'volume owner busy', 'volume': 'owner'}
+        if not box.done.wait(self.cmd_wait_s) and box.abandon():
+            return 503, {'error': 'volume owner busy', 'volume': 'owner'}
+        if not box.done.wait(self.claimed_wait_s):
+            return 503, {'error': 'volume owner busy', 'volume': 'owner'}
         return box.answer
 
     def fresh_read(self) -> dict:
@@ -349,13 +381,23 @@ class Owner:
         and the answer is the reading after it."""
         box = _Box(self._clock())
         self.events.put(('legacy_set', parsed, box))
-        if not box.done.wait(self.set_wait_s):
-            # Given up: the owner thread must not set it later. The older page has already moved its gain for this
-            # set, so a late set would be an automatic change the page no longer makes up.
-            box.abandoned = True
+        if not box.done.wait(self.set_wait_s) and box.abandon():
+            # Given up before the owner thread began it: it is never set later. The older page moves its gain back
+            # for a set that did not happen, so a late set would be an automatic change the page no longer makes up.
+            return self._windows_answer(self.snapshot()), False
+        # Begun: its answer says whether it set (the older page keeps its gain only then).
+        box.done.wait(self.claimed_wait_s)
         if box.done.is_set() and box.answer is not None:
             return box.answer
         return self._windows_answer(self.snapshot()), False
+
+    def retire(self, timeout=RETIRE_WAIT_S) -> bool:
+        """Before the worker exits for a restart (updates.restart_worker): the owner settles an open gesture of the
+        listener's (follow()) and publishes it, so the page stores the level a raise by hand just set and the next
+        owner's lead entry keeps it; then it follows until the process ends. True once the owner thread did it."""
+        box = _Box(self._clock())
+        self.events.put(('retire', box))
+        return box.done.wait(timeout)
 
     @staticmethod
     def _windows_answer(state):
@@ -423,7 +465,9 @@ class Owner:
         due = [self._tick_at]
         if self.endpoint is not None:
             due.append(self._sanity_at)
-        for at in (self._browser_at, self._device_at, self._reacquire_at, self._endpoint_retry_at, self._step_ready()):
+        leaving_end = None if self._leaving_at is None else self._leaving_at + SWAP_PARK_MS
+        for at in (self._browser_at, self._device_at, self._reacquire_at, self._endpoint_retry_at, self._step_ready(),
+                   leaving_end):
             if at is not None:
                 due.append(at)
         if self._parked:
@@ -502,7 +546,7 @@ class Owner:
             self._on_report(item[1], now)
         elif kind == 'cmd':
             parsed, box = item[1], item[2]
-            if box.abandoned or now - box.at > self.cmd_wait_s * 1000:
+            if not box.claim() or now - box.at > self.cmd_wait_s * 1000:
                 self._log('stale_cmd', cmd=parsed.get('cmd'), hold=parsed.get('hold'), waited=now - box.at)
                 box.give((503, {'error': 'volume owner busy', 'volume': 'owner'}))
                 return
@@ -510,17 +554,23 @@ class Owner:
             if result is not None:
                 self._give_cmd(box, parsed, result)
         elif kind == 'read':
-            reading = self._read(now, 'route')
-            item[1].give(None if reading is None else {'volume': round(reading[1]), 'db': reading[0]})
+            # The page that speaks protocol 2 never reads this route; an older page's code does.
+            self._older_code(now, 'read')
+            item[1].give(self._route_read(now))
         elif kind == 'legacy_set':
             parsed, box = item[1], item[2]
-            if box.abandoned or now - box.at > self.set_wait_s * 1000:
+            if not box.claim() or now - box.at > self.set_wait_s * 1000:
                 # Its request gave up: the older page has moved its gain for this set already, so setting it now
                 # would make Windows louder or quieter with nothing to make it up.
                 self._log('stale_legacy_set', waited=now - box.at, **{k: _jsonable(v) for k, v in parsed.items()})
                 box.give((self._windows_answer(self._snapshot), False))
                 return
+            self._older_code(now, 'legacy_set')
             box.give(self._on_legacy_set(parsed, now))
+        elif kind == 'retire':
+            self._retired = True
+            self._evaluate_lead(now)
+            item[1].give(True)
         elif kind == 'stop':
             self._stopping = True
         else:
@@ -532,13 +582,15 @@ class Owner:
         # Where the page's audio plays is asked before the tick, so the first tick of the music already knows it (R4).
         self._browser_check(now)
         ready = self._step_ready()
-        if now >= self._tick_at or (ready is not None and now >= ready):
+        leaving_over = self._leaving_at is not None and now - self._leaving_at >= SWAP_PARK_MS
+        if now >= self._tick_at or (ready is not None and now >= ready) or leaving_over:
             self._ready_ticked = ready if ready is not None and now >= ready else self._ready_ticked
             self._tick_at = now + TICK_MS
             self._input('tick', now)
             self._evaluate_lead(now)
+            self._stale_report(now)
             self._prune(now)
-        if self._parked and (now - self._parked[0].at >= SWAP_PARK_MS or not self._swapping(now)):
+        if self._parked and (now - self._parked[0].at >= SWAP_PARK_MS or not self._park_reason(now)):
             self._flush_parked(now)
         endpoint = self.endpoint
         if endpoint is not None and now >= self._sanity_at:
@@ -561,36 +613,61 @@ class Owner:
             self._endpoint_retry_at = None
             self._open_endpoint(now)
 
-    def _browser_check(self, now):
+    def _browser_check(self, now, force=False):
         """Whether the page's audio plays on the controlled endpoint (routed), asked as soon as the music sounds, then
-        every BROWSER_MS, and BROWSER_RECHECK_MS after an answer that it plays elsewhere. One False is enough: until
-        the flow knows, every return step would lower an endpoint the music does not use and raise the gain it does
-        use (R4), and a False that comes from a session restarting at a track change only pauses the return until the
-        next answer. An unreadable answer keeps what was known. A change reaches the flow at once."""
+        every BROWSER_MS, and BROWSER_RECHECK_MS after an answer that it plays elsewhere; a device switch and a tap ask
+        again at once (force). One False is enough: until the flow knows, every return step would lower an endpoint
+        the music does not use and raise the gain it does use (R4), and a False that comes from a session restarting
+        at a track change only pauses the return until the next answer. The browser's session becomes active a little
+        after the music starts (up to a second on the Windows runner), so within ROUTED_GRACE_MS of a start a False is
+        asked again after BROWSER_START_MS, and a tap waits for that answer (see _on_cmd). An unreadable answer keeps
+        what was known. A change reaches the flow at once."""
         endpoint = self.endpoint
         if endpoint is None or not self.flow.sounding:
-            self._browser_at = None
+            self._browser_at = self._sounding_at = None
             return
-        if self._browser_at is not None and now < self._browser_at:
+        if self._sounding_at is None:
+            self._sounding_at = now
+        if not force and self._browser_at is not None and now < self._browser_at:
             return
         answer, before = endpoint.browser_session_active(), self._routed
         if answer is True:
             self._routed = True
         elif answer is False:
             self._routed = False
-        self._browser_at = now + (BROWSER_MS if self._routed else BROWSER_RECHECK_MS)
+        if self._routed:
+            wait = BROWSER_MS
+        else:
+            wait = BROWSER_START_MS if self._starting(now) else BROWSER_RECHECK_MS
+        self._browser_at = now + wait
         if self._routed != before:
             self._log('routed', routed=self._routed)
             self._push_routed(now)
 
+    def _starting(self, now):
+        """Whether the music started sounding less than ROUTED_GRACE_MS ago."""
+        return self._sounding_at is not None and now - self._sounding_at < ROUTED_GRACE_MS
+
     def _push_routed(self, now):
         """The lead page's last report again, with the routed the owner knows now (the flow learns routed only from
-        page())."""
-        if not self.flow.lead or self._lead_pid is None:
+        page()). Only while that page is still the active one: in the pump where page_bus switched pages, the tick's
+        lead check comes after this, and the flow takes the active page's reports only."""
+        if not self.flow.lead or self._lead_pid is None or self._lead_pid != self._active():
             return
         stored = self._reports.get(self._lead_pid)
         if stored is not None and stored[0]['gen'] == self._lead_gen and not stored[0]['leaving']:
             self._feed(stored[0], stored[1], now)
+
+    def _stale_report(self, now):
+        """The flow counts the music as sounding until SOUNDING_STALE_MS after the page() that said so, but a re-feed
+        of a stored report (_push_routed, a lead entry) is a page() of its own: a page that stopped reporting (frozen,
+        or gone without a word) would count as sounding longer. So the owner ends it by the report's own age."""
+        if not self.flow.sounding or self._lead_pid is None:
+            return
+        stored = self._reports.get(self._lead_pid)
+        if (stored is not None and stored[0]['gen'] == self._lead_gen and not stored[0]['leaving']
+                and now - stored[1] >= F.SOUNDING_STALE_MS):
+            self._feed(stored[0], stored[1], now)       # sounding False: _feed goes by the report's age
 
     def _prune(self, now):
         active = self._active()
@@ -630,6 +707,10 @@ class Owner:
         self._sanity_at = now + SANITY_MS
 
     def _send_device(self, new, reading, now):
+        if new != self._device_id:
+            # Where the page's audio plays was asked of the old device: the next pump asks again before its tick, so
+            # no return step lowers the new device while the music stays on the old one (R4).
+            self._browser_at = None
         self._device_id = new
         if new is None:
             self._input('device', now, None, None, None, False, 0.0)
@@ -875,12 +956,19 @@ class Owner:
     def _evaluate_lead(self, now, fresh=None):
         """Lead or follow by the active page's latest report; adopt() and follow() only on a change of lead."""
         active = self._active()
+        if self._retired:
+            if self._lead_pid is not None:
+                self._follow(now, 'retire', gen=None, swap=False)
+            return
         stored = self._leads(active)
         if stored is None:
             if self._lead_pid is not None:
                 was, why = self._lead_pid, self._why_not(active)
                 # The lead page said it is leaving while it stays the active page: its code swaps in place (M58).
-                self._follow(now, why, gen=None, swap=active == was and why in ('leaving', 'generation left'))
+                swap = active == was and why in ('leaving', 'generation left')
+                if swap and self._wait_swap(now, was):
+                    return
+                self._follow(now, why, gen=None, swap=swap)
             return
         report, received = stored
         gen = report['gen']
@@ -896,8 +984,27 @@ class Owner:
         elif fresh is report:
             self._feed(report, received, now)
 
+    def _wait_swap(self, now, pid):
+        """An in-place swap: the old generation said it leaves; the new one says hello at the end of its code, tens of
+        ms later or more. The flow keeps leading meanwhile, for SWAP_PARK_MS at most, so a change of the listener's
+        hand in that gap is a gesture of the music that plays (followed, it would be a new baseline, and the new
+        generation's lead entry would take a raise off while the music sounds). The hello then follows and adopts in
+        one step, as when it comes first. True while it waits."""
+        if self._leaving_at is None:
+            self._leaving_at = now
+            self._log('lead', to='wait', pid=pid, why='leaving')
+        return now - self._leaving_at < SWAP_PARK_MS
+
+    def _older_code(self, now, why):
+        """A request only a page from before the owner makes (GET or POST /api/volume) while the lead waits for a
+        swap's new generation: the new code is an older page, which runs its own flow and takes the taps itself. The
+        owner follows at once, with no swap to wait for."""
+        if self._leaving_at is not None and self._lead_pid is not None:
+            self._follow(now, f'older page ({why})', gen=None, swap=False)
+
     def _follow(self, now, why, gen, swap):
         was = self._lead_pid
+        self._leaving_at = None
         self._swap = self._swap_record(was, now) if swap else None
         self._lead_pid = self._lead_gen = None
         self._log('lead', to='follow', pid=was, gen=gen, why=why)
@@ -937,6 +1044,7 @@ class Owner:
         return 'generation left'
 
     def _enter(self, pid, report, received, now, why):
+        self._leaving_at = None
         self._lead_pid, self._lead_gen, self._last_lead_pid = pid, report['gen'], pid
         self._log('lead', to='lead', pid=pid, gen=report['gen'], why=why)
         self._input('adopt', now, self._adopt_report(report, pid, now))
@@ -995,12 +1103,22 @@ class Owner:
                 self._input('key_cancel', now, hold)
                 self._end_hold(hold)
             if self.flow.lead:
+                if self.flow.sounding and (not self._routed or self._browser_at is None or now >= self._browser_at):
+                    # Where the music plays decides the tap's Windows part (R5): asked now, not taken from an answer
+                    # that is due or that said elsewhere.
+                    self._browser_check(now, force=True)
+                    if box is not None and not self._routed and self._starting(now):
+                        # The music has just started: the browser's audio session may not be active yet. The tap waits
+                        # for the next answer, within ROUTED_GRACE_MS of the start, rather than lose its Windows part.
+                        self._parked.append(box)
+                        self._log('cmd_parked', cmd=cmd, why='routed')
+                        return None
                 return self._key_up(now)
             if box is not None and self._swapping(now):
                 # The lead page is swapping its code in place: the old generation left, the new one has not reported.
                 # Forwarded, the tap would reach the new generation, which leaves taps to the owner, and be lost.
                 self._parked.append(box)
-                self._log('cmd_parked', cmd=cmd)
+                self._log('cmd_parked', cmd=cmd, why='swap')
                 return None
             return self._forward_volup()
         hold = parsed['hold']
@@ -1044,9 +1162,15 @@ class Owner:
                   status=status)
         box.give((status, answer))
 
+    def _park_reason(self, now):
+        """Whether parked taps still wait: for an in-place swap's new generation, or for where the music that has just
+        started plays."""
+        return self._swapping(now) or (self.flow.lead and not self._routed and self._starting(now))
+
     def _flush_parked(self, now):
-        """Answer the taps that waited for an in-place swap: the flow's tap once the new generation leads, else (it
-        did not report within SWAP_PARK_MS) forwarded as before."""
+        """Answer the taps that waited: the flow's tap once the owner leads (the new generation of a swap reported, or
+        the music's routed is known or its grace is over), else (no new generation within SWAP_PARK_MS) forwarded as
+        before."""
         parked, self._parked = self._parked, []
         for box in parked:
             if box.abandoned or box.done.is_set():
@@ -1063,9 +1187,32 @@ class Owner:
         if self._keys_lower == hold:
             self._keys_lower = None
 
+    def _no_endpoint(self):
+        """No Endpoint on Windows (it failed to build): the owner cannot read or set through it, but the old functions
+        of the desktop module need no callbacks and may still work. Called on this thread only, they keep one writer."""
+        return self.endpoint is None and not self.portable and self.legacy is not None
+
+    def _route_read(self, now):
+        """GET /api/volume: {"volume", "db"} read now, through the Endpoint or, without one, the old functions."""
+        if self._no_endpoint():
+            return self._legacy_read()
+        reading = self._read(now, 'route')
+        return None if reading is None else {'volume': round(reading[1]), 'db': reading[0]}
+
+    def _legacy_read(self):
+        try:
+            pct, db = self.legacy.system_volume(), self.legacy.system_volume_db()
+        except Exception as error:
+            self._log('error', where='legacy_read', repr=repr(error)[:300])
+            return None
+        if not _finite(pct) or not _finite(db):
+            return None
+        return {'volume': round(pct), 'db': db}
+
     def _on_legacy_set(self, parsed, now):
         """An older page's POST /api/volume while the owner follows: the old setter on this thread, then a read."""
-        if self.flow.lead or self.endpoint is None or self.legacy is None or not parsed:
+        no_endpoint = self._no_endpoint()
+        if self.flow.lead or (self.endpoint is None and not no_endpoint) or self.legacy is None or not parsed:
             return self._windows_answer(self._snapshot), False
         try:
             if 'db' in parsed:
@@ -1074,7 +1221,10 @@ class Owner:
                 self.legacy.set_system_volume(parsed['level'])
         except Exception as error:
             self._log('error', where='legacy_set', repr=repr(error)[:300])
-        self._log('legacy_set', **{k: _jsonable(v) for k, v in parsed.items()})
+        self._log('legacy_set', endpoint=not no_endpoint, **{k: _jsonable(v) for k, v in parsed.items()})
+        if no_endpoint:
+            answer = self._legacy_read()
+            return (answer if answer is not None else self._windows_answer(self._snapshot)), True
         reading = self._read(now, 'legacy_set')
         if reading is None:
             return self._windows_answer(self._snapshot), True

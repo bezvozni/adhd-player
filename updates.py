@@ -275,9 +275,23 @@ def apply(root=HERE, restart=None):
     return status()
 
 
+def _retire_volume_owner():
+    """The volume owner settles a raise by hand the listener has just made and publishes it, then follows: the page
+    stores the level it set, so the next worker's owner keeps it instead of taking the raise off while a track plays
+    (#285). Waits half a second at most; a failure is logged and the restart goes on."""
+    try:
+        from volume import owner
+        running = owner.running()
+        if running is not None and not running.retire():
+            _log("restart: the volume owner did not answer")
+    except Exception as e:
+        _log(f"restart: volume owner {type(e).__name__}: {e}"[:200])
+
+
 def restart_worker(root=HERE):
     """Start a detached helper that waits for this worker's lock to free and starts the worker again, then exit."""
-    time.sleep(1)   # let the HTTP answer leave
+    _retire_volume_owner()
+    time.sleep(1)   # let the HTTP answer leave, and the page store what the volume owner published
     cmd = [sys.executable, "-X", "utf8", "-B", str(root / "updates.py"), "restart", str(os.getpid())]
     exe = Path(sys.executable)
     if exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():

@@ -45,12 +45,24 @@ flow (`volume_events.py` records it with its source and dBs). An older page's `P
 `"volume": "owner"`. It handles a hold itself in both modes. A tap goes to the flow while the owner leads, and to the
 page while it follows (`said: "forward"`), except during a swap in place (below). With no `Endpoint` (it failed to
 build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold without
-`"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that hold.
+`"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that hold, and
+it serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own thread
+(they need no callbacks, and one thread still writes).
+
+A request thread hands its command or set to the owner thread under a lock: the owner thread claims it before it
+acts, and the request gives up (`503 busy` after 2 s; an older page's set after 3 s) only on one that was not
+claimed. One that was claimed is waited for 1.5 s more, so an answer never says "busy" or "not set" for something
+that happened.
 
 Where the page's audio plays (`routed`): the owner asks Windows whether a browser has an active audio session on the
 controlled output as soon as the music sounds, before the tick that could make a return step, then every 5 s, and 1 s
-after an answer that it plays elsewhere. One such answer stops the return at once, and the flow hears it at once:
-until it knows, each step would lower an output the music does not use and raise the gain it does use.
+after an answer that it plays elsewhere. A device switch asks again before the next tick, and so does a tap. One
+answer that it plays elsewhere stops the return at once, and the flow hears it at once: until it knows, each step
+would lower an output the music does not use and raise the gain it does use. The browser's session becomes active a
+little after the page says the music plays (on the Windows runner the first answer said elsewhere and the next one,
+a second later, here), so for the first second of the music an answer of elsewhere is asked again every 250 ms, and
+a tap waits for it up to the end of that second instead of losing its Windows part. When the owner feeds the page's
+last report again with a new `routed`, the music still counts as silent 15 s after that report itself.
 
 ## The page and the owner (protocol 2)
 
@@ -76,8 +88,24 @@ until it knows, each step would lower an output the music does not use and raise
   lowered (R7). The new generation plays the gain the old one played, which lags the published gain by the page's
   latency, so when Windows has not moved since, the owner's lead entry takes the higher of that and the gain the
   flow published before the swap: a return step's make-up or a tap's gain is not lost, and an up step the swap
-  stopped before Windows rose gives its gain back. A tap that comes between the two generations waits up to 1 s for
-  the new one to lead; forwarded, that generation would leave it to the owner and nothing would rise.
+  stopped before Windows rose gives its gain back. The new generation's first report (the hello) goes out at once at
+  the end of its code (`startVolume`), not with the 5 s heartbeat, and says whether the handed track sounds; the owner
+  passes that to the flow in the same step as the lead entry (`page()` right after `adopt()`), and it calls
+  `follow()` first whenever the page that leads is replaced (the `['follow', 'adopt', 'page']` sequences of
+  `tests/volume/test_owner.py` `Lead`, and `tests/visual/swap.spec.mjs`). The leaving normally comes first, tens of
+  ms before the hello: the flow keeps leading in that gap, up to 1 s, so a change by hand there is a gesture of the
+  music that plays, not a new baseline that the lead entry would take off (`test_owner.py`
+  `test_a_change_by_hand_between_the_leaving_and_the_hello_is_kept`). With no hello within 1 s, or a request only an
+  older page makes, the owner follows. A tap that comes after that, before the new generation leads, waits up to 1 s
+  more for it; forwarded, that generation would leave it to the owner and nothing would rise.
+- **A worker restart** (an update that changes worker code, applied by itself or by hand, or a crash). Before the
+  worker exits for an update (`updates.restart_worker`), the owner settles an open gesture and publishes it, then
+  follows: the page stores the level a raise by hand has just set, and the next owner's lead entry keeps it
+  (`test_owner.py` `Retire`). What is not kept yet, an accepted cost until the flow can take the page's last heard at
+  a lead entry after a restart (#282): a raise under 0.5 dB, a raise made while the worker is down, and any raise
+  before a crash come off at the next owner's lead entry even while a track plays, because a new owner's lead entry
+  clamps to the level; and an up step of the return that the restart stopped leaves the music up to one step (0.5 dB)
+  under the level, never over it.
 - **The store's ceiling.** `ceilingDb` is the level of the device the store names (`deviceId`). The owner passes it
   to the flow only for that device, or when the store names none (an older page's), so the speakers' level never
   becomes the headphones' at their first lead entry; a device with no level gets one at the first look (R8).
@@ -119,8 +147,8 @@ past 4 MiB the file starts over in place. Line kinds: `in` (a flow input that di
 (every Windows set and its outcome), `flow` (the flow's own notes: drain, step, settle, clamp), `lead` (a change of
 lead, with why), `cmd` (each key command and what it did), `legacy_set` (an older page's `POST /api/volume`),
 `device_event`, `reacquire`, `endpoint` and `routed` (the device and where the page's audio goes), and `like`,
-`like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked` (a tap that waits for a swap), `report_dropped`,
-`error`.
+`like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked` (a tap that waits for a swap, or for where the music that
+has just started plays), `report_dropped`, `error`.
 
 ## History
 
