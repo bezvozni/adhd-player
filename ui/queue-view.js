@@ -275,20 +275,31 @@ export function mount(host){
   // Issue #112: the rows of a playlist card, top to bottom (the title and the artist each count as a row, so an artist
   // that wraps onto a line of its own goes before the title does), and where each one ends, measured from the card's
   // top edge. Rows are laid out from the top whatever the card's height, so this does not change as the card shrinks.
-  // A row that ends below the card's bottom edge is marked data-room="none" and hidden as a whole (player.html),
-  // instead of being cut by the edge.
+  // The title and the artist share two lines at most (player.html clamps them with an ellipsis): a row the clamp
+  // shortens ends at the clamp's edge, and one wholly past it is not shown at all (`clamped`).
   const CARD_ROWS='.track-line > *, .position, .track-reasons, .track-components';
   function cardRowEnds(row){
     const top=row.getBoundingClientRect?.()?.top;
     if(!Number.isFinite(top)||!row.querySelectorAll) return [];
+    const clamp=row.querySelector?.('.track-line')?.getBoundingClientRect?.();
     return [...row.querySelectorAll(CARD_ROWS)].map(element=>{
       const box=element.getBoundingClientRect();
-      return {element,end:box.height>0?box.bottom-top:0};
+      if(!(box.height>0)) return {element,end:0};
+      if(clamp&&clamp.height>0&&element.parentElement?.classList?.contains('track-line')){
+        if(box.top>=clamp.bottom-0.5) return {element,end:0,clamped:true};
+        return {element,end:Math.min(box.bottom,clamp.bottom)-top};
+      }
+      return {element,end:box.bottom-top};
     });
   }
+  // A row that ends below the card's bottom edge is marked data-room="none" and hidden as a whole (player.html),
+  // instead of being cut by the edge, and so is every row after it: the card reads from the top, so no row shows
+  // below one that has gone (an artist on the title's line ends a pixel higher than the title, yet goes with it).
   function fitCardRows(ends,height){
-    for(const {element,end} of ends){
-      const out=end>height+0.5;
+    let gone=false;
+    for(const {element,end,clamped} of ends){
+      const out=clamped||gone||end>height+0.5;
+      if(out&&!clamped) gone=true;
       if(out!==(element.dataset.room==='none')){ if(out) element.dataset.room='none'; else delete element.dataset.room }
     }
   }
@@ -327,6 +338,9 @@ export function mount(host){
       if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
       if(shown) shownCards.push([row,height]);
     });
+    // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
+    // of the last track would otherwise keep its rows hidden.
+    if(!host.cur()&&!$('track-current').hidden) shownCards.push([$('track-current'),NO_TRACK_CARD_PX]);
     // Measure every card first, then mark: marking only hides, so it moves nothing that was measured.
     shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }

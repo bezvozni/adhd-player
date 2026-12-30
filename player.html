@@ -230,16 +230,18 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
    last line, or on a line of its own when there is no room), then the clock with the status and the notice (the
    length, in a waiting card), then the explanation, then the parts of the bet. Rows wrap instead of being cut. The
    card of the current track loses height as the track plays, and a row that no longer fits goes as a whole:
-   ui/queue-view.js measures where every row ends and marks the ones below the card's edge with data-room="none". So
-   no text is shown cut, and the title stays until the card is lower than the title. While the status has text, the
-   card stops sliding out where the status row ends (#113, also in ui/queue-view.js). The card has no padding of its
-   own here (7 px sit above the first row), so the whole height belongs to the rows and a card can slide out to nothing. */
+   ui/queue-view.js measures where every row ends and marks the ones below the card's edge with data-room="none",
+   with every row after them. So no text is shown cut, and the title stays until the card is lower than the title.
+   The title and the artist share two lines at most: a longer name ends with an ellipsis, so a long classical or
+   video title never fills the card on its own. While the status has text, the card stops sliding out where the
+   status row ends (#113, also in ui/queue-view.js). The card has no padding of its own here (7 px sit above the
+   first row), so the whole height belongs to the rows and a card can slide out to nothing. */
 #player-shell[data-layout="list"] .track-row[data-inside]{padding-block:0}
 #player-shell[data-layout="list"] .track-row .track-info{flex-direction:column;align-items:stretch;justify-content:flex-start;gap:3px;padding-block-start:7px}
 #player-shell[data-layout="list"] .track-row :is(.track-secondary,.track-meta){display:contents}
 #player-shell[data-layout="list"] .track-row :is(.track-artwork,.track-stake,.track-media,.track-origins,.track-artist:empty,.track-reasons:empty,.track-components:empty){display:none}
 #player-shell[data-layout="list"] .track-row .track-identity{display:block;flex:none}
-#player-shell[data-layout="list"] .track-row .track-line{display:block}
+#player-shell[data-layout="list"] .track-row .track-line{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:clip}
 #player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist,.track-reasons,.track-components){
   display:block;-webkit-line-clamp:none;overflow:visible;white-space:normal;overflow-wrap:anywhere}
 #player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist){display:inline}
@@ -378,8 +380,10 @@ addEventListener('pagehide',()=>{
 });
 const replacedNode=document.createElement('div');
 const $=id=>LIVE.alive()?document.getElementById(id):replacedNode;  // a replaced generation writes nowhere
-// The playlist card of the current track keeps room for the status while it has text (#113): lay it out again now.
+// The playlist fits its cards' rows again at once, so a status that wraps its row is never shown cut (#112), and
+// the card of the current track keeps room for the status while it has text (#113).
 const status=t=>{ $('status').textContent=t; updateListProgress() };
+const notice=t=>{ $('notice').textContent=t; updateListProgress() };
 const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const attr=s=>esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const platformName=p=>({youtube:'YouTube Music',soundcloud:'SoundCloud',spotify:'Spotify',tiktok:'TikTok'}[p]||p||'Unknown');
@@ -887,7 +891,7 @@ function begun(){
 }
 let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
-function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); $('notice').textContent='Could not play “'+cur?.title+'” · '+code+' · Skipping'; ev('unplayable:'+code); X?.pause(); play() }
+function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); X?.pause(); play() }
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
@@ -1066,6 +1070,8 @@ function flipTrack(back=false){
     {transform:`perspective(900px) rotateY(${turn})`,transformOrigin:back?'right center':'left center',opacity:.15},
     {transform:'perspective(900px) rotateY(0deg)',transformOrigin:back?'right center':'left center',opacity:1}],
     {duration:280,easing:'cubic-bezier(.2,.7,.3,1)'})||null;
+  // The turned line measures larger than it lies: the playlist fits the card's rows again once it is flat (#112).
+  pageFlip?.finished?.then(()=>updateListProgress(),()=>{});
 }
 function nameTrack(){
   $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
@@ -1238,7 +1244,7 @@ function altx(){
   if(!cur) return;
   const oldEvent=eventData('early',true);
   oldEvent.manual_switch=true;
-  $('notice').textContent='';
+  notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
   altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null};
@@ -1248,7 +1254,7 @@ function altx(){
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft) return;   // no track is on show: the one that was left is not started again
-  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); callBlock('algo-panel','recheckSoon'); refill();
+  if(!started||X?.audio?.paused){ started=false; X?.play(); return } notice(''); ev('like'); callBlock('algo-panel','recheckSoon'); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
