@@ -1754,9 +1754,66 @@ class LeadEntry(unittest.TestCase):
         self.assertEqual((flow.level_db, flow.heard_db), (-14.0, -14.0), "the flow's own level wins over the store")
 
     def test_a_re_adopt_clamps_only_to_a_level_the_flow_had_none_for(self):
-        flow = leading(level=None)                                 # no level yet for this device
-        flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -20.0}}}, T0 + 100)
-        self.assertEqual((flow.level_db, flow.gain_db, flow.heard_db), (-20.0, -10.0, -20.0))
+        # The store fills only a device the flow has no level for, and the clamp brings heard down to that level: at
+        # once while the music is paused, and while it may sound at the next pause, by the silence clamp, never heard
+        # (a re-adopt while the music may sound keeps heard just before it; the eighth review of #282).
+        for sounding in (False, True):
+            with self.subTest(sounding=sounding):
+                flow = leading(level=None, sounding=sounding)      # no level yet for this device
+                done = flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -20.0}}}, T0 + 100)
+                self.assertEqual(flow.level_db, -20.0)
+                if sounding:
+                    self.assertEqual((flow.gain_db, flow.heard_db, logs('clamp', done)), (-6.0, -16.0, []))
+                    flow.page(False, dict(MOMENT), -6.0, True, T0 + 200)
+                    done = flow.tick(T0 + 250)
+                    self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
+                self.assertEqual((flow.level_db, flow.gain_db, flow.heard_db), (-20.0, -10.0, -20.0))
+
+    def test_a_re_adopt_while_the_music_may_sound_is_never_an_audible_drop(self):
+        # The eighth review of #282 (probe_swap_more P2): 1.306 dB of older excess while the music plays, then a page
+        # swap that reaches the flow as a re-adopt (no follow() first: the new page's report came first, or the old
+        # page's leaving message was lost). The lead entry clamp took the excess off at once while the music played.
+        # While the music may sound, heard just before the re-adopt stays, also while a failed read left Windows
+        # unknown and from a new page that plays louder (its gain is never taken); the excess comes off at the next
+        # pause, by the silence clamp, which is never heard.
+        for gap in (False, True):
+            for case in ('same gain', 'report first', 'louder page'):
+                with self.subTest(gap=gap, case=case):
+                    flow, t = older_excess(50.0)
+                    level, heard, db, gain = flow.level_db, flow.heard_db, flow.windows_db, flow.gain_db
+                    self.assertAlmostEqual(heard, -15.025, places=3)
+                    done = flow.reading(None, None, False, t + 10) if gap else []
+                    applied = gain + (4.0 if case == 'louder page' else 0.0)
+                    if case == 'report first':
+                        done += flow.page(True, dict(MOMENT), applied, True, t + 20)
+                    done += flow.adopt({'appliedGainDb': applied, 'store': {'levels': dict(flow.levels)}}, t + 30)
+                    self.assertEqual((flow.gain_db, logs('clamp', done)), (gain, []))
+                    if gap:
+                        done = flow.reading(db, pct_of(db), False, t + 300)
+                        self.assertEqual(logs('clamp', done), [])
+                    self.assertAlmostEqual(flow.heard_db, heard, places=12)
+                    flow.page(False, dict(MOMENT), flow.gain_db, True, t + 400)
+                    done = flow.tick(t + 500)
+                    self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
+                    self.assertAlmostEqual(flow.heard_db, level, places=12)
+        # While the music is known silent nothing of the clamp is heard, so a re-adopt clamps to the level at once:
+        # the page paused, Windows muted, or Windows under 2% (here with a store that fills a lower level).
+        for case in ('paused', 'muted'):
+            with self.subTest(case=case):
+                flow, t = older_excess(50.0)
+                level, db, pct, gain = flow.level_db, flow.windows_db, flow.windows_pct, flow.gain_db
+                if case == 'paused':
+                    flow.page(False, dict(MOMENT), gain, True, t + 10)
+                else:
+                    flow.reading(db, pct, True, t + 10)
+                done = flow.adopt({'appliedGainDb': gain, 'store': {}}, t + 30)
+                self.assertEqual([c['why'] for c in logs('clamp', done)], ['lead entry'])
+                self.assertAlmostEqual(flow.heard_db, level, places=12)
+        with self.subTest(case='under 2%'):
+            flow = leading(gain=-6.0, level=None, db=db_of(1.9), pct=1.9)
+            done = flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -70.0}}}, T0 + 100)
+            self.assertEqual([c['why'] for c in logs('clamp', done)], ['lead entry'])
+            self.assertAlmostEqual(flow.heard_db, -70.0, places=12)
 
     def test_adopt_clears_gesture_pending_hold_stuck_and_rest(self):
         flow = leading(db=-7.5, pct=60.0, level=-13.5)
@@ -1958,16 +2015,21 @@ class FollowMode(unittest.TestCase):
                                        places=12)
 
     def test_a_page_swap_ends_with_the_first_report_after_the_lead_entry_or_15_s_without_one(self):
-        # Heard before the swap is kept only until the new page's first report after its lead entry: a re-adopt after
-        # that clamps to the level, as any re-adopt does. With no report at all, the music counts as silent 15 s
+        # Heard before the swap is kept only until the new page's first report after its lead entry: after it, a
+        # re-adopt while the music sounds keeps heard just before it, as any re-adopt does (the eighth review of
+        # #282), and the excess comes off at the next pause. With no report at all, the music counts as silent 15 s
         # after the last one (SOUNDING_STALE_MS), and the excess comes off then, by the silence clamp.
         flow, t = older_excess(50.0)
-        level, gain = flow.level_db, flow.gain_db
+        level, heard, gain = flow.level_db, flow.heard_db, flow.gain_db
         flow.follow(t + 20)
         flow.adopt({'appliedGainDb': gain, 'store': {'levels': dict(flow.levels)}}, t + 30)
         report(flow, t + 40)
         done = flow.adopt({'appliedGainDb': gain, 'store': {}}, t + 50)
-        self.assertEqual([c['why'] for c in logs('clamp', done)], ['lead entry'])
+        self.assertEqual((flow.gain_db, logs('clamp', done)), (gain, []))
+        self.assertAlmostEqual(flow.heard_db, heard, places=12)
+        flow.page(False, dict(MOMENT), gain, True, t + 60)
+        done = flow.tick(t + 250)
+        self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
         self.assertAlmostEqual(flow.heard_db, level, places=12)
         flow, t = older_excess(50.0)
         level, heard, gain = flow.level_db, flow.heard_db, flow.gain_db
@@ -1980,6 +2042,169 @@ class FollowMode(unittest.TestCase):
         done = flow.tick(t + F.SOUNDING_STALE_MS)
         self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
         self.assertAlmostEqual(flow.heard_db, level, places=12)
+
+    def test_a_page_swap_ends_15_s_after_follow_without_a_lead_entry_whatever_reports_come(self):
+        # The eighth review of #282 (probe_s_life P3): heard before the swap belongs to an in-place swap. With no lead
+        # entry 15 s (SOUNDING_STALE_MS) after follow(), it ends, also while the page goes on reporting in follow mode.
+        # Kept through ten minutes of reports while following, it left the older excess on at the next lead entry, and
+        # V14 (Windows raised while nobody led comes off at once) held only for the raise. The next lead entry clamps
+        # to the level then, even while the page reports that it sounds.
+        def follow_for(ms, reports=True, raised=0.0):
+            flow, t = older_excess(50.0)
+            level, heard, gain, db = flow.level_db, flow.heard_db, flow.gain_db, flow.windows_db
+            flow.follow(t + 10)
+            for now in range(t + 250, t + ms + 1, 250):
+                flow.tick(now)
+                if reports and (now - t) % 5_000 == 0:
+                    flow.page(True, dict(MOMENT), gain, True, now)
+            if raised:
+                flow.reading(db + raised, pct_of(db + raised), False, t + ms + 1)
+            done = flow.adopt({'appliedGainDb': gain, 'store': {'levels': dict(flow.levels)}}, t + ms + 10)
+            return flow, done, level, heard
+        for reports in (True, False):
+            with self.subTest(minutes=10, reports=reports):
+                flow, done, level, heard = follow_for(600_000, reports, raised=2.0)
+                self.assertEqual([c['why'] for c in logs('clamp', done)], ['lead entry'])
+                self.assertAlmostEqual(logs('clamp', done)[0]['from_db'] - logs('clamp', done)[0]['to_db'], 3.306,
+                                       places=3)
+                self.assertAlmostEqual(flow.heard_db, level, places=12)
+        with self.subTest('a lead entry within 15 s of follow keeps heard'):
+            flow, done, level, heard = follow_for(15_000)
+            self.assertTrue(flow.sounding)
+            self.assertEqual(logs('clamp', done), [])
+            self.assertAlmostEqual(flow.heard_db, heard, places=12)
+        with self.subTest('the first tick 15 s after follow ends it'):
+            flow, done, level, heard = follow_for(15_250)
+            self.assertTrue(flow.sounding)
+            self.assertEqual([c['why'] for c in logs('clamp', done)], ['lead entry'])
+            self.assertAlmostEqual(flow.heard_db, level, places=12)
+
+    def test_a_raise_during_a_page_swap_waits_for_the_first_report(self):
+        # The eighth review of #282 (probe_swap_more P1): the music plays on at 30% through a swap; after the new
+        # page's lead entry and before its first report the listener raises Windows to 40%. Nobody knows yet whether
+        # the music sounds, so the raise waits for that report: no silence clamp takes it off meanwhile and the gesture
+        # does not settle. Taken as made in silence, it was lost (no like) and the next tick took 3.8 dB off while the
+        # music played. A first report that says the music sounds makes it one like and the level -19.657, all the
+        # listener set; one that says it does not, or none before the swap ends (15 s with no report), leaves it made
+        # in silence: no level, and the silence clamp takes it off, never heard. A raise made while muted, or a change
+        # of lead before the report, counts as made in silence too; a raise under RAISE_DB is never taken off while
+        # the music may sound, only at the next silence. A failed read inside the gesture changes nothing: the first
+        # known reading is its next change (R3), and the clamp there keeps it as well.
+        db0, db40 = db_of(30), db_of(40)
+        level0 = db0 - 6.0
+        cases = ('sounds', 'silent', 'no report', 'late report', 'muted, then sounds', 'small raise',
+                 'raise while muted', 're-adopt first', 'across a failed read')
+        for case in cases:
+            with self.subTest(case=case):
+                flow = leading(gain=-6.0, level=level0, db=db0, pct=30.0)
+                flow.follow(T0 + 10)
+                done = flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': dict(flow.levels)}}, T0 + 20)
+                to = db0 + 0.4 if case == 'small raise' else db40
+                if case == 'raise while muted':
+                    done += flow.reading(db0, 30.0, True, T0 + 50)
+                if case == 'across a failed read':
+                    done += flow.reading(db_of(35), 35.0, False, T0 + 50)
+                    done += flow.reading(None, None, False, T0 + 80)
+                done += flow.reading(to, pct_of(to), case == 'raise while muted', T0 + 100)
+                self.assertEqual((flow.gesture['sounded'], flow.gain_db), (False, -6.0))
+                if case == 'muted, then sounds':
+                    done += flow.reading(to, pct_of(to), True, T0 + 150)
+                if case == 're-adopt first':
+                    done += flow.adopt({'appliedGainDb': -6.0, 'store': {}}, T0 + 200)
+                    self.assertIsNone(flow.gesture)
+                done += flow.tick(T0 + 250)
+                if case in ('muted, then sounds', 'raise while muted'):
+                    done += flow.reading(to, pct_of(to), False, T0 + 280)
+                if case == 'raise while muted':
+                    # Made in silence: the clamp takes it off at once, never heard.
+                    self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
+                    self.assertAlmostEqual(flow.heard_db, level0, places=12)
+                else:
+                    self.assertEqual(logs('clamp', done), [], 'a clamp before the first report would be heard')
+                    self.assertAlmostEqual(flow.heard_db, to - 6.0, places=12)
+                first = {'silent': None, 'no report': None, 'late report': T0 + 5_000}.get(case, T0 + 300)
+                if case == 'silent':
+                    done += flow.page(False, dict(MOMENT), -6.0, True, T0 + 300)
+                reported = False
+                for now in range(T0 + 500, T0 + 15_501, 250):
+                    if first is not None and not reported and now > first:
+                        done += report(flow, first)
+                        reported = True
+                        # The first report says the music sounds: what the listener set during the swap while not
+                        # muted is heard, and nothing comes off at that moment.
+                        self.assertAlmostEqual(flow.heard_db, level0 if case == 'raise while muted' else to - 6.0,
+                                               places=12)
+                    acts = flow.tick(now)
+                    perform(flow, acts, now)
+                    done += acts
+                    if case == 'no report' and now == T0 + F.SOUNDING_STALE_MS:
+                        # The swap ends with no report: the change was made in silence, and the music counts as
+                        # silent now (R7), so the clamp is never heard.
+                        self.assertEqual([c['why'] for c in logs('clamp', acts)], ['silence'])
+                        self.assertIsNone(flow.gesture)
+                        self.assertAlmostEqual(flow.heard_db, level0, places=12)
+                    if case == 'silent' and now == T0 + 500:
+                        self.assertEqual([c['why'] for c in logs('clamp', acts)], ['silence'])
+                        self.assertAlmostEqual(flow.heard_db, level0, places=12)
+                    elif case in ('no report', 'late report') and not reported and now < T0 + F.SOUNDING_STALE_MS:
+                        self.assertIsNotNone(flow.gesture, 'it waits for the first report')
+                    if reported:
+                        report(flow, now)
+                if case == 'no report':
+                    done += report(flow, now + 100)
+                likes = of(F.Like, done)
+                if case in ('sounds', 'late report', 'muted, then sounds', 'across a failed read'):
+                    self.assertEqual([(like.source, round(like.net_db, 3), round(like.heard_db, 3)) for like in likes],
+                                     [('hand', 4.288, -19.657)])
+                    self.assertAlmostEqual(flow.level_db, db40 - 6.0, places=12)
+                    self.assertAlmostEqual(flow.level_db, -19.657, places=3)
+                    self.assertEqual(logs('clamp', done), [])
+                else:
+                    self.assertEqual((likes, flow.level_db), ([], level0))
+                    if case in ('small raise', 're-adopt first'):
+                        # What the listener set while the music may have sounded comes off only at a silence (the
+                        # drain and a return step may have taken part of it off by then, never heard).
+                        self.assertEqual(logs('clamp', done), [])
+                        flow.page(False, dict(MOMENT), flow.gain_db, True, now + 200)
+                        done += flow.tick(now + 250)
+                    else:
+                        self.assertEqual({c['why'] for c in logs('clamp', done)}, {'silence'})
+                    self.assertLessEqual({c['why'] for c in logs('clamp', done)}, {'silence'})
+                    self.assertLessEqual(flow.windows_db + flow.gain_db, level0 + 1e-9)
+
+    def test_the_page_swaps_heard_counts_only_while_the_music_may_sound_at_each_clamp(self):
+        # The eighth review of #282: heard before the swap stays only while the music may sound. With 1.306 dB of older
+        # excess and follow() while the music plays, a mute makes the clamp at lead entry, at a tick, at a failed read
+        # (which says muted) and when the first report says the music sounds take heard fully to the level, never
+        # heard. Muted at follow() and unmuted while following, nothing was heard to keep. Windows under 2% at
+        # follow() is silence too: nothing to keep at the next lead entry, whose store gives a lower level.
+        for case in ('lead entry', 'tick', 'failed read', 'starts sounding', 'muted at follow'):
+            with self.subTest(case=case):
+                flow, t = older_excess(50.0)
+                level, gain, db, pct = flow.level_db, flow.gain_db, flow.windows_db, flow.windows_pct
+                swap = {'appliedGainDb': gain, 'store': {'levels': dict(flow.levels)}}
+                if case == 'muted at follow':
+                    flow.reading(db, pct, True, t + 5)
+                flow.follow(t + 10)
+                if case in ('lead entry', 'muted at follow'):
+                    flow.reading(db, pct, case == 'lead entry', t + 15)
+                done = flow.adopt(swap, t + 20)
+                if case in ('tick', 'starts sounding'):
+                    self.assertEqual(logs('clamp', done), [])
+                    flow.reading(db, pct, True, t + 30)
+                    done = flow.tick(t + 250) if case == 'tick' else flow.page(True, dict(MOMENT), gain, True, t + 40)
+                elif case == 'failed read':
+                    self.assertEqual(logs('clamp', done), [])
+                    done = flow.reading(None, None, True, t + 30)
+                why = {'tick': 'silence', 'failed read': 'silence', 'starts sounding': 'starts sounding'}
+                self.assertEqual([c['why'] for c in logs('clamp', done)], [why.get(case, 'lead entry')])
+                self.assertAlmostEqual(db + flow.gain_db, level, places=12)
+        with self.subTest(case='under 2% at follow'):
+            flow = leading(gain=-6.0, level=None, db=db_of(1.9), pct=1.9)
+            flow.follow(T0 + 10)
+            done = flow.adopt({'appliedGainDb': -6.0, 'store': {'levels': {'spk': -70.0}}}, T0 + 20)
+            self.assertEqual([c['why'] for c in logs('clamp', done)], ['lead entry'])
+            self.assertAlmostEqual(flow.heard_db, -70.0, places=12)
 
     def test_after_follow_the_next_lead_entry_waits_for_a_new_report(self):
         flow = leading(gain=-10.0)
