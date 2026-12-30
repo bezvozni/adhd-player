@@ -1338,8 +1338,24 @@ function renderVolume(){
 }
 let lastLevel=null;   // the Windows volume in percent, for the feedback record
 // A raise is recorded with the second within the track and the queue occurrence, to find the strong moments later.
-function volumeFeedback(){ api('/api/volume-event',{level:lastLevel, direction:'up', videoId:cur?.videoId||'',
-  pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null, queue_id:cur?.queue_id??null}).catch(()=>{}) }
+// One record goes to the worker at a time (#91): a browser keeps at most six connections to the worker, and each record
+// the worker was slow to answer held one of them, so the next track's audio could not even be asked for. The records
+// wait here in order instead (the latest 20, if the worker stays away that long).
+const volumeEvents=[];
+let volumeEventSending=false;
+function volumeFeedback(){
+  volumeEvents.push({level:lastLevel, direction:'up', videoId:cur?.videoId||'',
+    pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null, queue_id:cur?.queue_id??null});
+  if(volumeEvents.length>20) volumeEvents.shift();
+  sendVolumeEvents();
+}
+async function sendVolumeEvents(){
+  if(volumeEventSending) return;
+  volumeEventSending=true;
+  try{ while(volumeEvents.length&&LIVE.alive()){ const record=volumeEvents.shift();
+    try{ await api('/api/volume-event',record) }catch(e){} } }
+  finally{ volumeEventSending=false }
+}
 async function setSystem(body){
   volumeSetting=true;
   try{ const r=await api('/api/volume',{...body, silent:true});
@@ -1405,10 +1421,15 @@ async function volumeKey(){
   noteVolumeRaise(); volumeFeedback(); saveVolumeFlow(); renderVolume();
   return true;
 }
+// One GET /api/volume at a time (#181): the 1 s timer used to send the next one before the last was answered, so a
+// worker that took seconds to answer piled them up and, with the two long polls, held every connection the browser
+// keeps to the worker. The next track's audio then waited for them.
+let volumeAsking=false;
 async function pollVolume(now=Date.now(),seen=null){
-  if(GUEST||volumeSetting||!LIVE.alive()) return;
+  if(GUEST||volumeSetting||!LIVE.alive()||(!seen&&volumeAsking)) return;
   try{
-    const data=seen||await api('/api/volume');
+    let data=seen;
+    if(!data){ volumeAsking=true; try{ data=await api('/api/volume') }finally{ volumeAsking=false } }
     if(!LIVE.alive()) return;   // the gain of the shared files belongs to the newer page now
     const db=data?.db;
     if(!Number.isFinite(db)||volumeSetting) return;

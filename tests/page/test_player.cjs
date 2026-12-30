@@ -710,6 +710,43 @@ async function testVolumeFlow(){
   assert.equal(context.document.getElementById('volume-mine').style.left,'50.0%','The mark: their own level');
   run("B.local.files.delete('probe'); api=prevApi; gainDb=0; lastDb=null; ceilingDb=null; handStartDb=null");
 }
+// The browser keeps at most six connections to the worker. A worker that answers slowly must not get a pile of volume
+// requests from the page, or the next track's audio cannot be asked for (#91, #181).
+async function testVolumeRequestsOneAtATime(){
+  const run=code=>vm.runInContext(code,context);
+  run(`var held=[], prevApi=api;
+    api=(url,body)=>new Promise(resolve=>held.push({url,body,resolve}));
+    gainDb=0; lastDb=-10; lastLevel=50; ceilingDb=-10; handStartDb=null; volumeSetting=false; volumeAsking=false;`);
+  const t=1e9;
+  for(let i=0;i<5;i++) run(`pollVolume(${t+i*1000})`);
+  assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'One GET /api/volume while the worker has not answered');
+  run("held.shift().resolve({volume:50, db:-10})");
+  await new Promise(r=>setImmediate(r));
+  run(`pollVolume(${t+6000})`);
+  assert.equal(run("held.filter(c=>c.url==='/api/volume').length"),1,'The next one goes once the last was answered');
+  run("held.shift().resolve({volume:50, db:-10})");
+  await new Promise(r=>setImmediate(r));
+  for(let i=0;i<5;i++){ run(`lastLevel=${51+i}; volumeFeedback()`) }
+  const events=()=>run("held.filter(c=>c.url==='/api/volume-event')");
+  assert.equal(events().length,1,'One volume record at a time while the worker has not answered');
+  const levels=[];
+  for(let i=0;i<5;i++){
+    const pending=events();
+    assert.equal(pending.length,1,'Never two volume records at once');
+    levels.push(pending[0].body.level);
+    run("held.splice(held.findIndex(c=>c.url==='/api/volume-event'),1)[0].resolve({})");
+    await new Promise(r=>setImmediate(r));
+  }
+  assert.deepEqual(levels,[51,52,53,54,55],'Every raise is recorded, in order');
+  assert.equal(events().length,0);
+  for(let i=0;i<25;i++){ run(`lastLevel=${i}; volumeFeedback()`) }
+  assert.equal(run('volumeEvents.length'),20,'While one record waits, the latest 20 stay queued');
+  assert.equal(run('volumeEvents[0].level'),5,'The oldest beyond 20 are dropped');
+  run("held.splice(0).forEach(c=>c.resolve(c.url==='/api/volume'?{volume:50,db:-10}:{})); volumeEvents.length=0");
+  await new Promise(r=>setImmediate(r));
+  run("held.splice(0).forEach(c=>c.resolve({})); api=prevApi; lastDb=null; ceilingDb=null; lastLevel=null");
+  await new Promise(r=>setImmediate(r));
+}
 // The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
 // to do with a system ffmpeg that does not fit; the answer goes to the worker.
 async function testFfmpegRow(){
@@ -2258,6 +2295,7 @@ return vm.runInContext('pendingRefill',context);
   await testQueueLineFollowsPlayback();
   testAdaptiveVolumeDrain();
   await testVolumeFlow();
+  await testVolumeRequestsOneAtATime();
   await testJevUsageRefresh();
   await testFfmpegRow();
   await testAltXChartTransition();

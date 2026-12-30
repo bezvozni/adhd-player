@@ -82,7 +82,7 @@ Behaviour:
 | `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
 | `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level |
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
-| `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence |
+| `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence; answers at once, one writer thread stores the rows in order (#91); the page sends one at a time |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
 | `GET /api/ui-version` | the page file's version, for live UI swap |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |

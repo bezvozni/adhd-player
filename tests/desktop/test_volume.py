@@ -93,6 +93,41 @@ class VolumeChangeTests(unittest.TestCase):
         self.assertEqual(real.execute("select count(*), max(queue_id) from volume_changes").fetchone(), (2, -3))
         real.close()
 
+    def test_the_page_gets_its_answer_while_the_database_is_busy(self):
+        # #91: each held answer kept one of the browser's six connections to the worker.
+        import threading
+        import time as clock
+        real = sqlite3.connect(":memory:", check_same_thread=False)
+        spy = Mock()
+        spy.execute = Mock(side_effect=real.execute)
+        spy.commit = Mock(side_effect=real.commit)
+        spy.close = Mock()
+        busy = threading.Lock()
+        busy.acquire()
+        with patch.object(volume_events.music, "db", return_value=spy), \
+             patch.object(volume_events.music, "_lock", busy):
+            for level in (40, 46, 51, 56):
+                answer = threading.Thread(target=server.post_volume_event, daemon=True,
+                                          args=(None, {"videoId": "sp:fixture", "level": level, "direction": "up"}))
+                answer.start()
+                answer.join(0.5)
+                if answer.is_alive():
+                    busy.release()
+                    self.fail("the answer waited for music._lock")
+            self.assertFalse(any("insert" in str(c) for c in spy.execute.call_args_list), "nothing written while the lock is held")
+            busy.release()
+            deadline = clock.monotonic() + 5
+            while clock.monotonic() < deadline:
+                try:
+                    if real.execute("select count(*) from volume_changes").fetchone()[0] == 4:
+                        break
+                except sqlite3.OperationalError:
+                    pass
+                clock.sleep(0.02)
+            rows = real.execute("select level, delta, direction from volume_changes order by rowid").fetchall()
+        self.assertEqual(rows, [(40, None, "up"), (46, 6, "up"), (51, 5, "up"), (56, 5, "up")])
+        real.close()
+
     def test_played_segments_are_kept_as_json(self):
         self.assertEqual(player.played_segments([[0, 12.34567], [40, 55.5], ["x", 1], [9, 3]]),
                          '[[0.0, 12.346], [40.0, 55.5]]')

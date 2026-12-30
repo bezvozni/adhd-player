@@ -5,12 +5,17 @@ The page mirrors the real Windows volume (it holds `/api/volume-wait` open), and
 key is stored in `volume_changes` with the second within the track and the queue occurrence, so strong moments can
 be found later (2026-12-08). The volume flow itself lives in player.html (dev/volume-flow.md).
 """
+import queue
+import threading
 import time
 
 import desktop
 import music
 
 _last_volume = [None]   # the level of the previous recorded change, for its delta
+_order = threading.Lock()          # one row at a time takes its delta from _last_volume
+_rows = queue.SimpleQueue()        # rows waiting for the writer thread (#91)
+_writer = {"thread": None}
 
 
 def number(value, cast=float):
@@ -64,25 +69,69 @@ def set_volume(body):
     return {"volume": level, "db": desktop.system_volume_db()}
 
 
-def record_volume_change(videoId, level, direction=None, pos=None, queue_id=None):
-    """Persist a volume change while a track is playing (an engagement cue), with the second within the track and the
-    queue occurrence. The volume key raises what the listener hears, so the page says direction="up" itself."""
+def volume_row(videoId, level, direction=None, pos=None, queue_id=None):
+    """The volume_changes row for one change, or None for a level that is not a number. Its delta is taken from the
+    previous row in the order the changes arrived, so two at once cannot both get no delta (#91)."""
     try:
         level = int(level)
     except (TypeError, ValueError):
-        return
+        return None
     pos = number(pos)
     pos = round(pos, 3) if pos is not None and pos >= 0 else None
     queue_id = number(queue_id, int)
-    prev = _last_volume[0]
+    with _order:
+        prev = _last_volume[0]
+        _last_volume[0] = level
     delta = None if prev is None else level - prev
     if direction not in ("up", "down"):
         direction = None if delta is None else ("up" if delta > 0 else ("down" if delta < 0 else "same"))
+    return (videoId or "", level, delta, direction, pos, queue_id)
+
+
+def write_volume_rows(rows):
     con = music.db()
-    with music._lock:
-        volume_table(con)
-        con.execute("insert into volume_changes(videoId,at,level,delta,direction,pos_s,queue_id) "
-                    "values(?,datetime('now'),?,?,?,?,?)", (videoId or "", level, delta, direction, pos, queue_id))
-        con.commit()
-    con.close()
-    _last_volume[0] = level
+    try:
+        with music._lock:
+            volume_table(con)
+            for row in rows:
+                con.execute("insert into volume_changes(videoId,at,level,delta,direction,pos_s,queue_id) "
+                            "values(?,datetime('now'),?,?,?,?,?)", row)
+            con.commit()
+    finally:
+        con.close()
+
+
+def record_volume_change(videoId, level, direction=None, pos=None, queue_id=None):
+    """Persist a volume change while a track is playing (an engagement cue), with the second within the track and the
+    queue occurrence. The volume key raises what the listener hears, so the page says direction="up" itself."""
+    row = volume_row(videoId, level, direction, pos, queue_id)
+    if row is not None:
+        write_volume_rows([row])
+
+
+def _write_queued():
+    while True:
+        rows = [_rows.get()]
+        while True:
+            try:
+                rows.append(_rows.get_nowait())
+            except queue.Empty:
+                break
+        try:
+            write_volume_rows(rows)
+        except Exception as error:   # the next rows still get their turn
+            music.log(f"volume: {len(rows)} volume change(s) not stored: {error}")
+
+
+def queue_volume_change(videoId, level, direction=None, pos=None, queue_id=None):
+    """POST /api/volume-event: take the row now and let one writer thread store it. The page gets its answer at once,
+    however long the database or music._lock is busy: each held answer kept one of the browser's six connections to
+    the worker, and the next track's audio could not be requested (#91)."""
+    row = volume_row(videoId, level, direction, pos, queue_id)
+    if row is None:
+        return
+    _rows.put(row)
+    with _order:
+        if _writer["thread"] is None:
+            _writer["thread"] = threading.Thread(target=_write_queued, name="volume-changes", daemon=True)
+            _writer["thread"].start()

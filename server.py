@@ -354,8 +354,8 @@ def post_startup(h, body):
 
 def post_volume_event(h, body):
     if isinstance(body, dict):
-        volume_events.record_volume_change(body.get("videoId"), body.get("level"), body.get("direction"),
-                                           body.get("pos"), body.get("queue_id"))
+        volume_events.queue_volume_change(body.get("videoId"), body.get("level"), body.get("direction"),
+                                          body.get("pos"), body.get("queue_id"))
 
 
 def in_background(target):
