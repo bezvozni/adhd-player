@@ -523,7 +523,8 @@ function exploratoryChoice(anchor){
     const local=recentMoodScore(t), server=t.session_mood?.score;
     const mood=Number.isFinite(server)?server+.4*local:local;
     const score=mood+(explore?(t.distances?.[anchor?.videoId]??.5):0);
-    if(score>highest){ highest=score; choice=t }
+    // A tie goes to an option whose audio is buffered (issue #98): which options are offered stays the worker's choice.
+    if(score>highest||score===highest&&bufferedFile(t)&&!bufferedFile(choice)){ highest=score; choice=t }
   }
   if(choice) previewNext={anchor:key,videoId:choice.videoId};
   return choice;
@@ -856,6 +857,7 @@ function resumePlayback(){
   if(same){
     // The track was named and never sounded: hearing it now is a start of its own (issue #287).
     if(!started_&&openSilence('resume')){ nameSilence(); loadSilence(X.audio,cur) }
+    if(!started_) watchStuck(playVersion);   // the wait for its audio counts again from here (issue #98)
     return X.play();
   }
   openSilence('resume');
@@ -863,7 +865,7 @@ function resumePlayback(){
 }
 function begun(){
   if(emergencyPaused){ X?.pause(); return }
-  clearTimeout(gate); if($('status').textContent==='Waiting for audio…') status('');
+  clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
   closeSilence('playing');   // before the next line: an undo plays its track again with started already set
@@ -1051,7 +1053,7 @@ B.local={audio:null, files:new Map(), generation:0,
       if(!LIVE.alive()||this.audio!==a||this.generation!==generation||error?.name==='AbortError') return;
       if(error?.name==='NotSupportedError'){ a.preloadFailed=true; failed('Unsupported local file format') }
       else{
-        clearTimeout(gate);
+        clearTimeout(gate); clearTimeout(stuckTimer);   // the page waits for the listener now, not for the audio
         const button=$('startbtn');
         button.hidden=false;
         status(error?.name==='NotAllowedError'?'Your browser needs permission to play audio':'Could not start audio');
@@ -1143,6 +1145,38 @@ let playVersion=0, retry=null;   // retry: the timer of a play() that asks the w
 function stopRetry(){ clearTimeout(retry); retry=null }
 function retryPlay(){ retry=setTimeout(()=>{ retry=null; play() },1000) }
 const AUDIO_WAIT_NOTICE_MS=1500;
+/* ---- a named track whose audio never starts (issue #98) ----
+   An audio request that hangs in the browser raises no error, so the page would wait on the track for good. When the
+   track has not sounded STUCK_START_MS after play() loaded it, the page plays the first prepared track whose audio is
+   buffered, in the order it would play them (the queue, then the options), and tells the worker once with the kind
+   'stalled': not a skip and not a failure, so the track is neither banned nor judged and stays queued (H1). The stuck
+   track goes back right after the one that plays, once per page; its audio has usually arrived by then. With nothing
+   buffered the page keeps waiting ("Waiting for audio…") and looks again every STUCK_RECHECK_MS. A pause, another
+   window, a skip or a failure ends the watch (playVersion); a refused play() waits for the listener instead. */
+const STUCK_START_MS=8000, STUCK_RECHECK_MS=2000;
+let stuckTimer=null;
+const putBack=new Set();   // queue keys of the stuck tracks put back once on this page
+function watchStuck(version,ms=STUCK_START_MS){ clearTimeout(stuckTimer); stuckTimer=setTimeout(()=>giveUpStuck(version),ms) }
+// readyState 3 (HAVE_FUTURE_DATA) or more: this prepared track would start at once.
+function bufferedFile(t){
+  const a=t&&B.local.files.get(t.videoId);
+  return !!a&&a!==B.local.audio&&a.readyState>=3&&!a.preloadFailed&&!a.error;
+}
+function giveUpStuck(version){
+  stuckTimer=null;
+  if(version!==playVersion||started_||emergencyPaused||!LIVE.alive()||!cur||X!==B.local) return;
+  const left=cur, other=t=>t.videoId!==left.videoId&&bufferedFile(t);
+  const next=yielding||altxGesture?null:q.find(other)??
+    exploration?.find(t=>other(t)&&!picked.has(queueKey(t))&&!guestFailed.has(t.videoId));
+  if(!next){ watchStuck(version,STUCK_RECHECK_MS); return }
+  const again=putBack.has(queueKey(left));
+  $('notice').textContent='The audio of “'+left.title+'” did not start · '+(again?'Skipping':'Playing a ready track first');
+  ev('stalled'); openSilence('unplayable','stalled');
+  q=q.filter(t=>t!==next);
+  if(!again){ putBack.add(queueKey(left)); picked.delete(queueKey(left)); q.unshift(left) }
+  q.unshift(next);
+  X.pause(); return play();
+}
 /* ---- waiting for the worker to name a track (issue #76) ----
    play() has nothing prepared and asks the worker. Until the answer comes nothing is heard, so the window says that
    it waits: after TRACK_WAIT_NOTICE_MS the track the listener left is no longer shown as the current one, and from
@@ -1234,7 +1268,8 @@ async function play(){
   if(!altxGesture){ refill(); refreshDev() }
   // A track that is shown and not heard says so soon; a prepared file starts long before this, so nothing flickers.
   // The line is about this track only: not once it has sounded, and not after the listener has left it.
-  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status('Waiting for audio…') },AUDIO_WAIT_NOTICE_MS); }
+  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status('Waiting for audio…') },AUDIO_WAIT_NOTICE_MS);
+  watchStuck(version); }
 function nextTrack(kind,tentative=false){
   if(emergencyPaused) return;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
@@ -1533,6 +1568,7 @@ LIVE.handover=()=>{
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
+    putBack:[...putBack],
     silence:silence&&{...silence},   // a copy: the older code that is still finishing must not change it
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
@@ -1581,6 +1617,9 @@ function liveAdopt(s){
   }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
   if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }
+  s.putBack?.forEach(key=>putBack.add(key));   // a page from before issue #98 hands none over
+  // A named track that has not sounded: this page watches its audio again, as play() would (issue #98).
+  if(!waiting&&!emergencyPaused&&!PREVIEW&&cur&&!started_&&X===B.local&&$('startbtn').hidden) watchStuck(playVersion);
   const resume=()=>{ if(waiting){ openSilence('swap'); play() } };
   // Another window took over while the old page asked (#93): ask again, and wait for the track only if it did not.
   if(s.yielding) yieldToActivePage().then(gaveWay=>{ if(!gaveWay) resume() },resume);

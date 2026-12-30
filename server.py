@@ -8,7 +8,7 @@ Only the player's own page and programs on this machine get an answer; another w
 
   GET  /                  the page (uncached, so an edit shows at once)
   GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
-  POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard, pos, dur, ...}
+  POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard|stalled, pos, dur, ...}
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
   GET  /api/audio         the audio bytes, with Range

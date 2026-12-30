@@ -117,6 +117,19 @@ class UnheardSkipTests(unittest.TestCase):
         self.assertEqual(self.con.execute('select count(*) from queue_transitions').fetchone()[0], 1)
         self.assert_no_musical_judgment()
 
+    def test_a_stalled_start_is_neither_a_skip_nor_a_failure(self):
+        # The page gave up waiting for the head's audio and played a buffered track first (issue #98).
+        first = self.queued[0]
+        player.on_event(dict(first, kind='stalled', manual_switch=False, dwell=0, played=[], pos=0, dur=100))
+        self.assertEqual(play_queue.snapshot(self.con), self.queued, 'The track stays queued (H1)')
+        for table in ('plays', 'unplayable', 'served', 'queue_transitions'):
+            self.assertEqual(self.con.execute(f'select count(*) from {table}').fetchone()[0], 0, table)
+        self.assertNotIn(first['videoId'], player._blocked(self.con))
+        self.assert_no_musical_judgment()
+        self.finish.assert_not_called()
+        player.on_event(dict(first, kind='start'))
+        self.assertEqual(play_queue.snapshot(self.con), self.queued[1:], 'It starts later as any queued track')
+
     def test_a_measured_fragment_still_counts_even_when_displayed_dwell_rounds_to_zero(self):
         for seconds, dwell in ((.273, .273), (.0001, 0)):
             with self.subTest(seconds=seconds):
