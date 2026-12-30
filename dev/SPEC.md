@@ -183,10 +183,12 @@ previous one (`test_player.cjs`).
   listening time. While it plays on, the window keeps showing it and its position; when the next track is not there
   at once, the status line says "Next track is not ready yet" (with nothing prepared at once, with a named track
   whose audio has not started after 1.5 s), and the page asks the worker, again every second while its answer
-  brings no track. A second skip before a track is named adds nothing; a skip of a named track that has not sounded
-  yet moves on to the next one while the same skipped track plays on. The Like key rates nothing meanwhile. When the
-  skipped track runs out (or its file fails) first, the silence begins there and the window shows the wait above, or
-  the named track with "Waiting for audio…". A track that ended by itself, a failed file and a track that was never
+  brings no track. Further skips (the same keys, and a quick double tap of right Ctrl) add nothing until the next
+  track sounds, whether it is named yet or not: a track named for the skip, which the window shows as the next one,
+  is never left unheard (H1), and one whose audio never starts is given up as below (issue #98). The Like key rates
+  nothing meanwhile. When the skipped track runs out, its file fails or something outside the player pauses it first,
+  the silence begins there and the window shows the wait above, its clock counting from then, or the named track
+  with "Waiting for audio…". A track that ended by itself, a failed file and a track that was never
   heard have nothing to keep playing: the page moves on as before (`test_player.cjs`; `tests/visual`, states
   `skips-nothing-prepared`, `like-while-waiting`).
 - When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
@@ -248,8 +250,9 @@ previous one (`test_player.cjs`).
   on where it is, with no jump, its listening clock runs again, and it keeps the `halfskip` mark it had (issue #100).
 - After 200 ms the skip commits: the old event is sent once and the preview start once.
 - Visual: the plot dims while the gesture is pending, then the next track slides in from the left (timeline)
-  or from below (list), when it sounds: with none ready the plot stays dimmed meanwhile (issue #100). Reduced motion
-  turns this off. Audio never waits for animation (`test_player.cjs`).
+  or from below (list) when it comes on show. After a skip whose next track has not sounded yet (2.1), the dim ends
+  when the skip commits and the slide waits for that track to sound (issue #100). Reduced motion turns this off.
+  Audio never waits for animation (`test_player.cjs`).
 
 ### 2.4 Like
 

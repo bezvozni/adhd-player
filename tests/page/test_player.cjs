@@ -2684,6 +2684,22 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   await named.run('eventDelivery');
   assert.deepEqual(named.kinds(),['early:a','start:b'],'One skip, one start');
 
+  // (2b) More skips while the named track has not sounded add nothing: that track, shown as the next one, is not dropped
+  // unheard (H1), and the track left plays on. A quick double tap of right Ctrl brings nothing back either.
+  const again=page(); await again.start();
+  again.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle();
+  again.run("command({cmd:'next'}); nextTrack('early')"); await settle();
+  again.run('altx()'); again.tick(100); again.run('altx()'); again.tick(300); await settle();
+  assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',false,'Song a'],
+    'A second skip keeps the named track as the next one, and the track left playing');
+  assert.equal(again.run('altxGesture'),null);
+  assert.notEqual(again.text('status'),'Previous track restored · Jumped ahead 30% of the remaining time');
+  assert.equal(again.run("B.local.files.get('b').currentTime"),0,'and the named track does not jump ahead');
+  again.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  await again.run('eventDelivery');
+  assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',true,'Song b']);
+  assert.deepEqual(again.kinds(),['early:a','start:b'],'Only the first skip is reported, and the named track plays');
+
   // (3) The give-up of issue #98 applies to the named track while the track left plays on.
   const stuck=page(); await stuck.start();
   stuck.run("var left=X.audio; silentFile('b'); B.local.files.get('c').readyState=4; command({cmd:'next'})"); await settle();
@@ -2700,14 +2716,22 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   assert.deepEqual([option.run('cur.videoId'),option.run('X.audio.paused'),option.run('left.paused')],['c',false,true]);
   assert.equal(option.text('title'),'Song c');
 
-  // (5) Right Ctrl with nothing prepared: the skip commits after 200 ms, and the next track starts when it comes.
+  // (5) Right Ctrl with nothing prepared: the skip commits after 200 ms, and the next track starts when it comes. The
+  // plot dims only while the gesture is pending, and the next track slides in when it sounds.
   const right=page(); await right.start(); right.silentWorker();
-  right.run('var left=X.audio; altx()'); right.tick(200); await settle();
+  right.run(`var effects=[]; $('queue-plot').animate=(frames,options)=>{
+    const effect={frames,options,cancelled:false,cancel(){ this.cancelled=true }}; effects.push(effect); return effect };`);
+  right.run('var left=X.audio; altx()'); right.tick(100);
+  assert.deepEqual([right.run('effects.length'),right.run('effects[0].options.fill'),right.run('effects[0].cancelled')],[1,'forwards',false],
+    'The plot dims while the gesture is pending');
+  right.tick(100); await settle();
   assert.equal(right.run('left.paused'),false);
+  assert.equal(right.run('effects[0].cancelled'),true,'and no longer once the skip commits, while the track left plays on');
   assert.deepEqual(right.kinds(),['early:a']);
   assert.equal(right.events()[0].manual_switch,true);
-  await right.answer(['b']); await right.run('eventDelivery');
+  await right.answer(['b']); await right.run('eventDelivery'); right.run('fit()');
   assert.deepEqual([right.run('cur.videoId'),right.run('left.paused')],['b',true]);
+  assert.deepEqual([right.run('effects.length'),right.run('effects[1].frames[0].translate')],[2,'-12px 0'],'The next track slides in when it sounds');
   assert.deepEqual(pick(right.last(),['cause','silence_ms']),{cause:'alt_x',silence_ms:0});
 
   // (6) A second tap within 200 ms takes the skip back: the track never stopped, so it goes on where it is.
@@ -2724,18 +2748,21 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   undo.tick(1000); undo.run('left.currentTime=21; left.listeners.timeupdate()');
   assert.equal(undo.run('listenedSeconds()'),4,'and its listening clock runs again');
 
-  // (7) The track left runs out before the next one comes: the silence begins there, and the window shows the wait.
+  // (7) The track left runs out before the next one comes: the silence begins there, and the window shows the wait,
+  // counted from then: the minute the track played on was not waiting.
   const out=page(); await out.start(); out.silentWorker();
   out.run("var left=X.audio; command({cmd:'next'})"); await settle();
-  out.tick(5000);
+  out.tick(60000);
   out.run('left.currentTime=left.duration; left.paused=true; left.listeners.ended()');
   assert.deepEqual([out.text('title'),out.text('status'),out.dom.get('player-shell').dataset.playing],
     ['Picking the next track…','Waiting for a track…','false'],'When the track left runs out the window shows the wait at once');
   assert.deepEqual(out.kinds(),['early:a'],'Its end is not reported: the skip was');
-  out.tick(2000); await out.answer(['b']);
+  out.tick(11000);
+  assert.equal(out.text('status'),'Waiting for a track · 11 s','The wait on show counts the silence');
+  await out.answer(['b']);
   assert.deepEqual([out.run('cur.videoId'),out.run('X.audio.paused')],['b',false]);
   assert.deepEqual(pick(out.last(),['cause','ended','v','silence_ms','worker_ms','next_ms']),
-    {cause:'early',ended:'playing',v:'b',silence_ms:2000,worker_ms:2000,next_ms:2000},'The silence counts from the end of the track left');
+    {cause:'early',ended:'playing',v:'b',silence_ms:11000,worker_ms:11000,next_ms:11000},'The silence counts from the end of the track left');
 
   // (8) A pause while a named track has not sounded stops both; the window shows that track, and Resume plays it.
   const paused=page(); await paused.start();
@@ -2780,6 +2807,19 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   closing.run("command({cmd:'next'})"); await settle();
   closing.fire('pagehide');
   assert.equal(closing.beacons().length,0);
+
+  // (12) Something outside the player pauses the track left (the browser or the system): the silence begins there, as
+  // when it runs out, the window shows the named track, and the page code may be replaced again.
+  const outside=page(); await outside.start();
+  outside.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle(); outside.tick(500);
+  outside.run('left.paused=true; left.listeners.pause()');
+  assert.deepEqual([outside.run('handoff'),outside.text('title'),outside.text('status'),outside.dom.get('player-shell').dataset.playing],
+    [null,'Song b','Waiting for audio…','false'],'A pause from outside the player ends the handoff');
+  outside.tick(1000);
+  outside.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  assert.deepEqual([outside.run('cur.videoId'),outside.text('title'),outside.text('status')],['b','Song b','']);
+  assert.deepEqual(pick(outside.last(),['cause','ended','v','silence_ms']),{cause:'early',ended:'playing',v:'b',silence_ms:1000});
+  assert.notEqual(outside.run('LIVE.handover()'),null);
 }
 
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{

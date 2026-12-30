@@ -1016,7 +1016,8 @@ B.local={audio:null, files:new Map(), generation:0,
   wire(a,videoId){
       const t={videoId};
       // left: the track the listener skipped, which sounds on until the next one does (issue #100). It is no longer
-      // listened to, so its clock stays stopped; the window still follows its position, and its end starts the silence.
+      // listened to, so its clock stays stopped; the window still follows its position, and its end, its failure or a
+      // pause from outside the player (its own pauses end the handoff first) starts the silence.
       const left=()=>handoff?.audio===a;
       const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId&&!left();
       a.addEventListener('loadedmetadata',()=>{ if(this.audio===a) this.applyStart(); if(this.files.get(t.videoId)===a) showQueue() });
@@ -1033,6 +1034,7 @@ B.local={audio:null, files:new Map(), generation:0,
       });
       a.addEventListener('pause',()=>{
         if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false'; showQueueLine() }
+        else if(left()&&a.paused) leftStopped();
       });
       a.addEventListener('ended',()=>{ if(active()&&a.ended) ended(); else if(left()&&a.ended) leftStopped() });
       a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
@@ -1243,17 +1245,16 @@ function endTrackWait(){
    next track's audio was silence. Now the track the listener left goes on sounding (handoff) until the next track
    fires 'playing', and stops in that same moment (switchOver). The skip has already been reported, so its listening
    clock stops at the skip. While it sounds the window keeps showing it, and when the next track is not there at once
-   the status line says so. A second skip before a track is named adds nothing; a skip of a named track that has not
-   sounded yet moves on to the next one, while the same track left plays on. If the track left runs out first, or a
-   pause or another window stops it, the silence begins there, and the window shows the wait or the named track as
-   after any other leave. A quick second tap of right Ctrl (restoreAltx) cancels the switch, and the track goes on
-   where it is. A track that ended, a failed file and a track that was not heard have nothing to keep playing. */
+   the status line says so. Further skips add nothing until the next track sounds, so a track named for the skip, which
+   the window shows as the next one, is never left unheard; one whose audio never starts is given up (issue #98). If
+   the track left runs out first, its file fails, or something outside the player pauses it, the silence begins there,
+   and the window shows the wait (counted from then) or the named track as after any other leave; a pause or another
+   window stops it too. A quick second tap of right Ctrl (restoreAltx) cancels the switch, and the track goes on where
+   it is. A track that ended, a failed file and a track that was not heard have nothing to keep playing. */
 const NOT_READY='Next track is not ready yet';
 function handOff(kind){
-  if(!handoff){
-    audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
-    handoff={track:cur,audio:X.audio,kind};
-  }else X.pause();   // the named track that has not sounded is left too; the same switch goes on
+  audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
+  handoff={track:cur,audio:X.audio,kind};
   return play();
 }
 // What the window shows while the track left sounds: its position, and the named track still as the next one.
@@ -1271,13 +1272,15 @@ function switchOver(){
   openSilence(h.kind); nameSilence();
   showTrack();
 }
-// The track left ran out, or its file failed, before the next one sounded: the silence begins now.
+// The track left ran out, its file failed, or something outside the player paused it, before the next one sounded:
+// the silence begins now.
 function leftStopped(){
   const h=handoff; if(!h) return;
   handoff=null; started=false;
   openSilence(h.kind);
   $('player-shell').dataset.playing='false';
-  if(trackWait){ waitSilence(); showTrackWait(true) }   // no track named yet: the window shows the wait at once
+  // No track named yet: the window shows the wait at once, and its clock counts the silence, which begins now.
+  if(trackWait){ trackWait.since=performance.now(); waitSilence(); showTrackWait(true) }
   else{ nameSilence(); loadSilence(X?.audio,cur); showTrack(); status('Waiting for audio…') }   // named, not sounding
   updateTransport(); showQueueLine();
 }
@@ -1338,11 +1341,13 @@ async function play(){
   watchStuck(version); }
 function nextTrack(kind,tentative=false){
   if(emergencyPaused) return;
-  if(handoff&&trackWait) return;   // a skip already waits for a track to be named: it stays the one switch (issue #100)
+  // A skip already waits for the next track to sound: it stays the one switch, and a track named for it is not left
+  // unheard (issue #100).
+  if(handoff&&kind!=='end') return;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
   // A skip keeps the track that sounds playing until the next one sounds (issue #100); a track that ended, or one that
   // was never heard, has nothing to keep.
-  if(kind!=='end'&&(handoff||X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended)) return handOff(tentative?'alt_x':kind);
+  if(kind!=='end'&&X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended) return handOff(tentative?'alt_x':kind);
   openSilence(tentative?'alt_x':kind);
   // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
   X?.pause(); return play(); }
@@ -1374,6 +1379,9 @@ function finishAltxTransition(){
 function commitAltx(beacon=false){
   const g=altxGesture; if(!g) return;
   clearTimeout(g.timer); altxGesture=null;
+  // The plot dims while the gesture is pending. A skip whose next track has not sounded keeps the track left on show
+  // (issue #100): the dim ends here, and the next track still slides in when it sounds (finishAltxTransition).
+  if(handoff) altxTransition?.animation?.cancel();
   if(beacon&&GUEST) return;
   const send=data=>{ if(data) return beacon ? navigator.sendBeacon('/api/event',JSON.stringify(data)) : sendEvent(data) };
   send(g.oldEvent);
@@ -1413,7 +1421,7 @@ function restoreAltx(){
 function altx(){
   if(emergencyPaused) return;
   if(altxGesture){ restoreAltx(); return }
-  if(!cur||handoff&&trackWait) return;   // a skip already waits for a track to be named (issue #100)
+  if(!cur||handoff) return;   // a skip already waits for the next track to sound (issue #100)
   const oldEvent=eventData('early',true);
   oldEvent.manual_switch=true;
   $('notice').textContent='';
