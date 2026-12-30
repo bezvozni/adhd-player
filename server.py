@@ -12,9 +12,14 @@ Only the player's own page and programs on this machine get an answer; another w
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
   GET  /api/audio         the audio bytes, with Range
-  ... and the rest in GET_ROUTES / POST_ROUTES.
+  GET  /api/volume/state  the volume owner's state for the page: answers at once for an empty or old token, else
+                          holds the request until the state changes (10 s); 404 when no owner runs
+  POST /api/volume/page   the page's volume report {pid, gen, protocol, sounding, appliedGainDb, moment, store}
+  ... and the rest in GET_ROUTES / POST_ROUTES. The Windows volume belongs to the worker's volume owner
+  (volume/owner.py, ADR-0009): the volume routes ask it and never touch Windows on a request thread.
 """
 import json
+import math
 import mimetypes
 import re
 import sqlite3
@@ -40,6 +45,7 @@ import player
 import resource_usage
 import updates
 import volume_events
+from volume import owner as volume_owner
 
 PORT = 8791
 WORKER_STARTED = time.time()
@@ -248,9 +254,32 @@ def get_jev_usage(h, qs):
     return h._json(usage)
 
 
+def _seen_db(qs):
+    seen = volume_events.number((qs.get("db") or [""])[0])
+    return seen if seen is not None and math.isfinite(seen) else None
+
+
+def get_volume(h, qs):
+    """An older page's look at the Windows volume: read on the owner's thread (or here, while no owner runs)."""
+    owner = volume_owner.running()
+    return h._json(owner.fresh_read() if owner else volume_events.current())
+
+
 def get_volume_wait(h, qs):
-    """The page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
-    return h._json(volume_events.wait_volume_change(volume_events.number((qs.get("db") or [""])[0])))
+    """An older page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
+    owner = volume_owner.running()
+    if owner:
+        return h._json(owner.wait_windows(_seen_db(qs), 10.0))
+    return h._json(volume_events.wait_volume_change(_seen_db(qs)))
+
+
+def get_volume_state(h, qs):
+    """The page's long poll for the volume owner's state (gain, level, Windows, lead). 404 tells a page that no owner
+    runs (an older worker), so it plays its stored gain on its own."""
+    owner = volume_owner.running()
+    if owner is None:
+        return h._send(404, '{"error":"no volume owner"}')
+    return h._json(owner.wait_state((qs.get("token") or [""])[0][:80]))
 
 
 GET_ROUTES = {
@@ -269,8 +298,9 @@ GET_ROUTES = {
     "/api/jev-usage": get_jev_usage,
     "/api/downloads": lambda h, qs: h._json(local_audio.download_progress()),
     "/api/resources": lambda h, qs: h._json(resource_usage.snapshot()),
-    "/api/volume": lambda h, qs: h._json(volume_events.current()),
+    "/api/volume": get_volume,
     "/api/volume-wait": get_volume_wait,
+    "/api/volume/state": get_volume_state,
     "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
     "/api/cmd": lambda h, qs: h._json({"cmd": page_bus.poll_command((qs.get("pid") or ["?"])[0])}),
     "/api/alive": lambda h, qs: h._json(page_bus.alive()),
@@ -341,6 +371,16 @@ def post_event(h, body):
 
 
 def post_cmd(h, body):
+    """A command from the keys. The volume commands go to the volume owner, whose answer says "volume": "owner" and
+    what it did; every other command goes to the active page."""
+    owner = volume_owner.running()
+    if owner and body.get("cmd") in volume_owner.COMMANDS:
+        try:
+            parsed = volume_owner.parse_command(body)
+        except ValueError as error:
+            return h._json({"error": str(error), "volume": "owner"}, 400)
+        status, answer = owner.command(parsed)
+        return h._json(answer, status)
     if not page_bus.send(body.get("cmd")):
         return h._send(409, '{"error":"no player page open"}')
 
@@ -352,10 +392,48 @@ def post_startup(h, body):
                   f"worker up {int(time.time() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
 
 
+def post_volume_page(h, body):
+    """The page's volume report; queued for the owner's thread, answered at once."""
+    owner = volume_owner.running()
+    if owner is None:
+        return h._send(404, '{"error":"no volume owner"}')
+    try:
+        report = volume_owner.parse_report(body)
+    except ValueError as error:
+        return h._json({"error": str(error)}, 400)
+    owner.page_report(report)
+
+
+def post_volume(h, body):
+    """An older page sets the Windows volume. While the owner leads it sets nothing (the flow owns Windows then) and
+    answers what Windows is; while it follows the set runs on the owner's thread."""
+    try:
+        parsed = volume_events.parse_set(body)
+    except ValueError as error:
+        return h._json({"error": str(error)}, 400)
+    owner = volume_owner.running()
+    if owner is None:
+        return h._json(volume_events.set_volume(body))
+    answer, did_set = owner.legacy_set(parsed)
+    if did_set and "level" in parsed and parsed["videoId"] and not parsed["silent"] and answer["volume"] is not None:
+        volume_events.record_volume_change(parsed["videoId"], answer["volume"])
+    return h._json(answer)
+
+
 def post_volume_event(h, body):
-    if isinstance(body, dict):
-        volume_events.record_volume_change(body.get("videoId"), body.get("level"), body.get("direction"),
-                                           body.get("pos"), body.get("queue_id"))
+    """An older page's like. While the owner leads the flow makes the likes itself, so this one is dropped (a newer
+    page meeting an older worker would otherwise like twice)."""
+    try:
+        event = volume_events.parse_event(body)
+    except ValueError as error:
+        return h._json({"error": str(error)}, 400)
+    if event is None:
+        return None
+    owner = volume_owner.running()
+    if owner and owner.snapshot()["lead"]:
+        return h._json({"ok": True, "recorded": False})
+    threading.Thread(target=volume_events.record_volume_change, daemon=True,
+                     args=(event["videoId"], event["level"], event["direction"], event["pos"], event["queue_id"])).start()
 
 
 def in_background(target):
@@ -374,7 +452,8 @@ POST_ROUTES = {
     "/api/rate": in_background(player.on_rate),
     "/api/cmd": post_cmd,
     "/api/feedback": in_background(player.on_feedback),
-    "/api/volume": lambda h, body: h._json(volume_events.set_volume(body)),
+    "/api/volume": post_volume,
+    "/api/volume/page": post_volume_page,
     "/api/startup": post_startup,
     "/api/volume-event": post_volume_event,
 }
