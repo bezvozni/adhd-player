@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 import webbrowser
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -380,6 +380,58 @@ POST_ROUTES = {
 }
 
 
+# ---------------- slow answers in the worker log ----------------
+# An answer slower than SLOW_S, or one that failed, leaves one line in worker.log (issue #288), so a client that saw a
+# 2 s answer can tell whether the worker spent those seconds. Its clock starts when the handler starts: time spent
+# before (accepting the connection, starting its thread) still shows only on the client's side.
+
+SLOW_S = 1.0
+SLOW_EVERY = 10.0   # at most one line per method and path in this many seconds; the next line counts the rest
+# The page's long polls and the audio bodies last as long as the client keeps them open.
+NOT_TIMED = {("GET", "/api/cmd"), ("GET", "/api/volume-wait"), ("GET", "/api/audio")}
+_slow = {}          # (method, path) -> [time.monotonic() of its last line, answers left out since]
+_slow_guard = threading.Lock()
+
+
+def note_slow(method, path, started, now=None, failed=""):
+    """One worker.log line for an answer slower than SLOW_S or one that failed (failed: the exception's type), at most
+    one per method and path every SLOW_EVERY s: 'server: slow GET /api/ping 2370 ms (+1 more)'. It names only the
+    method, the path without its query string, the time and counts: never a track id, a title or the exception's
+    message (worker.err keeps the traceback). A slow or failed /api/next adds what it waited for (player.next_timing).
+    started and now are time.monotonic() values."""
+    now = time.monotonic() if now is None else now
+    if (method, path) in NOT_TIMED or (now - started <= SLOW_S and not failed):
+        return
+    with _slow_guard:
+        last = _slow.setdefault((method, path), [None, 0])
+        if last[0] is not None and now - last[0] < SLOW_EVERY:
+            last[1] += 1
+            return
+        more, last[:] = last[1], [now, 0]
+    line = f"server: {'failed' if failed else 'slow'} {method} {path} {round((now - started) * 1000)} ms"
+    line += f", {failed}" if failed else ""
+    line += f" (+{more} more)" if more else ""
+    if path == "/api/next" and (steps := player.next_timing()):
+        line += ": " + steps
+    try:
+        music.log(line)
+    except OSError:
+        pass   # a log that cannot be written must not change the answer
+
+
+@contextmanager
+def timed(method, path, started):
+    """Around one route: its answer leaves a line in worker.log when slow or failed (note_slow)."""
+    failed = ""
+    try:
+        yield
+    except Exception as error:
+        failed = type(error).__name__
+        raise
+    finally:
+        note_slow(method, path, started, failed=failed)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -428,6 +480,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(code, json.dumps(value, ensure_ascii=False))
 
     def do_GET(self):
+        started = time.monotonic()
         u = urlparse(self.path)
         if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
             return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
@@ -437,10 +490,12 @@ class Handler(BaseHTTPRequestHandler):
         route = GET_ROUTES.get(u.path)
         if route is None:
             return self._send(404, '{"error":"not found"}')
-        return route(self, parse_qs(u.query))
+        with timed("GET", u.path, started):
+            return route(self, parse_qs(u.query))
 
     def do_POST(self):
         # A malformed request gets a 400; an exception here would drop the connection without any answer.
+        started = time.monotonic()
         u = urlparse(self.path)
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -457,8 +512,9 @@ class Handler(BaseHTTPRequestHandler):
         route = POST_ROUTES.get(u.path)
         if route is None:
             return self._send(404, '{"error":"not found"}')
-        sent = route(self, body)
-        return self._send(200, '{"ok":true}') if sent is None else sent
+        with timed("POST", u.path, started):
+            sent = route(self, body)
+            return self._send(200, '{"ok":true}') if sent is None else sent
 
 
 def open_server():

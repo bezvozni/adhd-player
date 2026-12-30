@@ -51,7 +51,7 @@ def played_segments(played):
 
 
 def _tables(con):
-    with music._lock:
+    with _counted_music_lock:
         con.execute("create table if not exists served(videoId text primary key, at text)")
         con.execute("create table if not exists unplayable(videoId text primary key, at text)")
         music.plays_table(con)
@@ -119,6 +119,62 @@ def _open_view():
     finally:
         with _started_guard:
             _open_views -= 1
+
+
+# What this thread's latest next_tracks spent its time on, for the worker log's line about a slow or failed /api/next
+# (server.note_slow, issue #288): seconds per step while it runs, then the total, the tracks offered, the Drive sign-in.
+_timing = threading.local()
+_TIMED_STEPS = ('view', 'selection lock', 'music lock', 'policy')
+
+
+def _spent(step, seconds):
+    steps = getattr(_timing, 'running', None)
+    if steps is not None:
+        steps[step] = steps.get(step, 0.0) + seconds
+
+
+def _timed(step, work, *args):
+    """work(*args), its time counted under step, also when it raises."""
+    began = time.monotonic()
+    try:
+        return work(*args)
+    finally:
+        _spent(step, time.monotonic() - began)
+
+
+class _Counted:
+    """Takes the lock that lock() returns; the time this thread waited for it counts under step."""
+
+    def __init__(self, step, lock):
+        self.step, self.lock = step, lock
+
+    def __enter__(self):
+        began = time.monotonic()
+        self.lock().acquire()
+        _spent(self.step, time.monotonic() - began)
+
+    def __exit__(self, *failure):
+        self.lock().release()
+
+
+_counted_selection_lock = _Counted('selection lock', lambda: _selection_lock)
+_counted_music_lock = _Counted('music lock', lambda: music._lock)   # also given to retention and diversity as lock
+
+
+def next_timing():
+    """This thread's latest next_tracks for the worker log, '' when it has made none: 'view 2 ms, selection lock
+    310 ms, music lock 0 ms, policy 1 ms, selection 95 ms, 3 options, Drive ok'. selection is the rest of its time;
+    there are no options when it failed."""
+    steps = getattr(_timing, 'steps', None)
+    if not steps or 'total' not in steps:
+        return ''
+    parts = [f'{step} {round(steps[step] * 1000)} ms' for step in _TIMED_STEPS if step in steps]
+    if 'selection lock' in steps:
+        rest = steps['total'] - sum(steps.get(step, 0.0) for step in _TIMED_STEPS)
+        parts.append(f'selection {round(max(0.0, rest) * 1000)} ms')
+    if 'options' in steps:
+        parts.append(f"{steps['options']} options")
+    return ', '.join(parts + [f"Drive {steps['drive']}"])
 
 
 def selection_mode():
@@ -247,7 +303,7 @@ def _start_fraction(track, rapid):
 def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile, playable):
     """Return playable options and their distances, without admitting a next track."""
     mode = selection_mode()
-    with music._lock:
+    with _counted_music_lock:
         top_rows = _top_source_candidates(con, blocked) if mode == 'source_only' else []
         rows = con.execute('''select a.videoId,a.title,a.artists from local_audio a
             left join disliked d on d.videoId=a.videoId where a.state='ready' and a.retained=0 and d.videoId is null
@@ -282,7 +338,7 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
         options = local_audio.ready_tracks(con, picked)
     if cold:
         local_audio.prefetch(con, cold)
-    with music._lock:
+    with _counted_music_lock:
         real_src = _real_sources(con, [t['videoId'] for t in options])
     cluster_by_id = {
         t['videoId']: real_src.get(t['videoId']) or (t['source'] if t['source'] not in _GENERIC_SOURCES else '')
@@ -292,14 +348,14 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
     if len(options) < reserve:
         options.extend(local_audio.library_tracks(con, n=reserve - len(options),
                                                   exclude=parked | {current} | {t['videoId'] for t in options}))
-    bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
+    bets = retention.pick(con, [dict(t) for t in options], len(options), lock=_counted_music_lock, sampling=False,
                           trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'], mode=mode)
     chosen = _diverse_pick(bets, reserve, cluster_by_id, reserve_explore=(mode == 'source_only'))
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=source_by_id.get(current) or '')
                  if anchor else None)
-    distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
+    distances = diversity.probe_distances(con, chosen, reference, _counted_music_lock) if chosen else {}
     by_id = {t['videoId']: t for t in chosen}
-    with music._lock:
+    with _counted_music_lock:
         artwork = catalog.artwork_urls(con, by_id)
         return [dict(t, queue_id=-(secrets.randbits(52) or 1),
                      exploratory=bool(plan['skip_burst']) or profile['selection_trust']<=50,
@@ -384,24 +440,38 @@ def _ready_queue_view(current, settled):
 
 
 def next_tracks(n=None, current='', view=False, explore=False, settled=False):
-    """Fill the queue to the current trust depth without discarding admitted tracks."""
+    """Fill the queue to the current trust depth without discarding admitted tracks. Also notes for this thread what
+    the call waited for and how long its steps took (next_timing)."""
+    steps = _timing.steps = _timing.running = {}
+    began = time.monotonic()
+    try:
+        answer = _next_tracks(n, current, view, explore, settled)
+        steps['options'] = (len(answer.get('tracks', ())) + len(answer.get('exploration', ()))
+                            if isinstance(answer, dict) else len(answer))
+        return answer
+    finally:
+        _timing.running = None
+        steps.update(total=time.monotonic() - began, drive=drive_audio.auth_state())
+
+
+def _next_tracks(n, current, view, explore, settled):
     if view and explore and n != 0 and (not current or _selection_lock.locked()):
         with _open_view():
-            ready = _ready_queue_view(current, settled)
+            ready = _timed('view', _ready_queue_view, current, settled)
         if ready:
             return ready
     con = music.db()
     try:
         _tables(con)
-        with _selection_lock:
-            with music._lock:
+        with _counted_selection_lock:
+            with _counted_music_lock:
                 unavailable = _blocked(con)
                 _forget_started()
             playable = local_audio.availability(con)   # read once, for the numbers and for the options below
             files = local_audio.status(con, unavailable | {current}, playable)
-            with music._lock:
+            with _counted_music_lock:
                 now = time.time()
-                plan = play_queue.policy(con, now)
+                plan = _timed('policy', play_queue.policy, con, now)
                 src = dict(con.execute('select videoId,source from pool'))
                 profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], len(src))
                 con.commit()
@@ -423,7 +493,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 if trust > .5 or plan['skip_burst'] or not options:
                     eligible = list(_eligible_committed(con, committed, current, unavailable))
                     accepted = local_audio.ready_tracks(con, eligible)[:reserve]
-                    with music._lock:
+                    with _counted_music_lock:
                         artwork = catalog.artwork_urls(con, (t['videoId'] for t in accepted))
                         accepted = [dict(t, sources=source_graph.sources_for(con, t['videoId']),
                                          artwork_urls=artwork.get(t['videoId'], []),
@@ -440,14 +510,14 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                         'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
             extra = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=src.get(current) or ''),
                      retention.reward('early', 3, 0)) if anchor else None
-            with music._lock:
+            with _counted_music_lock:
                 key = (f"{profile['selection_trust']}:{plan['rapid_skipping']}:{current if extra else ''}:"
                        f"{play_queue.pricing_key(con)}:{jev_mood.revision(con)}")
             if not explore and committed and key != priced and (n != 0 or target > 1):
-                repriced = retention.pick(con, committed, len(committed), lock=music._lock,
+                repriced = retention.pick(con, committed, len(committed), lock=_counted_music_lock,
                                           top=len(committed), extra=extra, sampling=False, trust=trust,
                                           probe_moments=plan['rapid_skipping'], mode=selection_mode())
-                with music._lock:
+                with _counted_music_lock:
                     play_queue.reprice(con, repriced, key)
                     con.commit()
                     committed = play_queue.snapshot(con)
@@ -472,7 +542,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                 if target == 1 and not plan['rapid_skipping']:
                     candidates = _discovery_order(candidates)
                 candidates = candidates[:plan['candidate_budget']]
-                ranked = retention.pick(con, candidates, len(candidates), lock=music._lock,
+                ranked = retention.pick(con, candidates, len(candidates), lock=_counted_music_lock,
                                         extra=extra, exploration=max(plan['exploration'], 1 - trust),
                                         sampling=admit and target == 1, trust=trust, probe_moments=plan['rapid_skipping'],
                                         mode=selection_mode())
@@ -488,24 +558,24 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
                     ready = play_queue.alternating_stakes(library, primary_since_soundcloud=plan['primary_since_soundcloud'])
                 ready = _not_started(ready)   # a track that started while this selection ran is not admitted
                 for t in ready[:target]:
-                    with music._lock:
+                    with _counted_music_lock:
                         t['sources'] = source_graph.sources_for(con, t['videoId'])
                         if t['videoId'].startswith('sc:'):
                             r = con.execute('select source_url from local_audio where videoId=?', (t['videoId'],)).fetchone()
                             if r and r[0]:
                                 t['url'] = r[0]
-                with music._lock:
+                with _counted_music_lock:
                     # Checked again under the lock that a start holds: neither can fall between check and admission.
                     if play_queue.append(con, _not_started(ready), target):
                         play_queue.reprice(con, [], key)
                     con.commit()
-            with music._lock:
+            with _counted_music_lock:
                 result = play_queue.snapshot(con)
             audio = {t['videoId']:t for t in local_audio.ready_tracks(con, result)}
             result = [dict(t, **{k:audio[t['videoId']][k] for k in ('audio_platform','source_url','duration_s')
                                  if k in audio.get(t['videoId'], {})}) for t in result]
             # Metadata can be refreshed without changing committed sequence or file identity.
-            with music._lock:
+            with _counted_music_lock:
                 result = [dict(t, start_fraction=_start_fraction(t, plan['rapid_skipping']),
                                **({'excerpt': True} if t['videoId'].startswith('tt:') else {}),
                                **({'sources': origins} if (origins := source_graph.sources_for(con, t['videoId'])) else {}))
