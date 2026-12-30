@@ -277,6 +277,9 @@ class Endpoint:
     reacquire after a failure makes a new device enumerator, and Windows can still deliver the switch to the old
     one, whose callback then puts nothing on the queue. If the ids are the same, the reading goes to
     flow.reading(db, pct, muted, now) like any reading, as None, None, False when there is none.
+    A device() sent with no reading needs nothing more. While it leads, the flow applies the silence clamp (R7) at
+    the first finite reading after Windows was unknown, as device() does, so the next flow.reading() of that same
+    device cannot leave the music above its level.
     """
 
     def __init__(self, events):
@@ -515,12 +518,15 @@ class Endpoint:
             level from it. After a raise (step_up or tap), whatever Windows went above the planned target comes off
             the gain (down to -40 dB), so the music is never louder than planned; when Windows landed short of the
             target or did not move, the gain is not raised to make up for it, and the music is that much quieter
-            until the next return step or tap. After a lowering (step_down or hold), the gain makes up the move, at
-            most what was asked plus one rounding allowance and never above what was heard before the step;
-            anything beyond is not booked as the listener's and only makes the music quieter.
-            The accepted cost: a change the listener makes between the set and that reading is not seen as
-            theirs. It can only make the music quieter than planned, never louder, and it never sinks a level or
-            makes a false like. Step 2 comes at once to keep that window short.
+            until the next return step or tap. After a down step (step_down), the gain makes up the move, at most
+            what was asked plus one rounding allowance and never above what was heard before the step; anything
+            beyond is not booked as the listener's and only makes the music quieter.
+            The exception is a hold step (set_pct): its read-back is the held key's lowering, the listener's own, as
+            it is for a hold step that came back 'moved'. It opens or extends the hold's gesture and settles like
+            one, and the gain does not make it up, because that would undo the listener's lowering.
+            The accepted cost, for a step's or a tap's read-back: a change the listener makes between the set and
+            that reading is not seen as theirs. It can only make the music quieter than planned, never louder, and
+            it never sinks a level or makes a false like. Step 2 comes at once to keep that window short.
 
         After ('changed', db, pct, muted) the owner calls flow.set_result(action, 'changed', db, pct, now,
         muted=muted). The flow then judges whether the music was heard at that change by the result's muted, not by
@@ -541,10 +547,10 @@ class Endpoint:
         reading sets nothing and returns ('failed', text), so a slip in the caller can never make an automatic
         raise.
 
-        The results, the steps after 'unknown' and the way muted reaches the flow are those of compare_and_set.
-        The target is not snapped to the device's dB steps: Windows gives no percent-to-dB mapping before a set. On
-        a device with hardware volume steps the level heard can then sit up to half a step from the one read back
-        (Microsoft, GetVolumeRange)."""
+        The results, the steps after 'unknown' and the way muted reaches the flow are those of compare_and_set; its
+        read-back after 'unknown' is the held key's lowering (see there). The target is not snapped to the device's
+        dB steps: Windows gives no percent-to-dB mapping before a set. On a device with hardware volume steps the
+        level heard can then sit up to half a step from the one read back (Microsoft, GetVolumeRange)."""
         self._check_thread()
         now, early = self._begin(basis_db, target_pct)
         if early is not None:
