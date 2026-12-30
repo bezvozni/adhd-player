@@ -279,19 +279,22 @@ export function mount(host){
   // that wraps onto a line of its own goes before the title does), and where each one ends, measured from the card's
   // top edge. Rows are laid out from the top whatever the card's height, so this does not change as the card shrinks.
   // The title and the artist share two lines at most (player.html clamps them with an ellipsis): a row the clamp
-  // shortens ends at the clamp's edge, and one wholly past it is not shown at all (`clamped`).
+  // shortens ends at the clamp's edge, and one wholly past it is not shown at all (`clamped`). When the clamp
+  // shortens the name, its ellipsis stands for the text past it, so the title and the artist are one row: both end
+  // where the clamp does and go together, and the ellipsis never stays without the text it shortens.
   const CARD_ROWS='.track-line > *, .position, .track-reasons, .track-components';
   function cardRowEnds(row){
     const top=row.getBoundingClientRect?.()?.top;
     if(!Number.isFinite(top)||!row.querySelectorAll) return [];
     const clamp=row.querySelector?.('.track-line')?.getBoundingClientRect?.();
-    return [...row.querySelectorAll(CARD_ROWS)].map(element=>{
-      const box=element.getBoundingClientRect();
+    const rows=[...row.querySelectorAll(CARD_ROWS)].map(element=>({element,box:element.getBoundingClientRect(),
+      named:!!(clamp&&clamp.height>0&&element.parentElement?.classList?.contains('track-line'))}));
+    const shortened=rows.some(({box,named})=>named&&box.height>0&&box.bottom>clamp.bottom+0.5);
+    return rows.map(({element,box,named})=>{
       if(!(box.height>0)) return {element,end:0};
-      if(clamp&&clamp.height>0&&element.parentElement?.classList?.contains('track-line')){
+      if(named){
         if(box.top>=clamp.bottom-0.5) return {element,end:0,clamped:true};
-        // below: how much of the clamped line lies under this element's end.
-        return {element,end:Math.min(box.bottom,clamp.bottom)-top,below:Math.max(0,clamp.bottom-box.bottom)};
+        return {element,end:(shortened?clamp.bottom:Math.min(box.bottom,clamp.bottom))-top};
       }
       return {element,end:box.bottom-top};
     });
@@ -299,9 +302,6 @@ export function mount(host){
   // A row that ends below the card's bottom edge is marked data-room="none" and hidden as a whole (player.html),
   // instead of being cut by the edge, and so is every row after it: the card reads from the top, so no row shows
   // below one that has gone (an artist on the title's line ends a pixel higher than the title, yet goes with it).
-  // When the artist has gone and the title stays, the clamped line shows only down to the title's end: an artist that
-  // wraps past the two lines leaves the clamp's ellipsis under the title, and alone it would read as a cut text. The
-  // clip (data-clip, player.html, the playlist only) moves nothing that is measured.
   function fitCardRows(ends,height){
     let gone=false;
     for(const {element,end,clamped} of ends){
@@ -309,13 +309,6 @@ export function mount(host){
       if(out&&!clamped) gone=true;
       if(out!==(element.dataset.room==='none')){ if(out) element.dataset.room='none'; else delete element.dataset.room }
     }
-    const part=name=>ends.find(({element})=>element.classList?.contains(name));
-    const title=part('track-title'), artist=part('track-artist'), line=title?.element.parentElement;
-    if(!line?.style) return;
-    const below=artist?.element.dataset.room==='none'&&title.element.dataset.room!=='none'&&title.below>0.5?title.below.toFixed(1)+'px':'';
-    if(below===(line.dataset.clip||'')) return;
-    if(below){ line.dataset.clip=below; line.style.setProperty('--clip-below',below) }
-    else { delete line.dataset.clip; line.style.removeProperty('--clip-below') }
   }
   // Where the row of the clock, the status and the notice ends in a card, plus LIST_EDGE_PX, so a card that tall
   // holds the row whole; 0 where nothing can be measured. Its rows are read from the top, so the card's own height

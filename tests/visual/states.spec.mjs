@@ -69,9 +69,10 @@ test.describe('sound', () => {
     await player.check('very-long-title-late', { hold: 80 });
   });
 
-  // Issue #112: a short title with an artist that wraps past the two lines. Past 46% of the track the card is lower
-  // than the artist's row, which goes, and its ellipsis goes with it; the title stays.
-  test('a track with a short title and a long artist plays past the artist\'s row', async ({ player, standin, page }) => {
+  // Issue #112: a short title with an artist that wraps past the two lines, so the clamp shortens the name and ends it
+  // with an ellipsis. The name is one row: past 44% of the track the card is lower than the clamp, and the title, the
+  // artist and the ellipsis go together. Before, the artist went alone and the ellipsis stayed under the title.
+  test('a track with a short title and a long artist plays past the name\'s row', async ({ player, standin, page }) => {
     const kestrel = TRACKS.find((track) => track.videoId === 'kestrel');
     standin.catalog = [kestrel, ...TRACKS.filter((track) => track !== kestrel)];
     await player.open();
@@ -81,7 +82,24 @@ test.describe('sound', () => {
     await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(92);
     const facts = await player.check('long-artist-gone', { hold: 92 });
     if (facts.shows.layout === 'list') {
-      expect(facts.shows.title.seen, 'the title stays').toBe('yes');
+      expect(facts.shows.title.seen, 'the title goes with its shortened artist').toBe('no');
+      expect(facts.shows.artist.seen, 'the artist has gone').toBe('no');
+    }
+  });
+  // The same with a title on two lines whose second line the artist shares: the clamp's ellipsis ends the title's own
+  // line, so the title has to go with the artist, not 2 px after it (at 1:17 of 3:20 the card is 52 px, between
+  // where the title's text ends and where the clamp does).
+  test('a track with a two-line title and a long artist plays past the name\'s row', async ({ player, standin, page }) => {
+    const linden = TRACKS.find((track) => track.videoId === 'linden');
+    standin.catalog = [linden, ...TRACKS.filter((track) => track !== linden)];
+    await player.open();
+    await player.untilHeard('linden');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(77));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(77);
+    const facts = await player.check('long-name-gone', { hold: 77 });
+    if (facts.shows.layout === 'list') {
+      expect(facts.shows.title.seen, 'the title goes with its shortened artist').toBe('no');
       expect(facts.shows.artist.seen, 'the artist has gone').toBe('no');
     }
   });

@@ -58,11 +58,13 @@ function readWindow() {
     // The playlist card of the current track: its height, and where its title's row and its clock's row end,
     // measured from its top edge (issue #112: a row goes whole when the card is lower than its end). A title longer
     // than the two lines of the clamp ends where the clamp does.
+    // A name the clamp shortens is one row: its title ends where the clamp does.
     room: shell.dataset.layout !== 'list' || !node('track-current') ? null : (() => {
-      const card = node('track-current'), top = card.getBoundingClientRect().top;
+      const card = node('track-current'), top = card.getBoundingClientRect().top, line = node('track-line');
       const end = (el) => (el ? el.getBoundingClientRect().bottom - top : Infinity);
+      const shortened = !!line && [...line.children].some((part) => part.textContent.trim() && end(part) > end(line) + 0.5);
       return { height: card.hidden ? 0 : card.getBoundingClientRect().height,
-        title: Math.min(end(node('title')), end(node('track-line'))), clock: end(card.querySelector('.position')) };
+        title: shortened ? end(line) : Math.min(end(node('title')), end(line)), clock: end(card.querySelector('.position')) };
     })(),
     // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays. A
     // clamped line that has lost its title or its artist must not keep its ellipsis: alone, it is a cut text too.
@@ -74,10 +76,9 @@ function readWindow() {
             const parts = [...line.children].filter((part) => part.textContent.trim());
             const shown = parts.filter((part) => part.checkVisibility({ checkVisibilityCSS: true }));
             if (!line.checkVisibility({ checkVisibilityCSS: true }) || line.scrollHeight <= line.clientHeight + 1 || shown.length === parts.length) return false;
-            // The ellipsis ends the clamp's last line: it shows if the line is drawn below its shown parts.
-            const inset = (/^inset\(([^)]*)\)/.exec(getComputedStyle(line).clipPath)?.[1] ?? '').split(/\s+/).map(parseFloat);
-            const below = inset.length >= 3 ? inset[2] : inset[0] || 0;
-            return line.getBoundingClientRect().bottom - below > Math.max(...shown.map((part) => part.getBoundingClientRect().bottom)) + 1;
+            // The ellipsis stands for the text past the clamp: it is a shown part's only while that part runs past it.
+            const edge = line.getBoundingClientRect().bottom;
+            return !shown.some((part) => part.getBoundingClientRect().bottom > edge + 0.5);
           })
           .map((line) => '… (the ellipsis of "' + [...line.children].map((part) => part.textContent.trim()).filter(Boolean).join(' · ') + '")')),
     overflow: { x: document.documentElement.scrollWidth - innerWidth, y: document.documentElement.scrollHeight - innerHeight },
