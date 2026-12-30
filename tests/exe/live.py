@@ -6,6 +6,7 @@ Windows volume, so they run only on a CI Windows runner (`ONLY_ON_CI`), never on
 
 Everything Windows-only is imported inside functions: on Linux this module imports, and the tests are skipped.
 """
+import contextlib
 import functools
 import json
 import os
@@ -424,6 +425,23 @@ def api(path, body=None, timeout=10):
         return error.code, None
     except (OSError, ValueError):
         return None, None
+
+
+@contextlib.contextmanager
+def no_install():
+    """MUSIC_NO_INSTALL=1 in this process's environment while the exe starts from it, as for the CI smoke test's
+    worker (windows-exe.yml): the exe hands its environment to the worker, which then installs nothing on the runner
+    (ffmpeg_tool.py). Without it, a worker that finds no ffmpeg starts a system installation that outlives the worker
+    and changes the runner under every later test and retry."""
+    was = os.environ.get("MUSIC_NO_INSTALL")
+    os.environ["MUSIC_NO_INSTALL"] = "1"
+    try:
+        yield
+    finally:
+        if was is None:
+            del os.environ["MUSIC_NO_INSTALL"]
+        else:
+            os.environ["MUSIC_NO_INSTALL"] = was
 
 
 def stop_player():

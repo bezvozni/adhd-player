@@ -138,6 +138,7 @@ class VolumeRules(unittest.TestCase):
         self.addCleanup(self.edge.stop)
         self.page = e2e.Page(self.edge.port, self.tracks, store)
         self.addCleanup(self.page.close)
+        self.timeline.note("page", **self.page.opened)
         self.page.wait_sounding(30)
         self.sounding_at = e2e.clock()
         self.ear = e2e.Ear(self.observer, self.page, self.timeline, delays=self.delays)

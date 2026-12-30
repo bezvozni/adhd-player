@@ -1,7 +1,8 @@
 """The parts of the end-to-end volume harness (tests/exe/e2e.py) that need no Windows, checked anywhere: the tones
 and the answers the page gets in place of the worker's, the reading of Windows' own events, what counts as heard,
 the timeline of every change and the checks on it, the known marks of the cases, the observer's lines with a
-stand-in pycaw, the script the page runs, and that the browser starts with its sound on. The harness can only run
+stand-in pycaw, the script the page runs, that the browser starts with its sound on, how the page is opened and what
+a late opening says, and that every start of the exe installs nothing. The harness can only run
 on the Windows runner, so whatever can be caught before that run is caught here."""
 import base64
 import contextlib
@@ -11,20 +12,23 @@ import io
 import json
 import math
 import os
+import queue
 import re
 import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
 import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from tests.exe import e2e, volume_observer
+from tests.exe import e2e, live, test_volume_live, volume_observer
 from tests.exe import test_volume_e2e_live as cases
 from tests.paths import ROOT
 
@@ -1165,6 +1169,249 @@ class Browser(unittest.TestCase):
             lines = (Path(folder) / "e2e.log").read_text(encoding="utf-8").splitlines()
         shown = [json.loads(text).get("what", "case") for text in lines if re.search(pattern, text)]
         self.assertEqual(shown, ["case", "return", "whole case"])
+
+
+class FakeConnection:
+    """A DevTools WebSocket: records what is sent and gives what the test puts in its inbox (None closes it)."""
+
+    def __init__(self):
+        self.sent, self.inbox = [], queue.Queue()
+
+    def send(self, text):
+        self.sent.append(json.loads(text))
+
+    def recv(self):
+        item = self.inbox.get()
+        if item is None:
+            raise ConnectionError("closed")
+        return item
+
+    def close(self):
+        self.inbox.put(None)
+
+
+class DevTools(unittest.TestCase):
+    def test_a_call_is_waited_for_again_until_its_answer_comes(self):
+        connection = FakeConnection()
+        cdp = e2e.Cdp(None, connection=connection)
+        self.addCleanup(cdp.close)
+        pending = cdp.start("Page.navigate", {"url": "http://127.0.0.1:8791/"})
+        with self.assertRaises(TimeoutError):
+            cdp.finish(pending, 0.05)
+        connection.inbox.put(json.dumps({"id": connection.sent[0]["id"], "result": {"frameId": "F"}}))
+        self.assertEqual(cdp.finish(pending, 2), {"frameId": "F"})
+        self.assertEqual(connection.sent[0]["method"], "Page.navigate")
+        connection.inbox.put(json.dumps({"id": 2, "result": {"ok": 1}}))
+        self.assertEqual(cdp.call("Page.enable", timeout=2), {"ok": 1})
+
+    def test_a_connection_that_closes_ends_the_wait(self):
+        connection = FakeConnection()
+        cdp = e2e.Cdp(None, connection=connection)
+        pending = cdp.start("Page.navigate")
+        connection.close()
+        with self.assertRaises(ConnectionError):
+            cdp.finish(pending, 2)
+
+
+class PageHandler(BaseHTTPRequestHandler):
+    """A worker that serves the page at "/", JSON at "/json", nothing at "/missing", and the page 1 s late at
+    "/slow"."""
+
+    def do_GET(self):
+        if self.path == "/slow":
+            time.sleep(1.0)
+        status, kind = {"/json": (200, "application/json"), "/missing": (404, "application/json")}.get(
+            self.path, (200, "text/html"))
+        self.send_response(status)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"<!doctype html><title>player</title>" if kind == "text/html" else b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass                                            # "/slow" writes after the test gave up on it
+
+
+class NavigatingCdp:
+    """The DevTools calls of a tab whose Page.navigate answers `result` after `after` s, or never (None). Records the
+    order of what happens in `events`, shared with the stand-in for page_served."""
+
+    def __init__(self, events, after=0.0, result=None):
+        self.events, self.after, self.result, self.began = events, after, result or {"frameId": "F"}, None
+        self.handlers, self.errors = {}, []
+
+    def on(self, method, handler):
+        self.handlers[method] = handler
+
+    def call(self, method, params=None, timeout=10):
+        self.events.append(method)
+        return {}
+
+    def start(self, method, params=None):
+        self.events.append(method)
+        self.began = time.monotonic()
+        return method
+
+    def finish(self, pending, timeout):
+        now = time.monotonic()
+        due = None if self.after is None else self.began + self.after
+        if due is None or due > now + timeout:
+            time.sleep(timeout)
+            raise TimeoutError(f"DevTools {pending}: no answer within {timeout} s")
+        time.sleep(max(0.0, due - now))
+        return self.result
+
+
+class OpeningThePage(unittest.TestCase):
+    """Page.navigate answers only once the browser has the page's response, so a late answer alone cannot say whether
+    the worker or the browser held it (#283: one ran past the 10 s of a DevTools call on the runner)."""
+
+    URL = "http://127.0.0.1:8791/"
+
+    def page(self, cdp):
+        page = e2e.Page.__new__(e2e.Page)
+        page.cdp, page.base, page.target = cdp, "http://127.0.0.1:9", "T"
+        page.tab = lambda: {"url": "about:blank", "title": "about:blank"}
+        return page
+
+    def served(self, events, *answers):
+        """A stand-in for e2e.page_served that gives `answers` in turn (the last one again) and records each call."""
+        answers = list(answers)
+
+        def served(url, timeout):
+            events.append(("served", url, timeout))
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+        return mock.patch.object(e2e, "page_served", side_effect=served)
+
+    def test_a_new_page_has_the_worker_serve_the_page_then_navigates_with_the_page_load_deadline(self):
+        events = []
+        cdp = NavigatingCdp(events)
+        listed = [{"type": "page", "id": "T", "url": "about:blank", "webSocketDebuggerUrl": "ws://tab"}]
+        def browser(url, timeout=2):
+            return {"Browser": "Edge"} if url.endswith("/version") else listed
+        with mock.patch.object(e2e, "http_json", side_effect=browser), \
+                mock.patch.object(e2e, "Cdp", return_value=cdp), self.served(events, (0.012, None)):
+            page = e2e.Page(9222, e2e.Tracks(), {"gainDb": -12, "ceilingDb": -10.5})
+        self.assertEqual([e if isinstance(e, str) else e[0] for e in events],
+                         ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Fetch.enable", "served",
+                          "Page.navigate"])
+        self.assertEqual(events[3][1:], (self.URL.rstrip("/") + "/", e2e.PAGE_LOAD_S))
+        self.assertGreater(e2e.PAGE_LOAD_S, 10, "the page gets more than the 10 s of any DevTools call")
+        self.assertEqual(page.target, "T")
+        self.assertEqual((page.opened["served_ms"], page.opened["looks"]), (12, 0))
+
+    def test_a_slow_navigation_within_the_deadline_opens_the_page_and_says_how_long_it_took(self):
+        events = []
+        with self.served(events, (0.01, None)), mock.patch.object(e2e, "NAVIGATION_LOOK_S", 0.05):
+            opened = self.page(NavigatingCdp(events, after=0.3)).open(self.URL, timeout=5)
+        self.assertGreaterEqual(opened["navigated_ms"], 300)
+        self.assertGreaterEqual(opened["looks"], 2, "the test asked the worker for the page while it waited")
+
+    def test_a_worker_that_does_not_serve_the_page_fails_before_the_browser_navigates(self):
+        events = []
+        with self.served(events, (30.0, "ConnectionRefusedError: [Errno 111] Connection refused")):
+            with self.assertRaises(AssertionError) as caught:
+                self.page(NavigatingCdp(events)).open(self.URL)
+        self.assertIn("the worker did not serve the page", str(caught.exception))
+        self.assertIn("Connection refused", str(caught.exception))
+        self.assertNotIn("Page.navigate", events)
+
+    def test_a_late_navigation_while_the_worker_keeps_serving_names_the_browser(self):
+        events = []
+        with self.served(events, (0.01, None)), mock.patch.object(e2e, "NAVIGATION_LOOK_S", 0.05):
+            with self.assertRaises(AssertionError) as caught:
+                self.page(NavigatingCdp(events, after=None)).open(self.URL, timeout=0.3)
+        text = str(caught.exception)
+        self.assertIn("the browser did not open http://127.0.0.1:8791/ within 0 s", text)
+        self.assertIn("the worker answered, the browser held the navigation", text)
+        self.assertIn("the tab shows 'about:blank'", text)
+        self.assertNotIn("stopped answering", text)
+
+    def test_a_late_navigation_while_the_worker_stops_serving_names_the_worker(self):
+        events = []
+        with self.served(events, (0.01, None), (0.05, "TimeoutError: timed out")), \
+                mock.patch.object(e2e, "NAVIGATION_LOOK_S", 0.05):
+            with self.assertRaises(AssertionError) as caught:
+                self.page(NavigatingCdp(events, after=None)).open(self.URL, timeout=0.3)
+        text = str(caught.exception)
+        self.assertRegex(text, r"during the wait it did not serve it (\d+) of \1 times, first 0\.\d s in "
+                               r"\(TimeoutError: timed out\): the worker stopped answering")
+        self.assertNotIn("the browser held", text)
+
+    def test_a_navigation_the_browser_gave_up_on_says_why(self):
+        events = []
+        with self.served(events, (0.01, None)):
+            with self.assertRaises(AssertionError) as caught:
+                self.page(NavigatingCdp(events, result={"errorText": "net::ERR_CONNECTION_RESET"})).open(self.URL)
+        self.assertIn("the browser could not open http://127.0.0.1:8791/: net::ERR_CONNECTION_RESET",
+                      str(caught.exception))
+
+    def test_the_worker_serving_the_page_is_timed_and_says_why_not(self):
+        server = QuietServer(("127.0.0.1", 0), PageHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        took, why = e2e.page_served(base + "/", 2)
+        self.assertIsNone(why)
+        self.assertLess(took, 2)
+        took, why = e2e.page_served(base + "/json", 0.4)
+        self.assertEqual(why, "HTTP 200 with application/json")
+        self.assertGreaterEqual(took, 0.4, "an answer without the page is asked again until the time is up")
+        self.assertEqual(e2e.page_served(base + "/missing", 0.3)[1], "HTTP 404")
+        self.assertIn("timed out", e2e.page_served(base + "/slow", 0.3)[1])
+        with socket_bound() as port:                    # a port where nothing answers
+            self.assertIn("refused", e2e.page_served(f"http://127.0.0.1:{port}/", 0.3)[1].lower())
+
+
+@contextlib.contextmanager
+def socket_bound():
+    """A local port that is bound and does not listen, so a connection to it is refused."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        yield s.getsockname()[1]
+
+
+class NoInstallation(unittest.TestCase):
+    """The exe hands its environment to the worker, and a worker that finds no ffmpeg installs one into the system
+    unless MUSIC_NO_INSTALL is set (ffmpeg_tool.py). On the runner that installation outlived its worker and changed
+    the runner under the retries that followed (#283), so every start of the exe sets it."""
+
+    def test_the_variable_is_set_only_while_the_exe_starts(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MUSIC_NO_INSTALL", None)
+            with live.no_install():
+                self.assertEqual(os.environ["MUSIC_NO_INSTALL"], "1")
+            self.assertNotIn("MUSIC_NO_INSTALL", os.environ)
+            os.environ["MUSIC_NO_INSTALL"] = "kept"
+            with live.no_install():
+                self.assertEqual(os.environ["MUSIC_NO_INSTALL"], "1")
+            self.assertEqual(os.environ["MUSIC_NO_INSTALL"], "kept")
+
+    def test_every_start_of_the_exe_installs_nothing(self):
+        seen = {}
+
+        def started(name):
+            def record(*args, **kwargs):
+                seen[name] = os.environ.get("MUSIC_NO_INSTALL")
+                return mock.Mock(returncode=0)
+            return record
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MUSIC_NO_INSTALL", None)
+            with mock.patch.object(live, "stop_player"), mock.patch.object(live, "keys_log_lines", return_value=[]), \
+                    mock.patch.object(live, "wait_until", return_value=True), mock.patch.object(live, "Keyboard"), \
+                    mock.patch.object(test_volume_live.subprocess, "run", side_effect=started("ExeWorker")), \
+                    mock.patch.object(live, "OrdinaryProcess", side_effect=started("e2e.start_player")):
+                test_volume_live.ExeWorker.setUpClass()
+                e2e.start_player()
+            self.assertNotIn("MUSIC_NO_INSTALL", os.environ)
+        self.assertEqual(seen, {"ExeWorker": "1", "e2e.start_player": "1"})
 
 
 if __name__ == "__main__":

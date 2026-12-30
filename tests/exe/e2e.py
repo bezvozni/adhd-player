@@ -15,6 +15,10 @@ outside the player:
   exe-live.yml installs at the version the exe ships). The session has to stay open for a whole case and answer the
   page's requests while the test presses keys and reads Windows; one process keeps one clock and one traceback, so no
   second process has to be kept in step.
+- Page.navigate answers only once the browser has the page's response, so a worker slow to serve the page and a
+  browser that holds the navigation look the same there. So the worker serves the page to the test first, the
+  navigation gets PAGE_LOAD_S, and while it waits the test asks the worker for the page every second: a late
+  navigation says whether the worker stopped answering or the browser held it, and what the tab shows (`Page.open`).
 - The runner's worker has no tracks, so the harness answers /api/next, /api/track and /api/audio itself (Fetch
   interception) with steady tones, ranges included (`Tracks`). Every other request, /api/event, /api/cmd and the
   volume routes among them, reaches the real worker.
@@ -56,6 +60,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -163,14 +168,18 @@ def require_websocket():
 
 
 class Cdp:
-    """One DevTools protocol session over a WebSocket. `call` waits for its answer; events go to the handler set with
-    `on`, run on the reader thread."""
+    """One DevTools protocol session over a WebSocket. `call` waits for its answer (`start` sends, `finish` waits);
+    events go to the handler set with `on`, run on the reader thread. `connection`: an open WebSocket to use instead of
+    connecting to `url` (the offline tests)."""
 
-    def __init__(self, url, timeout=10):
-        import websocket
-        # suppress_origin: the browser refuses a DevTools connection that sends an Origin it does not allow.
-        self.ws = websocket.create_connection(url, timeout=timeout, suppress_origin=True, enable_multithread=True)
-        self.ws.settimeout(None)
+    def __init__(self, url, timeout=10, connection=None):
+        if connection is None:
+            import websocket
+            # suppress_origin: the browser refuses a DevTools connection that sends an Origin it does not allow.
+            connection = websocket.create_connection(url, timeout=timeout, suppress_origin=True,
+                                                     enable_multithread=True)
+            connection.settimeout(None)
+        self.ws = connection
         self.ids, self.waiting, self.handlers, self.lock = itertools.count(1), {}, {}, threading.Lock()
         self.errors, self.closed = [], False
         self.thread = threading.Thread(target=self._read, name="cdp", daemon=True)
@@ -208,11 +217,18 @@ class Cdp:
         """Send without waiting for the answer."""
         self.ws.send(json.dumps({"id": next(self.ids), "method": method, "params": params or {}}))
 
-    def call(self, method, params=None, timeout=10):
+    def start(self, method, params=None):
+        """Send a call and return it for `finish`, so the caller can do something else while its answer comes."""
         number, slot = next(self.ids), [threading.Event(), None]
         with self.lock:
             self.waiting[number] = slot
         self.ws.send(json.dumps({"id": number, "method": method, "params": params or {}}))
+        return method, slot
+
+    def finish(self, pending, timeout):
+        """The answer of a call that `start` sent, within `timeout` s. A TimeoutError leaves the call waiting, so
+        `finish` can wait for it again."""
+        method, slot = pending
         if not slot[0].wait(timeout):
             raise TimeoutError(f"DevTools {method}: no answer within {timeout} s")
         if slot[1] is None:
@@ -220,6 +236,9 @@ class Cdp:
         if "error" in slot[1]:
             raise RuntimeError(f"DevTools {method}: {slot[1]['error']}")
         return slot[1].get("result") or {}
+
+    def call(self, method, params=None, timeout=10):
+        return self.finish(self.start(method, params), timeout)
 
     def close(self):
         try:
@@ -290,6 +309,57 @@ def http_json(url, timeout=2):
         return None
 
 
+# How long the page may take to open: the worker serving it to the test, and the browser's navigation to it. The
+# waits around it (the DevTools port, the first sound) give 30 s too. It was the 10 s of any DevTools call until a
+# navigation ran past them on the runner and nothing said whether the worker or the browser held it (#283).
+PAGE_LOAD_S = 30
+NAVIGATION_LOOK_S = 1.0     # while a navigation waits, the test asks the worker for the page itself this often
+WORKER_LOOK_S = 5.0         # and gives each of those requests this long
+
+
+def page_served(url, timeout):
+    """The worker serving the page at `url` to the test, as the browser asks for it: (seconds it took, None) once a
+    200 with HTML came, or (seconds waited, what went wrong) when none came within `timeout` s."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    began, why = time.monotonic(), "nothing asked"
+    while True:
+        left = timeout - (time.monotonic() - began)
+        if left <= 0:
+            return round(time.monotonic() - began, 3), why
+        try:
+            with opener.open(url, timeout=left) as response:
+                response.read()
+                kind, status = response.headers.get_content_type(), response.status
+            if status == 200 and kind == "text/html":
+                return round(time.monotonic() - began, 3), None
+            why = f"HTTP {status} with {kind}"
+        except urllib.error.HTTPError as error:
+            why = f"HTTP {error.code}"
+        except (OSError, ValueError) as error:
+            why = f"{type(error).__name__}: {error}"
+        time.sleep(min(0.25, max(0.0, timeout - (time.monotonic() - began))))
+
+
+def late_navigation(url, waited, served, looks, tab):
+    """The failure of a navigation that had no answer after `waited` s. `served`: the seconds the worker took to serve
+    the page to the test just before; `looks`: [(seconds into the wait, seconds it took, what went wrong or None)] of
+    the test's own requests for the page during the wait; `tab`: what the browser lists for the tab, or None."""
+    text = (f"the browser did not open {url} within {waited:.0f} s (Page.navigate answers once the page's response "
+            f"has come); the worker had served the page to the test in {served * 1000:.0f} ms just before")
+    failed = [(at, why) for at, _, why in looks if why]
+    if failed:
+        text += (f"; during the wait it did not serve it {len(failed)} of {len(looks)} times, first "
+                 f"{failed[0][0]:.1f} s in ({failed[0][1]}): the worker stopped answering")
+    elif looks:
+        slowest = max(took for _, took, _ in looks)
+        text += (f"; during the wait it served it all {len(looks)} times, the slowest in {slowest * 1000:.0f} ms: "
+                 "the worker answered, the browser held the navigation")
+    else:
+        text += "; the test asked the worker nothing during the wait"
+    shown = f"the tab shows {tab.get('url')!r} titled {tab.get('title')!r}" if tab else "the browser lists no such tab"
+    return f"{text}; {shown}"
+
+
 class Page:
     """The player page in one browser tab, driven over the DevTools protocol, with its tracks answered by `tracks`."""
 
@@ -297,7 +367,7 @@ class Page:
 
     def __init__(self, port, tracks, store=None, timeout=30):
         self.tracks, self.served, self.cdp = tracks, [], None
-        base = f"http://127.0.0.1:{port}"
+        self.base = base = f"http://127.0.0.1:{port}"
         if not live.wait_until(lambda: http_json(base + "/json/version"), timeout, 0.25):
             raise AssertionError(f"the browser opened no DevTools port {port} within {timeout} s")
         targets = live.wait_until(lambda: [t for t in http_json(base + "/json/list") or []
@@ -305,13 +375,49 @@ class Page:
         if not targets:
             raise AssertionError("the browser has no tab to drive: " + json.dumps(http_json(base + "/json/list")))
         target = next((t for t in targets if t.get("url") == "about:blank"), targets[0])
+        self.target = target.get("id")
         self.cdp = Cdp(target["webSocketDebuggerUrl"])
         self.cdp.on("Fetch.requestPaused", self._paused)
         self.cdp.call("Page.enable")
         self.cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": EAR + (seed_script(store) if store else "")})
         self.cdp.call("Fetch.enable", {"patterns": [{"urlPattern": live.URL + path + "*", "requestStage": "Request"}
                                                     for path in self.PATHS]})
-        self.cdp.call("Page.navigate", {"url": live.URL + "/"})
+        self.opened = self.open(live.URL + "/")
+
+    def open(self, url, timeout=PAGE_LOAD_S):
+        """Navigate the tab to the page at `url`. Page.navigate answers once the browser has the page's response, so a
+        worker slow to serve the page and a browser that holds the navigation look the same there. So the worker
+        serves the page to the test first, the test asks it for the page again while a navigation waits, and a
+        navigation that fails or runs out of time says which of the two held it. Returns {"served_ms",
+        "navigated_ms", "looks"}: how long the worker took to serve the test, how long the navigation took, and how
+        often the test asked the worker during it."""
+        served, why = page_served(url, timeout)
+        if why:
+            raise AssertionError(f"the worker did not serve the page {url} to the test within {timeout} s ({why}), "
+                                 "so the browser could not open it either")
+        began, looks = time.monotonic(), []
+        pending = self.cdp.start("Page.navigate", {"url": url})
+        while True:
+            try:
+                result = self.cdp.finish(pending, NAVIGATION_LOOK_S)
+                break
+            except TimeoutError:
+                into = time.monotonic() - began
+                if into >= timeout:
+                    raise AssertionError(late_navigation(url, into, served, looks, self.tab())) from None
+                took, why = page_served(url, min(WORKER_LOOK_S, max(0.5, timeout - into)))
+                looks.append((round(into, 1), took, why))
+        if result.get("errorText"):
+            raise AssertionError(f"the browser could not open {url}: {result['errorText']}; the worker had served "
+                                 f"the page to the test in {served * 1000:.0f} ms just before")
+        return {"served_ms": round(served * 1000), "navigated_ms": round((time.monotonic() - began) * 1000),
+                "looks": len(looks)}
+
+    def tab(self):
+        """What the browser lists for this tab now ({"url", "title"}), or None."""
+        listed = http_json(self.base + "/json/list") or []
+        found = next((t for t in listed if t.get("id") == self.target), None)
+        return {"url": found.get("url"), "title": found.get("title")} if found else None
 
     def _paused(self, params):
         request = params.get("request") or {}
@@ -1154,15 +1260,8 @@ def start_player(wait=150):
     before = len(live.keys_log_lines())
     # The worker must not start an installation on the runner. The exe takes the environment of this process when
     # it starts (OrdinaryProcess passes none of its own), so the variable is set only around the start.
-    was = os.environ.get("MUSIC_NO_INSTALL")
-    os.environ["MUSIC_NO_INSTALL"] = "1"
-    try:
+    with live.no_install():
         exe = live.OrdinaryProcess([str(live.EXE), "--no-window", "--wait", str(wait)], live.EXE_DIR)
-    finally:
-        if was is None:
-            del os.environ["MUSIC_NO_INSTALL"]
-        else:
-            os.environ["MUSIC_NO_INSTALL"] = was
     ping = live.wait_until(lambda: live.api("/api/ping", timeout=2)[1], wait + 15, 0.5)
     if not ping:
         live.stop(exe)
