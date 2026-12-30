@@ -93,6 +93,7 @@ class TapAnswers(unittest.TestCase):
             ('silent', leading(sounding=False), None, K.NO_MUSIC),
             ('no_level', no_level, None, K.AT_LEVEL),
             ('no_room', leading(applied=0.0, level=-2.0), failed_set, K.NO_ROOM),
+            ('windows_unknown', self.no_endpoint(), None, None),
             ('forward', Rig(self), None, K.LOUDER),
         ]
         for said, rig, prepare, label in cases:
@@ -101,6 +102,36 @@ class TapAnswers(unittest.TestCase):
                 self.assertEqual((status, answer), (200, {'ok': True, 'volume': 'owner', 'said': said}))
                 self.assertEqual(shown, label)
         self.assertEqual(set(K.SAID) | {'forward'}, {said for said, *_ in cases})
+
+    def no_endpoint(self):
+        """An owner whose Endpoint failed to build (the audio service not up yet; it tries again every 30 s), leading
+        a page that sounds."""
+        def no_endpoint(events):
+            raise OSError('the audio service is away')
+        rig = Rig(self, factory=no_endpoint)
+        rig.send_report(applied=-6.0, sounding=True, store={'levels': {'spk': -2.0}, 'ceilingDb': -2.0})
+        rig.pump()
+        return rig
+
+    def test_a_tap_while_the_owner_cannot_read_windows_shows_no_label(self):
+        # Not «Музыка не играет» while the music plays (the review of the keys' join): with no Endpoint, and after a
+        # failed read until the reacquire (REACQUIRE_MS) reads Windows again.
+        failed_read = Rig(self)
+        failed_read.lead(applied=-6.0, level=-2.0)
+        failed_read.ep.reads = [None]
+        failed_read.ep.push_volume()
+        failed_read.pump(10)
+        for name, rig in {'no Endpoint': self.no_endpoint(), 'failed read': failed_read}.items():
+            with self.subTest(name):
+                self.assertEqual((rig.flow.lead, rig.flow.sounding, rig.flow.windows_db), (True, True, None))
+                gain = rig.flow.gain_db
+                status, answer, shown = self.tap(rig)
+                self.assertEqual((status, answer), (200, {'ok': True, 'volume': 'owner', 'said': 'windows_unknown'}))
+                self.assertIsNone(shown)
+                self.assertEqual(rig.flow.gain_db, gain, 'nothing raised')
+        failed_read.pump(O.REACQUIRE_MS + 100)
+        self.assertIsNotNone(failed_read.flow.windows_db)
+        self.assertEqual(self.tap(failed_read)[1]['said'], 'raised')
 
     def test_no_page_open_says_no_music(self):
         rig = Rig(self, active=None)
@@ -267,6 +298,14 @@ class Timing(unittest.TestCase):
         self.assertEqual((K.LOWER_EVERY_MS, K.LOWER_STEP), (F.HOLD_EVERY_MS, F.HOLD_STEP_PCT))
         self.assertLess(K.LOWER_EVERY_MS, F.HOLD_LEASE_MS)
         self.assertEqual(K.LOWER_AFTER_MS, 500)            # the owner 2026-12-30 (R6 of volume/flow.py)
+        # The keys tick on a 30 ms Windows timer (keys.run, SetTimer), which Windows rounds up to its own 15.6 ms
+        # clock, and send a voldown on the first tick at least LOWER_EVERY_MS after the last: every third tick, so
+        # about every 90 ms (91 ms measured by the keys' join review, the runner's job log 80-104 ms), as the docs say.
+        # That is still well inside the owner's lease, so a hold never lapses between two repeats.
+        for tick in (30, 31.25):
+            gap = -(-K.LOWER_EVERY_MS // tick) * tick
+            self.assertLess(gap, F.HOLD_LEASE_MS, tick)
+            self.assertTrue(85 <= gap <= 95, (tick, gap))
 
 
 if __name__ == '__main__':

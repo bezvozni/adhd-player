@@ -25,7 +25,7 @@ gain, so what is heard stays the same. This manufactures explicit positive feedb
 | `volume/flow.py` | Every rule, pure: no I/O, no clock, no threads. The rules are R1-R10 in its docstring; each has a pinned test in `tests/volume/test_flow.py`, and `tests/volume/test_mutations.py` checks that breaking any one fails a test. A new volume rule goes here and nowhere else. |
 | `volume/owner.py` | One thread in the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It feeds the flow (Windows' change events, a sanity read every 5 s, the page's reports, the key commands, a tick every 250 ms) and carries out what the flow asks with the `Endpoint` of `desktop/windows/volume.py`, built on this thread. |
 | `player.html` | Applies the gain it is given to every prepared file, reports what sounds, writes the store while it is led, and draws the scale. It keeps no copy of the rules (`tests/volume/test_one_writer.py`). |
-| `keys.py` | Only sends commands: `volup` for a tap; for a hold, from 500 ms on, `voldown {hold, n}` every 75 ms and `volcancel {hold}` at its end. It presses no Windows Volume key, so Windows shows no flyout, and its corner label says what the owner answered (dev/SPEC.md section 10). It lowers Windows itself only for a hold that no owner takes: an older worker, no worker, or an owner without an `Endpoint` (below). |
+| `keys.py` | Only sends commands: `volup` for a tap; for a hold, from 500 ms on, `voldown {hold, n}` about every 90 ms (75 ms, rounded up to its 30 ms timer) and `volcancel {hold}` at its end. It presses no Windows Volume key, so Windows shows no flyout, and its corner label says what the owner answered (dev/SPEC.md section 10). It lowers Windows itself only for a hold that no owner takes: an older worker, no worker, or an owner without an `Endpoint` (below). |
 
 ## Lead and follow
 
@@ -50,12 +50,15 @@ for equality only, since the keys take them from the wall clock); `volcancel {ho
 ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
 and to the page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
 Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really did (the
-flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), or `no_room`: the
-music sounds under the level but nothing the owner could see rose, because the gain is at 0 dB and Windows could take
-nothing (at 100%, the music on another output) or its set did not land (failed or overtaken by the listener's hand) or
-was never seen to land. A set that went through unseen (its read-back failed too) may still have raised Windows, by up
-to the part the tap asked, which is under the level. The tap's like counts only what it saw rise, and a tap that raised
-nothing it could see records none. The keys' corner label for each answer is in dev/SPEC.md section 10. With no
+flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), `no_room` or
+`windows_unknown`. `no_room`: the music sounds under the level but nothing the owner could see rose, because the gain
+is at 0 dB and Windows could take nothing (at 100%, the music on another output, or what is left for it less than one
+step of the sound card, so further taps say the same) or its set did not land (failed or overtaken by the listener's
+hand) or was never seen to land. A set nobody saw land (its read-back failed too) may still have raised Windows by
+about the part the tap asked, which is under the level. `windows_unknown`: the music sounds but the owner cannot read
+the Windows volume (a failed read not yet read again, a set nobody saw land, no `Endpoint`), so it raises nothing; it
+is never `silent` while the page sounds. The tap's like counts only what it saw rise, and a tap that raised nothing it
+could see records none. The keys' corner label for each answer is in dev/SPEC.md section 10. With no
 `Endpoint` (it failed to build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold
 without `"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that
 hold, and it serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own
