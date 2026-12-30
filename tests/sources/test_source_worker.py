@@ -73,18 +73,23 @@ class SourceWorkerTests(unittest.TestCase):
         class Stop(Exception):
             pass
         calls = []
-        clock = SimpleNamespace(monotonic=iter([100.0, 102.5]).__next__)
-        with patch.object(worker, '_prepare_process'), \
+        readings = iter([90.0, 100.0, 102.5])
+
+        def monotonic():
+            calls.append('clock')
+            return next(readings)
+        with patch.object(worker, '_prepare_process', side_effect=lambda: calls.append('process')), \
                 patch.object(worker.desktop, 'single_instance', return_value=object()), \
                 patch.dict(sys.modules, {'updates': SimpleNamespace(watch=lambda: calls.append('updates'))}), \
                 patch.object(worker, '_prepare_database', side_effect=lambda: calls.append('database')), \
-                patch.object(worker, '_start_background_jobs', side_effect=lambda: calls.append('server')), \
+                patch.object(worker, '_start_background_jobs', side_effect=lambda started: calls.append(f'server {started}')), \
                 patch.object(worker, '_keys_watch', side_effect=Stop), \
-                patch.object(worker, 'time', clock), \
+                patch.object(worker, 'time', SimpleNamespace(monotonic=monotonic)), \
                 patch.object(music, 'log', side_effect=lambda *a: calls.append(' '.join(map(str, a)))):
             with self.assertRaises(Stop):
                 worker.run()
-        self.assertEqual(calls, ['updates', 'database', 'server',
+        # The first reading is the process start, which the server gets for "worker up" (test_worker_start.py).
+        self.assertEqual(calls, ['clock', 'process', 'updates', 'clock', 'database', 'clock', 'server 90.0',
                                  'worker: database prepared in 2.5 s before the server started'])
 
 if __name__ == '__main__':

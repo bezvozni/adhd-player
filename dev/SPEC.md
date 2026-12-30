@@ -60,6 +60,9 @@ Behaviour:
 
 - The local API starts before the style model warms up. The source thread starts before the model too
   (`test_source_worker.py::canonical_worker_starts_source_thread_before_style_warmup`).
+- The local API starts after the database preparation: schema upgrades, the source backfill of 7.4 and small
+  clean-ups. The log line `worker: database prepared in N s before the server started` gives its length
+  (#89; `test_source_worker.py::worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting`).
 - A failing source step closes its connection and waits instead of spinning
   (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
 - **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound
@@ -118,7 +121,9 @@ previous one (`test_player.cjs`).
   (README "Сохранённое поведение", "Browser startup checks"; `test_player.cjs`; `dev/check_player_startup.py`).
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
-- The time to first sound is logged once per page (`test_volume.py::first_sound_is_logged_once_per_page`).
+- The time to first sound is logged once per page (`test_volume.py::first_sound_is_logged_once_per_page`). Its
+  "worker up N s" counts from the worker's process start, the database preparation included
+  (#89; `test_worker_start.py::worker_up_counts_from_the_process_start_not_from_the_server_start`).
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
@@ -444,13 +449,12 @@ database starts with two tracks (README "Постоянная очередь"; `
 - `catalog_entity`, `catalog_observation`, `catalog_relation`, `catalog_latest`, `catalog_refresh`. Playlist
   versions keep exact order and repeats. Tracks share ISRC but keep provider identities. An empty refresh updates
   membership. Artwork uses the largest trusted image (`test_catalog.py`).
-- Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). Each worker start
-  links only the pool rows whose label has no historical edge yet, before the server answers: over a pool that is
-  already linked it runs a few statements and writes nothing. The log line `worker: database prepared in N s before
-  the server started` gives the length of that step (#89;
-  `test_source_graph.py::a_worker_start_links_only_pool_rows_whose_label_has_no_edge_yet`). The source scheduler
+- Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). The source scheduler
   reads that feedback: skips demote repeated sources but keep unexplored ones
   (`test_source_choose.py::skips_demote_a_feed_but_an_unexplored_feed_is_kept`).
+- Each worker start links only the pool rows whose label has no historical edge yet, before the server answers:
+  over a pool that is already linked it runs a few statements and writes nothing (#89;
+  `test_source_graph.py::a_worker_start_links_only_pool_rows_whose_label_has_no_edge_yet`).
 - Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails
   even on equal names (`test_recording_identity.py`).
 

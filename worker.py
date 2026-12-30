@@ -63,8 +63,11 @@ def _thread(target, name=None, args=()):
     threading.Thread(target=target, args=args, name=name, daemon=True).start()
 
 
-def _start_background_jobs():
-    """The server first (24.11: serve cached files and commands before the model warms up), then the jobs."""
+def _start_background_jobs(started):
+    """The server first (24.11: serve cached files and commands before the model warms up), then the jobs.
+
+    `started` is the process start on time.monotonic(): "worker up" in the first-sound log line counts from it, so
+    the figure includes the database preparation before the server (#89)."""
     import catalog_sync
     import codex_planner
     import ffmpeg_tool
@@ -73,6 +76,7 @@ def _start_background_jobs():
     import recommendation_archive
     import server
     import sources
+    server.WORKER_STARTED = started
     _thread(server.serve, args=(server.open_server(),))
     _thread(ffmpeg_tool.maintain, 'music-ffmpeg')   # the exe carries no ffmpeg: find the system one or install one
     _thread(codex_planner.monitor_quota, 'music-codex-quota')
@@ -152,6 +156,7 @@ def _upkeep_pass():
 
 def run():
     """Run the worker in this process, forever. Returns at once when another worker holds the lock."""
+    started = time.monotonic()   # the process start, for "worker up" in the first-sound log line (#89)
     _prepare_process()
     lockf = desktop.single_instance(LOCK)  # held for the life of the process
     if lockf is None:
@@ -159,10 +164,10 @@ def run():
         return
     import updates
     updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
-    started = time.monotonic()
+    preparing = time.monotonic()
     _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
-    prepared_s = time.monotonic() - started
-    _start_background_jobs()
+    prepared_s = time.monotonic() - preparing
+    _start_background_jobs(started)
     music.log(f"worker: database prepared in {prepared_s:.1f} s before the server started")
     check_keys = _keys_watch()
     check_keys()

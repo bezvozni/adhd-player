@@ -98,6 +98,8 @@ def backfill(con):
     and rows whose label a migration rewrote. Both edges of a row are written
     together, so a row with its historical edge already has its search edge.
     A pool that is already linked costs a few statements and writes nothing.
+    So a change to the query pattern below needs a one-off relink of every
+    labelled row: rows linked before it would never get their new search edge.
     """
     ensure(con)
     for table in ("pool", "liked"):

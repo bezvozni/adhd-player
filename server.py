@@ -42,7 +42,7 @@ import updates
 import volume_events
 
 PORT = 8791
-WORKER_STARTED = time.time()
+WORKER_STARTED = time.monotonic()   # worker.run() sets it to the process start before the server opens (#89)
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d+)?", re.IGNORECASE)
@@ -349,7 +349,7 @@ def post_startup(h, body):
     """Time from opening the page to the first sound: one log line per page."""
     if isinstance(body, dict) and isinstance(body.get("ms"), (int, float)):
         music.log(f"player: first sound {int(body['ms'])} ms after the page opened, "
-                  f"worker up {int(time.time() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
+                  f"worker up {int(time.monotonic() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
 
 
 def post_volume_event(h, body):
