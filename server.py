@@ -461,8 +461,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, '{"ok":true}') if sent is None else sent
 
 
+class Server(ThreadingHTTPServer):
+    # The accept loop needs the GIL for each connection, so a busy worker leaves a burst waiting in the listen queue
+    # (the page's six plus the keys or the exe window). socketserver's default of 5 dropped the rest: Linux retries
+    # after 1 s, Windows answers with a reset (#293).
+    request_queue_size = 128
+
+
 def open_server():
-    return ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    return Server(("127.0.0.1", PORT), Handler)
 
 
 def serve(server=None):
