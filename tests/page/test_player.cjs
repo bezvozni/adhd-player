@@ -824,7 +824,8 @@ async function testVolumeLeavingOnHandover(){
 
 // An in-place swap between two generations of this code (M58): the new one takes over the track that sounds, the
 // owner's state and its token, so its first report says the music sounds (the owner keeps heard through the swap,
-// R7) and it shows the scale without waiting for the owner.
+// R7) and it shows the scale without waiting for the owner. That first report (the hello) goes out at once at the
+// end of the new code (startVolume), with no tick: the owner keeps leading only until it comes.
 async function testVolumeSwapKeepsWhatSounds(){
   const page=volumeHarness(); await page.start(); await drain();
   const pid=page.pid();
@@ -833,12 +834,14 @@ async function testVolumeSwapKeepsWhatSounds(){
   page.run(`(()=>{ var handed=LIVE.handover();
     volumeState=null; volumeToken=''; soundingTrack=null; reportBusy=false; reportAgain=false;   // a fresh generation
     poll=async()=>{};                                       // the command poll would spin on the stub api()
+    LIVE.prev=handed;                                       // as the host gives it to the next generation
     liveAdopt(handed) })()`);
   await drain();
   const after=page.w.reports.length;
-  page.run('reportVolume()'); await drain();
-  const r=page.w.reports.slice(after).filter(x=>!x.leaving).at(-1);
-  assert(r,'the new generation reports');
+  page.run('startVolume()'); await drain();                 // the end of the new code; no tick, so no heartbeat
+  page.run('LIVE.prev=null');
+  const r=page.w.reports.slice(after).filter(x=>!x.leaving)[0];
+  assert(r,'the new generation says hello at the end of its code, not with the heartbeat');
   assert.deepEqual([r.sounding,r.moment?.videoId,r.moment?.queue_id,r.appliedGainDb],[true,'a','q-a',-7],
     'its first report says the music sounds, which track, and the gain it plays');
   assert.equal(page.run('volumeToken'),token,'it waits on the token the old generation had');
@@ -976,7 +979,12 @@ async function testVolumeScaleFromState(){
   assert.equal(page.meter().mine,null,'no level: no mark');
   await page.state(ownerState({token:'b00t0001-3',lead:true,leadPid:pid,lastLeadPid:pid,gainDb:-6,levelDb:-8,windowsDb:-16,windowsPct:40}));
   assert.equal(page.meter().mine,(Math.min(100,40*linear(8))).toFixed(1)+'%','a level over the scale\'s end: the mark at its end');
-  await page.state(ownerState({token:'b00t0001-4',lead:true,leadPid:pid,lastLeadPid:pid,gainDb:-6,windowsDb:null,windowsPct:null,system:false}));
+  // While the owner follows (another window or an older page is active, or a swap is under way) no gain comes, but
+  // the bar still mirrors the Windows volume at once (H5).
+  await page.state(ownerState({token:'b00t0001-4',lead:false,lastLeadPid:pid,gainDb:null,levelDb:-20,windowsDb:-22,windowsPct:30}));
+  assert.deepEqual(page.meter(),{hidden:false,windows:'30%',ours:'30%',heard:(100*linear(-6)).toFixed(1)+'%',
+    mine:(30*linear(2)).toFixed(1)+'%',now:String(Math.round(30*linear(-6)))},'a state that does not lead redraws the scale');
+  await page.state(ownerState({token:'b00t0001-5',lead:true,leadPid:pid,lastLeadPid:pid,gainDb:-6,windowsDb:null,windowsPct:null,system:false}));
   assert.equal(page.meter().hidden,true,'no Windows volume (portable, no device): no scale');
 }
 

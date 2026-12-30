@@ -80,7 +80,7 @@ export class StandIn {
     // protocol 2, adopts the gain the page plays and its stored level, and publishes them. No drain and no return to
     // 50%, so the pictures stay still. `old`: a worker from before the owner (its state and report routes are 404).
     this.owner = { old: false, follows: false, lead: false, leadPid: null, lastLeadPid: null, gen: null, gainDb: null,
-      levelDb: null, n: 0, since: Date.now(), reports: [], timers: new Set() };
+      levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set() };
     this.events = [];                  // what the page reported to /api/event
     this.asked = new Map();            // path -> how many times the page asked
     this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
@@ -149,6 +149,7 @@ export class StandIn {
   report(body) {
     const o = this.owner;
     o.reports.push(body);
+    o.arrived.push(Date.now());        // when each report reached the worker, by index
     if (body?.leaving) {
       if (o.lead && body.pid === o.leadPid && body.gen === o.gen) { o.lead = false; this.publish() }
       return;

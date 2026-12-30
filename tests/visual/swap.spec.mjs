@@ -87,6 +87,11 @@ test.describe('the replaced page code', () => {
     expect(leaving.map((r) => [r.pid, r.gen]), 'the replaced code says once that it leaves').toEqual([[first.pid, first.gen]]);
     const newer = standin.owner.reports.filter((r) => !r.leaving && r.gen !== first.gen);
     expect(newer.every((r) => r.pid === first.pid && r.protocol === 2), 'the newer code reports as the same page').toBe(true);
+    // The hello: the newer code reports at the end of its code, not with the 5 s heartbeat. The owner keeps leading
+    // only that long, and adopts it with the sounding it reports in one step (dev/volume-flow.md "A swap in place").
+    const at = (r) => standin.owner.arrived[standin.owner.reports.indexOf(r)];
+    expect(at(newer[0]) - at(leaving[0]), 'the newer code says hello within a second of the leaving').toBeLessThan(1000);
+    expect([newer[0].sounding, newer[0].moment?.videoId], 'and its hello says the handed track sounds').toEqual([true, 'amber']);
     expect(newer.length > 0 && newer.every((r) => r.sounding && r.moment?.videoId === 'amber'),
       'the newer code says the same track sounds on: it took over the track that sounds').toBe(true);
     expect(standin.owner.lead && standin.owner.gen === newer[0].gen, 'the worker leads the newer code').toBe(true);
