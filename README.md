@@ -102,5 +102,4 @@ The `Visual` workflow runs them on every pull request and every three hours.
 ## Contributing
 
 Fork it, change it in your own words with a coding agent, and send one tested change back:
-[CONTRIBUTING.md](CONTRIBUTING.md). Agents follow [AGENTS.md](AGENTS.md) and pick up the current state of the work
-from [docs/HANDOFF.md](docs/HANDOFF.md).
+[CONTRIBUTING.md](CONTRIBUTING.md). Agents follow [AGENTS.md](AGENTS.md); the open work is in the issues.
