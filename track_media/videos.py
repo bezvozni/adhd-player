@@ -3,9 +3,9 @@
 
 clip: the song itself when YouTube Music calls it the official music video (MUSIC_VIDEO_TYPE_OMV), else its video
       counterpart (the logged-out client named none for any song tried in December 2026, so in practice the search
-      below does the work), else the best hit of a video search for "artist title official music video": song title
-      and artist named, no lyric/audio/live/cover/remix/teaser/full album..., not much longer than the song, and
-      uploaded by the artist (their channel or VEVO).
+      below does the work), else the best hit of a video search for "artist title official music video", then for
+      "artist title": song title and artist named, no lyric/audio/live/cover/remix/teaser/full album..., about as long
+      as the song, and uploaded by the artist (their channel, known by its id or name, or VEVO).
       Another channel's upload counts only when its title is nothing but the artist, the song and "official video":
       the rest is too often a fan edit (war footage, a film cut, subtitles) or another performer's cover.
 live: a video search hit for "artist title live" that names the song, the artist and a live marker (concert,
@@ -27,24 +27,25 @@ MAX_CHECKS = 4
 SEARCH_N = 10
 LIVE_MAX_RATIO = 3
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
-CLIP_MAX_RATIO = 3
+CLIP_MAX_RATIO, CLIP_MIN_RATIO = 3, .5   # a clip's length against the song's
+SEQUEL = r"(part |pt |vol )?(ii|iii|iv|vi|vii|[2-9])"   # after the song's title: another song ("The Unforgiven II")
 CLIP_SKIP = ("lyric", "lyrics", "audio", "visualizer", "visualiser", "live", "concert", "cover", "karaoke",
-             "reaction", "slowed", "sped up", "nightcore", "8d", "instrumental", "remix", "album", "teaser", "trailer",
+             "reaction", "slowed", "sped up", "nightcore", "8d", "instrumental", "remix", "full album", "teaser", "trailer",
              "making of", "behind the scenes", "dance practice",
-             "текст", "кавер", "караоке", "минус", "концерт", "реакция", "разбор", "урок", "альбом", "тизер", "трейлер")
+             "текст", "кавер", "караоке", "минус", "концерт", "реакция", "разбор", "урок", "полный альбом", "весь альбом", "тизер", "трейлер")
 LIVE_MARKS = ("live", "concert", "festival", "session", "sessions", "unplugged", "tour", "tiny desk", "kexp",
               "glastonbury", "coachella", "fancam", "концерт", "выступление", "квартирник", "живой звук")
 LIVE_SKIP = ("lyric", "lyrics", "audio", "visualizer", "visualiser", "cover", "karaoke", "reaction", "tutorial", "remix",
              "текст", "кавер", "караоке", "реакция", "разбор", "урок", "tribute", "трибьют")
-OFFICIAL = ("official music video", "official video", "official mv", "официальный клип", "официальное видео",
+OFFICIAL = ("official music video", "official video", "official hd video", "official 4k video", "official mv", "официальный клип", "официальное видео",
             "премьера клипа")
 PLAIN = {"hd", "hq", "uhd", "4k", "8k", "fps", "50fps", "60fps", "remaster", "remastered", "video", "clip", "клип",
-         "the", "by", "feat", "ft"}   # words that may stand beside "official video" in a re-upload's title
+         "the", "and", "by", "feat", "ft"}   # words that may stand beside "official video" in a re-upload's title
 CHANNEL_TAIL = {"topic", "official", "vevo", "music", "band", "channel", "официальный", "официальная",
                 "официально", "канал"}   # words a channel adds to the artist's name
 
 
-def clip(song_id, artist, title, watch, duration=None):
+def clip(song_id, artist, title, watch, duration=None, artist_ids=()):
     """{"id", "title", "channel"} of the music video, None when there is none. Raises when none was found and a
     call failed, and http.Partial holding a search hit found after the official video could not be had or checked."""
     errors = []
@@ -62,36 +63,39 @@ def clip(song_id, artist, title, watch, duration=None):
                 yield track
             elif isinstance(counterpart, dict) and counterpart.get("videoType") == OMV:
                 yield counterpart
-        if artist and title:
+        # The second wording only when the first gives no video: the English words lead a search for a song with a
+        # Cyrillic title away from it.
+        for query in (f"{artist} {title} official music video", f"{artist} {title}") if artist and title else ():
             try:
-                hits = ytsearch.videos(f"{artist} {title} official music video", SEARCH_N)
+                hits = ytsearch.videos(query, SEARCH_N)
             except Exception as e:
                 errors.append(e)
-                hits = []
-            scored = [(clip_score(h, artist, title), i, h) for i, h in enumerate(hits)
-                      if isinstance(h, dict) and (not duration or _shorter(h, CLIP_MAX_RATIO * duration))]
+                continue
+            scored = [(clip_score(h, artist, title, artist_ids), i, h) for i, h in enumerate(hits)
+                      if isinstance(h, dict) and _near(h, duration)]
             for score, _, hit in sorted((s for s in scored if s[0]), key=lambda s: (-s[0], s[1])):
                 yield hit
 
     return first_embeddable(candidates(), errors)
 
 
-def clip_score(hit, artist, title):
+def clip_score(hit, artist, title, artist_ids=()):
     """How good a search hit is as the music video (0: not one)."""
     name = hit.get("title") or ""
-    if hit.get("videoType") == ATV or not match.contains(name, title):
+    if hit.get("videoType") == ATV or not names_song(name, title, artist):
         return 0
-    own = own_channel(hit, artist)
+    own = own_channel(hit, artist, artist_ids)
     if not own and not names_artist(name, title, artist):
         return 0
     rest = match.without(name, title, *match.name_forms(artist))
     if match.has_word(rest, CLIP_SKIP):
         return 0
     official = next((o for o in OFFICIAL if match.has_word(rest, (o,))), None)
-    if not own and not (official and _only_plain(match.without(rest, official))):
+    exact = _only_plain(match.without(rest, official or ""))
+    if not own and not (official and exact):
         return 0
-    # The artist's own upload beats a re-upload.
-    return 1 + 4 * own + 2 * (own and hit.get("videoType") == OMV) + (
+    # The artist's own upload beats a re-upload, and a title that holds nothing else beats a longer one.
+    return 1 + 4 * own + exact + 2 * (own and hit.get("videoType") == OMV) + (
         3 if official == "official music video" else 2 if official else 0)
 
 
@@ -101,37 +105,53 @@ def _only_plain(rest):
 
 def names_artist(name, title, artist):
     """Does the video's title name the artist beside the song's title? "Killer Queen" alone does not name Queen."""
-    return match.any_artist_in(match.without(name, title), artist)
+    return match.any_artist_in(match.without(name, title), artist) or (
+        bool(match.short_names(artist)) and match.any_artist_in(name, artist))
 
 
-def live(song_id, artist, title, duration, exclude=()):
+def names_song(name, title, artist):
+    """Does the video's title name this song, not its sequel, and not only the artist when the song is called like
+    them ("Rammstein - Deutschland" is not the song "Rammstein")?"""
+    song = match.normalise(title)
+    if not match.contains(name, title) or re.search(rf"(^| ){re.escape(song)} {SEQUEL}( |$)", match.loose(name)):
+        return False
+    if song not in map(match.normalise, match.name_forms(artist)):
+        return True
+    rest = match.without(name, title)
+    return match.contains(rest, title) or _only_plain(match.without(rest, *OFFICIAL))
+
+
+def live(song_id, artist, title, duration, exclude=(), artist_ids=()):
     """{"id", "title", "channel"} of a live performance of the song, None when there is none."""
     if not (artist and title):
         return None
     hits = ytsearch.videos(f"{artist} {title} live", SEARCH_N)
-    good = [h for h in hits if isinstance(h, dict) and live_ok(h, artist, title)]
+    good = [h for h in hits if isinstance(h, dict) and live_ok(h, artist, title, artist_ids)]
     good.sort(key=lambda h: (bool(duration) and not _shorter(h, LIVE_MAX_RATIO * duration),
-                             not own_channel(h, artist)))
+                             not own_channel(h, artist, artist_ids)))
     return first_embeddable(good, [], seen={song_id, *exclude})
 
 
-def live_ok(hit, artist, title):
+def live_ok(hit, artist, title, artist_ids=()):
     name = hit.get("title") or ""
-    if not match.contains(name, title):
+    if not names_song(name, title, artist):
         return False
-    if not own_channel(hit, artist) and not names_artist(name, title, artist):
+    if not own_channel(hit, artist, artist_ids) and not names_artist(name, title, artist):
         return False
     rest = match.without(name, title, *match.name_forms(artist))
     return match.has_word(rest, LIVE_MARKS) and not match.has_word(rest, LIVE_SKIP)
 
 
-def own_channel(hit, artist):
-    """Was the video uploaded by one of the track's artists: a channel named exactly as they are, but for a leading
+def own_channel(hit, artist, artist_ids=()):
+    """Was the video uploaded by one of the track's artists: a channel with one of their ids (the name may be spelled in
+    another script: "Zemfira"), or named exactly as they are, but for a leading
     "The" and a tail such as "Official", "VEVO" or "- Topic"? "Muse Brasil" is a fan channel."""
     def joined(words):
         return "".join(words[1:] if len(words) > 1 and words[0] == "the" else words)
     wanted = {joined(match.loose(name).split()) for name in [artist, *match.artist_names(artist)]} - {""}
     for uploader in hit.get("artists") or []:
+        if isinstance(uploader, dict) and uploader.get("id") in artist_ids:
+            return True
         words = match.loose(uploader.get("name") if isinstance(uploader, dict) else "").split()
         while words:
             channel = joined(words)
@@ -141,6 +161,13 @@ def own_channel(hit, artist):
                 break
             words = words[:-1]
     return False
+
+
+def _near(hit, duration):
+    """Is the video about as long as the song? A shorter one is a teaser, a much longer one a film or an album."""
+    seconds = hit.get("duration_seconds")
+    return not (duration and isinstance(seconds, (int, float))) or (
+        CLIP_MIN_RATIO * duration <= seconds < CLIP_MAX_RATIO * duration)
 
 
 def _shorter(hit, limit):

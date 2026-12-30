@@ -21,7 +21,7 @@ import server
 import track_media
 import ytsearch
 from tests.paths import CACHE
-from track_media import genius, lyrics, translate, videos
+from track_media import genius, lyrics, match, translate, videos
 from track_media import http as web
 
 ARTIST, TITLE = "Mira Vale", "Liar"
@@ -263,6 +263,7 @@ class LyricsTests(Base):
         self.yt.lyrics["MPLYt_ru"] = {"lyrics": [LyricLine("Я был лжецом, OK", 1000, 2000, 1)], "source": None,
                                       "hasTimestamps": True}
         self.assertEqual(self.find_lyrics()["language"], "ru")
+        self.assertEqual(lyrics.language(["Він був брехуном, їй не вірив"]), "other")   # Ukrainian is translated
 
     def test_nothing_found_while_a_source_failed_is_a_failure_not_no_lyrics(self):
         self.watch(browse_id="MPLYt_x")
@@ -332,6 +333,14 @@ class VideoTests(Base):
                                  "channel": ARTIST})
         self.assertEqual(self.yt.checked(), [vid("officVid")])
 
+    def test_the_plain_search_is_tried_when_the_first_finds_no_video(self):
+        self.yt.searches[("videos", f"{ARTIST} {TITLE}")] = [hit("plainOne", "Mira Vale - Liar")]
+        self.assertEqual(videos.clip(None, ARTIST, TITLE, lambda: {})["id"], vid("plainOne"))
+        self.yt.searches[("videos", f"{ARTIST} Fire official music video")] = [hit("firstOne", "Mira Vale - Fire")]
+        self.yt.calls.clear()
+        self.assertEqual(videos.clip(None, ARTIST, "Fire", lambda: {})["id"], vid("firstOne"))
+        self.assertEqual(len([c for c in self.yt.calls if c[0] == "search"]), 1)
+
     def test_a_word_of_the_song_title_is_not_a_reason_to_skip(self):
         song = {"title": "Live Forever"}
         self.assertTrue(videos.clip_score(hit("x", "Mira Vale - Live Forever (Official Video)"), ARTIST, song["title"]))
@@ -389,14 +398,47 @@ class VideoTests(Base):
         self.assertTrue(videos.clip_score(hit("x", "Cranberries - Zombie (Official Video)", artist="Uploads"),
                                           "The Cranberries", "Zombie"))
 
+    def test_the_artists_channel_in_another_script_is_known_by_its_id(self):
+        self.yt.searches[("videos", CLIP_QUERY)] = [dict(hit("roman", "Liar", artist="Mira Veil"),
+                                                         artists=[{"name": "Mira Veil", "id": "UC1"}])]
+        self.watch(tracks=[track("liarSong", "Liar", ATV)])   # its artist's id is UC1 too
+        self.assertFalse(videos.clip_score(hit("x", "Liar", artist="Mira Veil"), ARTIST, TITLE))
+        track_media.lookup(SONG, ARTIST, TITLE, 200)
+        track_media.run_queued()
+        self.assertEqual(track_media.lookup(SONG, ARTIST, TITLE, 200)["clip"]["id"], vid("roman"))
+
+    def test_a_name_without_its_the_is_not_a_word_in_another_name(self):
+        for title in ("Warren Haynes Band - The Weight (Live)", "The Weight Band - The Weight (Live)",
+                      "Aretha Franklin & her band - The Weight (live 1969)"):
+            self.assertFalse(videos.live_ok(hit("x", title, artist="Someone"), "The Band", "The Weight"), title)
+        for title in ("The Band - The Weight (Live)", "Band - The Weight (Live)"):
+            self.assertTrue(videos.live_ok(hit("x", title, artist="Someone"), "The Band", "The Weight"), title)
+
+    def test_a_song_named_like_its_artist_and_a_sequel_are_told_apart(self):
+        for title, artist, song, good in (
+                ("Rammstein - Deutschland (Official Video)", "Rammstein", "Rammstein", False),
+                ("Rammstein - Rammstein (Official Video)", "Rammstein", "Rammstein", True),
+                ("Rammstein (Official Video)", "Rammstein", "Rammstein", True),
+                ("The Unforgiven II (Official Music Video)", "Metallica", "The Unforgiven", False),
+                ("The Unforgiven (Official Music Video)", "Metallica", "The Unforgiven", True),
+                ("Song 2", "Blur", "Song 2", True),
+                ("Live - Lightning Crashes", "Live", "Lightning Crashes", True),
+                ("Song (Official Video) from the album X", "Metallica", "Song", True)):
+            with self.subTest(title, song=song):
+                self.assertEqual(bool(videos.clip_score(hit("x", title, artist=artist), artist, song)), good)
+        self.assertTrue(videos.live_ok(hit("x", "Live - Lightning Crashes (Live)", artist="Live"), "Live", "Lightning Crashes"))
+        self.assertTrue(match.contains("Rock and Roll (Remaster)", "Rock & Roll"))
+        self.assertTrue(match.contains("Liar (Official Video)", "Liar (Radio Edit)"))
+
     def test_teasers_albums_and_far_longer_videos_are_not_the_clip(self):
         for words in ("Full Album", "teaser", "Trailer", "Making Of", "behind the scenes", "Dance Practice", "тизер",
-                      "альбом"):
+                      "полный альбом"):
             with self.subTest(words):
                 self.assertFalse(videos.clip_score(hit("x", f"Mira Vale - Liar ({words})"), ARTIST, TITLE))
         for words in ("Audio", "Visualizer"):
             self.assertFalse(videos.live_ok(hit("x", f"Mira Vale - Liar (Live) {words}"), ARTIST, TITLE))
         self.yt.searches[("videos", CLIP_QUERY)] = [hit("hour", "Mira Vale - Liar", seconds=3600),
+                                                 hit("teaser", "Mira Vale - Liar", seconds=30),
                                                              hit("right", "Mira Vale - Liar", seconds=260)]
         found = videos.clip(SONG, ARTIST, TITLE, lambda: {}, 200)
         self.assertEqual(found["id"], vid("right"))
@@ -439,7 +481,7 @@ class VideoTests(Base):
         self.assertEqual(caught.exception.value["id"], vid("kexp"))
 
     def test_at_most_four_videos_are_checked(self):
-        self.yt.searches[("videos", CLIP_QUERY)] = [hit(f"blocked{i}", f"Mira Vale - Liar {i}")
+        self.yt.searches[("videos", CLIP_QUERY)] = [hit(f"blocked{i}", f"Mira Vale - Liar (cut {i})")
                                                              for i in range(6)]
         self.yt.blocked.update(vid(f"blocked{i}") for i in range(6))
         self.assertIsNone(videos.clip(None, ARTIST, TITLE, lambda: {}))
@@ -507,6 +549,13 @@ class TranslateTests(Base):
         self.assertIsNone(translate.to_russian(["Я был лжецом"]))
         lyr = {"language": "ru", "lines": [{"text": "Я был лжецом"}]}
         self.assertEqual(translate.texts_of(lyr, None), ([], [], ""))
+
+    def test_halving_stops_after_a_number_of_requests_and_leaves_the_rest_untranslated(self):
+        self.web.google = lambda q: [[["RU " + q.replace("\n", " "), q, None, None, 10]], None, "en"]   # always one line
+        ru = translate.to_russian([f"line {i}" for i in range(60)])
+        self.assertEqual(len(ru), 60)
+        self.assertIn("", ru)
+        self.assertLessEqual(len(self.web.calls), 1 + translate.MAX_SPLITS)
 
     def test_an_empty_translation_is_a_failure(self):
         self.web.google = [[], None, "en"]
@@ -784,6 +833,18 @@ class LookupTests(Base):
         self.assertFalse(list(track_media.cache_dir().glob("*.tmp")))
         track_media.save({"v": "half", "bad": "\ud83d"})
         self.assertIn("half", track_media._unsaved)
+
+    def test_names_that_could_not_be_read_are_asked_again_soon(self):
+        self.yt.watch[SONG] = ConnectionError("offline")
+        track_media.lookup(SONG)
+        track_media.run_queued()
+        parts = track_media.read(SONG)["parts"]
+        self.assertTrue(all("failed_at" in parts[name] for name in ("live", "genius")), parts)
+
+    def test_half_an_emoji_in_a_search_hit_does_not_stop_the_search(self):
+        self.yt.searches[("videos", "q")] = [hit("x", "Fire \ud83d")]
+        self.assertEqual(len(ytsearch.videos("q", 5)), 1)
+        self.assertEqual(len(ytsearch.videos("q", 5)), 1)   # from its cache
 
     def test_a_request_without_names_does_not_hide_the_media_from_a_later_one_with_them(self):
         self.yt.watch.clear()

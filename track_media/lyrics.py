@@ -21,6 +21,7 @@ WORD_S_PER_CHAR = 0.38   # words are spread over at most 0.38 s per character + 
 WORD_S_BASE = 0.4        # so a held last note does not slow the words down
 LRC_TAG = re.compile(r"\[(\d+):(\d+(?:[.:]\d+)?)\]")
 ONLY_NOTES = re.compile(r"^[\s♪♫♬♩🎵🎶]*$")
+NOT_RUSSIAN = set("іїєґўћђјљњџІЇЄҐЎЋЂЈЉЊЏ")
 CYRILLIC = re.compile(r"[\u0400-\u04FF]")
 
 
@@ -192,10 +193,13 @@ def words(text, start, end):
 
 
 def language(texts):
-    """"ru" when most letters are Cyrillic, else "other"."""
+    """"ru" when most letters are Cyrillic and none is a letter that Russian lacks (Ukrainian, Belarusian, Serbian...),
+    else "other"."""
     letters = cyrillic = 0
     for text in texts:
         for ch in text:
+            if ch in NOT_RUSSIAN:
+                return "other"
             if ch.isalpha():
                 letters += 1
                 cyrillic += bool(CYRILLIC.match(ch))

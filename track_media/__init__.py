@@ -302,6 +302,7 @@ class Track:
     def __init__(self, v, artist, title, duration):
         self.v, self.artist, self.title, self.duration = v, artist, title, duration
         self._song = self._watch = None
+        self.unnamed = None   # why name() could not read the names
 
     def song_id(self):
         """The YouTube Music id: v itself when it is one, else the song found for "artist — title" when it is this
@@ -324,12 +325,23 @@ class Track:
         """(artist, title), read from YouTube Music when the request did not say them; "" when unknown."""
         if not (self.artist and self.title):
             try:
-                tracks = (self.watch() or {}).get("tracks") or []
-            except Exception:
-                tracks = []
-            first = tracks[0] if tracks and isinstance(tracks[0], dict) else {}
+                first = self.first()
+            except Exception as e:
+                first, self.unnamed = {}, e
             self.artist, self.title = self.artist or music.names(first), self.title or first.get("title") or ""
         return self.artist, self.title
+
+    def first(self):
+        """The song's own entry in its watch playlist, {} when there is none. Raises when it could not be read."""
+        tracks = (self.watch() or {}).get("tracks") or []
+        return tracks[0] if tracks and isinstance(tracks[0], dict) else {}
+
+    def artist_ids(self):
+        """The YouTube channel ids of the song's artists; empty when unknown."""
+        try:
+            return {a["id"] for a in self.first().get("artists") or [] if isinstance(a, dict) and a.get("id")}
+        except Exception:
+            return set()
 
     def watch(self):
         if self._watch is None:
@@ -362,13 +374,17 @@ def _find(part, track, parts):
         song_error = None
     except Exception as e:
         song_id, song_error = None, e
+    if part in ("live", "genius") and not (track.artist and track.title) and track.unnamed is not None:
+        raise track.unnamed   # these are found by name, and the name could not be read now: not "there is none"
     if part == "lyrics":
         found = lyrics.find(song_id, track.artist, track.title, track.duration, track.watch)
     elif part == "clip":
-        found = videos.clip(song_id, track.artist, track.title, track.watch, track.duration)
+        found = videos.clip(song_id, track.artist, track.title, track.watch, track.duration,
+                            track.artist_ids())
     elif part == "live":
         clip = (parts.get("clip") or {}).get("value") or {}
-        found = videos.live(song_id, track.artist, track.title, track.duration, {track.v, clip.get("id")})
+        found = videos.live(song_id, track.artist, track.title, track.duration, {track.v, clip.get("id")},
+                            track.artist_ids())
     else:
         found = genius.find(track.artist, track.title)
     if song_error is not None and part in ("lyrics", "clip"):

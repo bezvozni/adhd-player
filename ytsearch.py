@@ -42,7 +42,7 @@ def _search(query, kind, n):
         _last[0] = time.time()
     res = music.retry(music.anon().search, query, filter=kind, limit=n)[:n]
     with music._lock:
-        con.execute("insert or replace into search_cache values(?,?,?)", (key, json.dumps(res, ensure_ascii=False), time.time()))
+        con.execute("insert or replace into search_cache values(?,?,?)", (key, json.dumps(res), time.time()))
         con.commit()
     return res
 

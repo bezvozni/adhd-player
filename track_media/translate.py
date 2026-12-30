@@ -4,7 +4,8 @@
 They come from Google Translate's keyless web endpoint (translate.googleapis.com/translate_a/single, client=gtx).
 It is unofficial: no key and no contract, so it may change its answer or refuse; a failure only leaves the text
 untranslated, and the lookup is tried again later. Lines go joined by "\n" in requests whose URL stays under
-MAX_URL characters; when a chunk comes back with another number of lines, its lines are translated one by one.
+MAX_URL characters; a chunk that comes back with another number of lines is asked again in halves, at most MAX_SPLITS
+requests more, and the lines still unmatched then stay untranslated.
 Text that Google finds to be Russian already is not translated.
 """
 import re
@@ -15,6 +16,7 @@ from . import http
 URL = "https://translate.googleapis.com/translate_a/single"
 PARAMS = {"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t"}
 MAX_URL = 6000
+MAX_SPLITS = 20
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
@@ -53,25 +55,31 @@ def to_russian(texts):
             lines.append(list(range(len(pieces), len(pieces) + len(parts))))
             pieces.extend(parts)
         layout.append(lines)
-    done = []
+    done, spare = [], [MAX_SPLITS]
     for n, chunk in enumerate(_chunks(pieces)):
-        ru = _chunk(chunk, first=n == 0)
+        ru = _chunk(chunk, spare, first=n == 0)
         if ru is None:
             return None
         done.extend(ru)
-    return ["\n".join(" ".join(done[i] for i in line) for line in lines) for lines in layout]
+    return ["" if any(done[i] is None for line in lines for i in line) else
+            "\n".join(" ".join(done[i] for i in line) for line in lines) for lines in layout]
 
 
-def _chunk(lines, first):
+def _chunk(lines, spare, first=False):
+    """The Russian of each line, None for a line left untranslated; None for all when the text is Russian already.
+    spare: [requests that may still go into halving], shared by all chunks."""
     text, language = _ask("\n".join(lines))
     if first and language == "ru":
         return None
     out = text.split("\n")
-    if len(out) != len(lines):   # halves, not single lines: a long song must not send dozens of requests in a row
+    if len(out) != len(lines):
         if len(lines) == 1:
             return [text.replace("\n", " ").strip()]
+        if spare[0] < 2:
+            return [None] * len(lines)
+        spare[0] -= 2
         half = len(lines) // 2
-        return _chunk(lines[:half], first=False) + _chunk(lines[half:], first=False)
+        return _chunk(lines[:half], spare) + _chunk(lines[half:], spare)
     return [line.strip() for line in out]
 
 
