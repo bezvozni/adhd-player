@@ -779,6 +779,12 @@ class WindowsLog:
         return [line for line in self.poll() if line.get("kind") == "event" and line["t"] >= since
                 and (until is None or line["t"] <= until)]
 
+    def seen(self, since, last=12):
+        """The last `last` events and re-reads from `since` on, in the order written, for a failure message: a
+        re-read is a point of Windows' timeline (db_changes) as an event is, and a list of the events alone hid one."""
+        return [{key: line[key] for key in ("kind", "t", "scalar", "db", "null_context") if key in line}
+                for line in self.poll() if line.get("kind") in ("event", "read") and line["t"] >= since][-last:]
+
     def wait_scalar(self, scalar, timeout=10):
         """The reading once Windows is at `scalar` (0..1), or None."""
         def there():
