@@ -459,6 +459,23 @@ class Devices(unittest.TestCase):
         self.assertIsNone(flow.pending)
         self.assertEqual(flow.inc_db, 0.0)
 
+    def test_a_device_switch_within_the_settle_keeps_the_sounded_raise(self):
+        # The sixth review of #282 (probe_device): the listener raises Windows 30% -> 40% while the music sounds and
+        # switches to headphones within the settle. The gesture was dropped, so the speakers kept the old level and
+        # the device clamp took 4.3 dB off when the listener came back to them. It settles first now, as at follow().
+        db0 = db_of(30)
+        flow = leading(gain=-6.0, level=db0 - 6.0, db=db0, pct=30.0)
+        flow.reading(db_of(40), 40.0, False, T0 + 200)
+        done = flow.device('hp', db_of(20), 20.0, False, 0.0, T0 + 1_000)
+        hand = [like for like in of(F.Like, done) if like.source == 'hand']
+        self.assertEqual(([s['why'] for s in logs('settle', done)], len(hand), flow.gesture), (['device'], 1, None))
+        self.assertAlmostEqual(hand[0].net_db, db_of(40) - db0, places=12)
+        self.assertAlmostEqual(flow.levels['spk'], db_of(40) - 6.0, places=12)
+        self.assertNotIn('hp', flow.levels)
+        done = flow.device('spk', db_of(40), 40.0, False, 0.0, T0 + 3_000)
+        self.assertEqual(logs('clamp', done), [])
+        self.assertAlmostEqual(flow.heard_db, db_of(40) - 6.0, places=12)
+
 
 class Return(unittest.TestCase):
     """R4: Windows quietly back to 50%, each step made up by the gain, waiting for the page where the order matters."""
@@ -1207,13 +1224,14 @@ class SetResults(unittest.TestCase):
         self.assertIn(F.Publish(), actions)
 
     def test_a_refused_step_still_spaces_the_next_one(self):
-        # The listener's change opened a gesture, and a new baseline for the same device clears it at once. The next
-        # step still waits two seconds from the refused one: one step at most every 2 s counts every attempt (R4).
+        # The listener's change opened a gesture, and a new baseline for the same device ends it at once: it settles
+        # by its record (a raise heard at -11 dB, now the level), so the device clamp leaves the gain. The next step
+        # still waits two seconds from the refused one: one step at most every 2 s counts every attempt (R4).
         flow = leading(db=-7.5, pct=60.0, level=-13.5)
         step = of(F.SetWindows, flow.tick(T0 + 250))[0]
         flow.set_result(step, 'changed', -5.0, 66.0, T0 + 260)
         flow.device('spk', -5.0, 66.0, False, 0.0, T0 + 300)
-        self.assertEqual((flow.gesture, flow.gain_db), (None, -8.5))
+        self.assertEqual((flow.gesture, flow.gain_db, flow.level_db), (None, -6.0, -11.0))
         report(flow, T0 + 400)
         self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_259)), [])
         self.assertEqual(of(F.SetWindows, flow.tick(T0 + 2_260)), [F.SetWindows(-5.5, -5.0, 'step_down')])
@@ -1942,31 +1960,192 @@ class FailedReads(unittest.TestCase):
         self.assertEqual([like.source for like in of(F.Like, done)], ['hand'])
         self.assertAlmostEqual(flow.level_db, db_of(34) - 6.0, places=12)
 
-    def test_a_gesture_settles_by_its_record_while_windows_is_unknown(self):
-        # The read fails and no reading comes for longer than the settle: the gesture settles by its record, the
-        # last change the flow saw while the music sounded. The first reading after it is a new baseline with no
-        # gesture open, so a raise made in the gap is clamped to that level (R7).
-        db0 = db_of(30)
-        flow = leading(gain=-6.0, level=db0 - 6.0, db=db0, pct=30.0)
-        flow.reading(db_of(34), 34.0, False, T0 + 200)
-        done = flow.reading(None, None, False, T0 + 300)
-        for t in range(500, 4_500, 250):
-            done += flow.tick(T0 + t)
+    def test_a_raise_seen_in_silence_never_sounds_when_the_music_starts_while_windows_is_unknown(self):
+        # The sixth review of #282 (probe_silent_gap): the music pauses, the listener raises Windows 6 dB, and the
+        # next read fails before any tick, so the silence clamp never ran. The music started 6 dB over the level and
+        # stayed there until the next reading dropped it while it played. Now the failed read clamps at once, with the
+        # last Windows known, and publishes the lower gain before the music starts.
+        for failed in (False, True):
+            with self.subTest(failed_read=failed):
+                flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=pct_of(-10.0))
+                flow.page(False, dict(MOMENT), -6.0, True, T0 + 100)
+                flow.reading(-4.0, pct_of(-4.0), False, T0 + 150)
+                if failed:
+                    done = flow.reading(None, None, False, T0 + 160)
+                    self.assertEqual([(c['why'], c['from_db'], c['to_db']) for c in logs('clamp', done)],
+                                     [('silence', -6.0, -12.0)])
+                    self.assertIn(F.Publish(), done)
+                for t in (250, 500, 750):
+                    flow.tick(T0 + t)
+                flow.page(True, dict(MOMENT), flow.gain_db, True, T0 + 800)
+                self.assertEqual(flow.gain_db, -12.0, 'the music starts at -16 dB, the level')
+                for t in range(1_000, 4_000, 250):
+                    flow.tick(T0 + t)
+                    report(flow, T0 + t)
+                self.assertEqual(flow.gain_db, -12.0)
+                done = flow.reading(-4.0, pct_of(-4.0), False, T0 + 4_100)
+                self.assertEqual((flow.heard_db, logs('clamp', done)), (-16.0, []))
+
+    def test_a_failed_read_takes_its_mute_state_first_and_clamps_while_muted(self):
+        # The same raise made while Windows is muted, and the unmute comes with the first known reading, before any
+        # tick: the failed read's clamp is all that keeps the music from coming back 6 dB over the level.
+        flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=pct_of(-10.0))
+        flow.reading(-10.0, pct_of(-10.0), True, T0 + 100)
+        flow.reading(-4.0, pct_of(-4.0), True, T0 + 150)
+        flow.reading(None, None, True, T0 + 160)
+        self.assertEqual(flow.gain_db, -12.0)
+        flow.reading(-4.0, pct_of(-4.0), False, T0 + 200)
+        self.assertEqual((flow.heard_db, flow.audible), (-16.0, True))
+        # A failed read that says muted while the music sounded: its mute state counts first, so the clamp takes off
+        # what sat over the level (0.3 dB, too small to set it) while nothing is heard, not when the music is back.
+        flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+        flow.reading(-9.7, pct_of(-9.7), False, T0 + 200)
+        done = flow.reading(None, None, True, T0 + 300)
+        self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
+        flow.reading(-9.7, pct_of(-9.7), False, T0 + 400)
+        self.assertAlmostEqual(flow.heard_db, -16.0, places=12)
+
+    def test_music_that_starts_while_windows_is_unknown_is_clamped_with_the_last_windows_known(self):
+        # 0.3 dB up while the music sounds (too small to set the level), then a failed read: no clamp, the music may
+        # be heard. Then it pauses and starts again while Windows is still unknown. R7 holds heard to the level by the
+        # last Windows known when it starts, and at every tick while the flow knows it is silent, so the page has the
+        # lower gain before it plays.
+        for tick in (False, True):
+            with self.subTest(tick_in_the_pause=tick):
+                flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+                flow.reading(-9.7, pct_of(-9.7), False, T0 + 200)
+                done = flow.reading(None, None, False, T0 + 300)
+                self.assertEqual((flow.gain_db, logs('clamp', done)), (-6.0, []))
+                flow.page(False, dict(MOMENT), -6.0, True, T0 + 350)
+                if tick:
+                    done = flow.tick(T0 + 500)
+                    self.assertEqual([c['why'] for c in logs('clamp', done)], ['silence'])
+                    self.assertIn(F.Publish(), done)
+                    self.assertAlmostEqual(flow.gain_db, -6.3, places=12)
+                done = flow.page(True, dict(MOMENT), flow.gain_db, True, T0 + 600)
+                self.assertEqual([c['why'] for c in logs('clamp', done)], [] if tick else ['starts sounding'])
+                self.assertAlmostEqual(flow.gain_db, -6.3, places=12)
+                flow.reading(-9.7, pct_of(-9.7), False, T0 + 700)
+                self.assertAlmostEqual(flow.heard_db, -16.0, places=12)
+        # While the music may sound, a tick in the gap clamps nothing: it would be heard.
+        flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+        flow.reading(-9.7, pct_of(-9.7), False, T0 + 200)
+        flow.reading(None, None, False, T0 + 300)
+        done = flow.tick(T0 + 500)
+        self.assertEqual((flow.gain_db, logs('clamp', done)), (-6.0, []))
+
+    def test_lead_entry_while_windows_is_unknown_clamps_with_the_last_windows_known(self):
+        # A page takes over while a failed read left Windows unknown, and it plays a gain 4 dB louder than the level
+        # by the last Windows known. Without a clamp at lead entry it played on until the next reading, and since that
+        # reading takes off only what rose while Windows was unknown, it kept playing louder than the level.
+        flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+        flow.follow(T0 + 100)
+        flow.reading(None, None, False, T0 + 200)
+        done = flow.adopt({'appliedGainDb': -2.0, 'store': {'levels': {'spk': -16.0}}}, T0 + 300)
+        self.assertEqual((flow.gain_db, [c['why'] for c in logs('clamp', done)]), (-6.0, ['lead entry']))
+        flow.page(True, dict(MOMENT), -2.0, True, T0 + 310)
+        done = flow.reading(-10.0, 50.0, False, T0 + 400)
+        self.assertEqual((flow.heard_db, logs('clamp', done)), (-16.0, []))
+
+    def test_a_device_change_forgets_the_last_windows_known(self):
+        # A failed read on the speakers, then headphones with no reading yet. The speakers' last Windows is no measure
+        # of the headphones: the first reading there clamps to their own level.
+        flow = leading(gain=-6.0, db=-10.0, pct=50.0, levels={'spk': -16.0, 'hp': -30.0})
+        flow.reading(None, None, False, T0 + 100)
+        flow.device('hp', None, None, False, 0.0, T0 + 200)
+        flow.reading(-10.0, 50.0, False, T0 + 300)
+        self.assertEqual(flow.heard_db, -30.0)
+
+    def returned(self):
+        """Level -60 dB set quietly, then Windows raised to 90% in silence with the gain stopped at its -40 dB floor;
+        the return brings Windows down to 58% while the music sounds and raises the gain, so heard stays 18 dB over
+        the level with the gain above its floor (probe_floor of the sixth review of #282)."""
+        flow = leading(gain=-40.0, level=-60.0, db=db_of(90), pct=90.0)
+        t = 0
+        while flow.windows_pct > 60:
+            t += 250
+            for action in flow.tick(T0 + t):
+                if isinstance(action, F.SetWindows):
+                    flow.set_result(action, 'moved', action.target_db, pct_of(action.target_db), T0 + t)
             report(flow, T0 + t)
-        self.assertIsNone(flow.gesture)
-        self.assertEqual([like.source for like in of(F.Like, done)], ['hand'])
-        self.assertAlmostEqual(logs('settle', done)[0]['net_db'], db_of(34) - db0, places=12)
-        self.assertAlmostEqual(flow.level_db, db_of(34) - 6.0, places=12)
-        done = flow.reading(db_of(40), 40.0, False, T0 + 4_600)
-        self.assertAlmostEqual(flow.heard_db, db_of(34) - 6.0, places=12)
-        self.assertEqual((flow.gesture, [c['why'] for c in logs('clamp', done)]), (None, ['windows known']))
-        # A gesture with no sounded change settles to nothing while Windows is unknown, and the settle still logs.
+        self.assertAlmostEqual(flow.gain_db, -33.587, places=3)
+        self.assertAlmostEqual(flow.heard_db, -41.657, places=3)
+        return flow, T0 + t
+
+    def test_the_first_known_reading_takes_off_only_what_rose_while_windows_was_unknown(self):
+        # The fifth round's clamp at the first known reading took off all that sat over the level: here 6.4 dB while
+        # the music played, with no gesture open and nothing moved. Older excess is the silence clamp's (never heard);
+        # the first known reading takes off only what rose while Windows was unknown.
+        flow, t = self.returned()
+        gain, heard, db, pct = flow.gain_db, flow.heard_db, flow.windows_db, flow.windows_pct
+        flow.reading(None, None, False, t + 10)
+        done = flow.reading(db, pct, False, t + 20)
+        self.assertEqual((flow.gain_db, logs('clamp', done), flow.sounding), (gain, [], True))
+        # The listener raises Windows 3 dB while it is unknown: exactly that comes off, back to heard before the gap.
+        flow, t = self.returned()
+        gain, heard, db = flow.gain_db, flow.heard_db, flow.windows_db
+        flow.reading(None, None, False, t + 10)
+        done = flow.reading(db + 3.0, pct_of(db + 3.0), False, t + 20)
+        self.assertAlmostEqual(flow.gain_db, gain - 3.0, places=12)
+        self.assertAlmostEqual(flow.heard_db, heard, places=12)
+        self.assertEqual([c['why'] for c in logs('clamp', done)], ['windows known'])
+        # Heard 2 dB under the level, then 4 dB up while Windows is unknown: only the 2 dB over the level come off.
+        flow = leading(gain=-6.0, level=-16.0, db=-12.0, pct=pct_of(-12.0))
+        flow.reading(None, None, False, T0 + 100)
+        flow.reading(-8.0, pct_of(-8.0), False, T0 + 200)
+        self.assertEqual((flow.gain_db, flow.heard_db), (-8.0, -16.0))
+        # 0.3 dB up while the music sounds (too small to set the level), a failed read, the same reading: nothing
+        # rose while Windows was unknown, so nothing is taken back while the music plays.
+        flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+        flow.reading(-9.7, pct_of(-9.7), False, T0 + 200)
+        flow.reading(None, None, False, T0 + 300)
+        done = flow.reading(-9.7, pct_of(-9.7), False, T0 + 400)
+        self.assertEqual((flow.gain_db, logs('clamp', done)), (-6.0, []))
+
+    def test_a_gesture_stays_open_while_windows_is_unknown(self):
+        # The sixth review of #282 (probe P7): a drag 30% -> 34% while the music sounds, then the read fails for 6 s
+        # (or 3 minutes) while the listener goes on to 40%. The gesture settled by its record in the gap, so the first
+        # reading was a new baseline and the clamp took 2.4 dB of the listener's raise back while the music played.
+        # Now no gesture settles while Windows is unknown: the first known reading is its next change, nothing is
+        # taken back, and the gesture settles SETTLE_MS after that reading with all the listener set.
+        db0 = db_of(30)
+        for gap_ms in (6_000, 180_000):
+            with self.subTest(gap_ms=gap_ms):
+                flow = leading(gain=-6.0, level=db0 - 6.0, db=db0, pct=30.0)
+                done = []
+                for i, pct in enumerate((32, 34)):
+                    done += flow.reading(db_of(pct), float(pct), False, T0 + 200 * (i + 1))
+                gesture = dict(flow.gesture)
+                done += flow.reading(None, None, False, T0 + 500)
+                for t in range(750, 500 + gap_ms, 250):
+                    done += flow.tick(T0 + t)
+                    report(flow, T0 + t)
+                # Nothing settles, nothing is clamped, and the level waits for the gesture (it is not published yet).
+                self.assertEqual((flow.gesture, flow.gain_db, flow.level_db), (gesture, -6.0, db0 - 6.0))
+                self.assertEqual((logs('settle', done), logs('clamp', done)), ([], []))
+                t = 500 + gap_ms
+                done += flow.reading(db_of(40), 40.0, False, T0 + t)
+                self.assertEqual((logs('clamp', done), flow.gesture['last_at']), ([], T0 + t))
+                self.assertAlmostEqual(flow.heard_db, db_of(40) - 6.0, places=12)
+                self.assertAlmostEqual(flow.heard_db, -19.657, places=3)
+                done += flow.tick(T0 + t + F.SETTLE_MS - 1)
+                self.assertIsNotNone(flow.gesture)
+                done += flow.tick(T0 + t + F.SETTLE_MS)
+                self.assertIsNone(flow.gesture)
+                hand = [like for like in of(F.Like, done) if like.source == 'hand']
+                self.assertEqual(len(hand), 1)
+                self.assertAlmostEqual(hand[0].net_db, db_of(40) - db0, places=12)
+                self.assertAlmostEqual(flow.level_db, db_of(40) - 6.0, places=12)
+        # A gesture with no sounded change stays open through the gap too; a device change ends it (by its record:
+        # nothing), and the settle still logs, with no net while Windows is unknown.
         flow = leading(gain=-6.0, level=db0 - 6.0, db=db0, pct=30.0, sounding=False)
         flow.reading(db_of(34), 34.0, False, T0 + 200)
         flow.reading(None, None, False, T0 + 300)
         done = flow.tick(T0 + 4_200)
+        self.assertIsNotNone(flow.gesture)
+        done += flow.device('spk', None, None, False, 0.0, T0 + 4_300)
         self.assertEqual((flow.gesture, flow.level_db, of(F.Like, done)), (None, db0 - 6.0, []))
-        self.assertEqual(logs('settle', done), [{'why': 'quiet', 'sounded': False, 'net_db': None}])
+        self.assertEqual(logs('settle', done), [{'why': 'device', 'sounded': False, 'net_db': None}])
 
     def test_a_taps_unseen_set_inside_a_gesture_is_not_the_listeners(self):
         # A tap during a hand raise came back 'unknown' and the owner's re-read failed too. The tap's own Windows move
@@ -1974,32 +2153,53 @@ class FailedReads(unittest.TestCase):
         # meanwhile, as at a tap's read-back, the gesture neither goes on nor takes a record, and the clamp holds
         # heard to the level that gesture will set. Counted as the listener's, the tap's move (3 dB beyond its target
         # here) would raise the level: louder music with nobody touching Windows.
+        # A second failed read before the finite one (COM failing through a re-acquire back-off) keeps the first one's
+        # own flag (probe P1 of the sixth review of #282): taken as a plain failure, the tap's 3 dB overshoot would
+        # become the listener's raise and the level would rise to -12.610 dB.
         db0 = db_of(30)
         level = db0 + 4.0
+        for failures in (1, 2):
+            with self.subTest(failures=failures):
+                flow = leading(gain=-0.5, level=level, db=db0, pct=30.0)
+                flow.reading(db_of(34), 34.0, False, T0 + 200)
+                gesture = dict(flow.gesture)
+                self.assertAlmostEqual(gesture['heard']['net_db'], db_of(34) - db0, places=12)
+                actions, said = flow.key_up(T0 + 300)
+                tap = of(F.SetWindows, actions)[0]
+                self.assertEqual((said, tap.basis_db, flow.gain_db), ('raised', db_of(34), 0.0))
+                flow.set_result(tap, 'unknown', None, None, T0 + 310)
+                flow.reading(None, None, False, T0 + 320)
+                if failures == 2:
+                    flow.reading(None, None, False, T0 + 570)
+                landed = tap.target_db + 3.0
+                done = flow.reading(landed, pct_of(landed), False, T0 + 820)
+                self.assertAlmostEqual(flow.gesture['start_db'], db0 + (landed - db_of(34)), places=12)
+                self.assertEqual({k: v for k, v in flow.gesture.items() if k != 'start_db'},
+                                 {k: v for k, v in gesture.items() if k != 'start_db'})
+                self.assertAlmostEqual(flow.heard_db, level, places=12)
+                self.assertEqual([c['why'] for c in logs('clamp', done)], ['windows known'])
+                for t in range(1_000, 5_250, 250):
+                    done += flow.tick(T0 + t)
+                    report(flow, T0 + t)
+                hand = [like for like in of(F.Like, done) if like.source == 'hand']
+                self.assertEqual(len(hand), 1)
+                self.assertAlmostEqual(hand[0].net_db, db_of(34) - db0, places=12)
+                self.assertEqual(flow.level_db, level)
+                self.assertLessEqual(flow.heard_db, level)
+        # The start moves the other way too (probe P2): the listener lowered Windows 3 dB below the tap's basis in the
+        # set's unseen window. Left at the old start, that lowering would count in the gesture's next sounded change.
         flow = leading(gain=-0.5, level=level, db=db0, pct=30.0)
         flow.reading(db_of(34), 34.0, False, T0 + 200)
-        gesture = dict(flow.gesture)
-        self.assertAlmostEqual(gesture['heard']['net_db'], db_of(34) - db0, places=12)
-        actions, said = flow.key_up(T0 + 300)
-        tap = of(F.SetWindows, actions)[0]
-        self.assertEqual((said, tap.basis_db, flow.gain_db), ('raised', db_of(34), 0.0))
+        tap = of(F.SetWindows, flow.key_up(T0 + 300)[0])[0]
         flow.set_result(tap, 'unknown', None, None, T0 + 310)
         flow.reading(None, None, False, T0 + 320)
-        landed = tap.target_db + 3.0
-        done = flow.reading(landed, pct_of(landed), False, T0 + 600)
-        self.assertAlmostEqual(flow.gesture['start_db'], db0 + (landed - db_of(34)), places=12)
-        self.assertEqual({k: v for k, v in flow.gesture.items() if k != 'start_db'},
-                         {k: v for k, v in gesture.items() if k != 'start_db'})
-        self.assertAlmostEqual(flow.heard_db, level, places=12)
-        self.assertEqual([c['why'] for c in logs('clamp', done)], ['windows known'])
-        for t in range(750, 5_000, 250):
-            done += flow.tick(T0 + t)
-            report(flow, T0 + t)
-        hand = [like for like in of(F.Like, done) if like.source == 'hand']
-        self.assertEqual(len(hand), 1)
-        self.assertAlmostEqual(hand[0].net_db, db_of(34) - db0, places=12)
-        self.assertEqual(flow.level_db, level)
-        self.assertLessEqual(flow.heard_db, level)
+        low = db_of(34) - 3.0
+        done = flow.reading(low, pct_of(low), False, T0 + 600)
+        self.assertAlmostEqual(flow.gesture['start_db'], db0 - 3.0, places=12)
+        self.assertEqual(flow.gesture['last_at'], T0 + 200)
+        self.assertEqual(logs('clamp', done), [])
+        flow.reading(low + 1.0, pct_of(low + 1.0), False, T0 + 800)       # the listener's next change, sounded
+        self.assertAlmostEqual(flow.gesture['heard']['net_db'], 1.0 + db_of(34) - db0, places=12)
 
     def test_a_hold_steps_failed_re_read_inside_its_gesture_is_the_held_keys_lowering(self):
         # A hold step is the listener's own lowering (R6). Its set came back 'unknown' and the re-read failed: the
@@ -2019,6 +2219,27 @@ class FailedReads(unittest.TestCase):
         done += flow.tick(T0 + 5_300)
         self.assertAlmostEqual(flow.level_db, db_of(46) - 6.0, places=12)
         self.assertEqual(of(F.Like, done), [])
+
+    def test_a_first_hold_steps_failed_re_read_sets_no_level(self):
+        # The accepted cost (the sixth review of #282, probe P4): the first hold step comes back 'unknown' and its
+        # re-read fails, so no gesture is open yet and the next reading is a new baseline. The held key's lowering
+        # sets no level: the music is only quieter than the level (by the step, 0.6 dB here), never louder. With its
+        # read-back the same step sets the level to what is heard. (51% -> 49% stays inside the home band.)
+        level = db_of(51) - 6.0
+        for failed in (False, True):
+            with self.subTest(re_read_failed=failed):
+                flow = leading(db=db_of(51), pct=51.0, level=level)
+                step = of(F.SetWindowsPct, flow.key_down('h1', T0 + 1_000))[0]
+                flow.set_result(step, 'unknown', None, None, T0 + 1_000)
+                flow.reading(None if failed else db_of(49), None if failed else 49.0, False, T0 + 1_005)
+                flow.key_cancel('h1', T0 + 1_100)
+                done = flow.reading(db_of(49), 49.0, False, T0 + 1_300)
+                for t in range(1_500, 6_000, 250):
+                    done += flow.tick(T0 + t)
+                    report(flow, T0 + t)
+                self.assertAlmostEqual(flow.heard_db, db_of(49) - 6.0, places=12)
+                self.assertAlmostEqual(flow.level_db, level if failed else db_of(49) - 6.0, places=12)
+                self.assertEqual(of(F.Like, done), [])
 
 
 class Moment(unittest.TestCase):

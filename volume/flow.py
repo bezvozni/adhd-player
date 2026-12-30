@@ -31,13 +31,16 @@ R3  Level: the listener sets it with the Windows volume. A gesture settles SETTL
     sounded decides: the net change from the gesture's start to that change, and what was heard right after it. A net
     raise of at least RAISE_DB is one like and level = max(old, heard) (the owner 2026-12-30, #104); a net lowering of
     at least LOWER_DB sets the level to what was heard. A change made after it in silence just moves Windows (R7). A
-    change of lead (follow, or adopt while leading) settles an open gesture at once, and the next lead entry keeps a
-    level follow() settled while the store's view of that device (its levels after its '' level moved and its
-    ceilingDb filled) still holds the level from before it, so an in-place page swap never loses it. A failed read is
-    no change: an open gesture stays while Windows is unknown, and may settle then by its record. When the flow made
-    no Windows set since (none while Windows is unknown; a hold step is the listener's own), the first known reading
-    is the gesture's next change, judged against the last Windows known. When the flow's own SetWindows went through
-    unseen, that reading moves the gesture's start by all that moved meanwhile, so none of it counts.
+    change of lead (follow, or adopt while leading) or of device settles an open gesture at once, by its record (for
+    the device it was made on), and the next lead entry keeps a level follow() settled while the store's view of that
+    device (its levels after its '' level moved and its ceilingDb filled) still holds the level from before it, so an
+    in-place page swap never loses it. A failed read is no change: an open gesture stays while Windows is unknown, and
+    it does not settle then, however long that lasts (follow, adopt and device still end it), because the listener may
+    be moving Windows unseen. When the flow made no Windows set since (none while Windows is unknown; a hold step is
+    the listener's own), the first known reading is the gesture's next change, judged against the last Windows known,
+    and the gesture settles SETTLE_MS after it. When the flow's own SetWindows went through unseen (a second failed
+    read keeps that), that reading moves the gesture's start by all that moved meanwhile, up or down, so none of it
+    counts. A first hold step whose re-read fails opens no gesture (none is open yet): its lowering sets no level.
 R4  Return: while audible and nothing else is going on, Windows moves toward WINDOWS_HOME (the owner 2026-12-08), one
     step at most every MOVE_EVERY_MS, each step made up by the gain. Down: Windows first, then the gain up by all
     Windows gave, rounding included, as far as the gain's room to 0 dB allows; a move beyond that room only makes the
@@ -60,8 +63,14 @@ R7  Silence clamp: while the music does not sound, at the moment it starts sound
     change and at the first known reading after Windows was unknown, gain = max(floor, min(gain, level - Windows)).
     While a gesture is open, the level here is the one that gesture will set when it settles (R3), so a raise made
     while the music sounded survives a pause before it settles, and a failed read in the middle of a hand raise takes
-    nothing back. A Windows raise made in silence, or while the flow could not read Windows and no gesture took it
-    (R3), never comes back as louder music, while Windows itself just moves (the owner 2026-12-29).
+    nothing back. While a failed read left Windows unknown, the clamps the listener cannot hear use the last Windows
+    known: at the failed read itself and at every tick while the music does not sound or is muted, at the moment it
+    starts sounding and at lead entry; music that may sound is not clamped then. The first known reading after a
+    failed read takes off only what rose while Windows was unknown: heard at the last Windows known, with the gain
+    now, stays, and older excess over the level (a raise too small to set it, a gain held at its floor) waits for
+    the silence clamp, which is never heard (the sixth review of #282). A Windows raise made in silence, or while the
+    flow could not read Windows and no gesture took it (R3), never comes back as louder music, while Windows itself
+    just moves (the owner 2026-12-29).
     Lead entry clamps whether or not the page already sounds, and whichever of page() and adopt() comes first: after
     an in-place page swap heard is at or under the level and nothing changes.
 R8  First look: no level known for this device and the music sounds with no gesture open: the level is what is heard
@@ -180,9 +189,9 @@ class Flow:
         self._moment_at = now
         self._last_hold_step = None
         self._follow_level = None         # R3: the level follow() just settled, for the next lead entry
-        # R3, R7: {'db', 'own'} from the moment a failed read made Windows unknown: the last Windows dB known, and
-        # whether the flow's own SetWindows went through unseen. Read at the next finite reading, only while a gesture
-        # is open, and only a failed read keeps one open while Windows is unknown, so it is always that read's.
+        # R3, R7: {'db', 'own'} from the moment a failed read made Windows unknown until the next finite reading: the
+        # last Windows dB known, and whether the flow's own SetWindows went through unseen. Set only while Windows is
+        # unknown; device() drops it (another endpoint, or a new baseline of this one).
         self._gap = None
 
     # ---- what the rules read ----
@@ -229,7 +238,8 @@ class Flow:
         was none (R3). It ends with the silence clamp (R7) whether or not the page sounds, so the result is the same
         whichever of page() and adopt() the owner calls first. After an in-place page swap heard is at or under the
         level and the clamp changes nothing; it lowers a sounding page only when heard is above the level: Windows rose
-        while nobody led (audit V14), or the level came from the store for a device the flow had none for."""
+        while nobody led (audit V14), or the level came from the store for a device the flow had none for. While a
+        failed read left Windows unknown, it clamps with the last Windows known."""
         before, out = self.state(), []
         if self.lead:
             # R3: a re-adopt ends an open gesture; it settles now, so the clamp below cannot undo the listener's raise.
@@ -285,7 +295,9 @@ class Flow:
         self.stuck = 0
         self.rest_until = now
         out.append(Log('adopt', {'gain_db': self.gain_db, 'level_db': self.level_db}))
-        self._clamp('lead entry', out)
+        # R7 at lead entry; while a failed read left Windows unknown, with the last Windows known: the page's gain may
+        # be louder than the level there, and nothing else would clamp before Windows is read again.
+        self._clamp('lead entry', out, last_known=True)
         return self._finish(before, out, always=True)
 
     def follow(self, now: int) -> list:
@@ -318,10 +330,12 @@ class Flow:
         no gesture, no like, no level, and heard ends no higher than the flow planned. A change the listener made
         between the set and this reading is not seen as theirs; it can only leave the music quieter than planned. A
         hold step's read-back is the listener's lowering anyway (R6). A failed read (db None) ends a pending step and
-        the wait, and keeps an open gesture. While leading, the first known reading after Windows was unknown clamps
-        (R7), as a device change does: with no gesture open it is a new baseline; with one open it is that gesture's
-        next change when the flow made no Windows set since, else its start moves by all that moved (R3), and the
-        clamp's ceiling is the level the gesture will set."""
+        the wait, and keeps an open gesture; its mute state counts first, and while the music is silent it clamps
+        (R7) with the last Windows known before forgetting it. While leading, the first known reading after Windows
+        was unknown clamps (R7), as a device change does: with no gesture open it is a new baseline; with one open it
+        is that gesture's next change when the flow made no Windows set since, else its start moves by all that moved
+        (R3). The clamp's ceiling is the level the gesture will set, or heard at the last Windows known with the gain
+        now when that is higher: it takes off only what rose while Windows was unknown."""
         before, out = self.state(), []
         action, self.readback = self.readback, None
         if action is not None and _finite(db):
@@ -336,9 +350,15 @@ class Flow:
         return self._finish(before, out)
 
     def device(self, device_id: str | None, db, pct, muted: bool, inc_db: float, now: int) -> list:
-        """A new output endpoint (None: no device): a new baseline."""
+        """A new output endpoint (None: no device): a new baseline. An open gesture settles first, by its record, for
+        the device it was made on, as at follow(): a switch within the settle keeps what the listener set there."""
         before, out = self.state(), []
+        if self.lead:
+            # R3: the gesture ends with its device. Dropped, a raise made while the music sounded was lost, and the
+            # device clamp took it off when the listener came back to that device (the sixth review of #282).
+            self._settle(now, out, why='device')
         self.gesture = self.pending = self.hold = self.readback = None
+        self._gap = None                                # the last Windows known was the old baseline's
         self.stuck = 0
         self.eff_inc_db, self.eff_at_db = 0.0, None     # a new endpoint rounds its own way
         self.device_id = device_id
@@ -357,8 +377,9 @@ class Flow:
         before, out = self.state(), []
         sounding = bool(sounding)
         if sounding and not self.sounding:
-            # R7 at the moment the music starts sounding, with the state from before this report.
-            self._clamp('starts sounding', out)
+            # R7 at the moment the music starts sounding, with the state from before this report; while a failed read
+            # left Windows unknown, with the last Windows known (the sixth review of #282).
+            self._clamp('starts sounding', out, last_known=True)
         self._page_sounding = sounding
         self._page_at = now
         self._moment = dict(moment) if isinstance(moment, dict) else None
@@ -487,7 +508,9 @@ class Flow:
                 self._hold_step(now, out)
         self._settle(now, out)
         if self.lead and not self.audible:
-            self._clamp('silence', out)
+            # R7. While a failed read left Windows unknown, with the last Windows known, but only while the flow knows
+            # the music is silent (not sounding, or muted): music that may sound is not clamped, so nothing is heard.
+            self._clamp('silence', out, last_known=not self.sounding or self.muted)
         self._first_look(out)
         self._drain(now, out)
         if not self._has_set(out):
@@ -592,17 +615,26 @@ class Flow:
             # Windows is unknown (the adapter is failing). A pending step ends, but an open gesture stays: a failed
             # read is no change, and dropping the gesture would let the clamp at the next reading take back what the
             # listener set while the music sounded (the fifth review of #282). The last known Windows dB stays for
-            # that reading; a second failure keeps the first one's.
+            # that reading; a second failure keeps the first one's, own flag included.
             if self.pending is not None:
                 out.append(Log('cancel', {'why': 'windows unknown'}))
+            # R7 before Windows is forgotten, with the failed read's mute state: while the music is silent, the clamp
+            # the next tick would have made comes now, with the last Windows known. Otherwise a raise the flow saw in
+            # silence would sound when the music starts while Windows is unknown (the sixth review of #282).
+            self.muted = bool(muted)
+            if self.lead and not self.audible:
+                self._clamp('silence', out, last_known=not self.sounding or self.muted)
             if self.windows_db is not None:
                 self._gap = {'db': self.windows_db, 'own': own}
             self.windows_db = self.windows_pct = None
-            self.muted = bool(muted)
             self.pending = self.readback = None
             return
         db = float(db)
         gap, self._gap = self._gap, None
+        # R7 at the first known reading takes off only what rose while Windows was unknown: heard at the last Windows
+        # known, with the gain now, stays. Older excess (a raise too small to set the level, a gain held at its floor)
+        # is the silence clamp's, which is never heard (the sixth review of #282).
+        kept = gap['db'] + self.gain_db if gap is not None and self.gain_db is not None else None
         late = False
         if self.windows_db is None:
             if self.gesture is not None and gap is not None and not gap['own']:
@@ -623,7 +655,7 @@ class Flow:
                 self.windows_db = db
                 self.windows_pct = float(pct) if _finite(pct) else None
                 self.muted = bool(muted)
-                self._clamp('windows known', out)
+                self._clamp('windows known', out, kept=kept)
                 return
         if self.lead and abs(db - self.windows_db) > EPS_DB:
             heard_now = self.sounding and not muted
@@ -647,7 +679,7 @@ class Flow:
         self.muted = bool(muted)
         if late:
             # R7 at the first known reading, after the gesture took this change.
-            self._clamp('windows known', out)
+            self._clamp('windows known', out, kept=kept)
 
     def _verdict(self, gesture) -> str | None:
         """R3: what a gesture says by its last change while the music sounded: 'raise', 'lower' or None (too small,
@@ -672,16 +704,18 @@ class Flow:
         return level
 
     def _settle(self, now, out, why='quiet') -> None:
-        """R3: a gesture with no change for SETTLE_MS is done (or ends with the lead); its record decides."""
+        """R3: a gesture with no change for SETTLE_MS is done (or ends with the lead or the device); its record
+        decides. Not for quiet while a failed read left Windows unknown: the listener may be moving Windows unseen,
+        and the first known reading is that gesture's next change, so the settle comes SETTLE_MS after it."""
         gesture = self.gesture
-        if gesture is None or (why == 'quiet' and now - gesture['last_at'] < SETTLE_MS):
+        if gesture is None or (why == 'quiet' and (now - gesture['last_at'] < SETTLE_MS or self.windows_db is None)):
             return
         self.gesture = None
         level, verdict, record = self.level_db, self._verdict(gesture), gesture['heard']
         if record is not None:
             net = record['net_db']
         else:
-            # A gesture may settle while a failed read left Windows unknown; its record decides anyway.
+            # follow(), adopt() or device() may end a gesture while a failed read left Windows unknown.
             net = None if self.windows_db is None else self.windows_db - gesture['start_db']
         out.append(Log('settle', {'why': why, 'sounded': record is not None, 'net_db': net}))
         if verdict == 'raise':
@@ -695,16 +729,23 @@ class Flow:
         if self.level_db != level:
             out.append(Log('level', {'from_db': level, 'to_db': self.level_db}))
 
-    def _clamp(self, why, out) -> None:
+    def _clamp(self, why, out, last_known=False, kept=None) -> None:
         """R7: what is heard is at most the level, by the gain alone; while a gesture is open, at most the level it
         will set (R3), so a raise made while the music sounded is not taken back before it settles. Windows itself is
-        left where it is."""
-        if not self.lead or self.windows_db is None or self.gain_db is None:
+        left where it is. last_known: while a failed read left Windows unknown, clamp with the last Windows known
+        (without it, no clamp then). kept: heard at or under this stays even over the level (the first known reading
+        after a failed read takes off only what rose meanwhile)."""
+        windows = self.windows_db
+        if windows is None and last_known and self._gap is not None:
+            windows = self._gap['db']
+        if not self.lead or windows is None or self.gain_db is None:
             return
         ceiling = self._gesture_level(self.gesture)
         if ceiling is None:
             return
-        gain = max(GAIN_FLOOR_DB, min(self.gain_db, ceiling - self.windows_db))
+        if kept is not None:
+            ceiling = max(ceiling, kept)
+        gain = max(GAIN_FLOOR_DB, min(self.gain_db, ceiling - windows))
         if gain != self.gain_db:
             out.append(Log('clamp', {'why': why, 'from_db': self.gain_db, 'to_db': gain}))
             self.gain_db = gain
