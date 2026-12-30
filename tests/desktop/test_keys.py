@@ -130,9 +130,9 @@ class KeyLogic(unittest.TestCase):
             self.assertEqual(r.shown, [text, None], answer)
 
     def test_a_tap_the_volume_module_could_not_measure_shows_no_label(self):
-        """windows_unknown: the music sounds, but the volume module cannot read the Windows volume (a failed read, a
-        set it never saw land, no sound card yet), so it raised nothing. «Музыка не играет» would be false and «Громче»
-        too, so no label shows, as for a busy module."""
+        """windows_unknown: the music sounds, but the volume module cannot read the Windows volume (a failed read not
+        read again yet, an earlier set it never saw land, no sound card yet), so it raised nothing. «Музыка не играет»
+        would be false and «Громче» too, so no label shows, as for a busy module."""
         r = Rig(answer={"ok": True, "volume": "owner", "said": "windows_unknown"})
         r.press(Q)
         r.run(1000)
