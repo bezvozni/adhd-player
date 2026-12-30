@@ -5,10 +5,12 @@ of actions: set Windows, publish the state, record a like, log a decision. It do
 thread and draws no random number: `now` is the caller's monotonic time in integer milliseconds. The owner performs the
 actions in list order, and after a SetWindows or SetWindowsPct it calls `set_result` for it before any other input;
 the actions after the Set in the same list come after that `set_result`. A set whose outcome is 'unknown' (it went
-through, but its read-back failed) waits for its read-back: the owner reads Windows again, after a reacquire if needed,
-and its next `reading` (db None if that read fails too) or `device` input ends the wait; until then the flow asks for
-no other Windows set. docs/adr/0009 says why this module alone owns the Windows volume. Units: dB as float, Windows
-percent as float 0..100.
+through, but its read-back failed) waits for its read-back: the owner reads Windows again at once, after a reacquire if
+needed, not at its next sanity read, and that `reading` (db None if the read fails too) or a `device` input ends the
+wait; until then the flow asks for no other Windows set. The read-back credits the flow only where its set could have
+landed, within the endpoint's rounding; the rest is the listener's change, so the shorter the wait, the less of a
+listener's change can hide in that rounding. docs/adr/0009 says why this module alone owns the Windows volume. Units:
+dB as float, Windows percent as float 0..100.
 
 The rules (issue #280; each lives in one place below, and its comment names it):
 
@@ -22,16 +24,23 @@ R3  Level: the listener sets it with the Windows volume. A gesture settles SETTL
     sounded decides: the net change from the gesture's start to that change, and what was heard right after it. A net
     raise of at least RAISE_DB is one like and level = max(old, heard) (the owner 2026-12-30, #104); a net lowering of
     at least LOWER_DB sets the level to what was heard. A change made after it in silence just moves Windows (R7). A
-    change of lead (follow, or adopt while leading) settles an open gesture at once, so a page swap never loses it.
+    change of lead (follow, or adopt while leading) settles an open gesture at once, and the next lead entry keeps a
+    level follow() settled while the page's store still holds that device's level from before it, so an in-place page
+    swap never loses it.
 R4  Return: while audible and nothing else is going on, Windows moves toward WINDOWS_HOME (the owner 2026-12-08), one
     step at most every MOVE_EVERY_MS, each step made up by the gain. Down: Windows first, then the gain up by all
     Windows gave, rounding included, as far as the gain's room to 0 dB allows; a move beyond that room only makes the
     music quieter. Up: only from a page that plays the published gain; the gain down first, Windows up only once the
     page plays the lower gain and while the music is audible, then the gain back by what Windows did not give, or
     down by all it gave beyond what was asked. The gain never goes above 0 dB. The read-back of the flow's own set is
-    never the listener's: it opens no gesture and never sets the level.
+    never the listener's: it opens no gesture and never sets the level. A step that moved more than it asked teaches
+    the endpoint's real step: later steps are whole such steps, none is taken while the gain has less room than one,
+    and an endpoint seen to step more than MAX_INC_FOR_RETURN_DB gets no return, as one that reports such an
+    increment.
 R5  Key tap: a third of what is left up to the level, the gain first and Windows for the rest (the Alt+C rule, the
-    owner 2026-12-08). One like; never sets the level; nothing while silent or at the level.
+    owner 2026-12-08). One like; never sets the level; nothing while silent or at the level. While a gesture is open
+    the level is the one it will set (R3), and while a raise waits for its read-back Windows is where that raise put
+    it.
 R6  Hold (the key held longer than 500 ms, the owner 2026-12-30; keys.py decides when): Windows down HOLD_STEP_PCT
     points at most every HOLD_EVERY_MS while the keys keep repeating; it is the listener's lowering and settles like
     one (R3).
@@ -139,6 +148,7 @@ class Flow:
         self.windows_pct = None
         self.muted = False
         self.inc_db = 0.0                 # the endpoint's volume increment in dB, 0.0 = unknown
+        self.eff_inc_db = 0.0             # R4: the step the endpoint was seen to take beyond what a step asked
         self.routed = True                # the page's audio goes to this endpoint
         self.gesture = None               # R3: {'start_db', 'last_at', 'sounded', 'heard', 'moment', 'source'}
         self.pending = None               # R4: {'kind', 'phase', 'target_gain', 'want', 'deadline', 'ready_at'}
@@ -154,6 +164,7 @@ class Flow:
         self._moment = None
         self._moment_at = now
         self._last_hold_step = None
+        self._follow_level = None         # R3: the level follow() just settled, for the next lead entry
 
     # ---- what the rules read ----
 
@@ -194,10 +205,12 @@ class Flow:
     def adopt(self, report: dict, now: int) -> list:
         """Lead entry from the active page's report {'appliedGainDb', 'store'}; again while leading: re-adopt.
 
-        It ends with the silence clamp (R7) whether or not the page sounds, so the result is the same whichever of
-        page() and adopt() the owner calls first. After an in-place page swap heard is at or under the level and the
-        clamp changes nothing; it lowers a sounding page only when heard is above the level: Windows rose while nobody
-        led (audit V14), or the level came from the store for a device the flow had none for."""
+        A level the flow's own follow() just settled on this device stays when the store still holds that device's
+        level from before the settle (R3). It ends with the silence clamp (R7) whether or not the page sounds, so the
+        result is the same whichever of page() and adopt() the owner calls first. After an in-place page swap heard is
+        at or under the level and the clamp changes nothing; it lowers a sounding page only when heard is above the
+        level: Windows rose while nobody led (audit V14), or the level came from the store for a device the flow had
+        none for."""
         before, out = self.state(), []
         if self.lead:
             # R3: a re-adopt ends an open gesture; it settles now, so the clamp below cannot undo the listener's raise.
@@ -233,6 +246,14 @@ class Flow:
         if _finite(store.get('ceilingDb')):
             # An old page's store {gainDb, ceilingDb} gives the current device's level.
             self.levels.setdefault(self._key, float(store['ceilingDb']))
+        kept, self._follow_level = self._follow_level, None
+        if (kept is not None and not self.lead and kept['key'] == self._key
+                and self.levels.get(kept['key']) == kept['was']):
+            # R3: follow() settled a gesture and published the new level, but the store still holds that device's
+            # level from before the settle (or none): the page had not stored that Publish when it swapped. The flow's
+            # level is the newer one; taking the store's would drop a raise while the music plays (the review of #282).
+            # Any other stored value is newer still (another page's own flow set it while this one followed) and wins.
+            self.levels[kept['key']] = kept['level']
         self.lead = True
         self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, gain))
         self.applied_db = float(applied) if _finite(applied) else None
@@ -246,9 +267,13 @@ class Flow:
     def follow(self, now: int) -> list:
         """Lead off: an old page runs its own flow. Levels, raises and Windows are kept; an open gesture settles now."""
         before, out = self.state(), []
+        self._follow_level = None
         if self.lead:
             # R3: the lead ends, so the gesture does: what the listener set while the music sounded is kept.
+            key, was = self._key, self.level_db
             self._settle(now, out, why='follow')
+            if self.level_db != was:
+                self._follow_level = {'key': key, 'was': was, 'level': self.level_db}
         self.lead = False
         self.gain_db = self.applied_db = None
         self.gesture = self.pending = self.hold = None
@@ -259,11 +284,23 @@ class Flow:
 
     def reading(self, db: float | None, pct: float | None, muted: bool, now: int) -> list:
         """The Windows volume as read now; db None: unknown (the adapter is failing). After a set whose outcome was
-        'unknown', this reading is that set's read-back and is credited exactly as 'moved' would have been."""
+        'unknown', this reading is that set's read-back. A SetWindows is credited as 'moved' at the place it could
+        have landed nearest the reading (_own_landing), and whatever lies beyond is the listener's change, made between
+        the set and this reading: it opens or extends a gesture. A hold step's read-back is the listener's anyway."""
         before, out = self.state(), []
         action, self.readback = self.readback, None
-        if action is not None and self.lead and _finite(db):
-            # The set went through and this is where it landed: the flow's own move, not the listener's.
+        if action is not None and self.lead and _finite(db) and isinstance(action, SetWindows):
+            # The set went through. Only where it could have landed is the flow's own move; the rest of what the
+            # reading shows is the listener's change, made between the set and this read-back (R1, R3).
+            db = float(db)
+            own = self._own_landing(action, db, pct)
+            out.append(Log('readback', {'kind': action.kind, 'windows_db': db, 'own_db': own}))
+            # Where the reading lies beyond where the set could land, the landing is a bound, not a place the endpoint
+            # was seen to stop: it teaches nothing about the endpoint's step.
+            self._moved(action, own, pct if own == db else None, now, out, learn=own == db)
+            self._windows_read(db, pct, muted, now, 'hand', out)
+        elif action is not None and self.lead and _finite(db):
+            # A hold step's read-back: its move is the listener's anyway (R6).
             self.muted = bool(muted)
             out.append(Log('readback', {'kind': action.kind, 'windows_db': float(db)}))
             self._moved(action, float(db), pct, now, out)
@@ -276,6 +313,7 @@ class Flow:
         before, out = self.state(), []
         self.gesture = self.pending = self.hold = self.readback = None
         self.stuck = 0
+        self.eff_inc_db = 0.0                # a new endpoint rounds its own way
         self.device_id = device_id
         self._move_unknown_device_level()
         self.windows_db = float(db) if _finite(db) else None
@@ -312,8 +350,9 @@ class Flow:
                    happen.
         'failed'   nothing moved.
         'unknown'  the set went through but its read-back failed (after_* None). The step is neither undone nor booked
-                   as the listener's: it waits for its read-back, the owner's next reading(), which is credited exactly
-                   as 'moved'. Until then the flow asks for no other Windows set."""
+                   as the listener's: it waits for its read-back, the owner's next reading(), taken at once. That
+                   reading is credited as 'moved' where the set could have landed, and the rest is the listener's
+                   change (see reading). Until then the flow asks for no other Windows set."""
         before, out = self.state(), []
         kind = action.kind
         if kind in STEPS:
@@ -353,15 +392,18 @@ class Flow:
             return [], 'forward'
         if not self.audible:
             return [], 'silent'
-        level = self.level_db
+        # R5 against the level an open gesture will set (R3), the ceiling the silence clamp uses too (R7): right after
+        # a hand lowering the tap is at that lower level, and a tap above it would be taken back at the next silence.
+        level = self._gesture_level(self.gesture)
         if level is None:
             return [], 'no_level'
-        if self.heard_db >= level - AT_LEVEL_DB:
+        windows = self._windows_for_tap()
+        heard = windows + self.gain_db
+        if heard >= level - AT_LEVEL_DB:
             return [], 'at_level'
         before, out = self.state(), []
         # Taps are never dropped: a pending step gives way. An up step waiting for the page keeps its lowered gain.
         self._cancel_pending('tap', out)
-        heard = self.heard_db
         r = 10 ** ((heard - level) / 20)
         up = min(level - heard, level + 20 * math.log10(r + (1 - r) / 3) - heard)
         to_gain = min(up, -self.gain_db)
@@ -372,7 +414,7 @@ class Flow:
             to_windows = self._snap(to_windows)
         # The gain first (published before the Windows set), Windows for the rest.
         self.gain_db = min(GAIN_CEIL_DB, self.gain_db + to_gain)
-        windows_after = self.windows_db
+        windows_after = windows
         if to_windows > EPS_DB:
             windows_after += to_windows
             out.append(SetWindows(self.windows_db + to_windows, self.windows_db, 'tap'))
@@ -425,7 +467,7 @@ class Flow:
 
     # ---- the rules ----
 
-    def _moved(self, action, after_db, after_pct, now, out) -> None:
+    def _moved(self, action, after_db, after_pct, now, out, learn=True) -> None:
         """A set landed at after_db ('moved', or the read-back of an 'unknown' one). A step's or a tap's move is the
         flow's own, all of it, rounding included (R1, R4); a hold step's is the listener's (R6)."""
         kind = action.kind
@@ -473,10 +515,42 @@ class Flow:
                 self.gesture['start_db'] += moved
         if kind in STEPS:
             self.stuck = min(MAX_STUCK, self.stuck + 1) if gave < EPS_DB else 0
+            if learn and gave > want + EPS_DB:
+                # R4: the endpoint rounds coarser than it reports (a whole percent, say, with no increment). Its real
+                # step becomes the return's increment, so a step never asks for less than the endpoint will move.
+                self.eff_inc_db = gave
             out.append(Log('step', {'kind': kind, 'want_db': want, 'gave_db': gave, 'gain_db': self.gain_db}))
         # Windows is where the flow's own move put it; none of it is the listener's.
         self.windows_db = float(after_db)
         self.windows_pct = float(after_pct) if _finite(after_pct) else None
+
+    def _own_landing(self, action, db, pct) -> float:
+        """Where the read-back of an 'unknown' SetWindows says the flow's own set landed: the reading itself where the
+        set could have put Windows, else the nearest such place. A raise (an up step or a tap) lands where it asked,
+        or stays where it was if the endpoint ignored it, each within the endpoint's rounding; anywhere else the
+        listener moved Windows, and between the two the listener lowered it from where the set put it. A down step may
+        land anywhere from where it was to where it asked, plus the rounding: a partial move booked as the listener's
+        raise would make the music louder. Booking the listener's change as the flow's would undo it (the review of
+        #282: a lowering made right after a down step came back louder)."""
+        tol = self._rounding_db(action.basis_db, db, pct)
+        basis, target = action.basis_db, action.target_db
+        if action.kind == 'step_down':
+            return min(max(db, target - tol), basis + tol)
+        if abs(db - basis) <= tol or abs(db - target) <= tol:
+            return db
+        return target + tol if db > target else target - tol
+
+    def _rounding_db(self, basis_db, db, pct) -> float:
+        """How far the endpoint may round a set: its increment, or one percent point when it reports none (measured
+        from the reading before the set and this one), and at least the step it was seen to take (R4). With no
+        percent to measure by, MAX_INC_FOR_RETURN_DB."""
+        if self.inc_db > 0:
+            tol = self.inc_db
+        elif _finite(pct) and self.windows_pct is not None and abs(pct - self.windows_pct) > 1e-6:
+            tol = abs(db - basis_db) / abs(pct - self.windows_pct)
+        else:
+            tol = MAX_INC_FOR_RETURN_DB
+        return max(tol, self.eff_inc_db)
 
     def _windows_read(self, db, pct, muted, now, source, out) -> None:
         """R3: while leading, a Windows change the flow did not make is the listener's gesture."""
@@ -588,7 +662,12 @@ class Flow:
 
     def _return_step(self, now, out) -> None:
         """R4: one step of Windows toward WINDOWS_HOME, made up by the gain."""
-        if not (self.lead and self.audible and self.routed) or self.inc_db > MAX_INC_FOR_RETURN_DB:
+        # The endpoint's increment, or the larger step it was seen to take: each step is whole such steps, and none
+        # is taken while the gain's room is smaller than one. Asked for less, an endpoint that rounds coarser than it
+        # reports moves a whole step anyway, and beyond the gain's room that only makes the music quieter. A step
+        # larger than MAX_INC_FOR_RETURN_DB would be heard, whether the endpoint reports it or was seen to take it.
+        inc = max(self.inc_db, self.eff_inc_db)
+        if not (self.lead and self.audible and self.routed) or inc > MAX_INC_FOR_RETURN_DB:
             return
         if self.gesture is not None or self.pending is not None or self.hold is not None or now < self.rest_until:
             return
@@ -600,12 +679,12 @@ class Flow:
         if abs(off) <= HOME_BAND_PCT:
             return
         size = MOVE_STEP_DB * (1 + self.stuck)
-        if self.inc_db > 0:
-            size = max(size, self.inc_db)
+        if inc > 0:
+            size = max(size, inc)
         db = self.windows_db
         if off > 0:
             # Down: Windows first; set_result raises the gain by what Windows gave, so the gain's room to 0 dB caps it.
-            want = self._snap(min(size, -self.gain_db))
+            want = self._snap(min(size, -self.gain_db), inc)
             if want > EPS_DB:
                 out.append(SetWindows(db - want, db, 'step_down'))
                 out.append(Log('step', {'kind': 'step_down', 'want_db': want}))
@@ -616,7 +695,7 @@ class Flow:
             # would acknowledge the step at once, and Windows would rise while the page still plays the higher gain.
             if self.applied_db is None or abs(self.applied_db - self.gain_db) > EPS_DB:
                 return
-            want = self._snap(min(size, self.gain_db - GAIN_FLOOR_DB))
+            want = self._snap(min(size, self.gain_db - GAIN_FLOOR_DB), inc)
             if want > EPS_DB:
                 self.gain_db -= want
                 self.pending = {'kind': 'up', 'phase': 'await_page', 'target_gain': self.gain_db, 'want': want,
@@ -679,6 +758,16 @@ class Flow:
         if self.device_id and '' in self.levels and self.device_id not in self.levels:
             self.levels[self.device_id] = self.levels.pop('')
 
+    def _windows_for_tap(self) -> float:
+        """Where Windows is for a tap's plan (R5). While a raise (an up step or a tap) waits for its read-back, Windows
+        sits where that raise put it, not at the value read before it: planned from that older, lower value the tap
+        would end above the level. A lowering that waits leaves the older value higher: that only makes a tap smaller.
+        """
+        action = self.readback
+        if isinstance(action, SetWindows) and action.kind in ('step_up', 'tap'):
+            return max(self.windows_db, action.target_db)
+        return self.windows_db
+
     def _up_gain_before(self) -> float:
         """How far an up step may give its gain back: to where it was before the step. A step that a tap, a hold, the
         listener or a re-adopt cancelled while it waited for its read-back gives nothing back: its lower gain stays,
@@ -701,11 +790,12 @@ class Flow:
         self.rest_until = now + REST_MS
         out.append(Log('rest', {'why': why, 'until': self.rest_until}))
 
-    def _snap(self, db: float) -> float:
+    def _snap(self, db: float, inc: float | None = None) -> float:
         """Down to whole endpoint increments, when the increment is known (the tiny slack absorbs float error)."""
-        if self.inc_db <= 0:
+        inc = self.inc_db if inc is None else inc
+        if inc <= 0:
             return db
-        return math.floor(db / self.inc_db + 1e-9) * self.inc_db
+        return math.floor(db / inc + 1e-9) * inc
 
     def _moment_now(self, now) -> dict | None:
         """The page's last moment, moved on by the time since it arrived while the track plays."""
