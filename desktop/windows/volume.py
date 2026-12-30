@@ -269,6 +269,14 @@ class Endpoint:
     After a "device" event, and whenever a call failed (`needs_reacquire`), the owner calls reacquire() on its own
     thread; Microsoft forbids releasing an endpoint or unregistering a callback inside a callback. Every method
     except the constructor returns a result instead of raising for anything Windows does.
+
+    The device rule. After every reacquire(), for any reason, the owner compares device_id() with the id it had
+    just before that call (a failure does not change device_id(); only reacquire() and close() do). If they differ,
+    it sends flow.device(device_id(), db, pct, muted, inc_db, now) with reacquire()'s reading, or with None, None,
+    False when there is none, and never flow.reading(). The "device" event for that switch may never come: a
+    reacquire after a failure makes a new device enumerator, and Windows can still deliver the switch to the old
+    one, whose callback then puts nothing on the queue. If the ids are the same, the reading goes to
+    flow.reading(db, pct, muted, now) like any reading, as None, None, False when there is none.
     """
 
     def __init__(self, events):
@@ -495,21 +503,28 @@ class Endpoint:
         ('failed', text): nothing was set: no device, a basis or target that is not a finite number, or Windows
             failed the reading before the set or refused the set (these two set `needs_reacquire`).
         ('unknown', text): the set went through, but Windows could not be read back, even on a second try; then
-            `needs_reacquire`. The owner notes device_id() before every set, and after 'unknown' it:
+            `needs_reacquire`. The owner then:
             1. calls flow.set_result(action, 'unknown', None, None, now), with no reading in it;
-            2. reads Windows again at once: reacquire() while `needs_reacquire` is set (always, after 'unknown'),
-               which returns (db, pct, muted) or None, otherwise read();
-            3. if device_id() now differs from the device before the set (the likeliest cause of a read-back that
-               fails twice is a device that went away), sends flow.device(device_id(), db, pct, muted, inc_db, now),
-               with None, None, False when there is no reading. A new device is a new baseline: it ends the wait,
-               and nothing of the set's move is credited;
-            4. otherwise sends flow.reading(db, pct, muted, now), or flow.reading(None, None, False, now) when there
-               is no reading. The flow takes that reading as the set's read-back; Flow.reading says how much of the
-               move it credits as its own.
+            2. reads Windows again at once with reacquire() (`needs_reacquire` is always set after 'unknown'), and
+               does not wait for the next sanity read;
+            3. sends that reading by the device rule (see Endpoint): flow.device(...) if device_id() changed, also
+               to None when no device is left; otherwise flow.reading(db, pct, muted, now), or
+               flow.reading(None, None, False, now) when reacquire() gave no reading.
+            Either call ends the set's wait for its read-back, and so does flow.follow(). From a flow.reading()
+            read-back the flow re-baselines: it never opens or extends a gesture, never likes and never changes a
+            level from it. After a raise (step_up or tap), whatever Windows went above the planned target comes off
+            the gain (down to -40 dB), so the music is never louder than planned; when Windows landed short of the
+            target or did not move, the gain is not raised to make up for it, and the music is that much quieter
+            until the next return step or tap. After a lowering (step_down or hold), the gain makes up the move, at
+            most what was asked plus one rounding allowance and never above what was heard before the step;
+            anything beyond is not booked as the listener's and only makes the music quieter.
+            The accepted cost: a change the listener makes between the set and that reading is not seen as
+            theirs. It can only make the music quieter than planned, never louder, and it never sinks a level or
+            makes a false like. Step 2 comes at once to keep that window short.
 
-        The flow's set_result takes no muted. After set_result(action, 'changed', db, pct, now) the owner passes the
-        same 'changed' reading to flow.reading(db, pct, muted, now): its db is the one set_result just took, so it is
-        no new change, and it brings muted.
+        After ('changed', db, pct, muted) the owner calls flow.set_result(action, 'changed', db, pct, now,
+        muted=muted). The flow then judges whether the music was heard at that change by the result's muted, not by
+        the muted it had before.
         """
         self._check_thread()
         now, early = self._begin(basis_db, target_db)

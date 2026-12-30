@@ -701,6 +701,27 @@ class EndpointDeviceTests(EndpointCase):
         first_client.OnDefaultDeviceChanged(0, 1, "speakers")
         self.assertEqual(self.drain(), [], "the old device client still reports")
 
+    def test_a_switch_during_a_failure_shows_only_in_device_id(self):
+        """The device rule (Endpoint): after every reacquire() the owner compares device_id() with the id before it.
+        Here the speakers break, Windows makes the headphones the default, and the owner reacquires before Windows
+        reports the switch. Windows then reports it to the old device client, which a reacquire after a failure has
+        replaced: nothing reaches the queue, and device_id() is the only sign of the new device."""
+        speakers = self.windows.add("speakers", db=-20.0)
+        self.windows.add("headphones", db=-26.0)
+        endpoint = volume.Endpoint(self.events)
+        old_client = self.windows.clients[0]
+        speakers.volume.broken = DEVICE_INVALIDATED
+        self.assertIsNone(endpoint.read())
+        self.assertTrue(endpoint.needs_reacquire)
+        self.windows.default = "headphones"
+        before = endpoint.device_id()
+        self.assertEqual(endpoint.reacquire(), (-26.0, pct(-26.0), False))
+        old_client.OnDefaultDeviceChanged(0, 1, "headphones")       # late, to the client the owner has left
+        self.assertEqual(self.drain(), [], "the switch reached the queue after all")
+        self.assertEqual((len(self.windows.enumerators), len(self.windows.clients)), (2, 1))
+        self.assertIsNot(self.windows.clients[0], old_client)
+        self.assertEqual((before, endpoint.device_id()), ("speakers", "headphones"))
+
     def test_the_browser_check_wants_an_active_browser_session_on_this_device(self):
         inactive, active = 0, 1
         self.windows.names = {10: "msedgewebview2.exe", 11: "game.exe", 12: "FireFox.EXE"}
