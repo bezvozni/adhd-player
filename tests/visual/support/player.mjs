@@ -26,7 +26,10 @@ function readWindow() {
       const frame = up.getBoundingClientRect();
       // A line clamp (the playlist's title and artist, #112) ends its last line with an ellipsis: text that starts
       // inside it is shown shortened, which reads, and ends where the clamp ends; text wholly past it is not shown.
-      if (style.getPropertyValue('-webkit-line-clamp') !== 'none') {
+      // Chromium draws the clamp only on a vertical -webkit-box, whose display it reports as flow-root.
+      const clamped = style.getPropertyValue('-webkit-line-clamp') !== 'none' &&
+        style.getPropertyValue('-webkit-box-orient') === 'vertical' && /^(flow-root|-webkit-box|-webkit-inline-box)$/.test(style.display);
+      if (clamped) {
         if (box.top >= frame.bottom - 1) return 'no';
         bottom = Math.min(bottom, frame.bottom);
       }

@@ -13,12 +13,13 @@ const readable = (said) => said.text && said.seen === 'yes';
 // a row of a card goes as a whole when the card is lower than the row's end (#112): the title has to be readable
 // while the card is at least as tall as the title's row, the status and the notice while it holds the clock's row,
 // measured in the window. A title on one line goes at about two thirds of a track, one on two lines earlier, and
-// none before 35%: the title and the artist share two lines at most (a longer name ends with an ellipsis), which
-// end at about 51 px, and the card is taller than that until about 39% of a track. No text of the playlist is ever
-// shown cut off: the claim 'nothing in the playlist is cut off' reads every card.
+// none in the first quarter: the title and the artist share two lines at most (a longer name ends with an ellipsis),
+// which end at about 53 px in a 400 px window and at most at about 59 px in a wider one (the title's font grows to
+// 18 px), and the card is taller than that until about 37% or, wider, 30% of a track. No text of the playlist is
+// ever shown cut off: the claim 'nothing in the playlist is cut off' reads every card.
 const KEPT_UNTIL = { title: 0.5, status: 0.3, notice: 0.3 };
 const ROW = { title: 'title', status: 'clock', notice: 'clock' };
-const LIST_TITLE_FIRST = 0.35;
+const LIST_TITLE_FIRST = 0.25;
 const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
   ? !!shows.room && shows.room.height < shows.room[ROW[name]] + 1 &&
     (name !== 'title' || shows.elapsed / shows.duration >= LIST_TITLE_FIRST)
