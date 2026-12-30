@@ -144,6 +144,19 @@ class WindowsEvents(unittest.TestCase):
         self.assertIsNone(changes[14.0])                              # nothing known near 0.9
         self.assertEqual(changes[15.0], -10.509)                      # 0.5 was seen with its dB
 
+    def test_a_failure_message_lists_the_re_reads_with_the_events(self):
+        # A re-read is a point of the timeline as an event is: the report of the f1 failure listed the events alone.
+        log = e2e.WindowsLog(self.path)
+        self.write(line("start", 10.0, -10.0), line("event", 11.0, -10.5, 0.48, null_context=False),
+                   line("read", 11.2, -11.0, 0.46), line("sessions", 11.5),
+                   *[line("event", 12.0 + n, -11.0 - n, 0.45, null_context=False) for n in range(12)])
+        seen = log.seen(10.5)
+        self.assertEqual(len(seen), 12)
+        self.assertEqual(seen[-1], {"kind": "event", "t": 23.0, "scalar": 0.45, "db": -22.0, "null_context": False})
+        self.assertEqual([(x["kind"], x["t"]) for x in log.seen(10.5, last=14)[:2]], [("event", 11.0), ("read", 11.2)])
+        self.assertEqual(log.seen(10.5, last=14)[1], {"kind": "read", "t": 11.2, "scalar": 0.46, "db": -11.0})
+        self.assertEqual(log.seen(11.1, last=1), [seen[-1]])
+
     def test_the_audio_session_of_a_program_after_a_moment(self):
         log = e2e.WindowsLog(self.path)
         edge_on = [{"pid": 7, "process": "msedge.exe", "active": True}]
@@ -539,13 +552,15 @@ class FakeEar:
 
 class FakeObserver:
     def __init__(self):
-        self.sessions = self
+        self.sessions, self.lines = self, []
 
     def events(self, since, until=None):
         return []
 
     def poll(self):
-        return []
+        return self.lines
+
+    seen = e2e.WindowsLog.seen
 
 
 def offline_case(ear, name="test_f1_the_return_from_above_keeps_what_is_heard_steady"):
@@ -567,6 +582,13 @@ class TheReturnCheck(unittest.TestCase):
 
     def test_a_gain_that_makes_up_passes(self):
         self.check(FakeEar())
+
+    def test_a_failure_message_shows_windows_re_reads(self):
+        case = offline_case(FakeEar(gain_step=0.0))
+        case.observer.lines.append(line("read", e2e.clock(), -8.0, 0.59))
+        with self.assertRaises(AssertionError) as caught:
+            case.assert_the_return_keeps_heard_steady(seconds=5)
+        self.assertIn("Windows' events and re-reads since the case began: [{'kind': 'read', ", str(caught.exception))
 
     def test_a_check_that_starts_inside_a_planned_dip_passes(self):
         # From below, as #285 will step: the gain 0.5 dB down first and Windows up 300 ms later; the check begins
@@ -985,9 +1007,10 @@ console.log(JSON.stringify({ log: window.__e2e.state(0).log, tail: window.__e2e.
         self.assertEqual((out["playing"]["audio"], out["playing"]["log"]), (None, []))
 
 
-def observer_stand_ins():
+def observer_stand_ins(endpoint=None):
     """A stand-in pycaw, comtypes and psutil for volume_observer: one endpoint that reports one event as the observer
-    registers and is at 62% from its third read on, one active msedge.exe session, and a parent that is gone."""
+    registers and is at 62% from its third reading on (a reading calls each getter twice), one active msedge.exe
+    session, and a parent that is gone. `endpoint` replaces that endpoint."""
     guid = (ctypes.c_ubyte * 16)()
 
     class Endpoint:
@@ -997,7 +1020,7 @@ def observer_stand_ins():
             callback.on_notify(0.6, False, ctypes.pointer(guid), 2, None)
 
         def state(self):
-            return (-7.746, 0.6) if self.reads < 2 else (-7.249, 0.62)
+            return (-7.746, 0.6) if self.reads < 4 else (-7.249, 0.62)
 
         def GetMasterVolumeLevel(self):
             return self.state()[0]
@@ -1018,7 +1041,8 @@ def observer_stand_ins():
         def QueryHardwareSupport(self):
             return 7
 
-    device = types.SimpleNamespace(id="{stand-in}", FriendlyName="Speakers (stand-in)", EndpointVolume=Endpoint())
+    device = types.SimpleNamespace(id="{stand-in}", FriendlyName="Speakers (stand-in)",
+                                   EndpointVolume=endpoint or Endpoint())
     session = types.SimpleNamespace(ProcessId=42, Process=types.SimpleNamespace(name=lambda: "msedge.exe"), State=1)
     utilities = types.SimpleNamespace(GetSpeakers=lambda: device, GetAllSessions=lambda: [session])
     return {"comtypes": types.SimpleNamespace(CoInitializeEx=lambda flags: None, COINIT_MULTITHREADED=0),
@@ -1063,6 +1087,153 @@ class ObserverLines(unittest.TestCase):
         self.assertEqual((kinds["read"]["db"], kinds["read"]["scalar"]), (-7.249, 0.62))
         self.assertEqual(log.latest()["scalar"], 0.62)
         self.assertIsNotNone(listed.session("msedge.exe", 5000.0))
+
+    def test_a_set_inside_a_re_read_never_puts_windows_back_a_step(self):
+        # The f1 failure on the runner (#285) fits this to the millisecond: the owner's step from -5.5 to -6.0 dB lands
+        # between the re-read's dB call and its scalar call, the observer writes that torn pair (-5.5 dB, the scalar
+        # of -6.0) as a "read" line stamped after Windows' event for the step, db_changes sorts it after the event,
+        # and the harness's timeline (the one heard_timeline reads) keeps Windows at -5.5 until the next step: the
+        # page's make-up gain reads 0.46 dB louder for 1999 ms, which was never played. Windows calls the observer
+        # during the set, as on the runner.
+        scalars = {-5.5: 0.695848, -6.0: 0.673272}
+        context = (ctypes.c_ubyte * 16)(*range(1, 17))          # the owner's own event context
+
+        class Endpoint:
+            db, armed, callback = -5.5, False, None
+
+            def RegisterControlChangeNotify(self, callback):
+                self.callback = callback
+
+            def GetMasterVolumeLevel(self):
+                db = self.db
+                if self.armed:                                  # the owner's step lands right after this call
+                    self.armed, self.db = False, -6.0
+                    self.callback.on_notify(scalars[-6.0], False, ctypes.pointer(context), 2, None)
+                return db
+
+            def GetMasterVolumeLevelScalar(self):
+                return scalars[self.db]
+
+            def GetMute(self):
+                return 0
+
+            def GetVolumeRange(self):
+                return (-96.0, 0.0, 0.5)
+
+            def GetVolumeStepInfo(self):
+                return (30, 51)
+
+            def QueryHardwareSupport(self):                     # the last call of the start: the next read is a re-read
+                self.armed = True
+                return 7
+
+        ticks = iter(range(1, 100_000))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, observer_stand_ins(Endpoint())), \
+                mock.patch.object(volume_observer, "apartment", return_value="MTA"), \
+                mock.patch.object(volume_observer, "clock", side_effect=lambda: 5000.0 + next(ticks) / 1000):
+            out = Path(folder) / "e2e-windows.log"
+            self.assertEqual(volume_observer.main(str(out), 999999), 0)
+            log = e2e.WindowsLog(out)
+            log.offset = 0
+            lines = log.poll()
+        event = next(line for line in lines if line["kind"] == "event")
+        self.assertEqual((event["db"], event["null_context"]), (-6.0, False), lines)
+        # Every reading is one moment of Windows: a dB with its own scalar, never the old dB with the new scalar.
+        self.assertEqual([(line["kind"], line["db"]) for line in log.readings() if scalars[line["db"]] != line["scalar"]],
+                         [], lines)
+        # From Windows' event on, the timeline stays at -6.0.
+        self.assertEqual({db for t, db in log.db_changes() if t >= event["t"]}, {-6.0}, lines)
+        self.assertEqual(log.db_changes()[-1][1], -6.0)
+
+    def test_a_re_read_is_stamped_where_windows_held_it(self):
+        # A re-read sees -5.5, which no event announced, and the owner's step to -6.0 lands right after its last
+        # call. Its "read" line must carry a time at which Windows was at -5.5, before Windows' event for -6.0; a time
+        # taken after the reading sorted the old -5.5 after the event, as the torn read did.
+        scalars = {-5.0: 0.719178, -5.5: 0.695848, -6.0: 0.673272}
+        context = (ctypes.c_ubyte * 16)(*range(1, 17))
+
+        class Endpoint:
+            db, mutes, callback = -5.0, 0, None
+
+            def RegisterControlChangeNotify(self, callback):
+                self.callback = callback
+
+            def GetMasterVolumeLevel(self):
+                return self.db
+
+            def GetMasterVolumeLevelScalar(self):
+                return scalars[self.db]
+
+            def GetMute(self):
+                self.mutes += 1
+                if self.mutes == 2:                             # after the start's reading: -5.5 with no event
+                    self.db = -5.5
+                elif self.mutes == 4:                           # after the first re-read's last call: the owner's step
+                    self.db = -6.0
+                    self.callback.on_notify(scalars[-6.0], False, ctypes.pointer(context), 2, None)
+                return 0
+
+            def GetVolumeRange(self):
+                return (-96.0, 0.0, 0.5)
+
+            def GetVolumeStepInfo(self):
+                return (30, 51)
+
+            def QueryHardwareSupport(self):
+                return 7
+
+        ticks = iter(range(1, 100_000))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, observer_stand_ins(Endpoint())), \
+                mock.patch.object(volume_observer, "apartment", return_value="MTA"), \
+                mock.patch.object(volume_observer, "clock", side_effect=lambda: 5000.0 + next(ticks) / 1000):
+            out = Path(folder) / "e2e-windows.log"
+            self.assertEqual(volume_observer.main(str(out), 999999), 0)
+            log = e2e.WindowsLog(out)
+            log.offset = 0
+            lines = log.poll()
+        self.assertEqual([(line["kind"], line["db"]) for line in lines],
+                         [("start", -5.0), ("read", -5.5), ("event", -6.0)], lines)
+        self.assertLess(lines[1]["t"], lines[2]["t"], lines)
+        self.assertEqual([db for _, db in log.db_changes()], [-5.0, -5.5, -6.0])
+
+    def test_a_reading_that_never_holds_writes_no_read_line(self):
+        # A volume that moves during every one of READ_TRIES readings (a hand dragging the slider) gives no "read"
+        # line rather than a torn one, and its event no dB; the event itself is still written.
+        guid = (ctypes.c_ubyte * 16)()
+
+        class Endpoint:
+            calls, callback = 0, None
+
+            def RegisterControlChangeNotify(self, callback):
+                callback.on_notify(0.5, False, ctypes.pointer(guid), 2, None)
+
+            def GetMasterVolumeLevel(self):
+                self.calls += 1
+                return -10.0 if self.calls <= 2 else -10.0 - self.calls / 100    # holds for the start only
+
+            def GetMasterVolumeLevelScalar(self):
+                return 0.5
+
+            def GetMute(self):
+                return 0
+
+            def GetVolumeRange(self):
+                return (-96.0, 0.0, 0.5)
+
+            def GetVolumeStepInfo(self):
+                return (30, 51)
+
+            def QueryHardwareSupport(self):
+                return 7
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, observer_stand_ins(Endpoint())), \
+                mock.patch.object(volume_observer, "apartment", return_value="MTA"):
+            out = Path(folder) / "e2e-windows.log"
+            self.assertEqual(volume_observer.main(str(out), 999999), 0)
+            log = e2e.WindowsLog(out)
+            log.offset = 0
+            lines = log.poll()
+        self.assertEqual([(line["kind"], line["db"]) for line in lines], [("start", -10.0), ("event", None)])
 
     def test_the_command_line_runs_the_events_or_the_sessions(self):
         # The script as e2e.Observer starts it, its last argument naming the mode; with none, the events.

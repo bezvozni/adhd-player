@@ -16,6 +16,11 @@ with no event context (pycaw with None, as today's player code and a hand stand-
 the new volume owner makes carries its own GUID (design of #280). Lines of other kinds: "start" (the endpoint, its
 range and step, the COM apartment), "read" (a change seen by the 0.2 s re-read with no event for it) and "error".
 
+Every reading (read()) is one moment of Windows. Its dB, scalar and mute come from three calls, and a set can land
+between two of them, so it is taken twice and kept only when both agree; a "read" line's "t" lies between the two,
+where Windows held what the line says. A single read could pair the old dB with the new scalar, stamped after
+Windows' event for that set, and put the harness's timeline back one step until the next event.
+
 With `sessions` it writes, to its own file, a "sessions" line every 5 s instead: which programs have an audio session
 on the endpoint and whether it is active. That listing asks every audio program's process for its name and runs
 Python for tens of milliseconds, so it is a process of its own: Windows' callback needs this process's GIL to run, and
@@ -38,6 +43,7 @@ import uuid
 
 NULL_GUID = bytes(16)
 RE_READ_S, SESSIONS_EVERY_S = 0.2, 5.0
+READ_TRIES = 5                            # readings that may disagree in a row before a pass gives up
 _FILETIME_EPOCH_S = 11644473600          # from 1601-01-01, where Windows counts its time, to 1970-01-01
 
 
@@ -139,14 +145,31 @@ def main(out, parent):
         callback = Watch()
         endpoint.RegisterControlChangeNotify(callback)
 
-        def read():
-            return (round(float(endpoint.GetMasterVolumeLevel()), 3),
-                    round(float(endpoint.GetMasterVolumeLevelScalar()), 6), bool(endpoint.GetMute()))
+        def state():
+            return (float(endpoint.GetMasterVolumeLevel()), float(endpoint.GetMasterVolumeLevelScalar()),
+                    bool(endpoint.GetMute()))
 
-        db, scalar, muted = read()
+        def read():
+            """(t, (db, scalar, muted)): what Windows held at clock() t, or (None, None) when it moved during each of
+            READ_TRIES readings. The owner's set can land between two of state()'s three calls; a re-read that paired
+            the old dB with the new scalar, written after Windows' event for the step, put the harness's Windows a
+            step back, and the page's make-up gain read 0.46 dB louder for one step that was never played (the f1
+            failure on the runner fits this to the millisecond, #285)."""
+            for _ in range(READ_TRIES):
+                before = state()
+                at = clock()
+                if state() == before:
+                    db, scalar, muted = before
+                    return at, (round(db, 3), round(scalar, 6), muted)
+            return None, None
+
+        held_at, now = read()
+        if now is None:
+            raise RuntimeError("Windows' volume moved during every reading at the start")
+        db, scalar, muted = now
         low, high, inc = (round(float(v), 4) for v in endpoint.GetVolumeRange()[:3])
         step, steps = endpoint.GetVolumeStepInfo()
-        write({"kind": "start", "t": clock(), "pid": os.getpid(), "db": db, "scalar": scalar, "muted": muted,
+        write({"kind": "start", "t": held_at, "pid": os.getpid(), "db": db, "scalar": scalar, "muted": muted,
                "range": [low, high, inc], "steps": [int(step), int(steps)],
                "hardware": int(endpoint.QueryHardwareSupport()), "device": device.id,
                "name": device.FriendlyName, "apartment": apartment()})
@@ -161,10 +184,10 @@ def main(out, parent):
         except queue.Empty:
             item = None
         try:
-            now = read()
+            held_at, now = read()
             failed = None
         except Exception as error:
-            now = None
+            held_at, now = None, None
             if f"{type(error).__name__}: {error}" != failed:     # one line per new error, not five a second
                 failed = f"{type(error).__name__}: {error}"
                 write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
@@ -177,7 +200,7 @@ def main(out, parent):
             if fresh:
                 last = now
         elif now is not None and now != last:
-            write({"kind": "read", "t": clock(), "db": now[0], "scalar": now[1], "muted": now[2]})
+            write({"kind": "read", "t": held_at, "db": now[0], "scalar": now[1], "muted": now[2]})
             last = now
         if time.monotonic() - alive_at >= 1.0:
             alive_at = time.monotonic()

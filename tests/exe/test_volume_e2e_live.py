@@ -200,15 +200,14 @@ class VolumeRules(unittest.TestCase):
             raise AssertionError(f"{late}. " + self.why()) from None
 
     def why(self):
-        """The case so far, for a failure message: the harness's readings, Windows' audio sessions and events, and
-        how well the page's clock is linked to the test's."""
-        events = [{k: line[k] for k in ("t", "scalar", "db", "null_context")}
-                  for line in self.observer.events(self.timeline.t0)][-12:]
+        """The case so far, for a failure message: the harness's readings, Windows' audio sessions, events and
+        re-reads, and how well the page's clock is linked to the test's."""
+        seen = self.observer.seen(self.timeline.t0)
         sessions = next((line.get("sessions") for line in reversed(self.observer.sessions.poll())
                          if line.get("kind") == "sessions" and line["t"] >= self.timeline.t0), None)
         clocks = self.ear.describe_clocks() if getattr(self, "ear", None) else "no page yet"
         return (f"\nWhat the case saw:\n{self.timeline.tail()}\nAudio sessions during the case: {sessions}\n"
-                f"Clocks: {clocks}\nWindows' events since the case began: {events}")
+                f"Clocks: {clocks}\nWindows' events and re-reads since the case began: {seen}")
 
     def heard(self):
         value = self.ear.heard()
