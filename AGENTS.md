@@ -378,8 +378,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its corner
   label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
   `"volume": "owner"` (an older worker) or nothing listens does a hold lower Windows itself, never after a mere
-  timeout. Another key, a mouse button or the wheel while the volume key is down cancels the tap and stops a hold, and
-  a key whose release never came is forgotten (#261). Notes
+  timeout. Another key, a mouse button or the wheel while the volume key is down, or a key or a mouse button already
+  held as it goes down, cancels the tap and stops a hold; what the hold lowered stays, and over administrator windows
+  the helper hands over keys only, so the mouse is not seen there. A key whose release never came is forgotten
+  (#261). Notes
   about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name "Alt+X" lives on in
   the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
 - **Exe, runtime and updates.** [desktop/windows/exe/README.md](desktop/windows/exe/README.md), `updates.py`, ADR-0002,

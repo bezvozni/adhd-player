@@ -19,10 +19,14 @@ touch the player. Raw Input has no hook timeout either, so Windows cannot silent
                            starts (1.5 s); then press the new volume key and the new next-track key in turn: the window
                            hides again and the new keys work at once (Esc cancels). Only two keys, no separate pause key.
 
-Another key, a mouse button or the mouse wheel while the volume key is down cancels its tap and stops a hold (Raw
-Input listens to the mouse while the volume key is down). Every tick the keys check the keys they think are down
-against the real keyboard (GetAsyncKeyState), except presses the administrator helper handed over (docs/adr/0008): a
-key whose release never came is forgotten without a tap, so a hold never runs on by itself (#261).
+Another key, a mouse button going down or up, or the mouse wheel while the volume key is down cancels its tap and
+stops a hold; what the hold lowered until then stays (Raw Input listens to the mouse while the volume key is down). A
+key or a mouse button already held when the volume key goes down (Shift+Ctrl, Ctrl during a drag) makes that press a
+shortcut too: no tap, no hold. Over administrator windows the helper hands over keys only, so the mouse is not seen
+there. A hold's commands go out in order from one thread, so a volcancel never overtakes the voldown before it. Every
+tick the keys check the keys they think are down against the real keyboard (GetAsyncKeyState), except presses the
+administrator helper handed over (docs/adr/0008): a key whose release never came is forgotten without a tap, so a
+hold never runs on by itself (#261).
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
@@ -48,13 +52,19 @@ ASSIGN_AFTER_MS, SHOW_AFTER_MS, PAUSE_HOLD_MS = 1500, 0, 600
 LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 500, 75, 2      # the owner 2026-12-30: a hold starts after 0.5 s
 SAID_MS = 600                          # how long the corner label shows the worker's answer to a tap
 LOUDER, AT_LEVEL, NO_MUSIC, QUIETER = "Громче", "Это твой уровень", "Музыка не играет", "Тише"
-SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC}    # any other 'said', or none: LOUDER
+# The worker's 'said' for a tap. no_level: the volume module leads and the music sounds, but it knows no level for
+# this output yet; it raises nothing, and what plays now becomes the level (R8), so "this is your level" is true.
+# Any other 'said', or none (an older worker), is LOUDER; an answer with an 'error' and no 'ok' (409 "no player page
+# open") is NO_MUSIC.
+SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL}
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
-# Raw Input mouse button flags: a button going down (left, right, middle, 4, 5) or a turn of the wheel or the tilt.
-# A move or a button going up is not a press.
-MOUSE_PRESSES = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100 | 0x0400 | 0x0800
+# Raw Input mouse button flags: a button (left, right, middle, 4, 5) going down or up, or a turn of the wheel or the
+# tilt. Only a move is not mouse use. A button going up counts too: the drop that ends a drag with Ctrl.
+MOUSE_USE = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0100 | 0x0200 | 0x0400 | 0x0800
+MOUSE_BUTTONS = (0x01, 0x02, 0x04, 0x05, 0x06)     # VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2
+IN_ORDER = ("voldown", "volcancel")                # a hold's commands, sent in order from one thread (Sender)
 ESC = 0x1B
 OTHER_KEY = 0xFF                       # "some other key", when only that much is known
 # While a program started as administrator is active, Windows gives this one no keys. When the listener has turned it on
@@ -164,10 +174,9 @@ class HelperStart:
         return start
 
 
-def mouse_pressed(button_flags):
-    """Whether a Raw Input mouse event is a press: a button going down or a turn of the wheel (not a move, not a
-    button going up)."""
-    return bool(button_flags & MOUSE_PRESSES)
+def mouse_used(button_flags):
+    """Whether a Raw Input mouse event is mouse use: a button going down or up, or a turn of the wheel (not a move)."""
+    return bool(button_flags & MOUSE_USE)
 
 
 def lowers_here(outcome):
@@ -204,11 +213,14 @@ class Keys:
         self.said_until = 0                     # when the label with the answer to a tap goes
 
     def key_down(self, vk, now, handed=False):
+        if handed:
+            # Before the auto-repeat return: a key held in an ordinary window whose repeats now come from the helper
+            # (an administrator window came to the front) is not checked against a keyboard state the keys may not
+            # read there, so it is not forgotten and its next repeat is no fresh press.
+            self.handed.add(vk)
         if vk in self.down:                     # auto-repeat while held
             return
         self.down.add(vk)
-        if handed:
-            self.handed.add(vk)
         if self.assigning:
             return self._assign(vk)
         if vk not in (self.vol, self.skip):
@@ -224,6 +236,9 @@ class Keys:
                 self._countdown(0)
             self.tap.discard(vk)
             self.tap.discard(other)
+        elif vk == self.vol and self._held_before():
+            # A shortcut begun before the volume key (Shift+Ctrl, Ctrl during a drag): no tap, and so no hold.
+            return
         else:
             self.tap.add(vk)
 
@@ -251,10 +266,20 @@ class Keys:
                 self._fire(vk, now)
 
     def mouse(self, now):
-        """A mouse button went down or the wheel turned while Raw Input listens to the mouse (`wants_mouse`).
-        Ctrl+click and Ctrl+wheel are shortcuts like Ctrl+C: the volume key's tap is off, and a hold stops."""
-        if self.vol in self.down and not self.assigning:
+        """A mouse button went down or up, or the wheel turned, while Raw Input listens to the mouse (`wants_mouse`).
+        Ctrl+click, Ctrl+wheel and the drop of a drag with Ctrl are shortcuts like Ctrl+C: the volume key's tap is
+        off, and a hold stops (what it lowered stays). While a reassign is open there is neither a tap nor a hold."""
+        if self.vol in self.down:
             self._another()
+
+    def _held_before(self):
+        """Whether another key or a mouse button is already held as the volume key goes down. A key counts when the
+        real keyboard shows it down as well, so a key whose release never came cannot block the volume key; without
+        the real keyboard (held is None), the key events alone decide."""
+        others = {vk for vk in self.down - {self.vol, self.skip} if vk < OTHER_KEY}
+        if self.held is None:
+            return bool(others)
+        return any(self.held(vk) for vk in sorted(others) + list(MOUSE_BUTTONS))
 
     def wants_mouse(self):
         """Raw Input listens to the mouse only while the volume key is down: a moving mouse would otherwise wake the
@@ -325,6 +350,8 @@ class Keys:
             return                              # no answer came (a timeout): nothing to say
         if outcome is REFUSED:
             text = NO_MUSIC                     # no worker, so no music from the player
+        elif outcome.get("error") and not outcome.get("ok"):
+            text = NO_MUSIC                     # an older worker with no page open (409): nothing was raised
         else:
             said = outcome.get("said")
             text = SAID.get(said, LOUDER) if isinstance(said, str) else LOUDER
@@ -352,8 +379,8 @@ class Keys:
     def _forget(self, vk, now):
         self.log(f"key {vk:#04x} forgotten: the keyboard has it up, but its release never came")
         self.tap.discard(vk)                    # no tap from a release nobody saw
-        if self.holding:
-            self._cancel_hold()                 # no reassign from a key that is not held
+        if self.holding and vk in (self.vol, self.skip):
+            self._cancel_hold()                 # no reassign from a player key that is not held
         self.key_up(vk, now)
 
     # ---- actions ----
@@ -456,13 +483,48 @@ def post(body, url=PLAYER, timeout=ANSWER_S):
     return answer if isinstance(answer, dict) else {}
 
 
-def send_command(body, reply=None):
-    """post() on a thread of its own, so a slow worker never holds up the keys; reply(outcome) runs on that thread."""
-    def run():
-        outcome = post(body)
+class Sender:
+    """Keys.send: a command to the worker, so that a slow worker never holds up the keys; reply(outcome) runs on the
+    sending thread. A tap, a skip or a pause goes out on a thread of its own. A hold's commands (IN_ORDER) go out one
+    after another from a single thread, so a volcancel never reaches the worker before the voldown sent ahead of it
+    (the volume module would take that voldown for a new hold). A voldown still waiting to go when a newer voldown or
+    a volcancel comes is dropped, with no reply: what it says is stale. A volcancel is never dropped."""
+
+    def __init__(self, deliver=None):
+        self.deliver = deliver or post
+        self.waiting = collections.deque()      # (body, reply) of the hold's commands not yet sent
+        self.ready = threading.Condition()
+        self.thread = None
+
+    def __call__(self, body, reply=None):
+        if body.get("cmd") not in IN_ORDER:
+            threading.Thread(target=self._send, args=(body, reply), daemon=True).start()
+            return
+        with self.ready:
+            kept = [item for item in self.waiting if item[0].get("cmd") != "voldown"]
+            self.waiting.clear()
+            self.waiting.extend(kept)
+            self.waiting.append((body, reply))
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._in_order, daemon=True)
+                self.thread.start()
+            self.ready.notify()
+
+    def _send(self, body, reply):
+        outcome = self.deliver(body)
         if reply:
             reply(outcome)
-    threading.Thread(target=run, daemon=True).start()
+
+    def _in_order(self):
+        while True:
+            with self.ready:
+                while not self.waiting:
+                    self.ready.wait()
+                body, reply = self.waiting.popleft()
+            try:
+                self._send(body, reply)
+            except Exception as error:      # pragma: no cover - post() catches what a request can raise
+                log(f"sending {body.get('cmd')} failed: {type(error).__name__}: {error}")
 
 
 def log(line):
@@ -554,7 +616,7 @@ def run():  # pragma: no cover - Windows only
             kernel32.CloseHandle(handle)
 
     keys_file = KeysFile(settings_path())
-    keys = Keys(keys_file.load(), send=send_command, volume=system_volume, set_volume=set_system_volume,
+    keys = Keys(keys_file.load(), send=Sender(), volume=system_volume, set_volume=set_system_volume,
                 show=show, hide=hide, save=keys_file.save, held=held, log=log,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
@@ -607,7 +669,7 @@ def run():  # pragma: no cover - Windows only
                             keys.key_up(vk, now)
                         else:
                             keys.key_down(vk, now)
-                    elif raw.header.dwType == 0 and mouse_pressed(raw.data.mouse.ulButtons & 0xFFFF):  # RIM_TYPEMOUSE
+                    elif raw.header.dwType == 0 and mouse_used(raw.data.mouse.ulButtons & 0xFFFF):  # RIM_TYPEMOUSE
                         keys.mouse(now)
                 listen_to_mouse(hwnd)
             elif msg == handed:

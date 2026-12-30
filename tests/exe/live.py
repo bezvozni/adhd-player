@@ -62,11 +62,14 @@ KEYS = {
     "F13": (0x7C, 0x64, False),   # keys that type nothing and that no program on the runner uses
     "F14": (0x7D, 0x65, False),
 }
+# Mouse buttons: MOUSEEVENTF_ flags for down and up, and mouseData. The fourth button ("back" in a browser) does
+# nothing much wherever the pointer is on the runner's desktop.
+BUTTONS = {"X1": (0x0080, 0x0100, 0x0001)}
 
 
 class Keyboard:
     """Presses keys system-wide with SendInput, as a keyboard would: Raw Input sees them in every process. Turns the
-    mouse wheel the same way."""
+    mouse wheel and presses mouse buttons the same way."""
 
     def __init__(self):
         import ctypes
@@ -91,7 +94,7 @@ class Keyboard:
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
         self._user32.SendInput.restype = wintypes.UINT
-        self.held = set()
+        self.held, self.buttons = set(), set()
 
     def _send(self, name, up):
         vk, scan, extended = KEYS[name]
@@ -105,6 +108,20 @@ class Keyboard:
     def wheel(self):
         """One notch of the mouse wheel (MOUSEEVENTF_WHEEL, WHEEL_DELTA away from the listener)."""
         self._input("the wheel", self._INPUT(type=0, u=self._UNION(mi=self._MOUSEINPUT(mouseData=120, dwFlags=0x0800))))
+
+    def _button(self, name, up):
+        down_flag, up_flag, data = BUTTONS[name]
+        self._input(f"mouse button {name}", self._INPUT(type=0, u=self._UNION(
+            mi=self._MOUSEINPUT(mouseData=data, dwFlags=up_flag if up else down_flag))))
+
+    def button_down(self, name="X1"):
+        """A mouse button goes down and stays down until button_up() or release_all()."""
+        self._button(name, up=False)
+        self.buttons.add(name)
+
+    def button_up(self, name="X1"):
+        self._button(name, up=True)
+        self.buttons.discard(name)
 
     def down(self, *names):
         for name in names:
@@ -124,6 +141,8 @@ class Keyboard:
     def release_all(self):
         for name in list(self.held):
             self.up(name)
+        for name in list(self.buttons):
+            self.button_up(name)
 
 
 def keys_log_lines():

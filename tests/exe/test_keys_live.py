@@ -108,13 +108,15 @@ class PlayerKeys(unittest.TestCase):
         downs = [body for _, body in bodies if body.get("cmd") == "voldown"]
         self.assertTrue(downs, "holding the volume key sent no voldown")
         hold = downs[0].get("hold")
-        self.assertEqual([body.get("n") for body in downs], list(range(1, len(downs) + 1)))
+        numbers = [body.get("n") for body in downs]
+        # n counts the voldowns the keys made; one still waiting when a newer one came is dropped, never the first.
+        self.assertEqual((numbers[0], numbers), (1, sorted(set(numbers))), numbers)
         self.assertEqual({body.get("hold") for body in downs}, {hold})
-        self.assertTrue(5 <= len(downs) <= 11, f"{len(downs)} voldowns in 0.7 s, not one every 75 ms")
-        cancels = [(at, body) for at, body in bodies if body.get("cmd") == "volcancel"]
-        self.assertEqual([body for _, body in cancels], [{"cmd": "volcancel", "hold": hold}])
-        # A voldown sent a moment before the release may arrive just after its volcancel; a later one would not.
-        self.assertFalse([body for at, body in bodies if at > cancels[0][0] + 0.05], "the hold went on")
+        self.assertTrue(5 <= numbers[-1] <= 11, f"{numbers[-1]} voldowns in 0.7 s, not one every 75 ms")
+        cancels = [body for _, body in bodies if body.get("cmd") == "volcancel"]
+        self.assertEqual(cancels, [{"cmd": "volcancel", "hold": hold}])
+        # A hold's commands go out in order from one thread: no voldown reaches the worker after its volcancel.
+        self.assertEqual(bodies[-1][1], {"cmd": "volcancel", "hold": hold}, "a voldown came after the volcancel")
         first = bodies[0][0] - pressed
         self.assertTrue(0.45 <= first <= 0.75, f"the hold started {first:.3f} s after the press, not after 0.5 s")
         self.assertEqual(live.volume(), 60, "the keys moved Windows while the worker's volume module leads")
@@ -147,7 +149,7 @@ class PlayerKeys(unittest.TestCase):
         self.assertTrue(any(body.get("cmd") == "voldown" for _, body in bodies), "the hold did not start")
         self.assertEqual(len(cancels), 1, bodies)
         self.assertLess(cancels[0] - turned, 0.2, "the hold did not stop at the wheel")
-        self.assertFalse([body for at, body in bodies if at > cancels[0] + 0.05], "the keys went on after the wheel")
+        self.assertEqual(bodies[-1][1].get("cmd"), "volcancel", "the keys went on after the wheel")
 
         self.worker.clear()
         self.worker.answer = {}                     # an older worker: the keys lower Windows themselves
@@ -160,6 +162,26 @@ class PlayerKeys(unittest.TestCase):
         level = live.volume()
         self.assertLess(level, 60, "the hold did not start")
         self.assertGreaterEqual(level, 44, "the hold went on after the wheel")
+
+    def test_left_ctrl_pressed_while_a_mouse_button_is_held_is_a_shortcut(self):
+        """A drag, then Ctrl to copy: neither a tap nor a hold, also when the drop comes while Ctrl is down. The
+        stand-in answers as an older worker, so a hold would also lower Windows itself."""
+        live.set_volume(60)
+        self.keyboard.button_down()
+        time.sleep(0.1)
+        self.keyboard.tap("LCTRL", hold=0.1)        # a tap while the button is down
+        time.sleep(0.1)
+        self.keyboard.button_up()
+        time.sleep(0.3)
+        self.keyboard.button_down()
+        time.sleep(0.1)
+        self.keyboard.down("LCTRL")
+        time.sleep(1.0)                             # past the 0.5 s at which a hold would start
+        self.keyboard.button_up()                   # the drop, while Ctrl is still down
+        time.sleep(0.1)
+        self.keyboard.up("LCTRL")
+        self.assertNothingMore(wait=0.8)
+        self.assertEqual(live.volume(), 60, "Ctrl during a drag moved the Windows volume")
 
     def test_ctrl_with_another_key_is_a_shortcut_not_a_player_key(self):
         for ctrl in ("LCTRL", "RCTRL"):

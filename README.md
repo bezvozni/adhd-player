@@ -32,7 +32,9 @@ the global keys and system volume. Selection is still being tuned.
 ## Keys (Windows)
 
 The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
-alone: Ctrl+C, Ctrl+click and Ctrl+wheel never touch the player, also after a hold has started.
+alone: Ctrl+C never touches the player. A mouse button or the wheel used while left Ctrl is down, or a key or a mouse
+button already held when it goes down (Ctrl during a drag), cancels its tap and stops a hold; what the hold lowered
+until then stays. Over administrator windows the helper hands over keys only, so the mouse is not seen there.
 
 | Key | Tap | Hold |
 |---|---|---|
