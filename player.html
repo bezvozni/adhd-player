@@ -231,8 +231,8 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
    length, in a waiting card), then the explanation, then the parts of the bet. Rows wrap instead of being cut. The
    card of the current track loses height as the track plays, and a row that no longer fits goes as a whole:
    ui/queue-view.js measures where every row ends and marks the ones below the card's edge with data-room="none",
-   with every row after them (the title's line goes with the title, and when only the artist goes the line is clipped
-   under the title, so the clamp's ellipsis never stays behind alone). So no text is shown cut, and the title stays
+   with every row after them (the title's line goes with the title, and a name the clamp shortens goes whole, so the
+   clamp's ellipsis never stays without its text). So no text is shown cut, and the title stays
    until the card is lower than the title. The title and the artist share two lines at most: a longer name ends with
    an ellipsis, so a long classical or video title never fills the card on its own. The parts of the bet follow the
    explanation with no gap, so they fit a full 84 px card in a 400 px window; in a wider one the title's font grows
@@ -251,7 +251,6 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #player-shell[data-layout="list"] .track-row .track-artist{margin-inline-start:10px}
 #player-shell[data-layout="list"] .track-row .position{display:block;margin:3px 0 0;overflow:visible;white-space:normal}
 #player-shell[data-layout="list"] .track-row :is([data-room="none"],.track-line:has(> .track-title[data-room="none"])){visibility:hidden}
-#player-shell[data-layout="list"] .track-row .track-line[data-clip]{clip-path:inset(0 0 var(--clip-below) 0)}
 html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the layout adapts instead */
 /* M73 (The owner 2026-12-08): «там в плеере есть пустое место. размести там подробную динамическую информацию о работе
    алгоритма… я хочу хотя бы видеть как он работает». The room under the timeline shows how the current track was
