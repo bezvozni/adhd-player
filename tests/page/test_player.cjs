@@ -2157,6 +2157,104 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   page.run('document').createElement=realCreate;
 }
 
+// Issue #266: four media screens in the card, in fixed corners, one large at a time, switching with the song.
+async function testTrackCardMediaScreens(){
+  const page=gestureHarness(); await page.start();
+  const window=page.run('globalThis'), find=id=>page.run('document').getElementById(id), stage=find('track-screens'), card=find('track-current');
+  const line=(start,end,text,ru)=>({start,end,text,ru,words:text.split(' ').map((word,i,all)=>({text:word,start:start+(end-start)*i/all.length}))});
+  const clip={id:'clipclip001',title:'A clip'}, live={id:'livelive001',title:'A concert'};
+  const lyrics={timed:true,credit:'LRCLIB',lines:[line(2,6,'one two three','раз два три'),line(6,10,'four five','четыре пять'),line(61,70,'six seven','шесть семь')]};
+  const genius={about:'About it',notes:[{fragment:'one two three',line:0,text:'Counting',ru:'Счёт'},{fragment:'six',line:2,text:'More',ru:'Дальше'}]};
+  const all={pending:[],clip,live,lyrics,genius};
+  const at={t:0,now:0,playing:true,still:false,cur:{videoId:'a',artists:'A & B',title:'T?',duration_s:200},next:{videoId:'b',title:'N'}};
+  let asked=[], reply=()=>all, size={width:1200,height:400};
+  stage.getBoundingClientRect=()=>size;
+  const host={$:find,cur:()=>at.cur,next:()=>at.next,now:()=>at.now,position:()=>at.t,playing:()=>at.playing,
+    reducedMotion:()=>at.still,api:async path=>{ asked.push(path); return reply(path) }};
+  const block=window.playerBlocks['track-screens'].mount(host,null);
+  const plain=value=>JSON.parse(JSON.stringify(value));
+  const node=name=>stage.children.find(each=>each.dataset.screen===name);
+  const inside=(from,name)=>[from,...from.children.flatMap(each=>inside(each,name))].filter(each=>each===from?each.className===name:true);
+
+  // The worker is asked once for the track, with its name escaped, and the card shows what it found.
+  await block.refresh();
+  assert.deepEqual(asked,['/api/track-media?v=a&artist=A%20%26%20B&title=T%3F&duration=200']);
+  assert.equal(card.dataset.screens,'');
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['clip','live','lyrics','genius']);
+  await block.refresh(); assert.equal(asked.length,2,'The next track is asked about ahead'); assert.match(asked[1],/\?v=b&/);
+  at.now=9000; await block.refresh(); assert.equal(asked.length,2,'Nothing is asked again when nothing is pending');
+
+  // The song's position alone picks the large screen; a screen that is missing gives its turn to the next.
+  const focus=(t,data)=>block.focusAt(t,data);
+  assert.equal(focus(3,all),'lyrics'); assert.equal(focus(14,all),'live','Nothing is sung there: a video');
+  assert.equal(focus(60,all),'genius','A line with a note is sung');
+  assert.equal(focus(60,{...all,genius:null}),'lyrics');
+  assert.equal(focus(30,{clip}),'clip'); assert.equal(focus(30,{}),null);
+  assert.deepEqual(plain(block.present({clip:{id:'"><script>'},live:null,lyrics:{lines:[]},genius:{notes:[]}})),[],'Nothing usable: no screens');
+
+  // Every screen keeps its corner, none overlap or leave the stage, and the large one is the largest text or video.
+  for(const names of [['clip','live','lyrics','genius'],['clip','lyrics'],['live','lyrics'],['clip','live'],['lyrics','genius'],['clip','live','genius']])
+    for(const large of names){
+      const rects=plain(block.layout(names,large,1200,400)), list=Object.values(rects);
+      assert.equal(list.length,names.length);
+      list.forEach((a,i)=>{
+        assert(a.w>0&&a.h>0&&a.x>=0&&a.y>=0&&a.x+a.w<=1201&&a.y+a.h<=401,names+' '+large);
+        for(const b of list.slice(i+1)) assert(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,'Screens do not overlap: '+names+' '+large);
+      });
+      if(rects.clip&&rects.live) assert(rects.clip.x<rects.live.x);
+      if(rects.clip&&rects.lyrics) assert(rects.clip.y<rects.lyrics.y);
+    }
+  assert.deepEqual(Object.keys(plain(block.layout(['clip','lyrics'],'lyrics',300,150))),['lyrics'],'A small card shows one screen');
+
+  // Lyrics: the word being sung, the Russian line under it, and the whole text beside it.
+  at.t=4; block.tick();
+  const words=()=>inside(node('lyrics'),'lyric-word');
+  assert.equal(words().find(each=>each.dataset.now==='').textContent.trim(),'two');
+  assert.equal(words().filter(each=>each.dataset.sung==='').length,1);
+  assert.equal(inside(node('lyrics'),'lyric-ru')[0].textContent,'раз два три');
+  assert.deepEqual(inside(node('lyrics'),'sheet-line').map(each=>each.textContent),['one two three','four five','six seven']);
+  at.t=14; block.tick();
+  assert.equal(block.shownFocus(),'live');
+  assert.equal(inside(node('lyrics'),'rsvp').length,1,'The small lyrics show one word');
+  at.t=62; block.tick();
+  assert.equal(inside(node('genius'),'genius-note')[0].textContent,'Дальше','The note of the line being sung, in Russian');
+
+  // Videos: a frame from localhost, told to play only while the song is heard, shown once it plays, dropped on error.
+  const frame=inside(node('clip'),'screen-frame')[0];
+  assert.match(frame.getAttribute('src'),/^http:\/\/localhost(:\d+)?\/video\?v=clipclip001&start=\d+$/);
+  assert.equal(block.embedUrl('bad id',0),null);
+  const sent=[]; frame.contentWindow={postMessage:(data,origin)=>sent.push([data.video,origin])};
+  const origin=new URL(frame.getAttribute('src')).origin, say=(video,from=origin,source=frame.contentWindow)=>block.heard({origin:from,source,data:{video}});
+  say('ready'); block.tick(); at.playing=false; block.tick(); block.tick();
+  assert.deepEqual(sent,[['play',origin],['pause',origin]],'The video follows the song');
+  say('playing','https://evil.example'); say('playing',origin,{}); assert.equal(node('clip').dataset.playing,undefined,'Only our own frame is heard');
+  say('playing'); assert.equal(node('clip').dataset.playing,'');
+  say('error'); at.t=90; block.tick();
+  assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
+  assert.equal(inside(node('clip'),'screen-poster').length,1);
+
+  // Less motion: one screen stays large and no video is loaded.
+  at.still=true; at.cur={videoId:'still',title:'S'}; await block.refresh();
+  const kept=[3,14,62].map(t=>{ at.t=t; block.tick(); return block.shownFocus() });
+  assert.deepEqual(kept,['lyrics','lyrics','lyrics']); assert.equal(inside(stage,'screen-frame').length,0);
+
+  // While the worker still looks, it is asked every 3 s; without the route, once a minute.
+  asked=[]; at.next=null; at.cur={videoId:'slow',title:'S'}; reply=()=>({pending:['clip'],clip:null,live:null,lyrics:null,genius:null});
+  await block.refresh(); await block.refresh(); assert.equal(asked.length,1);
+  assert.equal(card.dataset.screens,undefined,'Nothing found yet: the card keeps its cover');
+  at.now+=3000; await block.refresh(); assert.equal(asked.length,2);
+  asked=[]; at.cur={videoId:'old',title:'S'}; reply=()=>{ throw new Error('HTTP 404') };
+  await block.refresh(); at.now+=30000; await block.refresh(); assert.equal(asked.length,1,'An older worker is left alone for a minute');
+  at.now+=31000; await block.refresh(); assert.equal(asked.length,2);
+
+  // Too little room, or no track: the screens go.
+  reply=()=>all; at.still=false; at.now+=61000; at.cur={videoId:'a2',title:'T'}; await block.refresh(); assert.equal(stage.children.length,4);
+  size={width:380,height:60}; block.render(); assert.equal(stage.children.length,0); assert.equal(card.dataset.screens,undefined);
+  size={width:1200,height:400}; block.render(); assert.equal(stage.children.length,4);
+  at.cur=null; block.render(); assert.equal(stage.children.length,0);
+  block.dispose(); delete stage.getBoundingClientRect;
+}
+
 // Issue #141: a block reads the page only through its host. After an in-place update the newer page code runs inside
 // new Function(), so its state no longer has global names, and a block that names page state reads the state of the
 // first page code that ran in the window. Here every block is mounted in a world with the page's browser objects and
@@ -2365,6 +2463,7 @@ return vm.runInContext('pendingRefill',context);
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
   await testTrackCardBackgroundFollowsTheTrack();
+  await testTrackCardMediaScreens();
   await testBrokenBlockKeepsTheMusic();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);

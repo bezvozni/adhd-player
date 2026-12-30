@@ -164,7 +164,9 @@
 .screen-label{position:absolute;left:6px;top:5px;padding:0 4px;border-radius:3px;background:#090909b3;font-size:9px;
   font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--track-accent,#bbb)}
 .screen-poster{position:absolute;inset:0;inline-size:100%;block-size:100%;object-fit:cover}
-.screen-frame{position:absolute;border:0;background:#000;pointer-events:none}
+.screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
+.track-screen[data-playing] .screen-frame{opacity:1}
+.track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
 .screen-caption{position:absolute;inset:auto 0 0;padding:3px 8px;background:#090909b3;font-size:10px;color:#ccc;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .track-screen[data-focus="false"] .screen-caption{display:none}
@@ -176,9 +178,13 @@
 .lyric-word[data-sung]{color:#f4f4f4}
 .lyric-word[data-now]{color:var(--track-accent,#fff)}
 .lyric-ru{font-size:clamp(11px,6.5cqh,21px);font-style:italic;color:#d8d8d8;overflow-wrap:anywhere}
-.lyrics[data-untimed]{display:block;columns:14em auto;column-gap:18px}
-.lyrics[data-untimed] .lyric-line{color:#d8d8d8;font-size:12px}
-.lyrics[data-untimed] .lyric-ru{font-size:11px;color:#9a9a9a;margin-bottom:3px}
+.lyrics[data-beside]{inset-inline-end:44%}
+.sheet{position:absolute;inset:22px 12px 14px;display:flex;gap:16px;overflow:clip}
+.lyrics[data-beside]+.sheet{inset-inline-start:58%}
+.sheet-column{flex:1 1 0;min-inline-size:0}
+.sheet-line{font-size:12px;line-height:18px;color:#8a8a8a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-line[data-now]{color:var(--track-accent,#fff);font-weight:600}
+.sheet-line[data-ru]{font-size:11px;line-height:16px;font-style:italic;color:#777}
 .lyrics-word{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
   padding:16px 8px 8px;text-align:center}
 .rsvp{font-size:clamp(14px,26cqh,44px);font-weight:700;line-height:1.1;color:var(--track-accent,#fff);overflow-wrap:anywhere}
@@ -830,7 +836,8 @@ function renderAlgoPanel(){ callBlock('algo-panel','render') }
 function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track-screens','render') }
 function refreshTrackScreens(){ return callBlock('track-screens','refresh') }
 function tickTrackScreens(){ callBlock('track-screens','tick') }
-whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshTrackScreens(); setInterval(refreshTrackScreens,3000); setInterval(tickTrackScreens,150) } });
+addEventListener('message',event=>callBlock('track-screens','heard',event));   // what the /video frames report
+whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshTrackScreens(); setInterval(refreshTrackScreens,500); setInterval(tickTrackScreens,150) } });
 function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});

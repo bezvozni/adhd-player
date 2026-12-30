@@ -110,6 +110,21 @@ class ForeignPages(LocalApi):
         page_bus.poll_command.assert_not_called()
 
 
+    def test_only_the_video_page_may_be_framed_and_only_by_this_machines_pages(self):
+        frame = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/video?v=aaaaaaaaaaa", headers=dict(frame, Host=f"localhost:{self.port}"))
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Security-Policy"),
+                         f"frame-ancestors http://127.0.0.1:{self.port} http://localhost:{self.port}")
+        self.assertEqual(response.read(), server.VIDEO_PAGE.read_bytes())   # fixed: nothing from the request in it
+        self.assertRefused("GET", "/video", dict(frame, Host=f"attacker.example:{self.port}"))
+        self.assertRefused("GET", "/video", dict(frame, **{"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}))
+        self.assertRefused("GET", "/api/feedback", frame)
+
+
 class PlayerCallers(LocalApi):
     def test_the_page_sends_keys_likes_and_volume_from_its_own_address(self):
         for host in ("127.0.0.1", "localhost"):

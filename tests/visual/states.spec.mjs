@@ -65,6 +65,27 @@ test.describe('sound', () => {
   });
 });
 
+// The media screens of the track card (#266): the song's position picks the large one.
+test.describe('media screens', () => {
+  for (const [name, large, at] of [['media-lyrics', 'lyrics', 4], ['media-clip', 'clip', 16], ['media-live', 'live', 42], ['media-genius', 'genius', 64]]) {
+    test('the large screen is ' + large, async ({ player, standin, page }, info) => {
+      test.skip(info.project.name === 'docked', 'the playlist card has no room for the screens');
+      standin.findMedia('amber');
+      await player.open();
+      await player.untilHeard('amber');
+      await player.untilDrawn();
+      await page.evaluate((seconds) => window.__ear.jump(seconds), at);
+      await expect(page.locator(`.track-screen[data-screen="${large}"]`)).toHaveAttribute('data-focus', 'true');
+      await expect(page.locator('.track-screen')).toHaveCount(4);
+      await expect(page.locator('.track-screen[data-playing]'), 'both videos play').toHaveCount(2);
+      await player.check(name, { hold: at });
+      const videos = page.frames().filter((frame) => frame.url().includes('/embed/'));
+      for (const video of videos) expect(await video.evaluate(() => commands), 'the video is muted').toContain('mute');
+      expect(videos).toHaveLength(2);
+    });
+  }
+});
+
 test.describe('silence', () => {
   test('the worker has not answered yet: waiting for the first track', async ({ player, standin }) => {
     standin.holdNext();

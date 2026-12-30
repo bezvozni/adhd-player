@@ -6,23 +6,27 @@
 //   bottom left the lyrics               bottom right Genius notes on what the lines mean
 //
 // One screen is large at a time, the others stay small in their corners; screens without content are left out. The
-// lyrics show the lines around the current one with the word being sung lit and the Russian line under it; a small
-// lyrics screen shows the current word alone, large. Videos are muted (the sound stays the player's) and come from
-// YouTube's own embedded player. Under reduced motion the focus stays put and videos show still pictures.
+// large lyrics show the current line with the word being sung lit and the Russian line under it, and beside it the
+// whole text, a page at a time; the small ones show the current word alone. Videos are muted (the sound stays the
+// player's) and play in YouTube's own embedded player, inside /video (app/video.html): record labels' videos refuse a
+// page whose address is a bare IP, as the player's is, and that page is served from localhost. A video is shown once it
+// really plays; until then, and when it cannot, its still picture stays. Under reduced motion the focus stays put and
+// videos show still pictures.
 // The worker finds the media (/api/track-media, track_media/ in the worker); without it the card keeps its cover.
 // See ui/README.md for what a block is. host.cur() is the track on show, host.position() its position in seconds,
-// host.playing() whether it is heard, host.next() the next track, host.api(path) asks the worker.
+// host.playing() whether it is heard, host.next() the next track, host.api(path) asks the worker; the page hands the
+// messages of /video frames to heard(event).
 export function mount(host, saved){
   const {$}=host;
   const CORNERS=['clip','live','lyrics','genius'];                 // top left, top right, bottom left, bottom right
   const PLACE={clip:[0,0],live:[1,0],lyrics:[0,1],genius:[1,1]};   // [column, row]
   const LABEL={clip:'Clip',live:'Live',lyrics:'Lyrics',genius:'Genius'};
   const SLOT=12;                    // seconds a screen keeps the focus
-  const BIG_W=.68, BIG_H=.72;       // the share of the stage the large screen takes
+  // The share of the stage the large screen takes: a video needs height, text needs width.
+  const BIG={clip:[.56,.76],live:[.56,.76],lyrics:[.66,.56],genius:[.6,.56]};
   const GAP=6;
   const ASK_EVERY=3000, MISSING_WAIT=60000;   // ms between asks while the worker is still looking; after a 404
   const VIDEO_ID=/^[A-Za-z0-9_-]{11}$/;
-  const EMBED='https://www.youtube-nocookie.com';
 
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
@@ -72,22 +76,23 @@ export function mount(host, saved){
     return screens.find(name=>name!=='genius'||usable(name))??screens[0];
   }
 
-  // ---- where each screen goes: the four corners of the stage around a cross that moves away from the large one ----
+  // ---- where each screen goes: always its own corner; the row with the large screen is taller, and that screen wider ----
   function layout(screens,focus,width,height){
     if(!screens.length||!focus) return {};
     if(screens.length===1||width<460||height<190) return {[focus]:{x:0,y:0,w:width,h:height}};
-    const [fc,fr]=PLACE[focus];
-    const left=(fc===0?BIG_W:1-BIG_W)*width, top=(fr===0?BIG_H:1-BIG_H)*height;
+    const [bigW,bigH]=BIG[focus], fr=PLACE[focus][1];
     const rows=[0,1].map(r=>screens.filter(name=>PLACE[name][1]===r)).filter(row=>row.length);
     const rects={};
-    rows.forEach((row,i)=>{
-      const r=PLACE[row[0]][1];
-      const y=rows.length===1?0:r===0?0:top+GAP/2, h=rows.length===1?height:r===0?top-GAP/2:height-top-GAP/2;
+    let y=0;
+    for(const row of rows){
+      const h=rows.length===1?height:(height-GAP)*(PLACE[row[0]][1]===fr?bigH:1-bigH);
+      let x=0;
       for(const name of row){
-        const c=PLACE[name][0];
-        rects[name]=row.length===1?{x:0,y,w:width,h}:{x:c===0?0:left+GAP/2,y,w:c===0?left-GAP/2:width-left-GAP/2,h};
+        const w=row.length===1?width:(width-GAP)*(name===focus?bigW:row.includes(focus)?1-bigW:.5);
+        rects[name]={x,y,w,h}; x+=w+GAP;
       }
-    });
+      y+=h+GAP;
+    }
     for(const rect of Object.values(rects)) for(const k of ['x','y','w','h']) rect[k]=Math.round(rect[k]);
     return rects;
   }
@@ -105,18 +110,26 @@ export function mount(host, saved){
     return index;
   }
 
-  // ---- the embedded video: YouTube's own player, muted, without controls, starting near the song's position ----
+  // ---- the embedded video: /video on localhost holds YouTube's player, muted, near the song's position ----
+  const videoOrigin=()=>'http://localhost'+(location.port?':'+location.port:'');
   function embedUrl(id,start){
     if(!VIDEO_ID.test(String(id))) return null;
-    const params=new URLSearchParams({autoplay:'1',mute:'1',controls:'0',disablekb:'1',fs:'0',iv_load_policy:'3',loop:'1',
-      playlist:id,playsinline:'1',rel:'0',enablejsapi:'1',start:String(Math.max(0,Math.floor(start||0)))});
-    try{ params.set('origin',location.origin) }catch{}
-    return EMBED+'/embed/'+id+'?'+params;
+    return videoOrigin()+'/video?v='+id+'&start='+Math.max(0,Math.floor(start||0));
   }
   function posterUrl(id){ return VIDEO_ID.test(String(id))?'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg':null }
-  function command(frame,func){
-    try{ frame.contentWindow?.postMessage(JSON.stringify({event:'command',func,args:[]}),EMBED) }catch{}
+  function command(frame,what){
+    try{ frame.contentWindow?.postMessage({video:what},videoOrigin()) }catch{}
   }
+  // What a /video frame reports: it plays (show it) or it cannot (keep the still picture and drop the frame).
+  function heard(event){
+    if(!shown||event?.origin!==videoOrigin()||typeof event.data?.video!=='string') return;
+    const screen=Object.values(shown.screens).find(each=>each.frame&&each.frame.contentWindow===event.source);
+    if(!screen) return;
+    if(event.data.video==='ready') screen.sent=null;       // tell the new player whether to play on the next tick
+    else if(event.data.video==='playing') screen.node.dataset.playing='';
+    else if(event.data.video==='error'){ screen.failed=true; dropFrame(screen) }
+  }
+  function dropFrame(screen){ screen.frame?.remove(); screen.frame=null; screen.sent=null; delete screen.node.dataset.playing }
 
   // ---- building the screens ----
   const make=(tag,name)=>{ const node=document.createElement(tag); if(name) node.className=name; return node };
@@ -141,18 +154,15 @@ export function mount(host, saved){
   }
   // The player is made once the screen is big enough to see it, the window is shown, and motion is welcome.
   function placeFrame(screen,rect,focused){
-    const wanted=!host.reducedMotion()&&document.visibilityState!=='hidden'&&rect.w>=120&&rect.h>=68;
+    const wanted=!screen.failed&&!host.reducedMotion()&&document.visibilityState!=='hidden'&&rect.w>=120&&rect.h>=50;
     if(wanted&&!screen.frame){
       const url=embedUrl(screen.video.id,screen.name==='clip'?host.position():0);
       if(url){
         const frame=make('iframe','screen-frame');
         frame.setAttribute('src',url);
         frame.setAttribute('title',LABEL[screen.name]+': '+(screen.video.title||'video'));
-        frame.setAttribute('allow','autoplay; encrypted-media; picture-in-picture');
-        frame.setAttribute('referrerpolicy','strict-origin-when-cross-origin');
+        frame.setAttribute('allow','autoplay; encrypted-media');
         frame.setAttribute('tabindex','-1');
-        frame.setAttribute('loading','eager');
-        frame.onload=()=>{ screen.sent=null };   // tell the new player whether to play on the next tick
         screen.frame=frame; screen.sent=null;
         screen.body.insertBefore(frame,screen.body.children[1]||null);
       }
@@ -168,57 +178,70 @@ export function mount(host, saved){
     screen.credit=data.lyrics?.credit||data.lyrics?.source||'';
     screen.drawn=null;
   }
+  // The whole text in columns, a page at a time: the page with the current line, or without timings the page by the
+  // share of the song that has passed.
+  function drawSheet(screen,i,share,width,height){
+    const lines=screen.lines, double=!screen.timed&&width>=300&&lines.some(line=>line.ru);
+    const columns=Math.max(1,Math.floor(width/230)), rows=Math.max(1,Math.floor((height-36)/(double?34:18))), per=columns*rows;
+    const page=screen.timed?Math.floor(Math.max(0,i)/per):Math.min(Math.ceil(lines.length/per)-1,Math.floor(share*lines.length/per));
+    const sheet=make('div','sheet');
+    for(let c=0;c<columns;c++){
+      const column=make('div','sheet-column');
+      for(let k=page*per+c*rows;k<Math.min(lines.length,page*per+(c+1)*rows);k++){
+        const row=make('div','sheet-line'); row.textContent=lines[k].text;
+        if(screen.timed&&k===i) row.dataset.now='';
+        column.appendChild(row);
+        if(double){ const ru=make('div','sheet-line'); ru.dataset.ru=''; ru.textContent=lines[k].ru||' '; column.appendChild(ru) }
+      }
+      sheet.appendChild(column);
+    }
+    return sheet;
+  }
   function drawLyrics(screen,t,focused){
-    const lines=screen.lines, i=screen.timed?lineAt(t,lines):-1;
+    const lines=screen.lines, i=screen.timed?lineAt(t,lines):-1, {w,h}=screen.rect;
     const line=lines[i], gap=screen.timed&&(!line||t>line.end+1.5);
     const j=line&&!gap?wordAt(t,line):-1;
-    const signature=[focused,i,j,gap,screen.rect?.h].join(' ');
+    const length=Number(host.cur()?.duration_s), share=screen.timed||!(length>0)?0:Math.min(1,Math.floor(100*t/length)/100);
+    const signature=[focused,i,j,gap,share,w,h].join(' ');
     if(screen.drawn===signature) return;
     screen.drawn=signature;
     const body=screen.body; body.textContent='';
-    if(!focused){
+    if(!screen.timed) body.appendChild(drawSheet(screen,-1,share,w-24,h));
+    else if(!focused){
       // Small: one word at a time, large, in one place (RSVP), the Russian line under it.
       const box=make('div','lyrics-word');
       const word=make('div','rsvp');
       const words=Array.isArray(line?.words)?line.words:[];
-      word.textContent=!screen.timed?(lines[0]?.text||''):gap?(lines[i+1]?.text.split(/\s+/)[0]||'♪'):(words[j]?.text??words[0]?.text??line?.text??'♪');
+      word.textContent=gap?(lines[i+1]?.text.split(/\s+/)[0]||'♪'):(words[j]?.text??words[0]?.text??line?.text??'♪');
       if(gap) word.dataset.upcoming='';
       box.appendChild(word);
       const ru=make('div','lyric-ru'); ru.textContent=gap?'':(line?.ru||'');
       if(ru.textContent) box.appendChild(ru);
       body.appendChild(box);
       return;
-    }
-    const box=make('div','lyrics');
-    if(!screen.timed){
-      // No timings: the whole text, as much as fits, each line with its Russian under it.
-      box.dataset.untimed='';
-      for(const each of lines){
-        const row=make('div','lyric-line'); row.textContent=each.text; box.appendChild(row);
-        if(each.ru){ const ru=make('div','lyric-ru'); ru.textContent=each.ru; box.appendChild(ru) }
-      }
     }else{
-      const from=Math.max(0,(i<0?0:i)-2), to=Math.min(lines.length,(i<0?0:i)+4);
+      const box=make('div','lyrics');
+      const from=Math.max(0,(i<0?0:i)-1), to=Math.min(lines.length,(i<0?0:i)+3);
       for(let k=from;k<to;k++){
         const each=lines[k], row=make('div','lyric-line');
         if(k===i&&!gap){
           row.dataset.now='';
           const words=Array.isArray(each.words)&&each.words.length?each.words:[{text:each.text}];
           words.forEach((word,n)=>{
-            const span=make('span','lyric-word'); span.textContent=word.text;
+            const span=make('span','lyric-word'); span.textContent=word.text+(n<words.length-1?' ':'');
             if(n<j) span.dataset.sung=''; else if(n===j) span.dataset.now='';
             row.appendChild(span);
-            if(n<words.length-1) row.appendChild(document.createTextNode?document.createTextNode(' '):make('span'));
           });
         }else{
           row.textContent=each.text;
-          if(k<i) row.dataset.past='';
+          if(k<=i) row.dataset.past='';
         }
         box.appendChild(row);
         if(k===i&&!gap&&each.ru){ const ru=make('div','lyric-ru'); ru.dataset.now=''; ru.textContent=each.ru; box.appendChild(ru) }
       }
+      body.appendChild(box);
+      if(w>=600&&h>=120){ box.dataset.beside=''; body.appendChild(drawSheet(screen,i,0,w*.42,h)) }
     }
-    body.appendChild(box);
     if(screen.credit){ const credit=make('div','screen-credit'); credit.textContent=screen.credit; body.appendChild(credit) }
   }
   function fillGenius(screen,data){
@@ -321,7 +344,7 @@ export function mount(host, saved){
       else if(screen.frame){
         // The video plays while the song is heard and the window is shown, and waits while it is not.
         const play=host.playing()&&document.visibilityState!=='hidden';
-        if(screen.sent!==play){ command(screen.frame,play?'playVideo':'pauseVideo'); command(screen.frame,'mute'); screen.sent=play }
+        if(screen.sent!==play){ command(screen.frame,play?'play':'pause'); screen.sent=play }
       }
     }
   }
@@ -342,10 +365,11 @@ export function mount(host, saved){
     const key=keyOf(track);
     if(!key) return;
     asked.set(key,now());
-    const params=new URLSearchParams({v:String(track.videoId??key),artist:String(track.artists||''),title:String(track.title||'')});
-    if(Number.isFinite(track.duration_s)) params.set('duration',String(track.duration_s));
+    const params={v:track.videoId??key,artist:track.artists||'',title:track.title||''};
+    if(Number.isFinite(track.duration_s)) params.duration=track.duration_s;
+    const query=Object.entries(params).map(([name,value])=>name+'='+encodeURIComponent(value)).join('&');
     try{
-      const data=await host.api('/api/track-media?'+params);
+      const data=await host.api('/api/track-media?'+query);
       if(!data||typeof data!=='object') return;
       media.set(key,data);
       while(media.size>6) media.delete(media.keys().next().value);
@@ -361,7 +385,8 @@ export function mount(host, saved){
     if(data&&!(Array.isArray(data.pending)&&data.pending.length)) return false;
     return now()-last>=ASK_EVERY;
   }
-  // The page calls this every few seconds: the current track first, then the next one, so its media are ready.
+  // The page calls this twice a second: the current track first, then the next one, so its media are ready. A track is
+  // asked about when it is new, and then every ASK_EVERY while the worker still looks for something.
   async function refresh(){
     if(now()<missingUntil) return;
     const track=host.cur(), next=host.next();
@@ -369,7 +394,7 @@ export function mount(host, saved){
     else if(next&&!media.has(keyOf(next))&&due(next)) await ask(next);
   }
   function dispose(){ clear() }
-  return {render, refresh, tick:draw, dispose, remounted(){ render() },
+  return {render, refresh, tick:draw, heard, dispose, remounted(){ render() },
     state:()=>({media:Object.fromEntries(media)}),
     focusAt, layout, lineAt, wordAt, embedUrl, present, noteAt:(t,data)=>noteAt(t,{notes:notesOf(data),lines:linesOf(data),
       timed:timedOf(data),about:String(data?.genius?.about_ru||data?.genius?.about||'').trim()}),
