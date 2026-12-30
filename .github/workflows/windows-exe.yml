@@ -41,6 +41,9 @@ jobs:
       # The Tests workflow runs on Linux, where csc.exe is missing and the compiled half of this test is skipped.
       - name: Self-update download check (Download.cs on real files and over local HTTP)
         run: python -B -m unittest tests.desktop.test_exe_download tests.desktop.test_exe_selfupdate_progress -v
+      # Issue #294. Compiled only here as well: the Tests workflow on Linux skips the compiled half of this test.
+      - name: Worker wait check (the window keeps waiting for a worker that is still starting)
+        run: python -B -m unittest tests.desktop.test_exe_worker_start -v
       - uses: actions/upload-artifact@v4
         with:
           name: ADHDPlayer-exe
