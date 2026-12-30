@@ -452,7 +452,8 @@ class Endpoint:
         taken again, and kept once two in a row agree; after READ_TRIES more readings that each differ from the one
         before, Unsettled, which every caller treats as a failed read: read() gives None, a set's read-back is tried
         once more and then 'unknown', and _begin's reading makes the set 'failed'. Two that agree mean that the
-        volume held from the first one's dB call to the second one's percent call."""
+        volume held from the first one's dB call to the second one's percent call, unless it went back and forth
+        between the same two values in step with the calls (three changes within two readings)."""
         before = self._reading()
         for _ in range(READ_TRIES):
             now = self._reading()
