@@ -55,7 +55,8 @@ MUTANTS = [
     ('R4 no rest', 'REST_MS = 30_000', 'REST_MS = 0'),
     ('R4 the down step does not wait for the page',
      "self.pending = {'kind': 'down', 'phase': 'await_apply'", "self.pending = None and {'kind': 'down'"),
-    ('R4 the up step keeps the gain Windows did not give', 'self.gain_db += max(0.0, want - gave)', 'pass'),
+    ('R4 the up step keeps the gain Windows did not give',
+     'self.gain_db = min(GAIN_CEIL_DB, self.gain_db + min(want, max(0.0, want - gave)))', 'pass'),
     ('R4 no overshoot correction on an up step',
      '# Overshoot: Windows gave more than asked, so the gain drops by the excess (R1).\n'
      '                self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)', 'pass'),
@@ -224,9 +225,8 @@ MUTANTS = [
     ("R4 a new endpoint keeps the old one's step",
      '        self.eff_inc_db, self.eff_at_db = 0.0, None     # a new endpoint', '        pass     # a new endpoint'),
     ('R3 lead entry drops a level follow just settled for an older store',
-     "            self.levels[kept['key']] = kept['level']\n", '            pass\n'),
-    ("R3 lead entry keeps follow's level over a newer store",
-     "if kept is not None and self.levels.get(kept['key']) == kept['was']:", 'if kept is not None:'),
+     "                self.levels[key] = kept['level']\n", '                pass\n'),
+    ("R3 lead entry keeps follow's level over a newer store", "if self.levels.get(key) == kept['was']:", 'if True:'),
     # The third review of #282.
     ("R4 the endpoint's step is kept as the largest seen (it ratchets up and stops the return)",
      'self.eff_inc_db, self.eff_at_db = point, float(after_db)',
@@ -248,8 +248,7 @@ MUTANTS = [
      '        before, out = self.state(), []\n        self._follow_level = None\n        if self.lead:\n'
      '            # R3: the lead ends'),
     ("R3 a device change while following drops the level follow() settled",
-     "if kept is not None and self.levels.get(kept['key']) == kept['was']:",
-     "if kept is not None and kept['key'] == self._key and self.levels.get(kept['key']) == kept['was']:"),
+     "if self.levels.get(key) == kept['was']:", "if kept['key'] == self._key and self.levels.get(key) == kept['was']:"),
     ('unknown: follow keeps Windows known while a set waits for its read-back',
      '            self.windows_db = self.windows_pct = None\n        self.lead = False',
      '            pass\n        self.lead = False'),
@@ -278,6 +277,30 @@ MUTANTS = [
     ("R4 the endpoint's step is measured from the wrong reading",
      'return abs(db - basis_db) / abs(pct - self.windows_pct)',
      'return abs(db - self.windows_db) / abs(pct - self.windows_pct) + 0.01'),
+    # The fourth review of #282.
+    ("R4 an up step that landed below its basis gives back more than it took (above 0 dB, the lowering undone)",
+     'self.gain_db = min(GAIN_CEIL_DB, self.gain_db + min(want, max(0.0, want - gave)))',
+     'self.gain_db += max(0.0, want - gave)'),
+    ("R4 an up step that landed below its basis gives back more than it took, capped at 0 dB",
+     'self.gain_db + min(want, max(0.0, want - gave)))', 'self.gain_db + max(0.0, want - gave))'),
+    ("R4 an up step's gain goes a hair below the floor",
+     'self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - want)      # no float noise',
+     'self.gain_db = self.gain_db - want      # no float noise'),
+    ('R7 no clamp when Windows becomes known again while leading', "            self._clamp('windows known', out)\n",
+     ''),
+    ("R3 lead entry takes follow's level before the store's ceilingDb and '' level fill the device",
+     "        kept, self._follow_level = self._follow_level, None\n        self._move_unknown_device_level()\n",
+     "        kept, self._follow_level = self._follow_level, None\n"
+     "        if kept is not None and self.levels.get(kept['key']) == kept['was']:\n"
+     "            self.levels[kept['key']] = kept['level']\n        self._move_unknown_device_level()\n"),
+    ("R9 a level follow() settled before the device was known is not the device's", "key = kept['key'] or self._key",
+     "key = kept['key']"),
+    ("R5 a tap's read-back does not shift an open gesture's start",
+     "            if self.gesture is not None:\n                # The tap's own Windows move",
+     "            if self.gesture is not None and not readback:\n                # The tap's own Windows move"),
+    ("R5 a tap's read-back shifts an open gesture's start only by what the tap asked",
+     "                self.gesture['start_db'] += moved\n",
+     "                self.gesture['start_db'] += (action.target_db - basis) if readback else moved\n"),
 ]
 
 

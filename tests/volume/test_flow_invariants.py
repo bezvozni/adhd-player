@@ -409,6 +409,7 @@ class Rig:
         self.cur_readback = None   # the set the current reading is the read-back of
         self.follow_level = None   # (key, level before, level after) when follow() settled a gesture into a new level
         self.readback_delay = 0
+        self.readbacks = 0         # read-backs taken at once; every third of them fails too
         self.exempt = 0.0
         self.input_level = None
         self.next_tick = now + 250
@@ -592,6 +593,13 @@ class Rig:
             self.awaiting = action
             if self.readback_delay:
                 self.schedule(self.now + self.readback_delay, "read")
+                return
+            self.readbacks += 1
+            if self.readbacks % 3 == 0:
+                # The owner's read-back fails too: the wait ends with Windows unknown, and the next read is a new
+                # baseline that clamps (R7; the fourth review of #282).
+                self.call("reading", None, None, ep.muted, self.now)
+                self.schedule(self.now + 250, "read")
             else:
                 self.call("reading", ep.db, ep.pct, ep.muted, self.now)
                 self.observe("the read-back after 'unknown'", overshoot=overshoot)
@@ -887,6 +895,12 @@ class Rig:
             if post.muted != bool(args[2]):
                 self.fail("I3", f"a read-back said muted {args[2]}, yet the flow has {post.muted}")
             return
+        if pre.W is None and post.lead and post.level is not None:
+            # R7: Windows was unknown; this reading is a new baseline and clamps, as a device change does (the fourth
+            # review of #282). No gesture is open after an unknown reading, so the level itself is the ceiling.
+            exp_gain = max(FLOOR, min(pre.gain, post.level - db))
+            if not close(post.gain, exp_gain, 1e-6):
+                self.fail("I7", f"Windows known again at {db:.3f}: gain {post.gain}, the clamp gives {exp_gain}")
         moved = pre.W is not None and abs(db - pre.W) > EPS + 1e-9
         if pre.lead and moved:
             if post.gesture is None:
@@ -961,10 +975,13 @@ class Rig:
         g = min(0.0, max(FLOOR, src))
         exp = expected_levels(store, post.key)
         kept, self.follow_level = self.follow_level, None
-        if kept is not None and kept[0] == post.key and exp.get(post.key) == kept[1]:
-            # R3: follow() settled a gesture into a new level, and the store still holds the level from before that
-            # settle (the page had not stored follow's Publish): the flow's level stays.
-            exp[post.key] = kept[2]
+        # R3: follow() settled a gesture into a new level, and the store's view of that device (its own levels after
+        # its '' level moved and its ceilingDb filled) still holds the level from before that settle, or nothing at
+        # all: the page had not stored follow's Publish, and the flow's level stays. Any other stored value is newer.
+        # A level settled before the device was known ('') belongs to the current device (the fourth review of #282).
+        key = (kept[0] or post.key) if kept is not None else None
+        if kept is not None and exp.get(key) == kept[1]:
+            exp[key] = kept[2]
         if not same_levels(exp, post.levels):
             self.fail("I3", f"adopt: levels {post.levels}, expected {exp} from store {store!r}")
         # R7 at lead entry, whether or not the page reported sounding before adopt (the order must not matter).
@@ -1071,8 +1088,11 @@ class Rig:
         if not post.pending_up:
             self.up_created = None
             return
-        fresh = not pre.pending_up or any(pre.pending.get(k) != post.pending.get(k)
-                                          for k in ("deadline", "target_gain"))
+        # A new up step has a new deadline (or a higher target after a 'moved' step gave gain back). A drain lowers
+        # the target of a step that waits for the page to play the gain, and that is no new step (the fourth review
+        # of #282). The phase alone moves from await_page to setting within one step.
+        fresh = (not pre.pending_up or pre.pending.get("deadline") != post.pending.get("deadline")
+                 or post.pending.get("target_gain") > pre.pending.get("target_gain") + 1e-12)
         if not fresh:
             return
         self.up_created = (self.seq, self.now, post.gain)
