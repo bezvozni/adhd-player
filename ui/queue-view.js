@@ -228,7 +228,8 @@ export function mount(host){
   //   borders), hence the slack.
   const LIST_CARD_PX=84, LIST_GAP_PX=6, SCREEN_SLACK_PX=48;
   // With no track the card of the current track still says what is going on ("No track ready" and the status
-  // line), so it keeps a height at which both lines can be read.
+  // line), so it keeps a height at which both lines can be read, and grows to hold the row of the clock, the status
+  // and the notice whole when they wrap onto more lines (#112).
   const NO_TRACK_CARD_PX=64;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
@@ -245,8 +246,8 @@ export function mount(host){
     return Math.max(24,(document.documentElement.clientHeight||innerHeight)-top-below-12);
   }
   // The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
-  // time left, as if it moved up behind the top edge, its content adapts (container queries), and the cards below
-  // move up into the room it frees.
+  // time left, its rows go from the bottom as it shrinks (#112, fitCardRows below), and the cards below move up into
+  // the room it frees.
   function layoutList(items){
     $('player-shell').dataset.layout='list';
     view.listState={items};
@@ -264,11 +265,64 @@ export function mount(host){
     if(!item||item.phase!=='current'||!(item.seconds>0)) return 0;
     return Math.max(0,Math.round(LIST_CARD_PX*(1-chartPosition(item)/item.seconds)));
   }
+  // Issue #112: the rows of a playlist card, top to bottom (the title and the artist each count as a row, so an artist
+  // that wraps onto a line of its own goes before the title does), and where each one ends, measured from the card's
+  // top edge. Rows are laid out from the top whatever the card's height, so this does not change as the card shrinks.
+  // The title and the artist share two lines at most (player.html clamps them with an ellipsis): a row the clamp
+  // shortens ends at the clamp's edge, and one wholly past it is not shown at all (`clamped`). When the clamp
+  // shortens the name, its ellipsis stands for the text past it, so the title and the artist are one row: both end
+  // where the clamp does and go together, and the ellipsis never stays without the text it shortens. Otherwise the
+  // title and the artist end INK_PX below their text's box, at most at the clamp's edge: the tails of g, j, p, q, y
+  // and the marks under letters (ș, ţ, ç) are drawn there, and a card that ends at the box would cut them. The rows
+  // below are blocks, whose boxes hold their lines whole. The page flip turns the name's line (player.html
+  // flipTrack), and a turned line measures larger than it lies, so it is read flat: an !important transform beats the
+  // animation's for the reading, in the same task, so nothing is drawn in between.
+  const CARD_ROWS='.track-line > *, .position, .track-reasons, .track-components', INK_PX=2;
+  function cardRowEnds(row){
+    const top=row.getBoundingClientRect?.()?.top;
+    if(!Number.isFinite(top)||!row.querySelectorAll) return [];
+    const line=row.querySelector?.('.track-line'), turning=!!line?.getAnimations?.().length;
+    if(turning) line.style.setProperty('transform','none','important');
+    const clamp=line?.getBoundingClientRect?.();
+    const rows=[...row.querySelectorAll(CARD_ROWS)].map(element=>({element,box:element.getBoundingClientRect(),
+      named:!!(clamp&&clamp.height>0&&element.parentElement?.classList?.contains('track-line'))}));
+    if(turning) line.style.removeProperty('transform');
+    const shortened=rows.some(({box,named})=>named&&box.height>0&&box.bottom>clamp.bottom+0.5);
+    return rows.map(({element,box,named})=>{
+      if(!(box.height>0)) return {element,end:0};
+      if(named){
+        if(box.top>=clamp.bottom-0.5) return {element,end:0,clamped:true};
+        return {element,end:(shortened?clamp.bottom:Math.min(box.bottom+INK_PX,clamp.bottom))-top};
+      }
+      return {element,end:box.bottom-top};
+    });
+  }
+  // A row that ends below the card's bottom edge is marked data-room="none" and hidden as a whole (player.html),
+  // instead of being cut by the edge, and so is every row after it: the card reads from the top, so no row shows
+  // below one that has gone (an artist on the title's line ends a pixel higher than the title, yet goes with it).
+  function fitCardRows(ends,height){
+    let gone=false;
+    for(const {element,end,clamped} of ends){
+      const out=clamped||gone||end>height+0.5;
+      if(out&&!clamped) gone=true;
+      if(out!==(element.dataset.room==='none')){ if(out) element.dataset.room='none'; else delete element.dataset.room }
+    }
+  }
+  // Where the row of the clock, the status and the notice ends in a card, plus the 7 px the title has above it, so a
+  // card that tall holds the row whole; 0 where nothing can be measured.
+  const LIST_EDGE_PX=7;
+  function clockRowRoom(row){
+    const end=cardRowEnds(row).find(({element})=>element.classList?.contains('position'))?.end;
+    return end>0?Math.ceil(end)+LIST_EDGE_PX:0;
+  }
   function updateListProgress(artwork=false){
     if(!view.listState||$('player-shell').dataset.layout!=='list') return;
     const {items}=view.listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
     const currentHeight=current?Math.min(room,listCurrentHeight(current)):0;
-    const noTrack=host.cur()?0:NO_TRACK_CARD_PX+LIST_GAP_PX;   // the card that says there is no track
+    const noTrackRow=host.cur()?null:$('track-current');   // the card that says there is no track
+    const noTrackHeight=noTrackRow?Math.max(NO_TRACK_CARD_PX,clockRowRoom(noTrackRow)):0;
+    if(noTrackRow&&noTrackRow.style.height!==noTrackHeight+'px') noTrackRow.style.height=noTrackHeight+'px';
+    const noTrack=noTrackRow?noTrackHeight+LIST_GAP_PX:0;
     const rest=room-noTrack-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
     const others=items.length-(current?1:0);
     let fits=Math.max(0,Math.floor((rest+LIST_GAP_PX)/(LIST_CARD_PX+LIST_GAP_PX)));
@@ -276,6 +330,7 @@ export function mount(host){
     const squeezed=!fits&&others&&currentHeight===0;
     if(squeezed) fits=1;
     let shownOthers=0;
+    const shownCards=[];
     items.forEach((item)=>{
       const {n,phase}=item, row=phase==='current'?$('track-current'):n.row;
       let height, shown;
@@ -286,7 +341,13 @@ export function mount(host){
       const px=height+'px';
       if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
       if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
+      if(shown) shownCards.push([row,height]);
     });
+    // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
+    // of the last track would otherwise keep its rows hidden.
+    if(noTrackRow&&!noTrackRow.hidden) shownCards.push([noTrackRow,noTrackHeight]);
+    // Measure every card first, then mark: marking only hides, so it moves nothing that was measured.
+    shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }
   function drawStakeAxis(left,right,baseline,low,high){
     const digits=high>low?Math.max(1,Math.min(5,Math.ceil(-Math.log10(high-low)))):1;
