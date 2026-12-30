@@ -232,12 +232,13 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
    card of the current track loses height as the track plays, and a row that no longer fits goes as a whole:
    ui/queue-view.js measures where every row ends and marks the ones below the card's edge with data-room="none",
    with every row after them (the title's line goes with the title, and a name the clamp shortens goes whole, so the
-   clamp's ellipsis never stays without its text). So no text is shown cut, and the title stays
-   until the card is lower than the title. The title and the artist share two lines at most: a longer name ends with
-   an ellipsis, so a long classical or video title never fills the card on its own. The parts of the bet follow the
-   explanation with no gap, so they fit a full 84 px card in a 400 px window; in a wider one the title's font grows
-   and they go whole. The card has no padding of its own here (7 px sit above the first row), so the whole height
-   belongs to the rows and a card can slide out to nothing. */
+   clamp's ellipsis never stays without its text; the title and the artist end 2 px below their text's box, where the
+   tails of g, j, p, y are drawn). So no text is shown cut, and the title stays until the card is lower than the
+   title. The title and the artist share two lines at most: a longer name ends with an ellipsis, so a long classical
+   or video title never fills the card on its own. The parts of the bet follow the explanation with no gap, so they
+   fit a full 84 px card in a 400 px window; in a wider one the title's font grows and they go whole. The card has no
+   padding of its own here (7 px sit above the first row), so the whole height belongs to the rows and a card can
+   slide out to nothing. */
 #player-shell[data-layout="list"] .track-row[data-inside]{padding-block:0}
 #player-shell[data-layout="list"] .track-row .track-info{flex-direction:column;align-items:stretch;justify-content:flex-start;gap:0;padding-block-start:7px}
 #player-shell[data-layout="list"] .track-row :is(.track-reasons,.track-reasons:empty + .track-components){margin-block-start:3px}
