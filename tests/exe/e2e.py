@@ -28,15 +28,20 @@ outside the player:
   events into what was heard at every change. Two clocks meet there, and each time says which one it is: the
   observer's lines and the test's own times are `clock()` (volume_observer.py: the system's wall clock, to a
   microsecond); the page's log is its Date.now() (the same wall clock as the browser reads it, in whole
-  milliseconds), mapped onto clock() by `ClockLink`, which measures the offset at every read of the page and knows
-  how far it may be off. A stretch shorter than that, plus the moment Windows takes to call the observer
-  (`Ear.shortest`), is too short to put in order, and the checks leave it out. The timeline is the order of the
-  commands as Windows and the page logged them; the audio path after them adds its own delay, which it cannot see.
+  milliseconds), mapped onto clock() by `ClockLink`, which measures the offset at every read of the page, maps each
+  line with the reads just before and after it, and knows how far each may be off. Windows calls the observer a
+  moment after each change; the class measures that delay with sets of its own (`callback_delays`). A stretch
+  shorter than the worst of the two (`Ear.shortest`) is too short to put in order, and the checks leave it out. The
+  timeline is the order of the commands as Windows and the page logged them; the audio path after them adds its own
+  delay, which it cannot see.
+- The listener's level is read at every read of the page, and the waits of a case read the page every quarter of a
+  second (`Ear.wait`), so the level in force at any moment is the last reading before it (`level_in_force`).
 
 Everything Windows-only is imported or started inside functions: on Linux this module imports, and
 tests/exe/test_e2e.py checks the parts that need no Windows.
 """
 import base64
+import bisect
 import itertools
 import json
 import math
@@ -60,6 +65,7 @@ HERE = Path(__file__).resolve().parent
 OBSERVER_SCRIPT = HERE / "volume_observer.py"
 # The workflow copies the player's cache/*.log into the run's artifact and prints the end of each in the job log.
 WINDOWS_LOG = live.PLAYER / "cache" / "e2e-windows.log"
+SESSIONS_LOG = live.PLAYER / "cache" / "e2e-sessions.log"
 CASES_LOG = live.PLAYER / "cache" / "e2e.log"
 VOLUME_STORE = "adhd-player.volume-flow"      # where the page keeps its gain and level (player.html, volume flow)
 
@@ -511,16 +517,17 @@ class WindowsLog:
 
 
 class Observer(WindowsLog):
-    """volume_observer.py running on the exe's Python for as long as this lives."""
+    """volume_observer.py running on the exe's Python for as long as this lives: one process for Windows' events
+    (this log) and one for the audio sessions (`sessions`, a log of its own), so that listing the sessions never
+    delays the events."""
 
-    def __init__(self, path=WINDOWS_LOG, timeout=30):
+    def __init__(self, path=WINDOWS_LOG, sessions_path=SESSIONS_LOG, timeout=30):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         super().__init__(path)
-        self.errors = self.path.with_name(self.path.stem + ".err.log")
-        self._errors = open(self.errors, "ab")
-        self.process = subprocess.Popen([str(live.PYTHON), "-X", "utf8", "-B", str(OBSERVER_SCRIPT), str(self.path),
-                                         str(os.getpid())], cwd=str(live.PLAYER), stdout=subprocess.DEVNULL,
-                                        stderr=self._errors)
+        self.sessions = WindowsLog(sessions_path)
+        self.processes, self._errors = [], []
+        self.errors = self._start(self.path, "events")
+        self.sessions_errors = self._start(self.sessions.path, "sessions")
         start = live.wait_until(lambda: self.last("start") or self.last("error"), timeout, 0.1)
         if not start or start["kind"] != "start":
             self.stop()
@@ -528,9 +535,23 @@ class Observer(WindowsLog):
             raise AssertionError(f"volume_observer.py did not start within {timeout} s: {start}\n{said}")
         self.start = start
 
+    def _start(self, path, mode):
+        errors = path.with_name(path.stem + ".err.log")
+        handle = open(errors, "ab")
+        self._errors.append(handle)
+        self.processes.append(subprocess.Popen(
+            [str(live.PYTHON), "-X", "utf8", "-B", str(OBSERVER_SCRIPT), str(path), str(os.getpid()), mode],
+            cwd=str(live.PLAYER), stdout=subprocess.DEVNULL, stderr=handle))
+        return errors
+
+    def session(self, process, since):
+        return self.sessions.session(process, since)
+
     def stop(self):
-        live.stop(self.process)
-        self._errors.close()
+        for process in self.processes:
+            live.stop(process)
+        for handle in self._errors:
+            handle.close()
 
 
 def db_at_scalar(known, scalar):
@@ -591,41 +612,94 @@ class ClockLink:
     The page logs its changes with Date.now(): the same system wall clock, but read by the browser and cut to whole
     milliseconds. Every read of the page (`Ear.look`) gives a bound: the page read its clock at some moment between
     `before` and `after` on clock(), and its true time lay in [now, now + 1 ms), so clock() minus the page's clock lies
-    in (before - now - 1 ms, after - now]. The bounds of all reads are intersected. If they ever disagree (a clock
-    was set, or the two drift), the link starts again from the newest read and counts a restart. `slack()` is how far
-    a page time mapped with `to_clock` may be off."""
+    in (before - now - 1 ms, after - now]. The bounds of consecutive reads are intersected into a part. If they ever
+    disagree (a clock was set, or the two drift), a new part starts from that read and counts a restart.
+
+    Each read also says how many lines the page's log had then (`total`), so every line is known to lie between two
+    reads. `place` maps a line with the part of those reads: the offset of its own time, not the newest one. A line
+    between two reads of different parts, where the page's clock stepped at some moment nobody saw, is mapped half
+    way between the two parts' offsets, and its slack grows by half the jump."""
 
     def __init__(self):
-        self.low = self.high = None
+        self.parts = []        # [low, high] of clock() minus the page's clock, one per stretch between restarts
+        self.totals = []       # the page's log length at each read that gave one
+        self.read_parts = []   # and the part of that read
         self.restarts = 0
 
-    def add(self, before, page_ms, after):
+    def add(self, before, page_ms, after, total=None):
         page = page_ms / 1000
         low, high = before - page - 0.001, after - page
-        if self.low is None or max(low, self.low) > min(high, self.high):
-            self.restarts += self.low is not None
-            self.low, self.high = low, high
+        part = self.parts[-1] if self.parts else None
+        if part is None or max(low, part[0]) > min(high, part[1]):
+            self.restarts += part is not None
+            self.parts.append([low, high])
         else:
-            self.low, self.high = max(low, self.low), min(high, self.high)
+            part[0], part[1] = max(low, part[0]), min(high, part[1])
+        if total is not None:
+            self.totals.append(total)
+            self.read_parts.append(len(self.parts) - 1)
 
     def known(self):
-        return self.low is not None
+        return bool(self.parts)
+
+    @staticmethod
+    def _offset(part):
+        return (part[0] + part[1]) / 2
+
+    @staticmethod
+    def _slack(part):
+        """Half the width of the bounds, plus half the millisecond that Date.now() drops."""
+        return (part[1] - part[0]) / 2 + 0.0005
 
     def offset(self):
-        return (self.low + self.high) / 2
+        return self._offset(self.parts[-1])
 
     def slack(self):
-        """Half the width of the bounds, plus half the millisecond that Date.now() drops."""
-        return (self.high - self.low) / 2 + 0.0005
+        """How far a page time mapped with the newest part may be off."""
+        return self._slack(self.parts[-1])
 
-    def to_clock(self, page_ms):
-        return page_ms / 1000 + 0.0005 + self.offset()
+    def _around(self, index):
+        """The parts of the reads just before and just after line `index` of the page's log was written."""
+        if index is None or not self.totals:
+            return len(self.parts) - 1, len(self.parts) - 1
+        k = bisect.bisect_right(self.totals, index)       # the first read that already had this line
+        if k == len(self.totals):
+            return self.read_parts[-1], len(self.parts) - 1
+        return self.read_parts[k - 1] if k else self.read_parts[k], self.read_parts[k]
+
+    def _pair_slack(self, first, last):
+        slack = max(self._slack(self.parts[first]), self._slack(self.parts[last]))
+        if first != last:
+            slack += abs(self._offset(self.parts[first]) - self._offset(self.parts[last])) / 2
+        return slack
+
+    def place(self, page_ms, index=None):
+        """(clock() of a page time, how far it may be off). `index`: the line's number in the page's log."""
+        first, last = self._around(index)
+        offset = (self._offset(self.parts[first]) + self._offset(self.parts[last])) / 2
+        return page_ms / 1000 + 0.0005 + offset, self._pair_slack(first, last)
+
+    def to_clock(self, page_ms, index=None):
+        return self.place(page_ms, index)[0]
+
+    def worst_slack(self, count):
+        """The most that any of the first `count` lines of the page's log may be off once mapped."""
+        if not self.parts:
+            return 0.0
+        pairs = {self._around(index) for index in range(count)} or {self._around(None)}
+        return max(self._pair_slack(first, last) for first, last in pairs)
+
+    def jumps(self):
+        """How far the offset moved at each restart, in seconds."""
+        return [abs(self._offset(b) - self._offset(a)) for a, b in zip(self.parts, self.parts[1:])]
 
     def describe(self):
         if not self.known():
             return "the page's clock is not linked yet"
+        jumps = self.jumps()
         return (f"page clock + {self.offset():.4f} s = test clock, within {self.slack() * 1000:.1f} ms "
-                f"({self.restarts} restarts)")
+                f"({self.restarts} restarts" + (f", the largest moved it {max(jumps) * 1000:.1f} ms" if jumps else "")
+                + ")")
 
 
 def heard_timeline(windows, page_log, link, since, until):
@@ -642,8 +716,8 @@ def heard_timeline(windows, page_log, link, since, until):
             db = value
         elif t < until:
             changes.append((t, 0, value))
-    for line in page_log:
-        t = link.to_clock(line[0])
+    for index, line in enumerate(page_log):
+        t = link.to_clock(line[0], index)
         state = (line[2], line[3], line[4])
         if t <= since:
             elements[line[1]] = state
@@ -709,6 +783,45 @@ DRAIN_STEP_DB = -20 * math.log10(0.995)     # 0.0435 dB: the most the drain take
 DRAIN_EVERY_S = 10
 DIP_DB = 0.55                               # one step of the return (0.5 dB), and the drain if it falls in the step
 DIP_S = 1.0                                 # how long a step's dip may last before it counts as quieter for good
+STEP_S = 2.0                                # the return to 50% takes one step every 2 s (R4 of #280)
+LEVEL_GAP_S = 0.5                           # two reads of the level this close: it may have changed at any moment
+                                            # between them (twice Ear.READ_EVERY_S, for a slow read)
+
+
+def is_known(heard):
+    return heard is not None and not math.isnan(heard)
+
+
+def known_share(segments, silences=()):
+    """The share of the time the segments cover, outside `silences` (spans [(start, end)] in which nothing was meant
+    to sound), in which what was heard is known: a number, not silence (None) or an unknown Windows dB (NaN). A check
+    of a timeline in which nothing is known would pass without having checked anything."""
+    total = known = 0.0
+    for start, end, heard in split(segments, [t for span in silences for t in span]):
+        if any(a <= start and end <= b for a, b in silences):
+            continue
+        total += end - start
+        known += end - start if is_known(heard) else 0.0
+    return known / total if total > 0 else 0.0
+
+
+def steady_before(segments, since, period=STEP_S):
+    """What was heard before `since`, where the return check starts from: the highest level that what was heard
+    reached or passed for at least half of the known time in the `period` s before `since`. A step's dip (a few
+    hundred ms of a step period) cannot lower it, as one sample taken inside the dip would; and a louder moment of a
+    wrong order (tens of ms) cannot raise it and so hide the same fault later. A drain step in the period makes it
+    at most DRAIN_STEP_DB higher, which only makes the check more lenient. None when what was heard is known for less
+    than half of the period."""
+    spans = [(max(start, since - period), min(end, since), heard) for start, end, heard in segments
+             if is_known(heard) and min(end, since) > max(start, since - period)]
+    known = sum(end - start for start, end, _ in spans)
+    if known < period / 2:
+        return None
+    held = 0.0
+    for start, end, heard in sorted(spans, key=lambda span: -span[2]):
+        held += end - start
+        if held >= known / 2:
+            return heard
 
 
 def return_problems(segments, first, since, shortest):
@@ -737,22 +850,26 @@ def return_problems(segments, first, since, shortest):
     return problems
 
 
-def level_in_force(levels, start, end):
-    """The listener's level for the stretch from `start` to `end`, from the player's readings [(t, dB)]: the highest
-    of the last reading before it, the readings during it and the first one after it, or None when there is none.
-    The level is read only now and then, so this errs toward the higher level."""
-    values = [v for t, v in levels if v is not None and start <= t <= end]
-    before = [v for t, v in levels if v is not None and t < start]
-    after = [v for t, v in levels if v is not None and t > end]
-    values += before[-1:] + after[:1]
+def level_in_force(levels, start, end, gap=LEVEL_GAP_S):
+    """The listener's level for the stretch from `start` to `end`, which holds no reading (`above_the_level` cuts the
+    timeline at every reading), from the player's readings [(t, dB)]: the last reading at or before `start`. The
+    level may have changed at any moment between two reads, so when the first reading at or after `end` came within
+    `gap` s of that one (or of `start`, before the first reading), the higher of the two counts. None when there is
+    no reading to go by."""
+    readings = [(t, v) for t, v in levels if v is not None]
+    before = [(t, v) for t, v in readings if t <= start][-1:]
+    after = [(t, v) for t, v in readings if t >= end][:1]
+    values = [v for _, v in before]
+    if after and after[0][0] - (before[0][0] if before else start) <= gap:
+        values.append(after[0][1])
     return max(values) if values else None
 
 
 def above_the_level(segments, levels, gestures, shortest, tolerance=0.05):
-    """The stretches in which what was heard rose above the listener's level in force (`level_in_force`) by more
-    than `tolerance` dB for `shortest` s or more, outside `gestures`, the spans [(start, end)] in which the
-    listener's own hand made it louder and the level had not settled yet: [(start, end, most)]."""
-    edges = [t for span in gestures for t in span]
+    """The stretches in which what was heard rose above the listener's level in force (`level_in_force`, at every
+    reading of it) by more than `tolerance` dB for `shortest` s or more, outside `gestures`, the spans [(start, end)]
+    in which the listener's own hand made it louder and the level had not settled yet: [(start, end, most)]."""
+    edges = [t for span in gestures for t in span] + [t for t, v in levels if v is not None]
 
     def excess(start, end, heard):
         if any(a <= start and end <= b for a, b in gestures):
@@ -763,15 +880,33 @@ def above_the_level(segments, levels, gestures, shortest, tolerance=0.05):
     return runs(split(segments, edges), excess, shortest)
 
 
+def callback_delays(sets, events):
+    """How long after each of the harness's own sets of the Windows volume Windows called the observer: for each
+    [percent, before, after] of `hand_steps` (clock() just before and just after SetMasterVolumeLevelScalar), the
+    first of the observer's `events` at that scalar from `before` on and before the next set began, as its "t"
+    minus `before`. That is the most the event's "t" can be late, the time the set itself took included. A set that
+    left the volume where it was makes no event and gives no delay."""
+    delays = []
+    for k, (percent, before, _after) in enumerate(sets):
+        until = sets[k + 1][1] if k + 1 < len(sets) else before + 1.0
+        match = next((e for e in events if before <= e["t"] < until and abs(e["scalar"] - percent / 100) < 0.006),
+                     None)
+        if match:
+            delays.append(match["t"] - before)
+    return delays
+
+
 class Ear:
     """What the listener hears and the level they set, read by the harness (see the module's docstring)."""
 
     GAP_S = 0.1          # how long Windows' events get to reach the observer's file before a reading is trusted
-    CALLBACK_S = 0.005   # how long after a change Windows may call the observer, and so how far its "t" may be late
+    CALLBACK_S = 0.005   # the least the timeline allows for Windows calling the observer late (its "t" is late)
+    READ_EVERY_S = 0.25  # how often `wait` reads the page and the level
 
-    def __init__(self, observer, page, timeline, level_from=None):
+    def __init__(self, observer, page, timeline, level_from=None, delays=()):
         self.observer, self.page, self.timeline = observer, page, timeline
         self.link, self.page_log, self.levels = ClockLink(), [], []
+        self.delays = list(delays)       # how late Windows called the observer after the harness's own sets
         if level_from is None:
             # The volume owner of #285 answers this route; today's worker answers 404. #285's contract: an empty
             # or missing token answers at once (level() relies on that); the longer wait here only keeps a slow
@@ -784,17 +919,30 @@ class Ear:
         return self.observer.latest()
 
     def look(self):
-        """One read of the page: what plays, and the new lines of its volume log. Links the page's clock."""
+        """One read of the page: what plays, and the new lines of its volume log. Links the page's clock, and reads
+        the listener's level too, so that readings of it are as dense as the reads of the page."""
         before = clock()
         state = self.page.state(len(self.page_log)) or {}
         after = clock()
-        if state.get("now") is not None:
-            self.link.add(before, state["now"], after)
         if state.get("total", len(self.page_log)) < len(self.page_log):
             raise AssertionError(f"the page reloaded during the case: its volume log has {state['total']} lines, "
                                  f"{len(self.page_log)} were read before")
+        if state.get("now") is not None:
+            self.link.add(before, state["now"], after, state.get("total"))
         self.page_log.extend(state.get("log") or [])
+        self.levels.append((clock(), self._level()))
         return state, before, after
+
+    def wait(self, seconds):
+        """Wait `seconds`, reading the page and the level every READ_EVERY_S on the way."""
+        end = clock() + max(0.0, seconds)
+        while True:
+            left = end - clock()
+            if left <= 0:
+                return
+            if left > 0.05:
+                self.look()
+            time.sleep(max(0.0, min(self.READ_EVERY_S, end - clock())))
 
     def heard(self, tries=8):
         """Windows' dB at the moment the playing element's volume was read, plus that volume in dB; None while
@@ -815,29 +963,45 @@ class Ear:
         self.timeline.note("heard", unsteady=True)
         return None
 
-    def level(self):
-        """The listener's level in dB as the player keeps it, or None while it has none."""
+    def _level(self):
         if self.level_from == "owner":
             status, body = live.api("/api/volume/state?token=", timeout=3)
             if status is None:
                 raise AssertionError("GET /api/volume/state?token= did not answer within 3 s: the volume owner (#285) "
                                      "must answer an empty token at once")
             body = body if isinstance(body, dict) else {}
-            value = body.get("levelDb", (body.get("state") or {}).get("levelDb"))
-        else:
-            value = (self.page.own_volume() or {}).get("ceilingDb")
+            return body.get("levelDb", (body.get("state") or {}).get("levelDb"))
+        return (self.page.own_volume() or {}).get("ceilingDb")
+
+    def level(self):
+        """The listener's level in dB as the player keeps it, or None while it has none."""
+        value = self._level()
         self.levels.append((clock(), value))
         self.timeline.note("level", source=self.level_from, level=value)
         return value
 
-    def shortest(self):
-        """The shortest stretch the timeline can tell from a wrong order of the two clocks: the page clock's slack
-        plus Windows' delay in calling the observer."""
-        return (self.link.slack() if self.link.known() else 0.0) + self.CALLBACK_S
+    def callback_s(self):
+        """How late the timeline allows Windows to call the observer: CALLBACK_S, or twice the worst delay measured
+        after the harness's own sets if that is more."""
+        return max([self.CALLBACK_S] + [2 * delay for delay in self.delays])
 
-    def segments(self, since):
-        """heard_timeline from `since` (clock()) to now, with the page's newest lines and Windows' lines up to now."""
-        until = clock()
+    def shortest(self):
+        """The shortest stretch the timeline can tell from a wrong order of the two clocks: the most any line of the
+        page's log may be off once mapped, plus how late Windows may call the observer."""
+        return self.link.worst_slack(len(self.page_log)) + self.callback_s()
+
+    def describe_clocks(self):
+        """The clocks line of a failure message and of cache/e2e.log."""
+        measured = (f"Windows called the observer at most {max(self.delays) * 1000:.2f} ms after the harness's own "
+                    f"sets ({len(self.delays)} measured)" if self.delays else
+                    "Windows' delay in calling the observer was not measured")
+        return (f"{self.link.describe()}; {measured}; stretches shorter than {self.shortest() * 1000:.1f} ms are "
+                "left out")
+
+    def segments(self, since, until=None):
+        """heard_timeline from `since` to `until` (clock(); by default now), with the page's newest lines and
+        Windows' lines up to now."""
+        until = clock() if until is None else until
         self.look()
         time.sleep(self.GAP_S)
         return heard_timeline(self.observer.db_changes(), self.page_log, self.link, since, until)
@@ -901,15 +1065,29 @@ class Mouse:
 def hand_steps(points):
     """Another program moves the Windows volume as a hand on the slider would: for each (percent, seconds) of
     `points`, set that percent, then wait that long. With no event context (GUID_NULL), in one process of the exe's
-    Python, so the waits are what they say."""
-    live.bundled(
+    Python, so the waits are what they say. Returns [percent, before, after] for every set: clock() just before and
+    just after it, for `callback_delays`."""
+    return live.bundled(
         "import time\n"
+        "sys.path.append(%r)\n"
+        "from volume_observer import clock\n"
         "from pycaw.pycaw import AudioUtilities\n"
         "endpoint = AudioUtilities.GetSpeakers().EndpointVolume\n"
+        "sets = []\n"
         "for percent, wait in %r:\n"
+        "    before = clock()\n"
         "    endpoint.SetMasterVolumeLevelScalar(percent / 100.0, None)\n"
+        "    sets.append([percent, before, clock()])\n"
         "    time.sleep(wait)\n"
-        "print('[]')" % ([(float(percent), float(wait)) for percent, wait in points],))
+        "print(json.dumps(sets))" % (str(HERE), [(float(percent), float(wait)) for percent, wait in points]))
+
+
+def measure_callback(observer, rounds=5):
+    """Windows' delay in calling the observer, measured with sets of the harness's own: 52% and back to 50%, `rounds`
+    times, before the player starts. Returns the delays in seconds (`callback_delays`)."""
+    sets = hand_steps([(52, 0.15), (50, 0.15)] * rounds)
+    time.sleep(0.3)
+    return callback_delays(sets, observer.events(sets[0][1] - 0.01))
 
 
 def ramp(start, end, steps=10, seconds=1.0):

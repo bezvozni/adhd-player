@@ -13,8 +13,8 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | `front_window.py` | the window those tests put in front |
 | `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw; the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
 | `test_volume_e2e_live.py` | the volume rules end to end (#283): the exe's worker and keys at the listener's integrity level, the real page playing tones in the runner's Edge, real key presses, the mouse wheel and hand-made Windows changes, and what is heard read from Windows and the browser, not from the player. Each case, and the whole of it, is checked at every change of Windows and of the gain. Cases that today's code fails are marked `live.known` with #285 or #286 |
-| `e2e.py` | the end-to-end test's harness and why it is built so: Edge over the DevTools protocol, the tones it answers for the worker, the readers of Windows and the page (every change of an audio element's volume, on the page's clock, linked to the test's), what was heard at every change; writes the player's `cache/e2e.log` (each case's readings) and `cache/e2e-windows.log` |
-| `volume_observer.py` | Windows' own volume change events as JSON lines, with whether the change came without an event context, and the audio sessions on the endpoint; runs on the bundled Python for the end-to-end test. Its `clock()` is the precise wall clock that the harness uses too |
+| `e2e.py` | the end-to-end test's harness and why it is built so: Edge over the DevTools protocol, the tones it answers for the worker, the readers of Windows and the page (every change of an audio element's volume, on the page's clock, linked to the test's at every read), the listener's level read as often as the page, what was heard at every change, and how late Windows calls the observer; writes the player's `cache/e2e.log` (each case's readings), `cache/e2e-windows.log` and `cache/e2e-sessions.log` |
+| `volume_observer.py` | Windows' own volume change events as JSON lines, with whether the change came without an event context; and, in a second process so that it never delays the events, the audio sessions on the endpoint. Runs on the bundled Python for the end-to-end test. Its `clock()` is the precise wall clock that the harness uses too |
 | `test_e2e.py` | the parts of the end-to-end harness that need no Windows, offline (runs everywhere), the observer with a stand-in pycaw, and the injected page script under Node when Node is there |
 | `live.py` | the guard `ONLY_ON_CI`, the mark `known`, key presses (SendInput), the stand-in worker, the bundled Python |
 | `volume_probe.py` | step by step registration for Windows' volume change events; the volume test runs it when the wait did not wake |
@@ -34,12 +34,14 @@ with `ADHD_EXE_DIR` (the unpacked exe) and `ADHD_EXE_LIVE=1`. To repeat one test
 Run workflow, and give its name, e.g. `tests.exe.test_keys_live.PlayerKeys.test_a_tap_on_right_ctrl_is_next_track`.
 
 The end-to-end volume test also needs the runner's Edge (it ships with the Windows image) and websocket-client in the
-runner's Python, which the workflow installs at the exe's pinned version. Before its cases, the class checks the
-runner once: a page in Edge sounds, the worker names it the active page, and Windows lists an active msedge.exe
-audio session on the observed endpoint; a runner that fails this fails the class, not every case. Each case opens
-Edge with a fresh profile and takes about 10-45 s; the whole class about four minutes. When a case fails, its
-readings are in the player's `cache/e2e.log` and Windows' own events in `cache/e2e-windows.log`, both in the run's
-artifact and at the end of the job log.
+runner's Python, which the workflow installs at the exe's pinned version. Before the player starts, the class sets the
+Windows volume ten times itself and measures how late Windows calls the observer; the failure messages give the worst
+delay on their `Clocks:` line. Before its cases, the class checks the runner once: a page in Edge sounds, the worker
+names it the active page, and Windows lists an active msedge.exe audio session on the observed endpoint; a runner
+that fails this fails the class, not every case. Each case opens Edge with a fresh profile and takes about 10-45 s;
+the whole class about four minutes. When a case fails, its readings are in the player's `cache/e2e.log`, Windows'
+own events in `cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact
+and at the end of the job log.
 
 ## Findings
 

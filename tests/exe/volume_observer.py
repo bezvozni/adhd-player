@@ -1,6 +1,6 @@
 """Windows' own record of the master volume, for the live end-to-end volume test (tests/exe/test_volume_e2e_live.py).
 
-    <player>/runtime/python/python.exe volume_observer.py <out.jsonl> <parent pid>
+    <player>/runtime/python/python.exe volume_observer.py <out.jsonl> <parent pid> [events|sessions]
 
 The end-to-end test does not take the player's word for the Windows volume. This process registers with Windows for
 the master volume's change events (IAudioEndpointVolumeCallback) and appends one JSON line to <out.jsonl> for each:
@@ -14,8 +14,12 @@ process reads the same clock (tests/exe/e2e.py imports `clock` from here), so th
 `db` is read right after the event and is null when Windows had moved on by then (the next line has it). A set made
 with no event context (pycaw with None, as today's player code and a hand stand-in do) arrives with GUID_NULL; a set
 the new volume owner makes carries its own GUID (design of #280). Lines of other kinds: "start" (the endpoint, its
-range and step, the COM apartment), "read" (a change seen by the 0.2 s re-read with no event for it), "sessions"
-(every 5 s: which programs have an audio session on the endpoint and whether it is active) and "error".
+range and step, the COM apartment), "read" (a change seen by the 0.2 s re-read with no event for it) and "error".
+
+With `sessions` it writes, to its own file, a "sessions" line every 5 s instead: which programs have an audio session
+on the endpoint and whether it is active. That listing asks every audio program's process for its name and runs
+Python for tens of milliseconds, so it is a process of its own: Windows' callback needs this process's GIL to run, and
+a listing on a thread here would make the event's "t" late by as long as it held it.
 
 It runs on the exe's bundled Python because that is where comtypes and pycaw are, and it uses the multithreaded
 apartment so Windows can call it without a message loop. The callback only copies what Windows hands it: the
@@ -73,18 +77,54 @@ def apartment():
     return {0: "STA", 1: "MTA", 2: "NA", 3: "main STA"}.get(kind.value, kind.value)
 
 
-def main(out, parent):
+def writer(out):
     lock = threading.Lock()
 
     def write(line):
         text = json.dumps(line, ensure_ascii=False) + "\n"
-        with lock, open(out, "a", encoding="utf-8") as f:   # two threads write; one line must never split another
+        with lock, open(out, "a", encoding="utf-8") as f:   # one line must never split another
             f.write(text)
+    return write
 
+
+def sessions(out, parent):
+    """Every SESSIONS_EVERY_S, a "sessions" line: the programs with an audio session on the default endpoint, the one
+    whose volume the events are about, and whether each is active. Ends when `parent` is gone."""
+    write = writer(out)
+    try:
+        sys.coinit_flags = 0          # COINIT_MULTITHREADED, as in main()
+        import comtypes               # noqa: F401  initialises COM on this thread
+        import psutil
+        from pycaw.pycaw import AudioUtilities
+    except Exception:
+        write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
+        return 1
+    while True:
+        try:
+            seen = []
+            for session in AudioUtilities.GetAllSessions():
+                process = session.Process
+                seen.append({"pid": session.ProcessId, "process": process.name() if process else None,
+                             "active": session.State == 1})
+            write({"kind": "sessions", "t": clock(), "sessions": seen})
+        except Exception as error:
+            write({"kind": "sessions", "t": clock(), "error": f"{type(error).__name__}: {error}"})
+        until = time.monotonic() + SESSIONS_EVERY_S
+        while True:
+            if not psutil.pid_exists(parent):
+                return 0
+            left = until - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(1.0, left))
+
+
+def main(out, parent):
+    write = writer(out)
     events = queue.SimpleQueue()
     try:
         sys.coinit_flags = 0          # COINIT_MULTITHREADED: comtypes initialises COM this way when first imported
-        import comtypes               # initialises COM on this thread
+        import comtypes               # noqa: F401  initialises COM on this thread
         import psutil
         from pycaw.callbacks import AudioEndpointVolumeCallback
         from pycaw.pycaw import AudioUtilities
@@ -114,27 +154,6 @@ def main(out, parent):
         write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
         return 1
 
-    def list_sessions():
-        # Listing the sessions asks every audio program's process for its name and takes tens of milliseconds, so it
-        # runs on its own thread: the event lines must reach the file at once, because the test trusts a reading only
-        # when no event line around it arrives within a tenth of a second (Ear.GAP_S in e2e.py).
-        try:
-            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-        except Exception:             # the thread still joins the process's multithreaded apartment implicitly
-            write({"kind": "error", "t": clock(), "text": traceback.format_exc()})
-        while True:
-            try:
-                seen = []
-                for session in AudioUtilities.GetAllSessions():
-                    process = session.Process
-                    seen.append({"pid": session.ProcessId, "process": process.name() if process else None,
-                                 "active": session.State == 1})
-                write({"kind": "sessions", "t": clock(), "sessions": seen})
-            except Exception as error:
-                write({"kind": "sessions", "t": clock(), "error": f"{type(error).__name__}: {error}"})
-            time.sleep(SESSIONS_EVERY_S)
-
-    threading.Thread(target=list_sessions, daemon=True).start()
     last, failed, alive_at = (db, scalar, muted), None, time.monotonic()
     while True:
         try:
@@ -167,4 +186,5 @@ def main(out, parent):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], int(sys.argv[2])))
+    mode = sys.argv[3] if len(sys.argv) > 3 else "events"
+    sys.exit((sessions if mode == "sessions" else main)(sys.argv[1], int(sys.argv[2])))
