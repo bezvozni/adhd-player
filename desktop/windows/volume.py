@@ -277,7 +277,7 @@ class Endpoint:
     reacquire after a failure makes a new device enumerator, and Windows can still deliver the switch to the old
     one, whose callback then puts nothing on the queue. If the ids are the same, the reading goes to
     flow.reading(db, pct, muted, now) like any reading, as None, None, False when there is none.
-    A device() sent with no reading needs nothing more. While it leads, the flow applies the silence clamp (R7) at
+    A device() sent with no reading needs nothing more. While the flow leads, it applies the silence clamp (R7) at
     the first finite reading after Windows was unknown, as device() does, so the next flow.reading() of that same
     device cannot leave the music above its level.
     """
