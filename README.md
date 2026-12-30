@@ -40,6 +40,14 @@ alone: Ctrl+C never touches the player.
 | Left Ctrl | louder by a third of what is left up to your level; counts as a like | 300 ms: Windows volume down |
 | Both together | show the player window; keep holding to assign new keys | |
 
+Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so
+the keys are silent there until you turn on **Клавиши поверх окон администратора** in the tray menu. Windows asks for
+consent once; after that a small helper hands over the two player keys from such windows. Of the other keys it tells
+only that one went down while a player key is held, never which
+([ADR-0008](docs/adr/0008-keys-over-administrator-windows.md)). It covers keys that type nothing: Ctrl, Alt, Shift, F1-F24,
+arrows, media keys. New keys can be assigned only over an ordinary window. The helper lies in Program Files: turn the
+menu item off before you delete the player, and it is gone too.
+
 Your level is set with the Windows volume; the player then quietly brings Windows back to 50% and adjusts its own
 gain ([dev/volume-flow.md](dev/volume-flow.md)).
 
@@ -103,5 +111,4 @@ The `Visual` workflow runs them on every pull request and every three hours.
 ## Contributing
 
 Fork it, change it in your own words with a coding agent, and send one tested change back:
-[CONTRIBUTING.md](CONTRIBUTING.md). Agents follow [AGENTS.md](AGENTS.md) and pick up the current state of the work
-from [docs/HANDOFF.md](docs/HANDOFF.md).
+[CONTRIBUTING.md](CONTRIBUTING.md). Agents follow [AGENTS.md](AGENTS.md); the open work is in the issues.
