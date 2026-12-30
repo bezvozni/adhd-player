@@ -1305,6 +1305,7 @@ let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or
 let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
 let handAt=0, handStartDb=null, handFrom=null;   // the listener's current gesture on the Windows volume, and where it began
 let tapAt=-Infinity, handTap=false;   // the last volume-key tap; whether the gesture began near one or held one
+let handStartLevel=null;              // where the gesture began in Windows points (the volume keys move 2 points)
 let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
 try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
   if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
@@ -1352,17 +1353,20 @@ async function setSystem(body){
 }
 // The listener moved the Windows volume (seen by the poll). The gesture counts once, when it settles (issue #275).
 function handMoved(db, now=Date.now()){
-  if(handStartDb===null){ handStartDb=lastDb; handFrom=volumeMoment(); handTap=now-tapAt<TAP_NEAR_MS }
+  if(handStartDb===null){ handStartDb=lastDb; handStartLevel=Number.isFinite(lastLevel)?lastLevel:null; handFrom=volumeMoment();
+    handTap=now-tapAt<TAP_NEAR_MS }
   handAt=now; lastDb=db;
 }
 // The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. A reading that
-// arrived late and came back nets nothing. Near a volume-key tap, less than RAISE_DB either way is the key's own
-// Windows flyout (+2 points and -2, or Volume Up clipped at 100%), not the hand: it changes nothing. Otherwise what
-// they hear now is their level, and a raise of RAISE_DB or more is one like, at the moment it began.
+// arrived late and came back nets nothing. Near a volume-key tap, the key's own Windows flyout (+2 points and -2, or
+// Volume Up clipped at 100%) is not the hand and changes nothing: less than RAISE_DB either way, or back where it
+// began in Windows points (once the key moved Windows between the two presses, they are equal in points, not in dB).
+// Otherwise what they hear now is their level, and a raise of RAISE_DB or more is one like, at the moment it began.
 function handSettled(now=Date.now()){
   const net=lastDb-handStartDb, from=handFrom, tap=handTap;
-  handStartDb=null; handFrom=null; handTap=false;
-  if(Math.abs(net)<0.01||(tap&&Math.abs(net)<RAISE_DB)) return;
+  const points=handStartLevel!==null&&Number.isFinite(lastLevel)?lastLevel-handStartLevel:null;
+  handStartDb=null; handFrom=null; handTap=false; handStartLevel=null;
+  if(Math.abs(net)<0.01||(tap&&(Math.abs(net)<RAISE_DB||(points!==null&&Math.abs(points)<=1)))) return;
   if(net>=RAISE_DB){ noteVolumeRaise(now); volumeFeedback(from) }
   ceilingDb=lastDb+gainDb;   // what they hear now is their level
 }
@@ -1412,7 +1416,9 @@ async function volumeKey(now=Date.now()){
   const up=Math.min(ceilingDb-heard, ceilingDb+20*Math.log10(r+(1-r)/3)-heard);
   const toGain=Math.min(up,-gainDb), toWindows=up-toGain;
   // The key's own Windows step is not the hand: a gesture that is still settling keeps its net change.
-  if(toWindows>0.01){ const was=lastDb; await setSystem({db:lastDb+toWindows}); if(handStartDb!==null) handStartDb+=lastDb-was }
+  if(toWindows>0.01){ const was=lastDb, wasLevel=lastLevel; await setSystem({db:lastDb+toWindows});
+    if(handStartDb!==null){ handStartDb+=lastDb-was;
+      handStartLevel=handStartLevel!==null&&Number.isFinite(wasLevel)&&Number.isFinite(lastLevel)?handStartLevel+lastLevel-wasLevel:null } }
   gainDb=Math.min(0,gainDb+toGain); applyGain();
   noteVolumeRaise(); volumeFeedback(); saveVolumeFlow(); renderVolume();
   return true;
@@ -1424,9 +1430,9 @@ async function pollVolume(now=Date.now(),seen=null){
     if(!LIVE.alive()) return;   // the gain of the shared files belongs to the newer page now
     const db=data?.db;
     if(!Number.isFinite(db)||volumeSetting) return;
-    if(Number.isFinite(data.volume)) lastLevel=data.volume;
     if(lastDb===null){ lastDb=db; if(ceilingDb===null||ceilingDb<db+gainDb) ceilingDb=db+gainDb; applyGain() }
-    else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);
+    else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);   // before lastLevel moves: the gesture began at the old one
+    if(Number.isFinite(data.volume)) lastLevel=data.volume;
     if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled(now);
     if(handStartDb===null) await moveStep(now);
     renderVolume();

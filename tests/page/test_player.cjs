@@ -728,7 +728,7 @@ async function testVolumeGestures(){
   const likes=()=>run("gCalls.filter(c=>c.url==='/api/volume-event').map(c=>c.body)");
   // The return to 50% is held off (lastMoveAt in the future) so only the gesture rules act.
   const start=(pct,gain,ceiling)=>run(`winPct=${pct}; lastDb=Math.round(winDb()*1000)/1000; lastLevel=${pct}; gainDb=${gain};
-    ceilingDb=${ceiling}; handStartDb=null; handFrom=null; tapAt=-Infinity; handTap=false; lastMoveAt=${t}+1e12;
+    ceilingDb=${ceiling}; handStartDb=null; handFrom=null; handStartLevel=null; tapAt=-Infinity; handTap=false; lastMoveAt=${t}+1e12;
     moveStuck=0; volumeSetting=false; raiseTimes=[]; gCalls=[]`);
   const tap=()=>run(`volumeKey(${t})`);
   const settle=async ()=>{ await poll(4000); await poll(1000) };
@@ -757,6 +757,19 @@ async function testVolumeGestures(){
   run('pressKey(2); pressKey(-2)'); await poll(200); await settle();
   near(run('ceilingDb'),0,'The clipped flyout at 100% does not lower their level');
   assert.equal(likes().length,0,'and records no raise');
+  // A tap dropped while the player's own step is on its way still marks the flyout keys.py presses.
+  start(100,0,0);
+  run('volumeSetting=true'); assert.equal(await tap(),false,'The tap is dropped'); run('volumeSetting=false');
+  run('pressKey(2); pressKey(-2)'); await poll(200); await settle();
+  near(run('ceilingDb'),0,'A dropped tap still marks the flyout');
+  // Low on the taper the flyout's two presses differ in dB once the key moved Windows between them; in points they
+  // cancel, so it is still the flyout and not a raise by hand.
+  for(const [pct,level] of [[20,-6],[15,-6],[10,-10]]){
+    start(pct,0,level);
+    run('pressKey(2)'); await poll(200); await tap(); run('pressKey(-2)'); await poll(200); await settle();
+    near(run('ceilingDb'),level,`At ${pct}% the flyout around a tap that moves Windows sets no level`);
+    assert.equal(likes().length,1,`At ${pct}%: one tap, one like`);
+  }
   // Away from a tap a small change is the hand: a nudge up under RAISE_DB sets their level but is no like.
   start(50,-6,-16.33);
   for(let i=0;i<5;i++){ run('winPct=100*Math.pow(10,(winDb()+0.06)/34.32)'); await poll(300) }
@@ -803,7 +816,7 @@ async function testVolumeGestures(){
   run('handAt=Date.now()-2*SETTLE_MS-1');
   assert.notEqual(run('LIVE.handover()'),null,'but not for ever');
   run(`api=gPrevApi; X=gPrevX; cur=gPrevCur; gainDb=0; lastDb=null; lastLevel=null; ceilingDb=null; handStartDb=null;
-    handFrom=null; tapAt=-Infinity; handTap=false; handAt=0; lastMoveAt=0; raiseTimes=[]`);
+    handFrom=null; handStartLevel=null; tapAt=-Infinity; handTap=false; handAt=0; lastMoveAt=0; raiseTimes=[]`);
 }
 // The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
 // to do with a system ffmpeg that does not fit; the answer goes to the worker.
