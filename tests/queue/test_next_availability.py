@@ -98,9 +98,10 @@ def _old_status(con, exclude=(), *_added_later):
             'reserve_target': local_audio.READY_RESERVE}
 
 
-def _old_exploration_options(con, current, source_by_id, blocked, parked, plan, profile, *_added_later):
+def _old_exploration_options(con, current, blocked, parked, plan, profile, *_added_later):
     mode = player.selection_mode()
     with music._lock:
+        source_by_id = dict(con.execute('select videoId,source from pool'))   # read by the caller before issue #292
         top_rows = player._top_source_candidates(con, blocked) if mode == 'source_only' else []
         rows = con.execute('''select a.videoId,a.title,a.artists from local_audio a
             left join disliked d on d.videoId=a.videoId where a.state='ready' and a.retained=0 and d.videoId is null

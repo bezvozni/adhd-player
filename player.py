@@ -192,6 +192,19 @@ def _real_sources(con, video_ids):
     return dict(rows)
 
 
+def _pool_sources(con, video_ids):
+    """The pool's source of each of these videoIds ({videoId: source}; one not in the pool is left out). SQLite builds
+    the map and Python fetches it as one row, however many ids are asked: Python's sqlite3 gives up the GIL for each
+    row it fetches, so while other threads keep Python busy, a read of one row per track (the whole pool, as the queue
+    request read it before) held music._lock for tens of seconds (issue #292)."""
+    ids = list(video_ids)
+    if not ids:
+        return {}
+    found = con.execute('select json_group_object(videoId, source) from pool '
+                        'where videoId in (select value from json_each(?))', (json.dumps(ids),)).fetchone()[0]
+    return json.loads(found)
+
+
 def _top_source_candidates(con, blocked, limit=48, per_source=4):
     """Fetch unplayed ready tracks directly from proven positive-reward real sources (M69)."""
     if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
@@ -282,7 +295,7 @@ def _start_fraction(track, rapid):
     return 0
 
 
-def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile, playable):
+def _exploration_options(con, current, blocked, parked, plan, profile, playable):
     """Return playable options and their distances, without admitting a next track."""
     mode = selection_mode()
     with music._lock:
@@ -304,8 +317,7 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
     cached = playable['cloud'] if playable['cloud_primary'] else None
     options, picked, cold = [], [], []
     for start in range(0, len(combined_rows), pool_target):
-        chunk = [dict(videoId=vid, title=title, artists=artists, source=source_by_id.get(vid) or '',
-                      platform=catalog.player_identity(vid)[0])
+        chunk = [dict(videoId=vid, title=title, artists=artists, source='', platform=catalog.player_identity(vid)[0])
                  for vid, title, artists in combined_rows[start:start + pool_target]
                  if not music.title_rules_fail(title, artists or '')]
         if cached is not None:
@@ -321,7 +333,11 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
     if cold:
         local_audio.prefetch(con, cold)
     with music._lock:
+        # The pool's sources of the options kept and of the current track only, not of every track walked (#292)
+        origins = _pool_sources(con, [t['videoId'] for t in options] + [current])
         real_src = _real_sources(con, [t['videoId'] for t in options])
+    for t in options:
+        t['source'] = origins.get(t['videoId']) or ''
     cluster_by_id = {
         t['videoId']: real_src.get(t['videoId']) or (t['source'] if t['source'] not in _GENERIC_SOURCES else '')
         for t in options
@@ -333,7 +349,7 @@ def _exploration_options(con, current, source_by_id, blocked, parked, plan, prof
     bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
                           trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'], mode=mode)
     chosen = _diverse_pick(bets, reserve, cluster_by_id, reserve_explore=(mode == 'source_only'))
-    reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=source_by_id.get(current) or '')
+    reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=origins.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
     by_id = {t['videoId']: t for t in chosen}
@@ -460,8 +476,9 @@ def _next_tracks(n, current, view, explore, settled):
                 now = time.time()
                 plan = _timed('policy', play_queue.policy, con, now)
                 con.commit()   # a new database's first policy row; no write transaction stays open across the reads
-                src = dict(con.execute('select videoId,source from pool'))
-                profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], len(src))
+                # The catalog size is a count: no row per track of the pool (#292)
+                size = con.execute('select count(*) from pool').fetchone()[0]
+                profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], size)
                 committed = play_queue.snapshot(con)
                 parked = {t['videoId'] for t in committed}
                 blocked = unavailable | {current} | parked
@@ -475,7 +492,7 @@ def _next_tracks(n, current, view, explore, settled):
                 if settled and plan['skip_burst']:
                     plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
                 reserve = plan['discovery_reserve']
-                options = _exploration_options(con, current, src, blocked, parked, plan, profile, playable)
+                options = _exploration_options(con, current, blocked, parked, plan, profile, playable)
                 planned = []
                 if trust > .5 or plan['skip_burst'] or not options:
                     eligible = list(_eligible_committed(con, committed, current, unavailable))
@@ -495,9 +512,10 @@ def _next_tracks(n, current, view, explore, settled):
                 return {**profile, 'tracks': _not_started(planned), 'exploration': _not_started(options),
                         'selection_depth': 1, 'single_next': True,
                         'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
-            extra = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=src.get(current) or ''),
-                     retention.reward('early', 3, 0)) if anchor else None
             with music._lock:
+                extra = (dict(videoId=current, title=anchor[0], artists=anchor[1],
+                              source=_pool_sources(con, [current]).get(current) or ''),
+                         retention.reward('early', 3, 0)) if anchor else None
                 key = (f"{profile['selection_trust']}:{plan['rapid_skipping']}:{current if extra else ''}:"
                        f"{play_queue.pricing_key(con)}:{jev_mood.revision(con)}")
             if not explore and committed and key != priced and (n != 0 or target > 1):
@@ -516,6 +534,8 @@ def _next_tracks(n, current, view, explore, settled):
             if admit or (n == 0 and files['draft_available'] < reserve_target) or prepare_primary:
                 candidates = []
                 pool = music.pool_ready(con)
+                with music._lock:
+                    origins = _pool_sources(con, [t['videoId'] for t in pool])
                 if plan['rapid_skipping']:
                     pool = sorted(pool, key=lambda t: not t['videoId'].startswith('tt:'))
                 for t in pool:
@@ -524,7 +544,7 @@ def _next_tracks(n, current, view, explore, settled):
                         continue
                     if ':' not in v and not music.re.fullmatch(r'[A-Za-z0-9_-]{11}', v):
                         continue
-                    candidates.append(dict(t, source=(src.get(v) or '')[:120],
+                    candidates.append(dict(t, source=(origins.get(v) or '')[:120],
                         platform='spotify' if v.startswith('sp:') else 'soundcloud' if v.startswith('sc:') else 'tiktok' if v.startswith('tt:') else 'youtube'))
                 if target == 1 and not plan['rapid_skipping']:
                     candidates = _discovery_order(candidates)
