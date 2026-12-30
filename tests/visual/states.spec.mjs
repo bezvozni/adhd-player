@@ -213,6 +213,20 @@ test.describe('silence', () => {
     await player.check('paused-late');
   });
 
+  // Issue #113: a long title wraps to two rows and pushes the status down; the card still stops where the status ends.
+  test('the listener pauses late in a track with a long title', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'ivory');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    await player.open();
+    await player.untilHeard('ivory');
+    await player.untilDrawn();
+    await player.holdAt(150);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-late-long-title');
+  });
+
   test('the listener pauses the only track there is', async ({ player, standin }) => {
     standin.ready(1);
     await player.open();

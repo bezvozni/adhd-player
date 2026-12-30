@@ -2420,6 +2420,17 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
   assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  // Issue #113: late in a track (8 px of card left) the status keeps its row: the card stops sliding out at two rows
+  // (57 px where nothing can be measured) as soon as the status is set, and goes on when it is cleared. A notice
+  // holds no room, so an old one does not stop the card on later tracks.
+  const card=code=>vm.runInContext(code+"; $('track-current').style.height",context);
+  vm.runInContext(`document.documentElement.clientWidth=600; listMode=true; $('notice').textContent='';
+    X={pos:()=>90,dur:()=>100,seek(){},play(){},pause(){}}; cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a',duration:100}`,context);
+  assert.equal(card("status(''); fit()"),'8px');
+  assert.equal(card("status('Emergency pause · Resume when ready')"),'57px','the status keeps its row at once');
+  assert.equal(card("status('')"),'8px','and the card goes on when it is cleared');
+  assert.equal(card("$('notice').textContent='Could not play “t” · 2 · Skipping'; fit()"),'8px','a notice holds no room');
+  vm.runInContext("$('notice').textContent=''; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});

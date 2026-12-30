@@ -579,6 +579,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   length, in a waiting card), the explanation, the parts of the bet. Rows wrap. A row that does not fit above the
   card's bottom edge is hidden whole, never cut, so the title of the current track stays until the card is lower than
   the title (#112; `ui/queue-view.js` `cardRowEnds`; visual claim "nothing in the playlist is cut off").
+- While the status line has text, the current card stops sliding out where the row of the clock and the status ends
+  (measured, so a title on two rows raises it; 57 px where nothing can be measured) and goes on when the status is
+  cleared. Informational texts (playing from the library, a Like, a restored track) hold it too. The notice holds no
+  room (#113; `ui/queue-view.js` `statusFloor`; `test_player.cjs`; visual states "the listener pauses late in a
+  track", with and without a long title).
 
 ### 11.4 Track card
 

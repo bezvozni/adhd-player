@@ -230,10 +230,14 @@ export function mount(host){
   // With no track the card of the current track still says what is going on ("No track ready" and the status
   // line), so it keeps a height at which both lines can be read.
   const NO_TRACK_CARD_PX=64;
-  // Issue #113: while the status or the notice has something to say (a pause, a wait, an error, a restored track),
-  // the card of the current track stops sliding out at the height of two rows, the title's and the status's, so the
-  // reason is readable for as long as it stands, late in a track too. When the status is cleared the card goes on.
-  const LIST_SAYS_PX=57;
+  // Issue #113: while the status line has text, the card of the current track stops sliding out where the row of the
+  // clock and the status ends, so what it says can be read for as long as it stands, late in a track too. That holds
+  // for the informational texts as well (playing from the library, a Like, a restored track): they stay until the
+  // player clears them, often at the next track. The notice holds no room: it goes with the clock's row, so an old
+  // notice does not stop the card on the tracks after it. The floor is measured (a long title wraps to two rows and
+  // pushes the status down); LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can
+  // be measured the floor is two rows: 7 px above + a 19 px title + 3 px gap + 3 px margin + an 18 px status + 7 px.
+  const LIST_EDGE_PX=7, LIST_SAYS_PX=57;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
@@ -288,11 +292,20 @@ export function mount(host){
       if(out!==(element.dataset.room==='none')){ if(out) element.dataset.room='none'; else delete element.dataset.room }
     }
   }
+  // Where the row of the clock and the status ends in the card, for the floor above. Its rows are read from the top,
+  // so the card's own height does not move them; a hidden card is shown for the reading and hidden again.
+  function statusFloor(row){
+    const hidden=row.hidden;
+    if(hidden) row.hidden=false;
+    const end=cardRowEnds(row).find(({element})=>element.classList?.contains('position'))?.end;
+    if(hidden) row.hidden=true;
+    return end>0?Math.ceil(end)+LIST_EDGE_PX:LIST_SAYS_PX;
+  }
   function updateListProgress(artwork=false){
     if(!view.listState||$('player-shell').dataset.layout!=='list') return;
     const {items}=view.listState, room=listRoom(), current=items[0]?.phase==='current'?items[0]:null;
-    const says=['status','notice'].some(id=>$(id)?.textContent);
-    const currentHeight=current?Math.min(room,Math.max(listCurrentHeight(current),says?LIST_SAYS_PX:0)):0;
+    const floor=current&&$('status')?.textContent?statusFloor($('track-current')):0;
+    const currentHeight=current?Math.min(room,Math.max(listCurrentHeight(current),floor)):0;
     const noTrack=host.cur()?0:NO_TRACK_CARD_PX+LIST_GAP_PX;   // the card that says there is no track
     const rest=room-noTrack-(currentHeight>0?currentHeight+LIST_GAP_PX:0);
     const others=items.length-(current?1:0);
