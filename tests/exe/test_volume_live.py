@@ -225,15 +225,23 @@ class WindowsEndpoint(unittest.TestCase):
             def work(endpoint, events):
                 if endpoint.device_id() is None:
                     return {'device': None, 'last_error': endpoint.last_error}
+                took = []
+                for _ in range(50):                  # how long one reading of one moment takes on this card
+                    t = time.perf_counter()
+                    endpoint.read()
+                    took.append((time.perf_counter() - t) * 1000)
+                took.sort()
                 return {'device': endpoint.device_id(), 'range': endpoint.range_db, 'hardware': endpoint.hardware,
                         'steps': list(endpoint._volume.GetVolumeStepInfo()),
-                        'browser': endpoint.browser_session_active()}
+                        'browser': endpoint.browser_session_active(),
+                        'read_ms': [round(took[len(took) // 2], 3), round(took[-1], 3)]}
             """)
         self.assertTrue(result["device"], f"the Endpoint found no output device on the runner: {result}")
         low, high, increment = result["range"]
         print(f"\nrunner sound card {result['device']}: {low} to {high} dB, increment {increment} dB, "
               f"hardware support mask {result['hardware']}, volume step {result['steps'][0]} of {result['steps'][1]}, "
-              f"browser session active: {result['browser']}", flush=True)
+              f"browser session active: {result['browser']}; one reading takes {result['read_ms'][0]} ms "
+              f"(median of 50), at most {result['read_ms'][1]} ms", flush=True)
         self.assertLess(low, high)
         self.assertGreaterEqual(increment, 0)
         self.assertIn(result["browser"], (True, False), "the audio sessions of the device could not be read")
