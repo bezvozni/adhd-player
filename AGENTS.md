@@ -112,13 +112,13 @@ contributor asks, return its link, and keep the contributor's accounts, history 
   merges. When the lower PR squash-merges, merge `origin/main` into the next branch before squashing that one; in
   add/add conflicts keep the branch side (`git merge -X ours origin/main`), and a fresh reviewer checks the result.
 - **Capture first** (the "developer with ADHD" mode, 2026-11-26). The owner sends ideas in any order and mixes topics
-  in one message. Read each message in full and put every distinct request on its issue before you implement
-  anything. Search the issues first, closed ones included
-  (`gh api -X GET search/issues -f q='repo:bezvozni/adhd-player <words>'`): a repeat or a clarification becomes a
-  comment on the existing issue (ask the owner before reopening a closed one, unless a fixed bug came back), and a new
-  wish gets a new issue with a short concrete title and no M-number. A superseded or cancelled wish keeps the reason on
-  its issue, with a link to what replaced it. Then say in a line or two what you captured, with links, and what is
-  still active. Answer simple questions directly.
+  in one message. Read each message in full and put every distinct request on its issue before you implement anything.
+  Search the issues first, closed ones included:
+  `gh api -X GET search/issues -f q='repo:bezvozni/adhd-player is:issue <words>'`. A repeat or a clarification
+  becomes a comment on the existing issue (ask the owner before reopening a closed one, unless a fixed bug came back),
+  and a new wish gets a new issue with a short concrete title and no M-number. A superseded or cancelled wish keeps
+  the reason on its issue, with a link to what replaced it. Then say in a line or two what you captured, with links,
+  and what is still active. Answer simple questions directly.
 - **Keep the active task.** You own capture, order and continuity: keep the issue numbers and links yourself and never
   ask the owner to track them. Work on one change at a time; a new idea goes to the issues and does not displace it.
   Switch only when the owner changes the priority or says stop, or on a real blocker, and first leave the last
@@ -201,9 +201,10 @@ it: `gh` would use the owner's personal login. The file is git-ignored, so a new
 main checkout. `list` refuses a project without a text field named `Agent` or with another title than the binding's,
 although nothing here writes the field. It shows the plain issues under `inbox`; an issue whose body holds the marker
 `<!-- music-that-works:` is listed under `cards`, or not at all when the marker is only quoted, so check such an issue
-on GitHub before you report it missing from the board. With `repository: bezvozni/adhd-player` in the binding every
-write command is refused, because the repository is public; they write M-numbered cards only for a private repository
-or a `drafts: true` binding, as on a fork's own board.
+on GitHub before you report it missing from the board. If an open issue of this repository is missing from the board,
+tell the owner: auto-add should have caught it. With `repository: bezvozni/adhd-player` in the binding every write
+command is refused, because the repository is public; they write M-numbered cards only for a private repository or a
+`drafts: true` binding, as on a fork's own board.
 
 ## 4. From an issue to a merge
 
@@ -258,10 +259,7 @@ or a `drafts: true` binding, as on a fork's own board.
   opening the PR:
 
   ```
-  cat > /tmp/event.json <<'EOF'
-  {"action": "opened", "pull_request": {"head": {"ref": "claude/247-current-year-seeds"}, "draft": true,
-   "body": "Closes #247\nПравила: carousel-core-rules v2026-12-09b"}}
-  EOF
+  printf '%s\n' '{"action": "opened", "pull_request": {"head": {"ref": "claude/247-current-year-seeds"}, "draft": true, "body": "Closes #247\nПравила: carousel-core-rules v2026-12-09b"}}' > /tmp/event.json
   python .github/scripts/check_agent_rules.py /tmp/event.json AGENTS.md    # "Carousel core rules: OK"
   ```
 
@@ -335,7 +333,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
-| build | `windows-exe.yml` | PRs and pushes to `main` touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**` (not `ui/`); `exe-v*` tags; manual |
+| build | `windows-exe.yml` | PRs touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**`, the workflow itself or `tests/desktop/test_exe_*.py` (not `ui/`); every push to `main`; `exe-v*` tags; manual |
 | The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
@@ -363,13 +361,14 @@ Read the listed files before you change an area. A rule with a date is the owner
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
   A module that `music.py` imports at load time must not `import music` (`music.py` runs as `__main__`).
 - **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
-  listener controls the player with the two keys and config files, not by clicking in the window; layout and design
-  stay in code, not in config, and agents make the design choices themselves (2026-12-30). Never edit the
-  `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the
-  music. No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
-  (dev/SPEC.md H6, 11.1-11.5). Agree animations with the owner first. The current-track card drops its lines as the
-  track plays, by design (2026-12-08; `tests/visual/support/truth.mjs` `KEPT_UNTIL`). Web plus Vite for live editing
-  (2026-12-13).
+  listener controls the player with the two keys and config files, not by clicking in the window (2026-12-29, #266).
+  The click targets that exist today (Play/Resume, timeline zoom, card details, the Drive sign-in row, the ffmpeg
+  choice) stay until an issue removes them. Layout and design stay in code, not in config, and agents make the design
+  choices themselves, except animations, which need the owner's agreement first. Never edit the
+  `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the music.
+  No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
+  (dev/SPEC.md H6, 11.1-11.5). The current-track card drops its lines as the track plays, by design (2026-12-08;
+  `tests/visual/support/truth.mjs` `KEPT_UNTIL`). Web plus Vite for live editing (2026-12-13).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md) and the volume-flow block in `player.html`. Every automatic
   change is inaudible, and the player is never louder than the listener's level (2026-12-04). Windows returns to
   `WINDOWS_HOME` = 50%.
