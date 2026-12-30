@@ -796,6 +796,32 @@ async function testVolumeGestures(){
   await tap(); t+=500; run('pressKey(2)'); await poll(100); await settle();
   assert.equal(likes().length,2,'A Volume Up press by hand 0.5 s after a tap is a like of its own');
   near(run('ceilingDb'),run('lastDb+gainDb'),'and sets the level');
+  // The flyout read as its own change ends once it is back where it began: a press by hand after it is its own gesture.
+  for(const [later,press] of [[500,-2],[1500,2],[3000,-2]]){
+    start(20,-12,-14);
+    await tap(); run('pressKey(2)'); await poll(20); run('pressKey(-2)'); await poll(20);   // keys.py's flyout, read apart
+    t+=later; run(`pressKey(${press})`); await poll(100); await settle();
+    near(run('ceilingDb'),run('lastDb+gainDb'),`A press by hand ${later} ms after a tap whose flyout was read sets the level`);
+    assert(Math.abs(run('ceilingDb')+14)>1,`and the level moved: ${run('ceilingDb')}`);
+    assert.equal(likes().length,press>0?2:1,'A press up by hand is a like of its own, a press down is none');
+  }
+  // FLYOUT_MS is short: a press by hand 0.4 s after a tap counts, and so does a change of 3 points right at a tap.
+  start(20,-12,-14);
+  await tap(); t+=400; run('pressKey(-2)'); await poll(1); await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A press by hand 0.4 s after a tap sets the level');
+  start(20,-12,-14);
+  await tap(); run('pressKey(-3)'); await poll(1); await settle();
+  assert(run('ceilingDb')<-14-1,`A change of 3 points right at a tap is the hand: ${run('ceilingDb')}`);
+  // A gesture that began more than TAP_NEAR_MS before a tap is the hand's, even when it nets little: a lowering by hand
+  // sets a lower level (the owner, #104), whatever the tap then adds.
+  start(80,-3,-6.33);
+  run('pressKey(-1)'); await poll(100); t+=2500; await tap(); await poll(100); await settle();
+  assert(run('ceilingDb')<-6.33,`A small lowering that began 2.5 s before a tap sets the level: ${run('ceilingDb')}`);
+  near(run('ceilingDb'),run('lastDb+gainDb'),'It is what they hear');
+  // How close a reading is to a tap counts both ways: an answer to a GET sent 3 s before the tap is not near it.
+  start(80,-3,-6.33);
+  await tap(); run('pressKey(-2)'); await run(`pollVolume(${t-3000})`); t+=100; await settle();
+  assert(run('ceilingDb')<-6.33-0.2,`A press read by a poll sent 3 s before the tap is the hand: ${run('ceilingDb')}`);
   // Readings without Windows points: the gesture counts in dB only, so a drag after a tap is not taken for the flyout.
   start(50,-6,-16.33);
   run('gNoPoints=true'); await tap();

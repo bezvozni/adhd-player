@@ -1359,8 +1359,9 @@ function handMoved(db, now=Date.now()){
 }
 // The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. A reading that
 // arrived late and came back nets nothing. The volume key's own Windows flyout (keys.py presses Volume Up and Down,
-// 2 points each, as it sends the tap) is not the hand and changes nothing. It is a gesture within TAP_NEAR_MS of a tap
-// (or holding one) that nets less than RAISE_DB either way (also Volume Up clipped at 100%), or within 1 point of
+// 2 points each, as it sends the tap) is not the hand and changes nothing. It is a gesture that began within
+// TAP_NEAR_MS of a tap (before it, or with the tap during it) that nets less than RAISE_DB either way (also Volume Up
+// clipped at 100%), or within 1 point of
 // where it began after the key's own points (Windows reports whole points; once the key moved Windows between the two
 // presses they are equal in points, not in dB). Within FLYOUT_MS of the tap it may net 2 points: the key's absolute
 // set can overwrite one of the presses. Otherwise what they hear now is their level, and a raise of RAISE_DB or more
@@ -1438,6 +1439,9 @@ async function pollVolume(now=Date.now(),seen=null){
     else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);   // before lastLevel moves: the gesture began at the old one
     if(Number.isFinite(data.volume)) lastLevel=data.volume;
     else if(handStartDb!==null) handStartLevel=null;   // a reading without its points: the gesture counts in dB only
+    // The key's own flyout is back where it began in Windows points: it is over, so a press by hand after it is a
+    // gesture of its own and not folded into the flyout's.
+    if(handStartDb!==null&&handTapGap<TAP_NEAR_MS&&handStartLevel!==null&&lastLevel===handStartLevel) handSettled(now);
     if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled(now);
     if(handStartDb===null) await moveStep(now);
     renderVolume();
