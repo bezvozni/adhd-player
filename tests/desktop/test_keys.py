@@ -129,6 +129,24 @@ class KeyLogic(unittest.TestCase):
             r.run(60)                                              # 0.6 s after it showed
             self.assertEqual(r.shown, [text, None], answer)
 
+    def test_only_a_no_page_error_says_no_music(self):
+        """An answer with an 'error' and no 'ok' says «Музыка не играет» when no page is open (409), from an older
+        worker or from the volume module. Any other error of the volume module says nothing about the music: "busy"
+        (503) is a tap it never carried out, "failed" (500) one that broke, "still at it" (504, after 30 s, so past the
+        keys' own wait) one that may still raise. Those show no label, as no answer does."""
+        no_music = [{"error": "no player page open"},
+                    {"error": "no player page open", "volume": "owner"},
+                    {"error": "anything else", "ok": False}]               # an older worker: its errors mean no page
+        silent = [{"error": "volume owner busy", "volume": "owner"},
+                  {"error": "volume owner failed", "volume": "owner"},
+                  {"error": "volume owner still at it", "volume": "owner", "begun": True}]
+        for answer in no_music + silent:
+            r = Rig(answer=answer)
+            r.press(Q)
+            r.run(1000)
+            self.assertEqual(r.shown, ["Музыка не играет", None] if answer in no_music else [], answer)
+            self.assertEqual((r.level, r.sets), (50, []), answer)
+
     def test_no_label_without_an_answer_and_none_over_a_hold(self):
         r = Rig(answer=None)                                       # a timeout: nothing to say
         r.press(Q)
@@ -196,6 +214,19 @@ class KeyLogic(unittest.TestCase):
             r.run(500)
             self.assertEqual(r.level, 42)
             self.assertIn("hold: the worker has no volume module; the keys lower Windows themselves", r.lines)
+
+    def test_hold_volume_lowers_windows_itself_when_the_volume_module_cannot_reach_windows(self):
+        """A volume module without the Windows volume (it failed to open it) answers a new hold without "volume":
+        "owner" and says so; the keys then lower Windows for that hold themselves, so one writer still lowers."""
+        r = Rig(volume=50, answer={"ok": True, "said": "no_system_volume"})
+        r.down(Q)
+        r.run(505, step=5)
+        self.assertEqual((r.bodies, r.sets), ([{"cmd": "voldown", "hold": 1, "n": 1}], [48]))
+        r.run(75, step=5)
+        r.up(Q)
+        self.assertEqual((r.sent, r.sets), (["voldown", "volcancel"], [48, 46]))
+        self.assertIn("hold: the worker's volume module cannot reach Windows; the keys lower Windows themselves",
+                      r.lines)
 
     def test_hold_volume_lowers_windows_itself_when_no_worker_listens(self):
         r = Rig(volume=50, answer=K.REFUSED)
