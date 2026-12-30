@@ -1441,10 +1441,12 @@ async function pollVolume(now=Date.now(),seen=null){
     else if(handStartDb!==null) handStartLevel=null;   // a reading without its points: the gesture counts in dB only
     // The key's own flyout is back where it began in Windows points: it is over, so a press by hand after it is a
     // gesture of its own and not folded into the flyout's. Only a gesture that began within FLYOUT_MS of the tap, or
-    // after it: a lowering by hand that a tap came into later keeps its net change when the flyout's Volume Up brings
-    // Windows back to where the lowering began. Until the gesture has left its point, a reading at that point in
-    // points but RAISE_DB or more away in dB does not end it: it is an answer from before the tap's own set, handled
-    // after it, and the flyout's press read next would be taken for the hand.
+    // within TAP_NEAR_MS after it: a lowering by hand that a tap came into later keeps its net change when the flyout's
+    // Volume Up brings Windows back to where the lowering began. Until the gesture has left its point, a reading at
+    // that point in points but RAISE_DB or more away in dB does not end it: it may be an answer from before the tap's
+    // own set, handled after it, and the flyout's press read next would be taken for the hand. The cost: a flyout read
+    // once from a fractional level low on the taper comes back to its point but not in dB, and its gesture stays open
+    // until it settles.
     if(handStartDb!==null&&handStartLevel!==null&&lastLevel!==handStartLevel) handLeft=true;
     if(handStartDb!==null&&handTapGap<TAP_NEAR_MS&&(handTapGap<FLYOUT_MS||handBegan>=tapAt)&&handStartLevel!==null&&
       lastLevel===handStartLevel&&(handLeft||Math.abs(lastDb-handStartDb)<RAISE_DB)) handSettled(now);

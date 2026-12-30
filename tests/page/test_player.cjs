@@ -834,6 +834,20 @@ async function testVolumeGestures(){
   start(50,-12,-14);
   await tap(); t+=500; for(let i=0;i<5;i++){ run('pressKey(1)'); await poll(100) } await settle();
   near(run('ceilingDb'),run('lastDb+gainDb'),'A slow drag by hand 0.5 s after a tap sets the level');
+  // The FLYOUT_MS half of the scope: the flyout's Volume Up read before the page gets the tap began before the tap, so
+  // only being within FLYOUT_MS of it ends that gesture when the Volume Down brings Windows back; a press by hand half a
+  // second later is a gesture of its own.
+  start(20,-12,-14);
+  run('pressKey(2)'); await poll(20); t+=50; await tap(); run('pressKey(-2)'); await poll(20);
+  t+=500; run('pressKey(-2)'); await poll(100); await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A press by hand after a flyout whose Volume Up was read before the tap sets the level');
+  assert(run('ceilingDb')<-14-1,`and it is lower: ${run('ceilingDb')}`);
+  // The after-the-tap half: a wiggle 0.5 s after a tap that comes back ends there, so a 1-point move 2.5 s after the
+  // tap is a gesture of its own and sets the level.
+  start(50,-12,-14);
+  await tap(); t+=500; run('pressKey(2)'); await poll(20); run('pressKey(-2)'); await poll(200);
+  t+=1800; run('pressKey(-1)'); await poll(20); await settle();
+  near(run('ceilingDb'),run('lastDb+gainDb'),'A 1-point move 2.5 s after a tap, after a wiggle that came back, sets the level');
   // Low on the taper with the gain full, the tap's own set can move Windows less than a point. A poll answered before
   // that set and handled after it is then back at the point in points but 0.5 dB or more away; it must not end the
   // flyout's gesture, or the flyout's Volume Down read 0.31 s after the tap is taken for a lowering by hand and the

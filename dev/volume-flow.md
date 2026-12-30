@@ -57,14 +57,16 @@ the listener comes first; the return resumes once they are done.
   key's own Windows flyout (+2 points, then -2) changes nothing: a gesture that
   began within 2 s of a tap and nets under 0.5 dB either way, or within 1 point
   after the key's own points, or within 2 points if it began within 0.3 s of the
-  tap. A gesture that began within 0.3 s of a tap, or after it, ends once it is
-  back where it began in points (a reading 0.5 dB or more away only once it has
-  left that point), so a press by hand after a tap counts once the flyout's
-  gesture has ended. When the flyout does not come back to its exact point
-  (Windows' keys stepping to an even number from an odd level, not verified; a
-  press the tap's own set overwrote with the gain full; the clip at 100%), its
-  gesture stays open for 4 s and can swallow a press by hand until #286 removes
-  the presses (issue #275; dev/SPEC.md V2). Settle 4 s; step 0.5 dB every 2 s
+  tap. A gesture that began within 0.3 s of a tap, or within 2 s after it, ends
+  once it is back where it began in points (a reading 0.5 dB or more away only
+  once it has left that point), so a press by hand after a tap counts once the
+  flyout's gesture has ended. When the flyout does not come back to its exact
+  point (Windows' keys stepping to an even number from an odd level, not
+  verified; a press the tap's own set overwrote with the gain full; the clip at
+  100%; a flyout read once from a fractional level under about 15%, back in
+  points but 0.5 dB or more away), its gesture stays open for 4 s and can
+  swallow a press by hand until #286 removes the presses (issue #275;
+  dev/SPEC.md V2). Settle 4 s; step 0.5 dB every 2 s
   (larger if the device ignores so small a step).
 - Drain -0.04 dB (x0.995) a step; every 10 s, +10 s per raise in the last
   10 minutes, at most every 2 min (M44); floor -40 dB.
