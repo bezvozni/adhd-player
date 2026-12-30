@@ -581,7 +581,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   hidden whole, never cut, and so is every row after it, so the title of the current track stays until the card is
   lower than the title: about two thirds of a track for a title on one line, and never in the first quarter (the
   title's font grows with the window, so a two-line name goes at about 37% of a track in a 400 px window and 30% in a
-  wider one). The title's line goes with the title, ellipsis included. The card that says there is no track is
+  wider one). The title's line goes with the title, ellipsis included, and when only the artist goes the line is
+  clipped under the title, so the ellipsis never stays alone. The card that says there is no track is
   fitted the same way and grows to hold its row of the clock, the status and the notice whole (#112;
   `ui/queue-view.js` `cardRowEnds`, `fitCardRows`, `clockRowRoom`; `test_player.cjs`; visual claim "nothing in the
   playlist is cut off").

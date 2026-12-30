@@ -69,6 +69,23 @@ test.describe('sound', () => {
     await player.check('very-long-title-late', { hold: 80 });
   });
 
+  // Issue #112: a short title with an artist that wraps past the two lines. Past 46% of the track the card is lower
+  // than the artist's row, which goes, and its ellipsis goes with it; the title stays.
+  test('a track with a short title and a long artist plays past the artist\'s row', async ({ player, standin, page }) => {
+    const kestrel = TRACKS.find((track) => track.videoId === 'kestrel');
+    standin.catalog = [kestrel, ...TRACKS.filter((track) => track !== kestrel)];
+    await player.open();
+    await player.untilHeard('kestrel');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(92));
+    await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(92);
+    const facts = await player.check('long-artist-gone', { hold: 92 });
+    if (facts.shows.layout === 'list') {
+      expect(facts.shows.title.seen, 'the title stays').toBe('yes');
+      expect(facts.shows.artist.seen, 'the artist has gone').toBe('no');
+    }
+  });
+
   test('the next track after a skip', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');

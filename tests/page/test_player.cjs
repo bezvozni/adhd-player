@@ -2430,6 +2430,19 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(card("status('Emergency pause · Resume when ready')"),'57px','the status keeps its row at once');
   assert.equal(card("status('')"),'8px','and the card goes on when it is cleared');
   assert.equal(card("$('notice').textContent='Could not play “t” · 2 · Skipping'; fit()"),'8px','a notice holds no room');
+  // A card that has slid out to nothing is hidden, and a hidden row measures nothing. clockRowRoom() shows the card
+  // for the reading, so the floor is the measured row (here it ends at 73 px under a title on two lines: 80 px), not
+  // the 57 px of two rows.
+  vm.runInContext(`(()=>{ const row=$('track-current'), none={top:0,bottom:0,height:0,left:0,right:0,width:0};
+    globalThis.lateClock={classList:{contains:c=>c==='position'},dataset:{},parentElement:null,
+      getBoundingClientRect:()=>row.hidden?none:{top:57,bottom:73,height:16,left:11,right:360,width:349}};
+    row.getBoundingClientRect=()=>row.hidden?none:{top:0,bottom:8,height:8,left:0,right:376,width:376};
+    row.querySelectorAll=()=>[lateClock];
+    $('notice').textContent=''; X={pos:()=>100,dur:()=>100,seek(){},play(){},pause(){}}; status(''); fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').hidden",context),true,'the card has slid out');
+  assert.equal(card("status('Emergency pause · Resume when ready')"),'80px','a hidden card is measured, not guessed');
+  assert.equal(vm.runInContext("$('track-current').hidden",context),false,'and shows again with the status');
+  vm.runInContext("status(''); delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.lateClock",context);
   vm.runInContext("$('notice').textContent=''; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   // Issue #112: with no track the card that says so is fitted too. The card had slid out at the end of the last track
   // and hidden every row; "No track ready" shows again (here its row ends at 27 px of the 64 px card).
