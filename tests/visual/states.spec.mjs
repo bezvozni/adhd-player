@@ -131,11 +131,23 @@ test.describe('sound', () => {
     await player.untilDrawn();
     await page.evaluate(() => window.__ear.jump(14.3));
     await expect.poll(async () => (await player.shows()).elapsed, { message: 'the clock has moved on' }).toBeGreaterThanOrEqual(14);
+    // A second tap of the skip key within 200 ms undoes the skip, and the flip that turns the restored name in lasts
+    // 280 ms. A loaded machine can deliver the tap later or look too late, so the test keeps the undo window open
+    // from the first tap and holds the flip where it starts on the second.
+    await page.evaluate(() => {
+      const tap = altx;
+      window.altx = () => {
+        const undo = !!altxGesture;
+        tap();
+        if (altxGesture) clearTimeout(altxGesture.timer);
+        if (undo && pageFlip) { pageFlip.pause(); pageFlip.currentTime = 0; }
+      };
+    });
     await standin.press('altx');
+    await page.waitForFunction(() => cur && cur.videoId !== 'kestrel' && flippedTrack === (cur.queue_id ?? cur.videoId));
     await standin.press('altx');
-    await page.waitForFunction(() => cur?.videoId === 'kestrel' && pageFlip?.playState === 'running');
-    // Hold the flip where it starts, and let the restored card take its height at 1:10 before the rows are fitted.
-    await page.evaluate(() => { pageFlip.pause(); pageFlip.currentTime = 0; });
+    await page.waitForFunction(() => cur?.videoId === 'kestrel' && pageFlip?.playState === 'paused');
+    // Let the restored card take its height at 1:10 before the rows are fitted.
     await page.waitForFunction(() => document.getElementById('player-shell').dataset.layout !== 'list' ||
       parseFloat(document.getElementById('track-current').style.height) < 60);
     const turning = await page.evaluate(() => {
