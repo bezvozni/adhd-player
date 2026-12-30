@@ -11,7 +11,7 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | `test_keys_live.py` | `keys.py` from the exe's folder, real key presses, a stand-in worker that records the commands |
 | `test_keys_admin_live.py` | the keys over a window of a program started as administrator, without and with the helper of [ADR-0008](../../docs/adr/0008-keys-over-administrator-windows.md); the keys run without administrator rights there |
 | `front_window.py` | the window those tests put in front |
-| `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw; the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
+| `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw: the old functions, and the `Endpoint` (its thread's apartment, own and foreign change events, compare-and-set, the sound card's range and increment); the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
 | `live.py` | the guard `ONLY_ON_CI`, key presses (SendInput), the stand-in worker, the bundled Python |
 | `volume_probe.py` | step by step registration for Windows' volume change events; the volume test runs it when the wait did not wake |
 | `run.py` | runs them, retries a failure twice, writes `exe-report.json` and the summary, and prints every error in full to the job log |
