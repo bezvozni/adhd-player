@@ -12,6 +12,10 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | `test_keys_admin_live.py` | the keys over a window of a program started as administrator, without and with the helper of [ADR-0008](../../docs/adr/0008-keys-over-administrator-windows.md); the keys run without administrator rights there |
 | `front_window.py` | the window those tests put in front |
 | `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw; the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
+| `test_volume_e2e_live.py` | the volume rules end to end (#283): the exe's worker and keys at the listener's integrity level, the real page playing tones in the runner's Edge, real key presses, the mouse wheel and hand-made Windows changes, and what is heard read from Windows and the browser, not from the player. Cases that today's code fails are marked with #285 or #286 |
+| `e2e.py` | the end-to-end test's harness and why it is built so: Edge over the DevTools protocol, the tones it answers for the worker, the readers of Windows and the page; writes the player's `cache/e2e.log` (each case's readings) and `cache/e2e-windows.log` |
+| `volume_observer.py` | Windows' own volume change events as JSON lines, with whether the change came without an event context; runs on the bundled Python for the end-to-end test |
+| `test_e2e.py` | the parts of the end-to-end harness that need no Windows, offline (runs everywhere) |
 | `live.py` | the guard `ONLY_ON_CI`, key presses (SendInput), the stand-in worker, the bundled Python |
 | `volume_probe.py` | step by step registration for Windows' volume change events; the volume test runs it when the wait did not wake |
 | `run.py` | runs them, retries a failure twice, writes `exe-report.json` and the summary, and prints every error in full to the job log |
@@ -28,6 +32,12 @@ card, unpacks the exe and runs
 
 with `ADHD_EXE_DIR` (the unpacked exe) and `ADHD_EXE_LIVE=1`. To repeat one test or class there: Actions, **Exe**,
 Run workflow, and give its name, e.g. `tests.exe.test_keys_live.PlayerKeys.test_a_tap_on_right_ctrl_is_next_track`.
+
+The end-to-end volume test also needs the runner's Edge (it ships with the Windows image) and websocket-client in the
+runner's Python, which the workflow installs at the exe's pinned version. Each of its cases opens Edge with a fresh
+profile and takes about 15-45 s; the whole class about six minutes. When a case fails, its readings are in the
+player's `cache/e2e.log` and Windows' own events in `cache/e2e-windows.log`, both in the run's artifact and at the
+end of the job log.
 
 ## Findings
 

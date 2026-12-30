@@ -76,6 +76,10 @@ jobs:
           $player = Join-Path $env:ADHD_EXE_DIR 'player'
           & (Join-Path $player 'runtime\python\python.exe') -X utf8 -B -c "import sys; sys.path.insert(0, sys.argv[1]); from desktop.windows.volume import system_volume; v = system_volume(); print('Windows volume:', v); sys.exit(v is None)" $player
           if ($LASTEXITCODE -ne 0) { throw 'no Windows volume: the sound card is missing' }
+      # The end-to-end volume test (tests/exe/e2e.py) drives the runner's Edge over the DevTools protocol from the test
+      # process. This is its WebSocket client, at the version the exe's own Python ships (runtime-requirements.txt).
+      - name: The live tests' WebSocket client
+        run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
       - name: Live tests
         shell: pwsh
         env:
