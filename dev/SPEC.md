@@ -571,16 +571,23 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
   stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261). A key the
   keyboard never showed down works as before. A key the administrator helper hands over (ADR-0008) is checked only
-  once the keyboard has shown it down while it is handed, since the keys may not be able to read the keyboard over an
-  administrator window. There a held key's auto-repeat, which the helper hands over too, shows that it is held: a
-  handed volume key that is the key pressed last and gets no key_down for 1.1 s (longer than any keyboard waits before
-  or between repeats) is forgotten, and its hold stops. So a hold whose release a secure desktop took, or that the
-  helper's end cut off, lowers for at most 1.1 s after the last repeat, 0.6 s when it never repeated. A key pressed
-  earlier does not repeat, so the both-keys countdown is left alone. A key forgotten while the helper's first repeat
-  had not come yet (an administrator window came to the front before the auto-repeat began) goes on as it was when a
-  handed repeat or release comes less than 1.1 s after its last key_down and no other key went down in between: a tap
-  stays a tap, a hold starts again with a new id, and a release that comes after a hold or a pause would have started
-  does nothing (`test_keys.py` `ReleaseNeverCame`).
+  once the keyboard has shown it down while it is handed, or once Raw Input hears a key itself (then no administrator
+  window is in front), since the keys may not be able to read the keyboard over an administrator window. On the CI
+  runner they cannot: an ordinary program there sees neither a held key nor a held mouse button while such a window
+  is in front (`test_keys_admin_live.py` prints it). Until then a held key's auto-repeat, which the helper hands over
+  too, shows that it is held: a handed volume key that is the key pressed last and gets no key_down for 1.1 s is
+  forgotten, and its hold stops. So a hold whose release a secure desktop took, or that the helper's end cut off,
+  lowers for at most 1.1 s after the last repeat, 0.6 s when it never repeated. With the usual keyboard settings the
+  first repeat comes within 1 s and the next ones faster; slower ones (Filter Keys with a delay or rate of 1.5 s or
+  2 s, or no repeat; a keyboard at its longest delay) stop the hold after 1.1 s there, and a handed key_down less than
+  2.5 s after the last one, with no release and no other key in between, takes the press up again with no tap: the
+  hold goes on with a new id after a gap, and its release raises nothing (`test_keys.py` `SlowAutoRepeat`). A key
+  pressed earlier does not repeat, so the both-keys countdown is left alone; and a key_down of a handed key that is
+  still down after another key went down is a new press, its release having been lost. A key forgotten while the
+  helper's first repeat had not come yet (an administrator window came to the front before the auto-repeat began)
+  goes on as it was when a handed repeat or release comes less than 1.1 s after its last key_down and no other key went
+  down in between: a tap stays a tap, a hold starts again with a new id, and a release that comes after a hold or a
+  pause would have started does nothing (`test_keys.py` `ReleaseNeverCame`).
 - Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed

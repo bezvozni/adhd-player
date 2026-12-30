@@ -322,11 +322,16 @@ class KeyLogic(unittest.TestCase):
                 continue
             r = Rig()
             for vk, handed in ((Q, first), (P, second)):
-                K.handed_over(r.k, vk, False, 0) if handed else r.k.key_down(vk, 0)
+                if handed:
+                    K.handed_over(r.k, vk, False, 0)
+                else:                                   # heard: no administrator window is in front, so the
+                    r.real.update(r.k.handed)           # keyboard shows a key held there as held
+                    r.k.key_down(vk, 0)
             r.run(4000)
             self.assertFalse(r.k.assigning)
             self.assertEqual(r.window, ["peek"])
             for vk in released:
+                r.real.discard(vk)
                 K.handed_over(r.k, vk, True, r.now)
                 r.run(60)
                 self.assertFalse(r.k.assigning, (first, second, released))
@@ -966,6 +971,10 @@ class ReleaseNeverCame(unittest.TestCase):
         r = self.forgotten_early(P)                                # let go before the first repeat: a skip
         r.hand(P, up=True)
         self.assertEqual(r.sent, ["altx"])
+        r = self.forgotten_early(P)                                # let go at 0.54 s, before the pause: a skip
+        r.run(240)
+        r.hand(P, up=True)
+        self.assertEqual(r.sent, ["altx"])
         r = self.forgotten_early(P)                                # let go after the pause would have come: nothing
         r.run(480)
         r.hand(P, up=True)
@@ -1026,12 +1035,183 @@ class ReleaseNeverCame(unittest.TestCase):
         new_tap(r)
 
     def test_a_key_the_keyboard_never_showed_down_works_as_before(self):
-        """One the real keyboard knows by another code than Raw Input: never forgotten, never broken."""
+        """One the real keyboard knows by another code than Raw Input: never forgotten, never broken. The repeat rule
+        is for handed keys only: a hold Raw Input heard goes on without repeats until its release."""
         r = Rig()
         r.k.key_down(Q, r.now)
         r.run(300)
         r.k.key_up(Q, r.now)
         self.assertEqual(r.sent, ["volup"])
+        r = Rig(answer=NEW)
+        r.k.key_down(Q, r.now)
+        r.run(3000)
+        r.k.key_up(Q, r.now)
+        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.sent.count("volcancel")), (28, "volcancel", 1))
+
+    def test_a_handed_shortcut_whose_release_is_lost_is_forgotten_too(self):
+        """The repeat rule covers a handed volume key that is down, not only a hold: one whose tap a mouse button or
+        the wheel cancelled, and whose release was then lost, is forgotten 1.1 s after its last key_down, and the
+        next tap raises."""
+        r = Rig(answer=NEW)
+        r.hand(Q)
+        r.run(90)
+        r.k.mouse(r.now)
+        r.run(1020)                                                # 1.11 s after its only key_down
+        self.assertEqual((Q in r.k.down, r.k.wants_mouse()), (False, False))
+        r.press(Q)
+        r.run(300)
+        self.assertEqual(r.sent, ["volup"])
+
+    def stuck(self, vk):
+        """Third review, P9: a handed press, another key over the administrator window, and the release lost there,
+        where the keys cannot read the keyboard. The key no longer repeats, so the repeat rule cannot tell."""
+        r = Rig(answer=NEW)
+        r.hand(vk)
+        r.run(720)
+        r.hand(0)                                                  # another key went down over that window
+        r.run(3000)
+        self.assertIn(vk, r.k.down)                                # nothing tells yet
+        return r
+
+    def test_a_handed_key_another_key_cancelled_is_checked_once_raw_input_hears_a_key(self):
+        """Raw Input hears keys only while no administrator window is in front, and then the keys can read the
+        keyboard: a handed key whose release was lost is forgotten two ticks later."""
+        r = self.stuck(Q)
+        self.assertEqual((r.sent[-1], r.k.wants_mouse()), ("volcancel", True))
+        r.press(A)                                                 # typed in an ordinary window
+        r.run(30)
+        self.assertEqual((r.k.down, r.k.wants_mouse()), (set(), False))
+        self.assertIn("key 0xa2 forgotten: the keyboard has it up, but its release never came", r.lines)
+        r.press(Q)
+        self.assertEqual(r.sent[-1], "volup")
+        r = self.stuck(Q)                                          # Alt+Tab from that window: Alt's release is heard
+        r.k.key_up(0xA4, r.now)
+        r.run(60)
+        self.assertEqual(r.k.down, set())
+        r = self.stuck(P)                                          # the skip key: the pause label goes
+        self.assertEqual((r.sent, r.shown[-1]), (["pausetoggle"], "Пауза / продолжить"))
+        r.press(A)
+        r.run(30)
+        self.assertEqual((r.k.down, r.shown[-1]), (set(), None))
+        r.press(P)
+        self.assertEqual(r.sent, ["pausetoggle", "altx"])
+
+    def test_a_handed_key_pressed_again_after_another_key_is_a_new_press(self):
+        """Only the key pressed last repeats: a key_down of a handed key that is down, after another key, is a new
+        press (its release was lost), whether Raw Input hears it or the helper hands it over."""
+        for heard in (True, False):
+            r = self.stuck(Q)
+            if heard:
+                r.press(Q)
+            else:
+                r.hand(Q), r.run(60), r.hand(Q, up=True)
+            self.assertEqual(r.sent[-1], "volup", heard)
+            self.assertIn("key 0xa2 forgotten: pressed again, so its release never came", r.lines)
+        r = Rig(answer=NEW)                                        # soon after the other key: a tap, no hold
+        r.hand(Q)
+        r.run(300)
+        r.hand(0)
+        r.run(150)
+        r.hand(Q), r.run(60), r.hand(Q, up=True)
+        self.assertEqual(r.sent, ["volup"])
+        r = Rig(answer=NEW)                                        # its own repeat is no new press
+        r.hand(Q)
+        r.run(60)
+        r.hand(Q)
+        r.hand(Q, up=True)
+        self.assertEqual(r.sent, ["volup"])
+
+class SlowAutoRepeat(unittest.TestCase):
+    """Third review: a press over an administrator window whose auto-repeat is slow or missing (Filter Keys with a
+    delay or rate of 1.5 s or 2 s, or no repeat; a keyboard at its longest delay). Where the keys can read the keyboard
+    there, it shows the key held, and the hold lasts until the release. Where they cannot, the hold stops 1.1 s after
+    the last key_down and goes on at the next repeat with a new id. Neither raises at the end."""
+
+    CASES = {  # the reviewer's probes: (answer, first repeat, then one every, let go at), in ms
+        "P1 no repeat, let go at 3 s": (OLD, None, None, 3000),
+        "P2a first repeat at 1.5 s, let go at 1.8 s": (OLD, 1500, 500, 1800),
+        "P2b first repeat at 1.5 s, let go at 3 s": (NEW, 1500, 500, 3000),
+        "P4a first repeat at 1.2 s, let go at 1.5 s": (NEW, 1200, 33, 1500),
+        "P4b first repeat at 1.2 s, let go at 3 s": (NEW, 1200, 33, 3000),
+        "P7 a repeat every 2 s, let go at 4 s": (NEW, 500, 2000, 4000),
+    }
+
+    def press(self, reads, answer, first_repeat, every, release_at):
+        """The helper hands over the press, its repeats (on the first tick at or after each) and its release. reads:
+        the keys can read the keyboard over that window (test_keys_admin_live.py prints which holds on the runner)."""
+        r = Rig(volume=80, answer=answer)
+        if reads:
+            r.real.add(Q)
+        r.hand(Q)
+        r.repeats, repeat = [], first_repeat
+        while r.now + 30 <= release_at:
+            r.run(30)
+            if repeat is not None and r.now >= repeat:
+                r.hand(Q)
+                r.repeats.append(r.now)
+                repeat = repeat + every if every else None
+        r.real.discard(Q)
+        r.hand(Q, up=True)
+        r.released = r.now
+        r.run(600)
+        return r
+
+    def test_where_the_keys_read_the_keyboard_a_hold_lasts_until_its_release(self):
+        for name, case in self.CASES.items():
+            r = self.press(True, *case)
+            self.assertEqual((r.times[0], "volup" in r.sent), (510, False), name)
+            self.assertEqual(({b["hold"] for b in r.bodies}, r.sent.count("volcancel"), r.sent[-1], r.times[-1]),
+                             ({1}, 1, "volcancel", r.released), name)
+            self.assertFalse(any("forgotten" in line for line in r.lines), name)
+        r = self.press(True, NEW, None, None, 3000)                # no repeat at all: a voldown every third tick
+        self.assertEqual([b["n"] for b in r.voldowns()], list(range(1, 29)))
+        self.assertEqual(r.times[r.sent.index("volcancel")], 3000)
+        r = self.press(True, *self.CASES["P1 no repeat, let go at 3 s"])
+        self.assertLess(r.level, 80 - 14)                          # an older worker: lowered until the release
+
+    def test_where_the_keys_cannot_read_the_keyboard_a_slow_repeat_makes_a_gap_not_a_raise(self):
+        stops = {  # name: when hold 1 stopped (1.1 s after the last key_down), when hold 2 started (or None)
+            "P1 no repeat, let go at 3 s": (1110, None),
+            "P2a first repeat at 1.5 s, let go at 1.8 s": (1110, 1530),
+            "P2b first repeat at 1.5 s, let go at 3 s": (1110, 1530),
+            "P4a first repeat at 1.2 s, let go at 1.5 s": (1110, 1230),
+            "P4b first repeat at 1.2 s, let go at 3 s": (1110, 1230),
+            "P7 a repeat every 2 s, let go at 4 s": (1620, 2550),
+        }
+        for name, case in self.CASES.items():
+            r = self.press(False, *case)
+            self.assertEqual((r.sent[-1], "volup" in r.sent), ("volcancel", False), name)
+            stopped, again = stops[name]
+            first_cancel = r.sent.index("volcancel")
+            self.assertEqual((r.times[0], r.times[first_cancel], r.bodies[first_cancel]["hold"]), (510, stopped, 1),
+                             name)
+            self.assertEqual({b["hold"] for b in r.bodies}, {1} if again is None else {1, 2}, name)
+            if again is not None:
+                self.assertEqual((r.bodies[first_cancel + 1]["hold"], r.times[first_cancel + 1]), (2, again), name)
+        r = self.press(False, *self.CASES["P1 no repeat, let go at 3 s"])
+        self.assertEqual(r.level, 80 - 14)                         # an older worker: 0.6 s of lowering, then nothing
+
+    def test_a_late_key_down_takes_the_press_up_again_only_within_2_5_s(self):
+        """After the repeat rule forgot a key the keys cannot read: a handed key_down less than 2.5 s after the last
+        one is a slow repeat, and the press goes on with no tap. Later, or after its release or another key, it is
+        a new press. So a release lost over an administrator window costs at most a press within 2.5 s."""
+        for gap, after in ((2400, ["volcancel", "voldown", "volcancel"]), (2550, ["volcancel", "volup"])):
+            r = Rig(answer=NEW)
+            r.hand(Q)
+            r.run(gap)                                             # no repeat: forgotten at 1.11 s
+            first_cancel = r.sent.index("volcancel")
+            r.hand(Q)
+            r.run(60)
+            r.hand(Q, up=True)
+            self.assertEqual(r.sent[first_cancel:], after, gap)
+        for between in ("release", "another key"):
+            r = Rig(answer=NEW)
+            r.hand(Q)
+            r.run(1200)
+            r.hand(Q, up=True) if between == "release" else r.hand(0)
+            r.run(300)
+            r.hand(Q), r.run(60), r.hand(Q, up=True)
+            self.assertEqual(r.sent[-2:], ["volcancel", "volup"], between)
 
 
 class Sending(unittest.TestCase):
@@ -1123,6 +1303,28 @@ class Sending(unittest.TestCase):
         send({"cmd": "volcancel", "hold": 2})                      # it was not waiting during a refusal: it goes
         self.settle(3)
         self.assertEqual(self.arrived[2:], [{"cmd": "volcancel", "hold": 2}])
+
+    def test_a_timeout_drops_no_volcancel(self):
+        """A worker that does not answer in time is still there, and its hold has to end: the volcancel waiting behind
+        a voldown that timed out still goes. Only a refusal (no worker) drops it."""
+        first, cancel = {"cmd": "voldown", "hold": 1, "n": 1}, {"cmd": "volcancel", "hold": 1}
+        self.arrived, started, go = [], threading.Event(), threading.Event()
+
+        def deliver(body):
+            self.arrived.append(body)
+            if body == first:
+                started.set()
+                go.wait(10)
+                return None                                        # post() gave up waiting
+            return {"ok": True, "volume": "owner"}
+        self.addCleanup(go.set)
+        send, replies = K.Sender(deliver), []
+        send(first, reply=replies.append)
+        self.assertTrue(started.wait(5))
+        send(cancel)
+        go.set()
+        self.settle(2)
+        self.assertEqual((self.arrived, replies), ([first, cancel], [None]))
 
     def test_the_keys_send_through_post_by_default(self):
         self.assertIs(K.Sender().deliver, K.post)

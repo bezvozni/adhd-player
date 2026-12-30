@@ -28,8 +28,9 @@ lowers after 0.5 s, and Ctrl+click still raises unless the keys can read the mou
 tick. A hold's commands go out in order from one thread, so a volcancel never overtakes the voldown before it. Every
 tick the keys check the keys they think are down against the real keyboard (GetAsyncKeyState): a key whose release
 never came is forgotten without a tap, so a hold never runs on by itself (#261). A key the administrator helper hands
-over (docs/adr/0008) is checked once the keyboard has shown it down while handed; a handed volume key that stops
-repeating for 1.1 s is forgotten too.
+over (docs/adr/0008) is checked once the keyboard has shown it down while handed, or once Raw Input hears a key itself
+again; until then a handed volume key that stops repeating for 1.1 s is forgotten, and taken up again, without a tap,
+if a slow repeat comes after all.
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
@@ -63,9 +64,11 @@ SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": 
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
-# A held key repeats (only the key pressed last), and the helper hands the repeats over too. No keyboard waits longer
-# than 1 s before its first repeat, or between repeats: a key with no key_down for longer has been let go.
-REPEAT_GAP_MS = 1100
+# A held key repeats (only the key pressed last), and the helper hands the repeats over too. With the usual keyboard
+# settings the first repeat comes within 1 s and the next ones faster, so a handed key the keys cannot read on the
+# keyboard, with no key_down for REPEAT_GAP_MS, is taken as let go. Slower repeats exist (Filter Keys, or a keyboard at
+# its longest delay): a handed key_down within SLOW_REPEAT_MS of the last one then takes the press up again.
+REPEAT_GAP_MS, SLOW_REPEAT_MS = 1100, 2500
 # Raw Input mouse button flags: a button (left, right, middle, 4, 5) going down or up, or a turn of the wheel or the
 # tilt. Only a move is not mouse use. A button going up counts too: the drop that ends a drag with Ctrl.
 MOUSE_USE = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0100 | 0x0200 | 0x0400 | 0x0800
@@ -215,16 +218,23 @@ class Keys:
         self.handed = set()                     # presses from the administrator helper, until both keys are up
         self.held, self.misses = held, {}       # misses: key -> ticks in a row the real keyboard showed it up
         self.latest, self.last_down = None, {}  # the key whose key_down came last; key -> when its last one came
-        self.lost = None                        # (key, down_at, "tap" / "hold" / None): the latest key, just forgotten
+        # (key, down_at, "tap" / "hold" / None, by the repeat rule): the latest key, just forgotten (see _resume)
+        self.lost = None
         self.hold_ids = hold_ids or itertools.count(int(time.time() * 1000))   # unique across restarts too
         self.replies = collections.deque()      # (what, outcome) from the sending threads, taken on the next tick
         self.said_until = 0                     # when the label with the answer to a tap goes
 
     def key_down(self, vk, now, handed=False):
         since = now - self.last_down.get(vk, -REPEAT_GAP_MS)
+        if vk in self.down and vk in self.handed and self.latest != vk:
+            # Not an auto-repeat: only the key pressed last repeats, and another key went down after this one. Its
+            # release was lost over an administrator window, and this is a new press.
+            self._forget(vk, now, "pressed again, so its release never came")
         self.latest, self.last_down[vk] = vk, now
         if self.lost and self.lost[0] != vk:    # another key went down: the forgotten one repeats no more
             self.lost = None
+        if not handed and vk < OTHER_KEY:
+            self._heard()
         if handed:
             if vk not in self.handed:
                 # Before the auto-repeat return, so this also holds for a key held in an ordinary window whose repeats
@@ -263,6 +273,11 @@ class Keys:
             self._resume(vk, now, now - self.last_down.get(vk, -REPEAT_GAP_MS), up=True)
         elif self.lost and self.lost[0] == vk:
             self.lost = None
+        if not handed and vk < OTHER_KEY:
+            self._heard()
+        self._release(vk, now)
+
+    def _release(self, vk, now):
         self.down.discard(vk)
         self.misses.pop(vk, None)
         if not self.down & {self.vol, self.skip}:
@@ -389,8 +404,9 @@ class Keys:
         real keyboard has shown down, and then shows up on MISSED_TICKS ticks in a row, is forgotten. Two ticks, not
         one: a release can reach the keyboard state a moment before its event reaches the keys. A key the real
         keyboard never showed down (one it knows by another code) works as it did before this check; so does a key
-        the administrator helper hands over, until the keyboard shows it down while it is handed (the keys may not
-        read the keyboard over an administrator window: then _check_repeats watches it)."""
+        the administrator helper hands over, until the keyboard shows it down while it is handed or Raw Input hears a
+        key itself (_heard). The keys may not read the keyboard over an administrator window: then _check_repeats
+        watches it."""
         if self.held is None:
             return
         for vk in list(self.down):
@@ -407,32 +423,52 @@ class Keys:
         """A held key repeats as long as it is the key pressed last, and the helper hands the repeats over. So a handed
         volume key that is the latest key, with no key_down for REPEAT_GAP_MS, has been let go where nobody heard it
         (a secure desktop opened over the administrator window, or the helper ended): it is forgotten, and a hold
-        stops. A key pressed earlier does not repeat, so the both-keys countdown is left alone."""
+        stops. Only while the keyboard has not shown it down since it was handed: where the keys can read the keyboard
+        there, _check_held knows, also when the keyboard repeats slowly or not at all. A key pressed earlier does not
+        repeat, so the both-keys countdown is left alone."""
         vk = self.vol
-        if (vk in self.down and vk in self.handed and self.latest == vk
+        if (vk in self.down and vk in self.handed and vk not in self.misses and self.latest == vk
                 and now - self.last_down.get(vk, now) >= REPEAT_GAP_MS):
-            self._forget(vk, now, f"no repeat for {REPEAT_GAP_MS} ms, and its release never came")
+            self._forget(vk, now, f"no repeat for {REPEAT_GAP_MS} ms, and its release never came", by_repeats=True)
 
-    def _forget(self, vk, now, why):
+    def _heard(self):
+        """Raw Input heard a key itself, so no administrator window is in front and the keyboard can be read: the keys
+        the helper handed over are checked from now on like any other (one whose release was lost over that window is
+        forgotten two ticks later)."""
+        if self.held is not None:
+            for vk in self.handed & self.down:
+                self.misses.setdefault(vk, 0)
+
+    def _forget(self, vk, now, why, by_repeats=False):
         self.log(f"key {vk:#04x} forgotten: {why}")
         was = "tap" if vk in self.tap else "hold" if vk == self.vol and self.lowering else None
         self.tap.discard(vk)                    # no tap from a release nobody saw
         if self.holding and vk in (self.vol, self.skip):
             self._cancel_hold()                 # no reassign from a player key that is not held
-        self.key_up(vk, now)
+        self._release(vk, now)
         if vk == self.latest:                   # it may still repeat: see _resume
-            self.lost = (vk, self.down_at.get(vk, now), was)
+            self.lost = (vk, self.down_at.get(vk, now), was, by_repeats)
 
     def _resume(self, vk, now, since, up):
-        """A handed key_down or release of the key just forgotten, less than REPEAT_GAP_MS after its last key_down and
-        with no other key pressed since: the key was held all along. An administrator window came to the front
-        before the helper's first repeat, and the keys could not read the keyboard there. The press goes on as it
-        was: a tap stays a tap (but a release after the time a hold or a pause would have started does nothing), and
-        a hold that stopped starts again at once with a new id. True when it did."""
+        """A handed key_down or release of the key just forgotten, with no other key pressed since: the key was held
+        all along. True when its press goes on.
+
+        Less than REPEAT_GAP_MS after its last key_down: an administrator window came to the front before the helper's
+        first repeat, and the keys could not read the keyboard there. The press goes on as it was: a tap stays a tap
+        (but a release after the time a hold or a pause would have started does nothing), and a hold that stopped
+        starts again at once with a new id.
+
+        A key_down later than that, but less than SLOW_REPEAT_MS after the last one, of a key the repeat rule forgot:
+        the keyboard repeats slowly. The press goes on, and the hold that stopped starts again at once with a new id:
+        a hold with a gap, never a raise at its end. A release that late does nothing. (The repeat rule forgets only
+        the volume key, more than 0.5 s into its press: then it was a hold, or a shortcut with no tap.)"""
         lost, self.lost = self.lost, None
-        if not lost or lost[0] != vk or since >= REPEAT_GAP_MS:
+        if not lost or lost[0] != vk:
             return False
-        _, down_at, was = lost
+        _, down_at, was, by_repeats = lost
+        late = since >= REPEAT_GAP_MS
+        if late and (up or not by_repeats or since >= SLOW_REPEAT_MS):
+            return False
         self.log(f"key {vk:#04x} was held all along: its press goes on")
         self.down.add(vk)
         self.down_at[vk] = down_at

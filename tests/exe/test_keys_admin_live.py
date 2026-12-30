@@ -185,17 +185,23 @@ class WithTheHelper(Rig):
         self.assertEqual(self.sent(), ["altx"])
         self.assertFalse(live.hotkeys_file().exists())
 
-    def read_by_an_ordinary_program(self, title, administrator):
-        """Mouse button 4 held, then left Ctrl, over a window of either kind, for 0.35 s (no hold starts); meanwhile an
-        ordinary program reads both through GetAsyncKeyState, as keys.py does. (Ctrl seen, button seen, readings)."""
-        self.over(title, administrator)
+    def ordinary_reader(self, seconds, *codes):
+        """An ordinary program that reads `codes` (hex) through GetAsyncKeyState every 10 ms for `seconds`, as keys.py
+        does, once it has begun to read. The file it writes its readings to."""
         # In a folder that the ordinary keys.py writes its log to; a new file each time, also on a retry.
         out = live.PLAYER / "cache" / f"key-state-{time.monotonic_ns()}.txt"
-        probe = live.OrdinaryProcess([sys.executable, "-B", str(PROBE), str(out), "8", "a2", "05"], PROBE.parent)
+        probe = live.OrdinaryProcess([sys.executable, "-B", str(PROBE), str(out), str(seconds), *codes], PROBE.parent)
         self.addCleanup(lambda: out.exists() and out.unlink())
         self.addCleanup(live.stop, probe)
         self.assertEqual(live.integrity(probe.pid), live.ORDINARY)
         self.assertTrue(live.wait_until(lambda: readings(out), 10), "the probe read nothing")
+        return out, probe
+
+    def read_by_an_ordinary_program(self, title, administrator):
+        """Mouse button 4 held, then left Ctrl, over a window of either kind, for 0.35 s (no hold starts); meanwhile an
+        ordinary program reads both through GetAsyncKeyState, as keys.py does. (Ctrl seen, button seen, readings)."""
+        self.over(title, administrator)
+        out, probe = self.ordinary_reader(8, "a2", "05")
         try:
             self.keyboard.button_down("X1")
             time.sleep(0.05)
@@ -232,19 +238,36 @@ class WithTheHelper(Rig):
             self.assertEqual(self.sent(1), ["volup"], "the button was not seen: Ctrl alone is a tap that raises")
 
     def test_a_hold_over_an_administrator_window_stops_when_its_repeats_stop(self):
-        """A real keyboard repeats a held key, and the helper hands the repeats over. When they stop without a release
-        (a secure desktop took it, the helper ended), the keys forget the key 1.1 s after the last repeat and stop
-        the hold, whether or not they can read the keyboard there. The release that comes later raises nothing."""
+        """A real keyboard repeats a held key, and the helper hands the repeats over. Here they stop while the key
+        stays down for 2 s, as when the keyboard repeats slowly or a secure desktop took the release. Where the keys
+        cannot read the keyboard over that window, they forget the key 1.1 s after the last repeat and stop the hold;
+        where they can, the keyboard shows it held, and the hold lasts until the release. An ordinary program reads
+        left Ctrl during this very hold to tell which. Either way the release raises nothing."""
         self.over("administrator window", True)
+        out, probe = self.ordinary_reader(15, "a2")
         self.answer_as_new()
         self.keyboard.down("LCTRL")
+        start = len(readings(out))
         self.keyboard.repeat("LCTRL", 1.0)
         last = time.monotonic()
+        during = readings(out)[start:]
         time.sleep(2.0)                                 # still down, but no more repeats
         self.keyboard.up("LCTRL")
+        let_go = time.monotonic() - last
         time.sleep(0.5)
+        live.stop(probe)
+        self.assertTrue(during, "the probe read nothing while left Ctrl was held")
+        seen = sum("a2" in held for held in during) * 2 > len(during)
         stopped = self.hold_stopped(last)
-        self.assertTrue(0.9 <= stopped <= 1.6, f"the hold stopped {stopped:.2f} s after the last repeat, not 1.1 s")
+        print(f"a hold over an administrator window whose repeats stopped, left Ctrl held "
+              f"{'SEEN' if seen else 'NOT SEEN'} by an ordinary program ({len(during)} readings): the hold stopped "
+              f"{stopped:.2f} s after the last repeat, the key was let go {let_go:.2f} s after it", flush=True)
+        if seen:
+            self.assertTrue(let_go - 0.1 <= stopped <= let_go + 0.5,
+                            f"the keyboard showed the key held, yet the hold stopped {stopped:.2f} s after the last "
+                            f"repeat, not at the release {let_go:.2f} s after it")
+        else:
+            self.assertTrue(0.9 <= stopped <= 1.6, f"the hold stopped {stopped:.2f} s after the last repeat, not 1.1 s")
 
     def test_a_hold_over_an_administrator_window_stops_when_the_helper_ends(self):
         """The helper ends mid-hold and the key is let go: nobody hands the release over. Where the keys can read the
