@@ -9,11 +9,13 @@ import music
 from music import *  # noqa: F401,F403  shared helpers: retry, anon, api, log, names, verdict, pool_table, constants…
 from music import _lock
 import ytsearch
+from .common import retire_seeds, seed_queries
 
 # ---------------- 1. source: user playlists found by search ----------------
 # The owner 2026-10-23: tracks come from user (community) playlists found by YT Music search for work/coding/focus queries;
-# every track of each playlist (up to PER_PLAYLIST).
-QUERIES = [
+# every track of each playlist (up to PER_PLAYLIST). {year} is this year and {last_year} the year before, on the day of
+# the search (sources/common.seed_queries, #247).
+QUERY_TEMPLATES = [
     # What people play in the car, at the gym and so on: listening situations (mostly energetic, often instrumental)
     "car music", "driving music", "night drive", "music for the road", "car bass", "racing music", "gym music",
     "workout music", "running music", "cardio music", "gaming music", "music for gaming", "cyberpunk music",
@@ -21,10 +23,11 @@ QUERIES = [
     "музыка в машину", "музыка в дорогу", "ночная езда", "музыка для зала", "музыка для бега", "музыка для игр",
     "музика в машину", "музика в дорогу", "музика для спортзалу",
     # genre + year: users who put the year in the title collect fresh music (2026-10-23 stats)
-    "techno 2025", "techno 2026", "drum and bass 2025", "drum and bass 2026", "synthwave 2025", "synthwave 2026",
-    "darksynth", "cyberpunk 2025", "cyberpunk 2026", "dark techno 2026", "phonk instrumental", "midtempo bass",
-    "melodic techno 2026", "progressive house 2026", "hard techno 2026", "electronic instrumental 2026",
-    "instrumental 2025", "instrumental 2026", "gaming music 2026", # music that makes you want to work: drive, not background
+    "techno {last_year}", "techno {year}", "drum and bass {last_year}", "drum and bass {year}", "synthwave {last_year}",
+    "synthwave {year}", "darksynth", "cyberpunk {last_year}", "cyberpunk {year}", "dark techno {year}",
+    "phonk instrumental", "midtempo bass", "melodic techno {year}", "progressive house {year}", "hard techno {year}",
+    "electronic instrumental {year}", "instrumental {last_year}", "instrumental {year}", "gaming music {year}",
+    # music that makes you want to work: drive, not background
     "grind music", "hustle music", "adrenaline music", "motivation instrumental",
     "beast mode instrumental", "high energy instrumental",
     "энергичная музыка без слов", "музика для мотивації",
@@ -36,9 +39,14 @@ QUERIES = [
 PLAYLISTS_PER_QUERY, PER_PLAYLIST = 12, 300
 
 
+def queries(day=None):
+    """Today's seed queries: "techno {year}" asks for "techno 2027" from 2027-01-01 on."""
+    return seed_queries(QUERY_TEMPLATES, day)
+
+
 def collect_search(y, skip_playlist):
-    found = {}
-    for q in QUERIES:
+    found, seeds = {}, queries()
+    for q in seeds:
         try:
             for x in ytsearch.playlists(q, PLAYLISTS_PER_QUERY):
                 pid = str(x.get("browseId") or "")
@@ -47,7 +55,7 @@ def collect_search(y, skip_playlist):
                     found.setdefault(pid, (q, x.get("title")))
         except Exception as e:
             log(f"search '{q}' failed: {str(e)[:80]}")
-    log(f"search: {len(QUERIES)} queries -> {len(found)} user playlists")
+    log(f"search: {len(seeds)} queries -> {len(found)} user playlists")
 
     def one(item):
         pid, (q, title) = item
@@ -70,7 +78,8 @@ def collect_search(y, skip_playlist):
 # ---------------- own search over user playlists ----------------
 # 2026-10-23: a search of our own, over user playlists.
 # Self-learning loop over community playlists:
-#   queries  (table q)  — seeds (QUERIES) + generated: words of titles of high-yield playlists, artists of passed tracks;
+#   queries  (table q)  — seeds (queries(); last year's retire on January 1) + generated: words of titles of
+#                          high-yield playlists, artists of passed tracks;
 #   playlists (table pl) — every playlist found; first a SAMPLE of SAMPLE_N tracks spread over it is checked
 #                          (year / lyrics / singer / mid clip); only playlists whose sample yield is good are HARVESTED
 #                          (all tracks -> pool); authors of good playlists are expanded (their other playlists);
@@ -78,8 +87,9 @@ def collect_search(y, skip_playlist):
 SAMPLE_N, HARVEST_MIN_YIELD = 15, 0.2
 # small steps in a loop (2026-10-23 evening: 120 samples per cycle took ~1.5 h before anything reached the playlist)
 QUERIES_PER_CYCLE, NEW_PLAYLISTS_PER_CYCLE, HARVEST_PER_CYCLE = 4, 10, 3
+# No years here: grow_queries skips every word made of digits, so "2027" never becomes a query either (#247).
 STOP = set("""music mix playlist playlists songs song best top new the for and of to in on a by with your my from
-focus work working study studying music's 2022 2023 2024 2025 2026 hour hours vol part feat official video
+focus work working study studying music's hour hours vol part feat official video
 музыка музыки для работы работа музика для роботи плейлист лучшие песни и в на по""".split())
 
 
@@ -101,7 +111,8 @@ def disc_tables(con):
     if "src_pl" not in [r[1] for r in con.execute("pragma table_info(pool)")]:
         con.execute("alter table pool add column src_pl text")
     with _lock:
-        con.executemany("insert or ignore into q(query, origin) values(?, 'seed')", [(x,) for x in QUERIES])
+        con.executemany("insert or ignore into q(query, origin) values(?, 'seed')", [(x,) for x in queries()])
+        retire_seeds(con, "q", QUERY_TEMPLATES, origin="seed")
         con.commit()
 
 

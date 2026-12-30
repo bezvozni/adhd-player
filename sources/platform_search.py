@@ -19,7 +19,8 @@ import source_graph
 from platforms import soundcloud as sc_facts, spotify as sp_facts
 from . import foreign
 from .feeds import _get, _put
-from .search_tracks import START
+from .common import retire_seeds, stale_seeds
+from .search_tracks import START_TEMPLATES, start_queries
 
 QUERIES_PER_STEP = 1
 
@@ -28,11 +29,15 @@ def _tables(con, platform):
     with music._lock:
         con.execute("create table if not exists fq(platform text, query text, runs integer default 0, "
                     "found integer default 0, passed integer default 0, last_run text, primary key(platform, query))")
-        qs = list(START)
+        qs = start_queries()
         if con.execute("select 1 from sqlite_master where name='st_q'").fetchone():
             qs += [r[0] for r in con.execute("select query from st_q where origin in ('listened/liked artist','start') "
                                              "or passed > 0")]
-        con.executemany("insert or ignore into fq(platform, query) values(?,?)", [(platform, q) for q in qs])
+        # st_q keeps last year's start queries while search_tracks gets no turns: leave them out here too (#247)
+        old = set(stale_seeds(qs, START_TEMPLATES))
+        con.executemany("insert or ignore into fq(platform, query) values(?,?)",
+                        [(platform, q) for q in qs if q not in old])
+        retire_seeds(con, "fq", START_TEMPLATES)
         con.commit()
 
 
