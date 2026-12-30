@@ -111,6 +111,8 @@ class KeyLogic(unittest.TestCase):
                  ({"ok": True, "volume": "owner", "said": "silent"}, "Музыка не играет"),
                  # no level known for this output yet: nothing raised, what plays now becomes the level (R8)
                  ({"ok": True, "volume": "owner", "said": "no_level"}, "Это твой уровень"),
+                 # under the level, but neither the gain nor Windows could rise: nothing changed
+                 ({"ok": True, "volume": "owner", "said": "no_room"}, "Громче некуда"),
                  ({"ok": True, "volume": "owner", "said": "forward"}, "Громче"),     # handed to an older page
                  ({"ok": True, "volume": "owner", "said": ["odd"]}, "Громче"),
                  (OLD, "Громче"),                                  # an older worker: no 'said'
