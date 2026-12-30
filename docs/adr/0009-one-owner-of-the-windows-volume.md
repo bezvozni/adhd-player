@@ -86,7 +86,7 @@ and `keys.py` still write it. The switch adds that check, names it under Verific
   page's acknowledgement, the key tap, the hold, compare-and-set results (an 'unknown' read-back included), lead entry
   in either order and from old and broken stores, and the flyout regressions of draft PR #276.
 - `tests/volume/test_flow_invariants.py` — an independent suite written from the flow's contract alone: seeded random
-  walks against fake endpoints (two tapers, four grids, compare-and-set) and a page that plays each gain late or never,
+  walks against fake endpoints (two tapers, six grids, compare-and-set) and a page that plays each gain late or never,
   checking after every event that the music is never louder than what the listener already heard or their level,
   that the level moves only through gestures the listener made (never at the read-back of the flow's own set), and
   that Windows moves only while the music is audible.
