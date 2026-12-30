@@ -1,10 +1,50 @@
 # -*- coding: utf-8 -*-
-"""Shared plumbing for the sources: run every rule on candidates, put the good ones into the pool, count per source."""
+"""Shared plumbing for the sources: run every rule on candidates, put the good ones into the pool, count per source,
+and the year in the genre + year search queries."""
+import datetime
 import json
+import re
 
 import catalog
 import music
 import source_graph
+
+# Genre + year search queries name the year as {year} (this year) and {last_year} (the year before) instead of writing
+# it (#247): written years went stale every January 1 and the search kept asking for last year's music.
+YEAR_FIELD = re.compile(r"\{(?:year|last_year)\}")
+
+
+def today():
+    """The listener's calendar day (local time), so the queries ask for the new year from their January 1."""
+    return datetime.date.today()
+
+
+def seed_queries(templates, day=None):
+    """The queries for `day` (default today): "techno {year}" is "techno 2027" during 2027. Built at every call, so a
+    worker that runs across New Year's Eve asks for the new year without a restart."""
+    year = (day or today()).year
+    return [t.format(year=year, last_year=year - 1) for t in templates]
+
+
+def stale_seeds(queries, templates, day=None):
+    """The queries that a year template made on an earlier day and no longer makes: "techno 2025" once
+    "techno {last_year}" means 2026. A query of any other shape is kept, whatever year it names."""
+    current = set(seed_queries(templates, day))
+    shapes = [re.compile(r"20\d\d".join(re.escape(part) for part in YEAR_FIELD.split(t)))
+              for t in templates if YEAR_FIELD.search(t)]
+    return [q for q in queries if q not in current and any(s.fullmatch(q or "") for s in shapes)]
+
+
+def retire_seeds(con, table, templates, origin=None, keep=(), day=None):
+    """Delete the rows of `table` (keyed by its column `query`) whose query a year template made in an earlier year,
+    so last year's seeds stop competing with this year's. A playlist title that happens to read the same is the
+    listeners' data, not our seed: only rows of `origin` go, when given, and never a query in `keep`. The caller holds
+    music._lock and commits."""
+    sql = f"select query from {table} where query glob '*20[0-9][0-9]*'" + (" and origin=?" if origin else "")
+    rows = [r[0] for r in con.execute(sql, (origin,) if origin else ()) if r[0] not in keep]
+    old = stale_seeds(rows, templates, day)
+    con.executemany(f"delete from {table} where query=?", [(q,) for q in old])
+    return old
 
 
 def stats_table(con):
