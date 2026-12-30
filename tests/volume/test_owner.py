@@ -1,0 +1,692 @@
+"""The volume owner (volume/owner.py, #285): it alone reads and sets the Windows volume and carries out the flow.
+
+Each test pins one duty of the flow's contract (volume/flow.py) or of the #285 checklist, and fails without it. The
+owner runs on fakes (tests/volume/owner_fakes.py) with no thread: the test pumps its queue on a fake clock. The tests
+near the end start the real thread.
+"""
+
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from tests.volume.owner_fakes import MOMENT, T0, FakeBus, FakeEndpoint, FlowSpy, Recorder, Rig, db_of, pct_of, report
+from volume import flow as F
+from volume import owner as O
+
+
+class StubFlow:
+    """A flow that returns scripted action lists, for the order the owner performs them in."""
+
+    def __init__(self, order, scripts):
+        self.order, self.scripts = order, scripts
+        self.lead, self.sounding, self.routed, self.windows_pct = True, False, True, 50.0
+
+    def state(self):
+        return {'lead': True, 'gainDb': 0.0, 'levelDb': -2.0, 'levels': {}, 'raiseTimes': [], 'lastDrainAt': T0,
+                'windowsDb': -10.0, 'windowsPct': 50.0, 'muted': False, 'deviceId': 'spk', 'sounding': False,
+                'audible': False, 'routed': True, 'gesture': False, 'pending': None}
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.order.append(name)
+            result = self.scripts.get(name, [])
+            return (result, 'raised') if name == 'key_up' else result
+        return call
+
+
+class ActionOrder(unittest.TestCase):
+    def test_actions_are_performed_in_order_and_after_the_set_comes_set_result(self):
+        rig = Rig(self)
+        order = []
+        tap = F.SetWindows(-8.0, -10.331, 'tap')
+        second = F.SetWindows(-7.0, -8.0, 'tap')
+        rig.owner.flow = StubFlow(order, {'key_up': [F.Publish(), tap, F.Like('key', dict(MOMENT), 2.0, -8.0, 0.0, -8.0),
+                                                     F.Log('like', {}), second]})
+        rig.owner._publish = lambda: order.append('publish')
+        rig.owner._like = lambda action: order.append('like')
+        real_set = rig.ep.compare_and_set
+        rig.ep.compare_and_set = lambda basis, target: (order.append('endpoint set'), real_set(basis, target))[1]
+        logged = rig.owner._log
+        rig.owner._log = lambda kind, **f: (order.append('log:' + f['event']) if kind == 'flow' else None,
+                                            logged(kind, **f))
+        rig.command({'cmd': 'volup'}, pump=False)
+        rig.send_report()                               # in the same batch, after the command
+        rig.pump()
+        first = order.index('key_up')
+        self.assertEqual(order[first:first + 6], ['key_up', 'publish', 'endpoint set', 'set_result', 'like', 'log:like'])
+        self.assertLess(order.index('set_result'), order.index('adopt'), 'set_result came after another input')
+        self.assertEqual(order.count('endpoint set'), 1, 'a second set in one list was performed')
+        errors = [row for row in rig.log('error') if row.get('where') == 'perform']
+        self.assertEqual(len(errors), 1)
+        self.assertIn('second Windows set', errors[0]['repr'])
+
+
+class UnknownSets(unittest.TestCase):
+    def tap_comes_back_unknown(self, rig):
+        rig.lead()
+        rig.mark()
+        rig.ep.sets = [('unknown', 'reading the volume back after a set failed')]
+        rig.command({'cmd': 'volup'}, pump=False)
+        rig.send_report(applied=0.0)                    # waits in the queue behind the command
+        rig.pump()
+        return rig.since()
+
+    def test_an_unknown_set_reads_windows_at_once_and_passes_the_reading_as_its_read_back(self):
+        rig = Rig(self)
+        after = db_of(50.0) + 1.0
+        rig.ep.reacquires = [(after, pct_of(after), False)]
+        calls = self.tap_comes_back_unknown(rig)
+        names = rig.names(calls)
+        at = names.index('set_result')
+        self.assertEqual(calls[at][1][1:4], ('unknown', None, None))
+        self.assertEqual(names[at + 1], 'reading', 'the read-back did not come next')
+        self.assertEqual(calls[at + 1][1][:3], (after, pct_of(after), False))
+        self.assertEqual(names[at + 2], 'page', 'the queued report came before the read-back')
+        self.assertIn('reacquire', rig.ep.names())
+        self.assertIsNone(rig.flow.readback)
+
+    def test_an_unknown_set_after_which_the_device_changed_goes_to_device_not_reading(self):
+        rig = Rig(self, inc=0.5)
+        rig.ep.default = 'hdmi'                         # the switch's device event was lost
+        calls = self.tap_comes_back_unknown(rig)
+        names = rig.names(calls)
+        at = names.index('set_result')
+        self.assertEqual(names[at + 1], 'device')
+        self.assertEqual(calls[at + 1][1], ('hdmi', rig.ep.db, rig.ep.pct, False, 0.5, rig.clock()))
+        self.assertNotIn('reading', names[at:at + 2])
+
+    def test_an_unknown_set_with_no_device_left_sends_device_none(self):
+        rig = Rig(self)
+        rig.ep.default = None
+        calls = self.tap_comes_back_unknown(rig)
+        at = rig.names(calls).index('set_result')
+        self.assertEqual(calls[at + 1][:2], ('device', (None, None, None, False, 0.0, rig.clock())))
+
+    def test_a_failed_reread_sends_reading_none(self):
+        rig = Rig(self)
+        rig.ep.reacquires = [None]
+        calls = self.tap_comes_back_unknown(rig)
+        at = rig.names(calls).index('set_result')
+        self.assertEqual(calls[at + 1][:2], ('reading', (None, None, False, rig.clock())))
+
+
+class DeviceRule(unittest.TestCase):
+    def test_every_reacquire_compares_the_device_id(self):
+        rig = Rig(self)
+        # 1. A failed sanity read: the back-off reacquire finds another device.
+        rig.mark()
+        rig.ep.reads = [None]
+        rig.ep.default = 'usb'
+        rig.run_for(5_000 + 500)
+        devices = [c for c in rig.since() if c[0] == 'device']
+        self.assertEqual([c[1][0] for c in devices], ['usb'], 'a reacquire after a failed read missed the switch')
+        # 2. A device event, and the device did change.
+        rig.mark()
+        rig.ep.push_device('hdmi')
+        rig.run_for(400)
+        self.assertEqual([c[1][0] for c in rig.since() if c[0] == 'device'], ['hdmi'])
+        # 3. A device event for the same device: the reading goes to reading(), not device().
+        rig.mark()
+        rig.ep.push_device('hdmi')
+        rig.run_for(400)
+        self.assertNotIn('device', rig.names())
+        self.assertIn('reading', rig.names())
+        # Every reacquire was followed by a look at the device id.
+        names = rig.ep.names()
+        for i, name in enumerate(names):
+            if name == 'reacquire':
+                self.assertEqual(names[i + 1], 'device_id')
+
+    def test_with_no_device_the_owner_looks_for_one(self):
+        rig = Rig(self, device=None)
+        self.assertEqual(rig.calls[0][:2], ('device', (None, None, None, False, 0.0, rig.clock())))
+        rig.ep.default = 'spk'                          # plugged in; the event that says so was lost
+        rig.run_for(5_000)
+        self.assertEqual([c[1][0] for c in rig.calls if c[0] == 'device'], [None, 'spk'])
+        self.assertEqual(rig.owner.snapshot()['deviceId'], 'spk')
+
+    def test_a_device_event_reacquires_after_300_ms_of_quiet(self):
+        rig = Rig(self)
+        rig.mark()
+        start = rig.clock()
+        for offset in (0, 200, 400):
+            rig.clock.now = start + offset
+            rig.ep.push_device('spk')
+            rig.pump()
+        rig.clock.now = start + 699
+        rig.pump()
+        self.assertNotIn('reacquire', [c[0] for c in rig.ep_since()])
+        rig.clock.now = start + 700
+        rig.pump()
+        self.assertEqual([c[0] for c in rig.ep_since()].count('reacquire'), 1)
+
+    def test_a_failed_set_schedules_a_reacquire_with_back_off(self):
+        rig = Rig(self, active=None)
+
+        def refused(endpoint, basis, target):
+            endpoint.needs_reacquire = True
+            return 'failed', 'SetMasterVolumeLevelScalar failed: scripted'
+        rig.ep.sets = [refused]
+        rig.ep.reacquires = [None, None, rig.ep.now()]
+        times = []
+        real = rig.ep.reacquire
+        rig.ep.reacquire = lambda: (times.append(rig.clock()), real())[1]
+        failed_at = rig.clock()
+        rig.command({'cmd': 'voldown', 'hold': 1})
+        rig.run_for(5_000)
+        self.assertEqual([t - failed_at for t in times], [500, 1500, 3500])
+        # A success resets the back-off: the next failure retries after 500 ms again.
+        times.clear()
+        rig.ep.reads = [None]
+        failed_at = rig.owner._sanity_at
+        rig.run_for(failed_at - rig.clock() + 1_000)
+        self.assertEqual(times[0] - failed_at, 500)
+
+    def test_a_sanity_read_every_5_s(self):
+        rig = Rig(self, active=None)                    # following: no page
+        rig.mark()
+        rig.run_for(15_000, step=250)
+        self.assertEqual([c[0] for c in rig.ep_since()].count('read'), 3)
+        rig.bus.active = 'p1'
+        rig.lead()
+        rig.mark()
+        rig.run_for(15_000, step=250)
+        reads = [c[0] for c in rig.ep_since()].count('read')
+        self.assertGreaterEqual(reads, 3)
+
+
+class Events(unittest.TestCase):
+    def test_a_volume_event_is_answered_by_a_read_never_by_its_scalar(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.mark()
+        rig.ep.move(pct=30.0)
+        for _ in range(3):
+            rig.ep.push_volume(scalar=0.9)                # the events say 90%; Windows says 30%
+        rig.pump()
+        self.assertEqual([c[0] for c in rig.ep_since()].count('read'), 1, 'three events in one batch, one read')
+        readings = [c for c in rig.since() if c[0] == 'reading']
+        self.assertEqual(readings[0][1][:2], (db_of(30.0), 30.0))
+        self.assertEqual(rig.flow.windows_pct, 30.0)
+
+    def test_own_volume_events_are_read_too_and_change_nothing(self):
+        rig = Rig(self)
+        rig.lead()
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'raised')
+        self.assertEqual(rig.ep.names().count('compare_and_set'), 1)
+        before = rig.flow.state()
+        rig.mark()
+        rig.ep.push_volume(own=True)
+        rig.pump()
+        self.assertEqual([c[0] for c in rig.ep_since()], ['read'])
+        self.assertEqual(rig.flow.state(), before)
+        self.assertIsNone(rig.flow.gesture)
+
+    def test_changed_passes_the_results_mute(self):
+        rig = Rig(self)
+        rig.lead()
+        moved = db_of(55.0)
+        rig.ep.sets = [('changed', moved, 55.0, True)]
+        rig.mark()
+        rig.answer({'cmd': 'volup'})
+        results = [c for c in rig.since() if c[0] == 'set_result']
+        self.assertEqual(results[0][1][1:4], ('changed', moved, 55.0))
+        self.assertEqual(results[0][2], {'muted': True})
+
+
+class Routed(unittest.TestCase):
+    def test_routed_false_after_two_browser_checks(self):
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=-16.0)             # the first check, at lead entry, says True
+        rig.ep.browser = [False, True, False, False, None]
+        routed = []
+        for _ in range(5):                              # a check every 5 s while the music sounds
+            rig.run_for(5_000)
+            rig.mark()
+            rig.send_report(applied=rig.flow.gain_db)
+            rig.pump()
+            routed.append([c for c in rig.since() if c[0] == 'page'][-1][1][3])
+        # One False is not enough; two in a row are (the audio plays elsewhere); None keeps what was known.
+        self.assertEqual(routed, [True, True, True, False, False])
+        self.assertFalse(rig.flow.routed)
+        # No check while the music is silent.
+        rig.send_report(applied=rig.flow.gain_db, sounding=False)
+        rig.pump()
+        rig.mark()
+        rig.run_for(15_000)
+        self.assertNotIn('browser', [c[0] for c in rig.ep_since()])
+
+
+class Lead(unittest.TestCase):
+    def test_lead_follows_the_active_pages_protocol(self):
+        rig = Rig(self, active=None)
+        rig.send_report()
+        rig.pump()
+        self.assertNotIn('adopt', rig.names(rig.calls), 'a page that is not active does not lead')
+        rig.mark()
+        rig.bus.active = 'p1'
+        rig.pump(250)
+        self.assertEqual([n for n in rig.names() if n in ('adopt', 'page', 'follow')], ['adopt', 'page'])
+        self.assertTrue(rig.owner.snapshot()['lead'])
+        self.assertEqual(rig.owner.snapshot()['leadPid'], 'p1')
+        rig.mark()
+        rig.bus.active = 'p2'                           # an older page became active: it never reports
+        rig.pump(250)
+        self.assertEqual([n for n in rig.names() if n in ('adopt', 'follow')], ['follow'])
+        self.assertEqual(rig.owner.snapshot()['lastLeadPid'], 'p1')
+        rig.mark()
+        rig.send_report(pid='p2', protocol=3)           # a protocol the owner does not speak
+        rig.pump(250)
+        self.assertNotIn('adopt', rig.names())
+        self.assertFalse(rig.flow.lead)
+
+    def test_follow_is_called_once_per_lead_exit(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.mark()
+        rig.bus.active = None
+        rig.run_for(5_000, step=250)
+        self.assertEqual(rig.names().count('follow'), 1)
+
+    def test_leaving_follows_at_once_and_a_fresh_generation_leads_again(self):
+        sequences = []
+        for leaving_first in (True, False):
+            with self.subTest(leaving_first=leaving_first):
+                rig = Rig(self)
+                rig.lead(gen='g1')
+                rig.mark()
+                leaving = report(gen='g1', leaving=True)
+                fresh = report(gen='g2', applied=rig.flow.gain_db)
+                for item in ((leaving, fresh) if leaving_first else (fresh, leaving)):
+                    rig.owner.page_report(item)
+                    rig.pump()
+                    if item is leaving and leaving_first:
+                        self.assertFalse(rig.flow.lead, 'leaving did not end the lead at once')
+                sequences.append([n for n in rig.names() if n in ('adopt', 'follow', 'page')])
+                self.assertTrue(rig.flow.lead)
+                self.assertEqual(rig.owner._lead_gen, 'g2')
+                rig.mark()
+                rig.send_report(gen='g1', applied=-30.0)    # late, from the generation that left
+                rig.pump()
+                self.assertTrue(rig.flow.lead)
+                self.assertNotIn('page', rig.names())
+                self.assertTrue(rig.log('report_dropped'))
+        self.assertEqual(sequences[0], ['follow', 'adopt', 'page'])
+        self.assertEqual(sequences[1], sequences[0], 'the order of the two requests matters')
+
+    def test_another_active_v2_page_is_re_adopted_without_follow(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.send_report(pid='p2', gen='h1', applied=-9.0)
+        rig.pump()
+        rig.mark()
+        rig.bus.active = 'p2'
+        rig.pump(250)
+        self.assertEqual([n for n in rig.names() if n in ('adopt', 'follow', 'page')], ['adopt', 'page'])
+        self.assertEqual(rig.owner.snapshot()['leadPid'], 'p2')
+        self.assertEqual(rig.flow.gain_db, -9.0, 're-adopt takes the lower gain')
+
+    def test_reports_of_other_pages_never_reach_the_flow(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.mark()
+        other = dict(MOMENT, videoId='other-window')
+        rig.send_report(pid='p2', gen='h1', moment=other)
+        rig.pump()
+        self.assertEqual([c for c in rig.since() if c[0] in ('page', 'adopt')], [])
+        rig.run_for(60_000 + 500, step=250)
+        rig.mark()
+        rig.bus.active = 'p2'
+        rig.pump(250)
+        self.assertNotIn('adopt', rig.names(), 'the report of a page that was not active is dropped after 60 s')
+        self.assertFalse(rig.flow.lead)
+
+
+class Clocks(unittest.TestCase):
+    def test_the_store_times_come_back_as_flow_time_and_published_times_are_wall_clock(self):
+        rig = Rig(self)
+        wall = rig.clock.wall()
+        store = {'levels': {'spk': -2.0}, 'raiseTimes': [wall - 1_000, wall + 10_000], 'lastDrainAt': wall - 5_000}
+        rig.lead(store=store)
+        self.assertEqual(rig.flow.raise_times, [rig.clock() - 1_000], 'a time in the future is dropped')
+        self.assertEqual(rig.flow.last_drain_at, rig.clock() - 5_000)
+        state = rig.owner.snapshot()
+        self.assertEqual(state['raiseTimes'], [wall - 1_000])
+        self.assertEqual(state['lastDrainAt'], wall - 5_000)
+        self.assertEqual(state['now'], wall)
+
+    def test_the_published_gain_is_the_flows_not_the_pages(self):
+        rig = Rig(self)
+        rig.lead(applied=-6.0, level=-16.0)
+        rig.send_report(applied=-3.0)
+        rig.pump()
+        self.assertEqual(rig.flow.applied_db, -3.0)
+        self.assertEqual(rig.owner.snapshot()['gainDb'], rig.flow.gain_db)
+        self.assertEqual(rig.owner.snapshot()['gainDb'], -6.0)
+
+
+class Commands(unittest.TestCase):
+    def test_volup_leading_answers_what_the_flow_said(self):
+        rig = Rig(self)
+        rig.lead()
+        self.assertEqual(rig.answer({'cmd': 'volup'}), (200, {'ok': True, 'volume': 'owner', 'said': 'raised'}))
+        rig.lead(applied=-6.0, level=db_of(50.0) - 6.0, gen='g2')
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'at_level')
+        rig.lead(sounding=False, gen='g3')
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'silent')
+        # No level known yet (the first look comes with the next tick): the report and the tap in one batch.
+        rig2 = Rig(self)
+        rig2.send_report(applied=0.0, store=None)
+        box = rig2.command({'cmd': 'volup'})
+        self.assertEqual(box.answer, (200, {'ok': True, 'volume': 'owner', 'said': 'no_level'}))
+
+    def test_volup_following_is_forwarded_or_409(self):
+        rig = Rig(self)
+        self.assertEqual(rig.answer({'cmd': 'volup'}), (200, {'ok': True, 'volume': 'owner', 'said': 'forward'}))
+        self.assertEqual(rig.bus.sent, ['volup'])
+        rig.bus.active = None
+        self.assertEqual(rig.answer({'cmd': 'volup'}), (409, {'error': 'no player page open', 'volume': 'owner'}))
+
+    def test_a_hold_lowers_windows_in_follow_mode_too(self):
+        rig = Rig(self, active=None)
+        rig.mark()
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 7, 'n': 0})[1]['said'], 'lowering')
+        self.assertIn('key_down', rig.names())
+        self.assertEqual([c for c in rig.ep_since() if c[0] == 'set_pct'], [('set_pct', db_of(50.0), 48.0)])
+        self.assertAlmostEqual(rig.ep.pct, 48.0, places=2)
+
+    def test_a_voldown_of_a_cancelled_or_ended_hold_is_ignored(self):
+        rig = Rig(self, active=None)
+        rig.answer({'cmd': 'voldown', 'hold': 'h1'})
+        self.assertEqual(rig.answer({'cmd': 'volcancel', 'hold': 'h1'}), (200, {'ok': True, 'volume': 'owner'}))
+        rig.mark()
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 'h1', 'n': 3})[1]['said'], 'ended')
+        self.assertNotIn('key_down', rig.names())
+        rig.answer({'cmd': 'voldown', 'hold': 'h2'})
+        rig.answer({'cmd': 'voldown', 'hold': 'h3'})      # a new hold replaces h2: h2 has ended
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 'h2'})[1]['said'], 'ended')
+
+    def test_hold_ids_are_never_compared_by_size(self):
+        rig = Rig(self, active=None)
+        rig.answer({'cmd': 'voldown', 'hold': 1_767_000_000_100})
+        rig.answer({'cmd': 'volcancel', 'hold': 1_767_000_000_100})
+        rig.mark()
+        # The keys' wall clock went back: a smaller id is a new hold.
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 1_766_999_000_000})[1]['said'], 'lowering')
+        self.assertIn('key_down', rig.names())
+        rig.answer({'cmd': 'volcancel', 'hold': 1_766_999_000_000})
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 1_767_000_000_100})[1]['said'], 'ended')
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 1_767_000_000_200})[1]['said'], 'lowering')
+
+    def test_volup_ends_an_open_hold(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.answer({'cmd': 'voldown', 'hold': 9})
+        rig.mark()
+        rig.answer({'cmd': 'volup'})
+        names = [n for n in rig.names() if n in ('key_cancel', 'key_up')]
+        self.assertEqual(names, ['key_cancel', 'key_up'])
+        self.assertEqual(next(c for c in rig.since() if c[0] == 'key_cancel')[1][0], 9)
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 9})[1]['said'], 'ended')
+
+    def test_a_lease_expiry_does_not_end_the_hold_id(self):
+        rig = Rig(self, active=None)
+        rig.answer({'cmd': 'voldown', 'hold': 4})
+        rig.run_for(400)                                # the flow's lease of 150 ms lapsed
+        self.assertIsNone(rig.flow.hold)
+        rig.mark()
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 4})[1]['said'], 'lowering')
+        self.assertIn('set_pct', [c[0] for c in rig.ep_since()])
+
+    def test_stale_commands_are_dropped(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.mark()
+        abandoned = rig.command({'cmd': 'volup'}, pump=False)
+        abandoned.abandoned = True
+        old = rig.command({'cmd': 'voldown', 'hold': 3}, pump=False)
+        old.at -= 2_001
+        rig.pump()
+        self.assertEqual([n for n in rig.names() if n.startswith('key_')], [])
+        self.assertEqual(len(rig.log('stale_cmd')), 2)
+        self.assertEqual(old.answer[0], 503)
+
+
+class Likes(unittest.TestCase):
+    def test_likes_are_recorded_off_the_owner_thread_with_source_and_dbs(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.answer({'cmd': 'volup'})
+        rows = rig.recorder.wait(1)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(rig.recorder.threads, ['volume-likes'])
+        self.assertEqual((row['videoId'], row['queue_id'], row['pos'], row['source'], row['direction']),
+                         ('track-a', 7, 12.5, 'key', 'up'))
+        self.assertEqual(row['level'], round(rig.ep.pct))
+        self.assertAlmostEqual(row['windows_db'], rig.ep.db, places=3)
+        self.assertEqual(row['gain_db'], 0.0)
+        self.assertAlmostEqual(row['heard_db'], row['windows_db'] + row['gain_db'], places=3)
+        self.assertGreater(row['net_db'], 0.5)
+        # Without a moment there is nothing to like: no row, one line in the log.
+        rig2 = Rig(self)
+        rig2.lead(moment=None)
+        rig2.answer({'cmd': 'volup'})
+        self.assertEqual(rig2.recorder.wait(1, timeout=0.2), [])
+        self.assertEqual(len(rig2.log('like_dropped')), 1)
+
+
+class Modes(unittest.TestCase):
+    def test_portable_leads_the_gain_alone(self):
+        rig = Rig(self, portable=True)
+        self.assertEqual(rig.calls[0][:2], ('device', ('portable', 0.0, 100.0, False, 0.0, rig.clock())))
+        rig.lead(applied=-12.0, level=None, store={'levels': {'portable': -3.0}})
+        state = rig.owner.snapshot()
+        self.assertEqual((state['system'], state['windowsDb'], state['windowsPct'], state['deviceId']),
+                         (False, None, None, None))
+        self.assertFalse(rig.flow.routed)
+        status, answer = rig.answer({'cmd': 'volup'})
+        self.assertEqual(answer['said'], 'raised')
+        self.assertGreater(rig.flow.gain_db, -12.0)
+        self.assertEqual(rig.flow.windows_db, 0.0, 'a tap raised the gain alone')
+        rig.mark()
+        rig.answer({'cmd': 'voldown', 'hold': 1})
+        results = [c for c in rig.since() if c[0] == 'set_result']
+        self.assertEqual(results[0][1][1], 'failed')
+        self.assertEqual(rig.owner._windows_answer(rig.owner.snapshot()), {'volume': None, 'db': None})
+
+    def test_an_endpoint_that_fails_to_build_is_retried_every_30_s(self):
+        attempts = []
+        holder = {}
+
+        def factory(events):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise OSError('the audio service is away')
+            holder['ep'] = FakeEndpoint(events)
+            return holder['ep']
+        rig = Rig(self, factory=factory)
+        self.assertEqual(rig.calls[0][:2], ('device', (None, None, None, False, 0.0, rig.clock())))
+        state = rig.owner.snapshot()
+        self.assertEqual((state['system'], state['windowsPct'], state['volume']), (True, None, 'owner'))
+        self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 2})[1]['volume'], 'owner')
+        rig.run_for(29_900, step=100)
+        self.assertEqual(len(attempts), 1)
+        rig.run_for(200, step=100)
+        self.assertEqual(len(attempts), 2)
+        rig.run_for(30_000, step=100)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(rig.flow.device_id, 'spk')
+        self.assertEqual(rig.owner.snapshot()['windowsPct'], 50.0)
+        self.assertEqual(len([c for c in rig.calls if c[0] == 'device' and c[1][0] is None]), 1)
+
+
+class Waiters(unittest.TestCase):
+    def test_the_state_token_and_waiters(self):
+        rig = Rig(self)
+        state = rig.owner.snapshot()
+        for token in ('', 'deadbeef-1', state['token'].split('-')[0] + '-0'):
+            with self.subTest(token=token):
+                started = time.monotonic()
+                self.assertEqual(rig.owner.wait_state(token, 5)['token'], state['token'])
+                self.assertLess(time.monotonic() - started, 0.5)
+        got = {}
+        waiter = threading.Thread(target=lambda: got.update(rig.owner.wait_state(state['token'], 5)))
+        waiter.start()
+        time.sleep(0.1)
+        self.assertTrue(waiter.is_alive(), 'the current token answered at once')
+        rig.owner._publish()
+        waiter.join(2)
+        self.assertNotEqual(got['token'], state['token'])
+        started = time.monotonic()
+        self.assertEqual(rig.owner.wait_state(got['token'], 0.2)['token'], got['token'])
+        self.assertGreaterEqual(time.monotonic() - started, 0.2)
+
+    def test_wait_windows_wakes_on_a_windows_change_only(self):
+        rig = Rig(self, active=None)
+        seen = rig.owner.snapshot()['windowsDb']
+        got = {}
+        waiter = threading.Thread(target=lambda: got.update(rig.owner.wait_windows(seen, 5)))
+        waiter.start()
+        rig.owner._publish()                            # same Windows: keeps waiting
+        time.sleep(0.1)
+        self.assertTrue(waiter.is_alive())
+        rig.ep.move(pct=70.0)
+        rig.ep.push_volume()
+        rig.pump()
+        waiter.join(2)
+        self.assertEqual(got, {'volume': 70, 'db': db_of(70.0)})
+        self.assertEqual(rig.owner.wait_windows(None, 5)['volume'], 70)
+
+
+class Log(unittest.TestCase):
+    def test_the_log_is_one_json_line_per_decision_and_rotates(self):
+        rig = Rig(self)
+        rig.lead()
+        rig.answer({'cmd': 'volup'})
+        kinds = {row['kind'] for row in rig.log()}
+        self.assertTrue({'in', 'set', 'flow', 'lead', 'cmd', 'like', 'endpoint'} <= kinds, kinds)
+        sets = rig.log('set')
+        self.assertEqual((sets[0]['kind'], sets[0]['outcome']), ('set', 'moved'))
+        self.assertEqual(rig.log('cmd')[-1]['said'], 'raised')
+        tap = [row for row in rig.log('in') if row['in'] == 'key_up'][0]
+        self.assertEqual(tap['said'], 'raised')
+        self.assertTrue(any(out.startswith('set:tap') for out in tap['out']))
+        # A tick that does nothing writes nothing.
+        rig.send_report(applied=rig.flow.gain_db, sounding=False)
+        rig.run_for(1_000)
+        lines = len(rig.log())
+        rig.run_for(1_000, step=250)
+        self.assertEqual(len(rig.log()), lines)
+        # Rotation at the limit.
+        rig.owner.log_max_bytes = 2_000
+        for _ in range(40):
+            rig.owner._log('error', repr='x' * 100)
+        self.assertTrue(rig.owner.log_path.with_name('volume.log.1').exists())
+        self.assertLessEqual(rig.owner.log_path.stat().st_size, 2_000)
+
+    def test_a_failing_input_is_logged_and_the_thread_keeps_running(self):
+        owner = O.Owner(_temporary(self), endpoint_factory=FakeEndpoint, bus=FakeBus(), record=Recorder(), legacy=None)
+        calls = []
+        owner.flow = FlowSpy(owner.flow, calls, fail={'adopt': 1})
+        owner.start()
+        self.addCleanup(owner.stop)
+        owner.page_report(report(applied=0.0, store={'levels': {'spk': -2.0}}))
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not any(
+                row.get('in') == 'adopt' for row in _lines(owner) if row['kind'] == 'error'):
+            time.sleep(0.02)
+        self.assertTrue(any(row.get('in') == 'adopt' for row in _lines(owner) if row['kind'] == 'error'))
+        self.assertTrue(owner.alive())
+        status, answer = owner.command({'cmd': 'voldown', 'hold': 1, 'n': 0})
+        self.assertEqual((status, answer['said']), (200, 'lowering'))
+        self.assertTrue(owner.alive())
+
+    def test_stop_closes_the_endpoint(self):
+        holder = {}
+
+        def factory(events):
+            holder['ep'] = FakeEndpoint(events)
+            return holder['ep']
+        owner = O.start(_temporary(self), endpoint_factory=factory, bus=FakeBus(), record=Recorder(),
+                        legacy=None)
+        self.addCleanup(owner.stop)
+        self.assertIs(O.running(), owner)
+        self.assertEqual(owner.command({'cmd': 'volup'})[1]['said'], 'forward')
+        owner.stop()
+        self.assertTrue(holder['ep'].closed)
+        self.assertEqual(holder['ep'].names()[-1], 'close')
+        self.assertIsNone(O.running())
+        self.assertFalse(owner.alive())
+
+
+def _temporary(test):
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    return Path(folder.name)
+
+
+def _lines(owner):
+    try:
+        return [json.loads(line) for line in owner.log_path.read_text(encoding='utf-8').splitlines()]
+    except FileNotFoundError:
+        return []
+
+
+class Parsing(unittest.TestCase):
+    GOOD = {'pid': 'p1', 'gen': 'g1', 'protocol': 2, 'sounding': True, 'appliedGainDb': -6.0,
+            'moment': {'videoId': 'a', 'queue_id': 3, 'pos': 1.5, 'at': 5.0, 'playing': True}, 'store': None}
+
+    def test_parse_report_refuses_bad_types_and_cleans_the_store(self):
+        self.assertEqual(O.parse_report(self.GOOD)['moment']['videoId'], 'a')
+        bad = {'pid': ['', 'a b', 'x' * 81, 7, None], 'gen': ['', 'g/1', 'x' * 41, 1], 'protocol': [True, 2.0, '2', None],
+               'leaving': ['yes', 1], 'sounding': [None, 1, 'true'], 'appliedGainDb': [True, float('nan'),
+                                                                                        float('inf'), '-6'],
+               'moment': [[], 'a', 5, {'videoId': 5}, {'videoId': 'a', 'pos': -1},
+                          {'videoId': 'a', 'pos': float('nan')}, {'videoId': 'a', 'playing': 'yes'},
+                          {'videoId': 'a', 'queue_id': 1.5}, {'videoId': 'x' * 201}, {'videoId': 'a', 'at': True}]}
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    with self.assertRaises(O.BadRequest):
+                        O.parse_report(dict(self.GOOD, **{key: value}))
+        with self.assertRaises(O.BadRequest):
+            O.parse_report([])
+        store = {'gainDb': -6, 'ceilingDb': float('nan'), 'levels': {'a': -10, 'b': 'x', 'c': float('inf'),
+                                                                     **{f'd{i}': -1 for i in range(100)}},
+                 'raiseTimes': [1, 'x', 2.5, float('nan')] + list(range(2000)), 'lastDrainAt': True,
+                 'windowsDb': -10.5, 'deviceId': 7, 'junk': 1}
+        clean = O.parse_report(dict(self.GOOD, store=store))['store']
+        self.assertEqual(clean['gainDb'], -6.0)
+        self.assertNotIn('ceilingDb', clean)
+        self.assertNotIn('lastDrainAt', clean)
+        self.assertNotIn('deviceId', clean)
+        self.assertNotIn('junk', clean)
+        self.assertEqual(len(clean['levels']), 64)
+        self.assertEqual(clean['levels']['a'], -10.0)
+        self.assertNotIn('b', clean['levels'])
+        self.assertEqual(len(clean['raiseTimes']), 1000)
+        self.assertEqual(clean['raiseTimes'][-1], 1999.0)
+        self.assertIsNone(O.parse_report(dict(self.GOOD, store='junk'))['store'])
+
+    def test_parse_command(self):
+        self.assertEqual(O.parse_command({'cmd': 'volup', 'hold': 'x'}), {'cmd': 'volup'})
+        self.assertEqual(O.parse_command({'cmd': 'voldown', 'hold': 5, 'n': 2}), {'cmd': 'voldown', 'hold': 5, 'n': 2})
+        self.assertEqual(O.parse_command({'cmd': 'voldown', 'hold': 'k-1.2'}), {'cmd': 'voldown', 'hold': 'k-1.2',
+                                                                                 'n': None})
+        self.assertEqual(O.parse_command({'cmd': 'volcancel', 'hold': 0}), {'cmd': 'volcancel', 'hold': 0})
+        for body in ({'cmd': 'voldown'}, {'cmd': 'voldown', 'hold': True}, {'cmd': 'voldown', 'hold': -1},
+                     {'cmd': 'voldown', 'hold': 2 ** 63}, {'cmd': 'voldown', 'hold': 1.5},
+                     {'cmd': 'voldown', 'hold': 'a b'}, {'cmd': 'voldown', 'hold': 'x' * 41},
+                     {'cmd': 'voldown', 'hold': 1, 'n': -1}, {'cmd': 'voldown', 'hold': 1, 'n': True},
+                     {'cmd': 'volcancel'}, {'cmd': 'volcancel', 'hold': None}, {'cmd': 'next'}, []):
+            with self.subTest(body=body):
+                with self.assertRaises(O.BadRequest):
+                    O.parse_command(body)
+
+
+if __name__ == '__main__':
+    unittest.main()
