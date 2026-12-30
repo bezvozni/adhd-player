@@ -10,9 +10,10 @@ Two ways in, for two kinds of caller:
 - `Endpoint` (#284, step 3 of the volume module #280) is for the one thread that will own the Windows volume. It
   opens the default output device once, tells its own changes from everybody else's by a per-set event id, never
   overwrites a change the listener made a moment before (compare-and-set), snaps targets to the device's own
-  volume steps and says honestly when a set failed or could not be read back. The owner 2026-12-04: every
-  automatic change is inaudible and the player is never louder than the listener's level; that needs to know
-  exactly what Windows did.
+  volume steps and says honestly when a set failed or could not be read back. Each reading is one moment of
+  Windows: its three calls are repeated until two passes agree, so a change landing between them never pairs the
+  old dB with the new percent (Endpoint._get). The owner 2026-12-04: every automatic change is inaudible and the
+  player is never louder than the listener's level; that needs to know exactly what Windows did.
 
 COM is per thread: the player's HTTP server answers each request on its own thread, and a thread that never
 initialized COM gets "CoInitialize has not been called" (/api/volume returned null after 04.12).
@@ -139,6 +140,7 @@ E_RENDER, E_MULTIMEDIA = 0, 1        # pycaw.constants EDataFlow.eRender and ERo
 SESSION_ACTIVE = 1                   # AudioSessionState.Active
 HARDWARE_VOLUME = 0x1                # ENDPOINT_HARDWARE_SUPPORT_VOLUME in QueryHardwareSupport's mask
 CHANGED_DB = 0.01                    # a reading this far from the basis means somebody else moved Windows
+READ_TRIES = 5                       # readings after the first that may each differ from the one before (_get)
 # The processes whose audio session on the endpoint means the player page plays there. The desktop window is Edge
 # WebView2; the page also opens in an ordinary browser. Chromium browsers play from an audio-service process with
 # the browser's own image name.
@@ -187,6 +189,10 @@ def _join_multithreaded_apartment():
             raise
         return False    # another apartment came first on this thread: it stays, and close() leaves it alone
     return True
+
+
+class Unsettled(Exception):
+    """Windows' volume changed between every two readings of one Endpoint._get(): no reading of one moment."""
 
 
 def _finite(value):
@@ -425,7 +431,9 @@ class Endpoint:
     # ---- reading and setting ----
 
     def read(self):
-        """(db, pct, muted) as Windows has them now, or None without a device or when the read failed."""
+        """(db, pct, muted) as Windows has them now, one moment of it (see _get), or None without a device or when
+        the read failed. Windows changing during every reading of _get is a failed read too (`needs_reacquire`,
+        `last_error`), so the owner answers it as any other: flow.reading(None, None, False, now) and a reacquire."""
         self._check_thread()
         if self._volume is None:
             return None
@@ -436,7 +444,25 @@ class Endpoint:
             return None
 
     def _get(self):
-        """(db, pct, muted) from the open device; raises what COM raises."""
+        """(db, pct, muted) of the open device at one moment; raises what COM raises, or Unsettled.
+
+        Windows gives the three in three calls, and a change can land between two of them: the listener's hand,
+        another program, a device that moves itself. One pass could then pair the old dB with the new percent, and a
+        compare-and-set would take that old dB for its basis and overwrite the listener's change. So the reading is
+        taken again, and kept once two in a row agree; after READ_TRIES more readings that each differ from the one
+        before, Unsettled, which every caller treats as a failed read: read() gives None, a set's read-back is tried
+        once more and then 'unknown', and _begin's reading makes the set 'failed'. Two that agree mean that the
+        volume held from the first one's dB call to the second one's percent call."""
+        before = self._reading()
+        for _ in range(READ_TRIES):
+            now = self._reading()
+            if now == before:
+                return now
+            before = now
+        raise Unsettled(f"Windows' volume changed between every two of {READ_TRIES + 1} readings")
+
+    def _reading(self):
+        """One pass of the three calls, rounded as the Endpoint gives them; not one moment by itself (see _get)."""
         db = float(self._volume.GetMasterVolumeLevel())
         scalar = float(self._volume.GetMasterVolumeLevelScalar())
         muted = bool(self._volume.GetMute())
@@ -504,9 +530,10 @@ class Endpoint:
             Windows has now, which can differ from the target. Also when there was nothing to set (no grid point
             between basis and target, or the basis already at the end of the range).
         ('failed', text): nothing was set: no device, a basis or target that is not a finite number, or Windows
-            failed the reading before the set or refused the set (these two set `needs_reacquire`).
-        ('unknown', text): the set went through, but Windows could not be read back, even on a second try; then
-            `needs_reacquire`. The owner then:
+            failed the reading before the set (also by changing during every reading of it, see _get) or refused
+            the set (these two set `needs_reacquire`).
+        ('unknown', text): the set went through, but Windows could not be read back, even on a second try (a failed
+            call, or a change during every reading); then `needs_reacquire`. The owner then:
             1. calls flow.set_result(action, 'unknown', None, None, now), with no reading in it;
             2. reads Windows again at once with reacquire() (`needs_reacquire` is always set after 'unknown'), and
                does not wait for the next sanity read;

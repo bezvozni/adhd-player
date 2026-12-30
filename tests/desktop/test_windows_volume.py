@@ -1,6 +1,7 @@
 """desktop/windows/volume.py: the old functions initialize COM in every thread that reads or sets the volume, and the
-Endpoint (#284) sets by compare-and-set, tells its own changes from others' and follows the default device. Windows,
-comtypes, pycaw and psutil are fakes here; tests/exe/test_volume_live.py checks the same code against Windows."""
+Endpoint (#284) reads Windows as one moment, sets by compare-and-set, tells its own changes from others' and follows
+the default device. Windows, comtypes, pycaw and psutil are fakes here; tests/exe/test_volume_live.py checks the same
+code against Windows."""
 import ctypes
 import importlib.abc
 import importlib.util
@@ -132,13 +133,14 @@ class FakeVolume(FakeCom):
     its nearest step. The percent scale is linear here; Windows' own is a taper.
 
     after_set(volume) runs right after a set that went through (another writer, or a device that lands elsewhere);
-    failing_reads is how many of the next GetMasterVolumeLevel calls fail."""
+    after_get(volume, method) runs right after a getter has taken its value, so a change it makes lands between two
+    calls of one reading; failing_reads is how many of the next GetMasterVolumeLevel calls fail."""
 
     def __init__(self, windows, db=-20.0, low=-65.25, high=0.0, inc=0.75, hardware=0):
         super().__init__(windows)
         self.db, self.low, self.high, self.inc, self.hardware = db, low, high, inc, hardware
         self.muted, self.refuse, self.broken, self.on_unregister = False, None, None, None
-        self.after_set, self.failing_reads = None, 0
+        self.after_set, self.after_get, self.failing_reads = None, None, 0
         self.sets, self.callbacks = [], []
 
     def _alive(self):
@@ -154,23 +156,28 @@ class FakeVolume(FakeCom):
         self.note("QueryHardwareSupport")
         return self.hardware
 
+    def _got(self, method, value):
+        if self.after_get:
+            self.after_get(self, method)
+        return value
+
     def GetMasterVolumeLevel(self):
         self.note("GetMasterVolumeLevel")
         self._alive()
         if self.failing_reads:
             self.failing_reads -= 1
             raise COMError(E_FAIL, "Unspecified error")
-        return self.db
+        return self._got("GetMasterVolumeLevel", self.db)
 
     def GetMasterVolumeLevelScalar(self):
         self.note("GetMasterVolumeLevelScalar")
         self._alive()
-        return (self.db - self.low) / (self.high - self.low)
+        return self._got("GetMasterVolumeLevelScalar", (self.db - self.low) / (self.high - self.low))
 
     def GetMute(self):
         self.note("GetMute")
         self._alive()
-        return int(self.muted)
+        return self._got("GetMute", int(self.muted))
 
     def _set(self, method, value, guid, inside):
         self.note(method, value)
@@ -388,6 +395,31 @@ def pct_db(percent, low=-65.25, high=0.0):
     return round(low + percent / 100 * (high - low), 3)
 
 
+def lands_after(method, db, muted=False, nth=1):
+    """An after_get hook: Windows goes to (db, muted) right after the nth next call of `method`."""
+    seen = []
+
+    def hook(volume_, called):
+        if called == method:
+            seen.append(called)
+            if len(seen) == nth:
+                volume_.db, volume_.muted = db, muted
+    return hook
+
+
+class Drift:
+    """An after_get hook: Windows moves by `step` dB right after each of the next `left` GetMasterVolumeLevel calls,
+    as under a listener's hand that keeps dragging the slider."""
+
+    def __init__(self, left=0, step=-0.75):
+        self.left, self.step = left, step
+
+    def __call__(self, volume_, called):
+        if called == "GetMasterVolumeLevel" and self.left > 0:
+            self.left -= 1
+            volume_.db += self.step
+
+
 class EndpointCase(unittest.TestCase):
     def setUp(self):
         self.windows = FakeWindows()
@@ -598,6 +630,100 @@ class EndpointSetTests(EndpointCase):
                 self.assertEqual(endpoint.compare_and_set(basis, target)[0], "failed")
         self.assertEqual(endpoint.set_pct(-20.0, float("nan"))[0], "failed")
         self.assertEqual(speakers.volume.sets, [])
+
+
+class EndpointReadTests(EndpointCase):
+    """Windows gives the dB, the percent and the mute in three calls, and a change can land between two of them.
+    Every reading, the basis check of a set and its read-back included, is one moment of Windows all the same."""
+
+    def test_a_change_between_the_calls_of_a_reading_never_pairs_the_old_db_with_the_new_percent(self):
+        speakers = self.windows.add("speakers", db=-20.0)
+        endpoint = volume.Endpoint(self.events)
+        # The listener moves Windows to -12 dB and mutes it, right after one call of the first or the second pass.
+        # A single pass gave (-20.0, the percent of -12.0, True), or (-20.0, the percent of -20.0, True) after the
+        # percent call; a second pass compared by its dB alone kept such a pass when it was the second one.
+        for method in ("GetMasterVolumeLevel", "GetMasterVolumeLevelScalar"):
+            for nth in (1, 2):
+                with self.subTest(after=method, nth=nth):
+                    speakers.volume.db, speakers.volume.muted = -20.0, False
+                    speakers.volume.after_get = lands_after(method, -12.0, True, nth)
+                    self.assertEqual(endpoint.read(), (-12.0, pct(-12.0), True))
+                    self.assertFalse(endpoint.needs_reacquire)
+
+    def test_a_set_never_overwrites_a_change_that_lands_inside_its_basis_reading(self):
+        """The set reads Windows to compare with its basis. A change landing right after a dB call of that reading
+        left the old dB in a single pass, the basis matched, and the set overwrote the listener's change."""
+        speakers = self.windows.add("speakers", db=-20.0)
+        endpoint = volume.Endpoint(self.events)
+        cases = [lambda: endpoint.compare_and_set(-20.0, -19.5), lambda: endpoint.set_pct(-20.0, 40.0)]
+        for index, set_one in enumerate(cases):
+            for nth in (1, 2):
+                with self.subTest(case=index, nth=nth):
+                    speakers.volume.db = -20.0
+                    speakers.volume.after_get = lands_after("GetMasterVolumeLevel", -12.0, nth=nth)
+                    self.assertEqual(set_one(), ("changed", -12.0, pct(-12.0), False))
+                    self.assertEqual((speakers.volume.sets, speakers.volume.db), ([], -12.0))
+
+    def test_a_read_back_is_one_moment_too(self):
+        """Another writer moves Windows between the calls of a set's read-back: the result is where Windows went,
+        never the set's own dB with the other writer's percent."""
+        speakers = self.windows.add("speakers", db=-20.0)
+        endpoint = volume.Endpoint(self.events)
+
+        def another_writer_soon(v):
+            v.after_get = lands_after("GetMasterVolumeLevel", -12.0)
+        cases = [lambda: endpoint.compare_and_set(-20.0, -19.5), lambda: endpoint.set_pct(-20.0, 40.0)]
+        for index, set_one in enumerate(cases):
+            with self.subTest(case=index):
+                speakers.volume.db, speakers.volume.after_get = -20.0, None
+                speakers.volume.after_set = another_writer_soon
+                self.assertEqual(set_one(), ("moved", -12.0, pct(-12.0), False))
+                self.assertFalse(endpoint.needs_reacquire)
+        self.assertEqual([s[1] for s in speakers.volume.sets], [-19.5, 0.4])
+
+    def test_windows_that_never_holds_still_is_a_failed_read(self):
+        """Readings are bounded. When each differs from the one before, the read fails as a COM failure does, for
+        every caller: read() gives None (the owner sends flow.reading(None, None, False) and reacquires), a set's
+        basis reading makes it 'failed', and a read-back that fails twice makes the set 'unknown'."""
+        speakers = self.windows.add("speakers", db=-20.0)
+        endpoint = volume.Endpoint(self.events)
+        calls = self.windows.calls
+
+        def passes(since):
+            return sum(1 for call in calls[since:] if call[1] == "GetMasterVolumeLevel")
+        mark = len(calls)
+        self.assertEqual(endpoint.read(), (-20.0, pct(-20.0), False))
+        self.assertEqual(passes(mark), 2, "a reading of a Windows that holds still is two passes")
+        drift = speakers.volume.after_get = Drift(left=100)
+        mark = len(calls)
+        self.assertIsNone(endpoint.read())
+        self.assertEqual(passes(mark), volume.READ_TRIES + 1)
+        self.assertTrue(endpoint.needs_reacquire)
+        self.assertIn(f"changed between every two of {volume.READ_TRIES + 1} readings", endpoint.last_error)
+        result = endpoint.compare_and_set(speakers.volume.db, speakers.volume.db + 0.75)
+        self.assertEqual(result[0], "failed")
+        self.assertIn("changed between every two", result[1])
+        self.assertEqual(speakers.volume.sets, [])
+        # Windows holds still until the set and keeps moving after it.
+        drift.left, endpoint.needs_reacquire = 0, False
+        speakers.volume.db = -20.0
+        speakers.volume.after_set = lambda v: setattr(drift, "left", 100)
+        mark = len(calls)
+        result = endpoint.compare_and_set(-20.0, -19.5)
+        self.assertEqual(result[0], "unknown")
+        self.assertIn("reading the volume back after a set failed", result[1])
+        self.assertIn("changed between every two", result[1])
+        self.assertTrue(endpoint.needs_reacquire)
+        self.assertEqual([s[1] for s in speakers.volume.sets], [-19.5])
+        self.assertEqual(passes(mark), 2 + 2 * (volume.READ_TRIES + 1))
+        # The owner reacquires at once. Still moving: no reading, the same device, so flow.reading(None, None, False).
+        self.assertIsNone(endpoint.reacquire())
+        self.assertEqual((endpoint.device_id(), endpoint.needs_reacquire), ("speakers", True))
+        # Once Windows holds still, the reading is back.
+        drift.left = 0
+        self.assertEqual(endpoint.reacquire(), (speakers.volume.db, pct(speakers.volume.db), False))
+        self.assertFalse(endpoint.needs_reacquire)
+        self.assertEqual(endpoint.read(), (speakers.volume.db, pct(speakers.volume.db), False))
 
 
 class EndpointEventTests(EndpointCase):
