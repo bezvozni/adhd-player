@@ -16,7 +16,8 @@
 //   player\runtime\webview2 WebView2Loader.dll
 //   player\webview          the window's own browser profile (autoplay allowed)
 //
-// Written for the C# 5 compiler that ships with Windows (.NET Framework 4.x csc.exe), so no SDK is needed to build.
+// Written for the C# 5 compiler that ships with Windows (.NET Framework 4.x csc.exe), so no SDK is needed to build
+// (but for admin_keys_helper.c, which build.py leaves out when there is no C compiler).
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -51,6 +52,8 @@ namespace AdhdPlayer
             Root = Arg(args, "--root") ?? Environment.GetEnvironmentVariable("ADHD_PLAYER_ROOT") ?? Path.Combine(Home, "player");
             LogPath = Path.Combine(Path.Combine(Home, "player"), "shell.log");
             AppDomain.CurrentDomain.AssemblyResolve += FromResources;
+            if (Arg(args, "--admin-keys") != null)   // as administrator, beside the running player: AdminKeys.Ask
+                return AdminKeys.Apply(Arg(args, "--admin-keys"), args[args.Length - 1]);
 
             bool owner;
             var single = new Mutex(true, @"Local\ADHDPlayerShell", out owner);
@@ -449,6 +452,15 @@ namespace AdhdPlayer
                 catch (Exception ex) { Program.Log("autostart " + ex.Message); }
             };
             menu.Items.Add(autostart);
+
+            // Windows keeps the player keys from hearing anything while a program started as administrator is active;
+            // this lets them (docs/adr/0008). Windows asks for consent, so it cannot be on from the start.
+            var overAdmin = new ToolStripMenuItem(AdminKeys.Outdated ? "Клавиши поверх окон администратора · обновить"
+                                                                     : "Клавиши поверх окон администратора");
+            overAdmin.Checked = AdminKeys.On;
+            bool turnOn = !AdminKeys.On || AdminKeys.Outdated;
+            overAdmin.Click += delegate { ThreadPool.QueueUserWorkItem(delegate { AdminKeys.Ask(turnOn); }); };
+            if (AdminKeys.Available || AdminKeys.On) menu.Items.Add(overAdmin);
             menu.Items.Add("Открыть папку плеера").Click += delegate { Process.Start("explorer.exe", "\"" + Program.Root + "\""); };
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Выход").Click += delegate { Quit(); };

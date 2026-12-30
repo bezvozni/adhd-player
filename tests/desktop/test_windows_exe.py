@@ -26,6 +26,34 @@ class ExeBuild(unittest.TestCase):
         self.assertFalse([n for n in names if n.startswith((".github/", "tests/", "desktop/windows/exe/"))])
         self.assertNotIn("desktop/main.js", names)
 
+    def test_the_administrator_helper_and_the_keys_use_the_same_names(self):
+        """ADR-0008: three programs that never share code have to agree on these."""
+        folder = HERE / "desktop/windows"
+        helper, switch, keys = ((folder / name).read_text(encoding="utf-8") for name in
+                                ("exe/admin_keys_helper.c", "exe/AdminKeys.cs", "hotkeys/keys.py"))
+        self.assertEqual(re.search(r'TaskName = "([^"]+)"', switch).group(1),
+                         re.search(r'HELPER_TASK, HELPER_TITLE = "([^"]+)"', keys).group(1))
+        self.assertIn('TITLE[] = L"ADHD Player keys helper"', helper)
+        for name in ("ADHDPlayerKeyEvent", "ADHDPlayerVolumeKey", "ADHDPlayerSkipKey", "ADHDPlayerKeys"):
+            self.assertIn(f'"{name}"', helper)
+            self.assertIn(f'"{name}"', keys)
+        for name in ("ADHD Player keys", "ADHDPlayerKeys.exe", "ADHD Player keys helper"):
+            self.assertIn(f'"{name}"', keys)
+
+    def test_the_administrator_helper_stays_small_and_closed(self):
+        """ADR-0008: what runs as administrator takes no arguments, opens no files, has no network and no runtime
+        library (tests/exe/test_keys_admin_live.py checks what the built one loads)."""
+        helper = (HERE / "desktop/windows/exe/admin_keys_helper.c").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"#include (\S+)", helper), ["<windows.h>"])
+        for word in ("CommandLine", "CreateFile", "CreateProcess", "ShellExecute", "LoadLibrary", "GetProcAddress",
+                     "RegOpen", "Environment", "WinExec", "Socket"):
+            self.assertNotIn(word, helper)
+        body = re.search(r"types_nothing\(int vk\)\n\{(.*?)\n\}", helper, re.S).group(1)
+        listed = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"\(vk >= (0x\w+) && vk <= (0x\w+)\)", body)]
+        self.assertEqual(body.count("vk"), 2 * len(listed), "a key is let through in a form this test does not read")
+        for vk in [*range(0x30, 0x5B), 0x20, 0x0D, 0x08, 0x09, *range(0x60, 0x70), *range(0xBA, 0xE3)]:
+            self.assertFalse(any(a <= vk <= b for a, b in listed), f"{vk:#x} types something")
+
     def test_icon_wraps_the_png(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = build.icon(Path(tmp, "x.ico")).read_bytes()
