@@ -286,8 +286,8 @@ MUTANTS = [
     ("R4 an up step's gain goes a hair below the floor",
      'self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - want)      # no float noise',
      'self.gain_db = self.gain_db - want      # no float noise'),
-    ('R7 no clamp when Windows becomes known again while leading', "            self._clamp('windows known', out)\n",
-     ''),
+    ('R7 no clamp when Windows becomes known again while leading',
+     "                self._clamp('windows known', out)\n                return\n", '                return\n'),
     ("R3 lead entry takes follow's level before the store's ceilingDb and '' level fill the device",
      "        kept, self._follow_level = self._follow_level, None\n        self._move_unknown_device_level()\n",
      "        kept, self._follow_level = self._follow_level, None\n"
@@ -301,6 +301,30 @@ MUTANTS = [
     ("R5 a tap's read-back shifts an open gesture's start only by what the tap asked",
      "                self.gesture['start_db'] += moved\n",
      "                self.gesture['start_db'] += (action.target_db - basis) if readback else moved\n"),
+    # The fifth review of #282: a failed read inside a hand gesture must not take back what the listener set.
+    ('R3 a failed read drops an open gesture (the old behaviour)',
+     '            self.pending = self.readback = None\n            return\n        db = float(db)',
+     '            self.gesture = self.pending = self.readback = None\n            return\n        db = float(db)'),
+    ("R3 after a plain failed read the change is shifted out of the gesture, and the clamp takes it back",
+     "if self.gesture is not None and gap is not None and not gap['own']:", 'if False:'),
+    ("R3 the flow's own set that went through unseen counts as the listener's change",
+     "if self.gesture is not None and gap is not None and not gap['own']:",
+     'if self.gesture is not None and gap is not None:'),
+    ("R3 the flow's own unseen set stays in the open gesture's net (its start is not moved)",
+     "                    self.gesture['start_db'] += db - gap['db']\n", '                    pass\n'),
+    ("R6 a hold step's unseen move is taken for the flow's own, not the held key's",
+     'own=isinstance(action, SetWindows))', 'own=action is not None)'),
+    ('R7 no clamp at the first known reading after the gesture took its change',
+     "        if late:\n            # R7 at the first known reading, after the gesture took this change.\n"
+     "            self._clamp('windows known', out)\n", ''),
+    ('R7 the first known reading keeps the mute state the failed read had',
+     "                self.muted = bool(muted)\n                self._clamp('windows known', out)",
+     "                self._clamp('windows known', out)"),
+    ('R7 the first known reading leaves the percent unknown',
+     "                self.windows_pct = float(pct) if _finite(pct) else None\n"
+     "                self.muted = bool(muted)\n                self._clamp('windows known', out)",
+     "                self.windows_pct = None\n                self.muted = bool(muted)\n"
+     "                self._clamp('windows known', out)"),
 ]
 
 

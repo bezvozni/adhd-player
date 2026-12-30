@@ -38,6 +38,12 @@ endpoint does compare-and-set with several tapers and grids, and a fake page pla
   heard before it. A hold step's read-back is the held key's lowering. Some endpoints here round coarser than they
   report (whole percent while reporting 0.03125 dB, 2% steps with no increment), so a read-back can lie well beyond
   any rounding the flow allows: it must still never be louder than planned.
+- A read may fail (reading(None)): a COM error on the same device. The rig fails some ordinary reads by a counter,
+  more often inside a gesture. A failed read is no change: an open gesture stays as it was (the fifth review of #282).
+  The first finite reading after it clamps (R7) with the level an open gesture will set. With no gesture open it opens
+  none. With one open, it is that gesture's next change when the flow made no set since (a plain failed read, or a
+  hold step's failed re-read), and otherwise (the flow's own SetWindows went through unseen) the gesture's start moves
+  by all that moved and nothing else of it changes.
 - A tap plans against the level an open gesture will set (by the rig's own record), and while a raise waits for its
   read-back, from where that raise put Windows (R5).
 - Once a return step moved more than it asked, every step measures one endpoint step where it landed (one percent
@@ -410,6 +416,11 @@ class Rig:
         self.follow_level = None   # (key, level before, level after) when follow() settled a gesture into a new level
         self.readback_delay = 0
         self.readbacks = 0         # read-backs taken at once; every third of them fails too
+        self.reads = 0             # ordinary reads while leading; some of them fail first (see read)
+        self.failing_reads = True  # a scenario that places its own failed reads turns the counter off
+        self.gap = None            # (last Windows dB known, the flow's own SetWindows unseen) since a failed read
+        self.cur_gap = None        # the gap the current finite reading ends
+        self.late = False          # the current reading is an open gesture's next change after a failed read
         self.exempt = 0.0
         self.input_level = None
         self.next_tick = now + 250
@@ -527,8 +538,21 @@ class Rig:
             del self.reports[:-60]
         pre = Snap(f)
         self.cur_readback = None
+        self.cur_gap, self.late = None, False
         if name == "reading":
             self.cur_readback, self.awaiting = self.awaiting, None
+            if args[0] is None:
+                if pre.W is not None:
+                    # A failed read: the last Windows known, and whether the flow's own SetWindows (not a held key's
+                    # step, which is the listener's) went through with nobody reading where it landed.
+                    self.gap = (pre.W, isinstance(self.cur_readback, flow.SetWindows))
+            else:
+                self.cur_gap, self.gap = self.gap, None
+                # R3: a failed read inside an open gesture with no own set since: all that moved is the listener's,
+                # and the reading is that gesture's next change, judged against the last Windows known (the fifth
+                # review of #282).
+                self.late = (pre.W is None and pre.gesture is not None and self.cur_gap is not None
+                             and not self.cur_gap[1])
         elif name in ("device", "follow"):
             # Both end the wait; after follow() Windows is unknown, so a read-back that comes later is a plain reading.
             self.awaiting = None
@@ -622,6 +646,8 @@ class Rig:
             check(args, pre, post, actions, said)
         self.track_pending(name, pre, post)
         self.track_gesture(name, args, pre, post)
+        if name == "reading" and args[0] is not None and pre.W is None:
+            self.check_known_again_clamp(args[0], pre, post)
         if name == "reading" or (name == "set_result" and args[1] == "changed"):
             self.unread_hand = False
 
@@ -634,6 +660,8 @@ class Rig:
                 # A hold step's read-back is the held key's lowering (R6). An own SetWindows's read-back is never the
                 # listener's, even when they moved Windows before it: the read-back rule's accepted cost.
                 return self.cur_readback.kind == "hold"
+            if self.late:
+                return True
             # Judged by the rig's own record of the listener's moves, not by any formula of the flow's.
             return self.unread_hand
         if name == "set_result":
@@ -737,12 +765,13 @@ class Rig:
             return
         if pre.gesture is None:
             self.g_rec = None
-        base = pre.W
+        base = pre.W if pre.W is not None else (self.cur_gap[0] if self.late else None)
         if not self.listener_change(name, args) or base is None or post.W is None or abs(post.W - base) <= EPS:
             return
         muted = args[2] if name == "reading" else pre.muted
         if pre.sounding and not muted:
-            self.g_rec = (post.W - post.gesture["start_db"], post.heard)
+            # After a failed read the clamp comes after the gesture took the change, so heard is from before it.
+            self.g_rec = (post.W - post.gesture["start_db"], post.W + pre.gain if self.late else post.heard)
 
     def check_early_settle(self, name, pre, post, actions):
         """R3: a change of lead settles an open gesture at once by its record."""
@@ -883,11 +912,20 @@ class Rig:
     def check_reading(self, args, pre, post, actions, said):
         db = args[0]
         if db is None:
-            if post.W is not None or post.gesture is not None or post.pending is not None:
-                self.fail("I3", "an unknown reading must clear Windows, the gesture and the pending step")
+            if post.W is not None or post.pending is not None:
+                self.fail("I3", "an unknown reading must clear Windows and the pending step")
+            if post.gesture != pre.gesture:
+                # A failed read is no change: dropping the gesture let the next reading's clamp take back what the
+                # listener set while the music sounded (the fifth review of #282).
+                self.fail("I3", f"a failed read changed the open gesture {pre.gesture} -> {post.gesture}")
             return
         if not close(post.W, db, 1e-9):
             self.fail("I3", f"reading {db} left windows_db at {post.W}")
+        pct = args[1] if finite(args[1]) else None
+        if post.muted != bool(args[2]) or not same(post.pct, pct):
+            # A stale mute state or no percent would count the music as heard while muted, or as silent.
+            self.fail("I3", f"reading ({db}, {args[1]}, muted {args[2]}) left windows_pct {post.pct}, muted "
+                            f"{post.muted}")
         action = self.cur_readback
         if isinstance(action, flow.SetWindows):
             # The read-back of an own set that came back 'unknown' re-baselines the flow.
@@ -895,12 +933,8 @@ class Rig:
             if post.muted != bool(args[2]):
                 self.fail("I3", f"a read-back said muted {args[2]}, yet the flow has {post.muted}")
             return
-        if pre.W is None and post.lead and post.level is not None:
-            # R7: Windows was unknown; this reading is a new baseline and clamps, as a device change does (the fourth
-            # review of #282). No gesture is open after an unknown reading, so the level itself is the ceiling.
-            exp_gain = max(FLOOR, min(pre.gain, post.level - db))
-            if not close(post.gain, exp_gain, 1e-6):
-                self.fail("I7", f"Windows known again at {db:.3f}: gain {post.gain}, the clamp gives {exp_gain}")
+        if pre.W is None:
+            self.check_known_again_gesture(db, pre, post)
         moved = pre.W is not None and abs(db - pre.W) > EPS + 1e-9
         if pre.lead and moved:
             if post.gesture is None:
@@ -912,6 +946,41 @@ class Rig:
             if pre.pending_up and pre.pending.get("phase") != "await_apply":
                 if post.pending_up or not close(post.gain, pre.gain, 1e-9):
                     self.fail("I4", "a listener change must cancel an up step waiting for the page, gain kept")
+
+    def check_known_again_gesture(self, db, pre, post):
+        """R3 at the first finite reading after Windows was unknown. With no gesture open it is a new baseline and
+        opens none. A gesture a failed read kept open takes the change as its own when the flow made no set since;
+        after its own SetWindows went through unseen, the gesture's start moves by all that moved meanwhile, so none of
+        it counts (the fourth and fifth reviews of #282)."""
+        gap, g0, g1 = self.cur_gap, pre.gesture, post.gesture
+        if g0 is None or gap is None:
+            if g1 is not None:
+                self.fail("I3", "the first reading after Windows was unknown opened a gesture")
+            return
+        if g1 is None:
+            self.fail("I3", "the first reading after Windows was unknown dropped the open gesture")
+        if self.late:
+            if not close(g1["start_db"], g0["start_db"], 1e-9):
+                self.fail("I3", f"after a failed read the gesture's start moved {g0['start_db']} -> {g1['start_db']}")
+            if abs(db - gap[0]) > EPS + 1e-9 and g1["last_at"] != self.now:
+                self.fail("I3", f"a change of {db - gap[0]:.3f} dB after a failed read inside a gesture is the "
+                                "gesture's next change, yet it did not go on")
+            return
+        exp = g0["start_db"] + (db - gap[0])
+        if not close(g1["start_db"], exp, 1e-9) or any(g0[k] != g1[k] for k in g0 if k != "start_db"):
+            self.fail("I3", f"after an own set went through unseen the gesture's start moves by all that moved, to "
+                            f"{exp:.4f}, and nothing else changes: {g0} -> {g1}")
+
+    def check_known_again_clamp(self, db, pre, post):
+        """R7 at that reading, as at a device change: the ceiling is the level an open gesture will set (by the rig's
+        own record, after the reading's change went into it), else the level."""
+        if not post.lead:
+            return
+        rec = self.g_rec if post.gesture is not None else None
+        ceils = [v for v in gesture_levels(post.level, rec) if v is not None]
+        options = [max(FLOOR, min(pre.gain, c - db)) for c in ceils] or [pre.gain]
+        if not any(close(post.gain, g, 1e-6) for g in options):
+            self.fail("I7", f"Windows known again at {db:.3f}: gain {post.gain}, the clamp gives one of {options}")
 
     def check_device(self, args, pre, post, actions, said):
         dev, db = args[0], args[1]
@@ -1203,11 +1272,23 @@ class Rig:
                 self.report("applied")
 
     def read(self):
-        """The owner reads Windows (after a notification or the 5 s sanity read) and gives it to the flow."""
+        """The owner reads Windows (after a notification or the 5 s sanity read) and gives it to the flow.
+
+        Some reads fail first, by a counter, not the random generator: a COM error on the same device (the fifth review
+        of #282). While a gesture is open every third read fails, elsewhere every tenth; every other failure is read
+        again at once, the rest 250 ms later, so a gesture may also settle while Windows is unknown."""
         ep = self.ep
         if ep is None:
             self.top("reading (no device)", "reading", None, None, False, self.now)
         else:
+            if self.awaiting is None and self.flow.lead and self.failing_reads:
+                self.reads += 1
+                if self.reads % (3 if self.flow.gesture is not None else 10) == 0:
+                    self.top("reading (failed)", "reading", None, None, ep.muted, self.now)
+                    self.page_settle()
+                    if self.reads % 2 == 0:
+                        self.schedule(self.now + 250, "read")
+                        return
             self.top("reading", "reading", ep.db, ep.pct, ep.muted, self.now)
         self.page_settle()
 
@@ -1682,6 +1763,55 @@ class Scenarios(unittest.TestCase):
         rig.advance(2700)
         loudest = max(th for _, _, th, _, _ in rig.timeline[start:] if th is not None)
         self.assertLessEqual(loudest, chosen + EPS)
+
+    def test_a_failed_read_inside_a_hand_raise_takes_nothing_back(self):
+        # The fifth review of #282. Gain -6 dB, Windows 50% (inside the home band, so no return step moves it), the
+        # level what is heard: the listener drags Windows to 60% while the music sounds, one reading every 200 ms, and
+        # the read before the 56% reading fails. A failed read is no change and the flow made no set since, so the 56%
+        # reading is the drag's next change: nothing is taken back, and the level is all the listener set.
+        rig = make_rig(pct=50.0, applied=-6.0, store={"levels": {"A": log_db(50.0) - 6.0}})
+        rig.failing_reads = False
+        rig.advance(1000)
+        start = len(rig.timeline)
+        for pct in (52.0, 54.0, 56.0, 58.0, 60.0):
+            rig.advance(200)
+            if pct == 56.0:
+                rig.top("reading (failed)", "reading", None, None, False, rig.now)
+            rig.hand(pct)
+        heard = [th for _, _, th, _, _ in rig.timeline[start:] if th is not None]
+        self.assertEqual(heard, sorted(heard), "heard never fell during the drag")
+        rig.advance(SETTLE + 250)
+        hand = [a for _, a in rig.likes if a.source == "hand"]
+        self.assertEqual(len(hand), 1)
+        self.assertAlmostEqual(hand[0].net_db, log_db(60.0) - log_db(50.0), places=9)
+        self.assertAlmostEqual(rig.flow.level_db, log_db(60.0) - 6.0, places=9)
+
+    def test_a_taps_unseen_set_inside_a_hand_raise_is_not_the_listeners(self):
+        # Gain -0.5 dB, Windows 50%, the level 4 dB over what is heard. The listener raises Windows to 54% while the
+        # music sounds, then taps: the gain takes 0.5 dB and Windows the rest, the set comes back 'unknown' and the
+        # owner's re-read fails too. The next read, 250 ms later, is a new baseline: the gesture's start moves by the
+        # tap's move, so the hand like is the listener's raise alone, the tap sets no level, and heard stays under it.
+        level = log_db(50.0) + 3.5
+        rig = make_rig(pct=50.0, applied=-0.5, store={"levels": {"A": level}})
+        rig.failing_reads = False
+        rig.advance(1000)
+        rig.hand(54.0)
+        before = rig.ep.db
+        rig.ep.unknown_next = 1
+        rig.readback_delay = 0
+        rig.readbacks = 2            # the third read-back taken at once fails too
+        self.assertEqual(rig.tap(), "raised")
+        self.assertIsNone(rig.flow.windows_db, "the re-read failed")
+        moved = rig.ep.db - before
+        self.assertGreater(moved, 0.1, "the tap had a Windows part")
+        rig.advance(300)
+        self.assertAlmostEqual(rig.flow.gesture["start_db"], log_db(50.0) + moved, places=9)
+        rig.advance(SETTLE + 250)
+        hand = [a for _, a in rig.likes if a.source == "hand"]
+        self.assertEqual(len(hand), 1)
+        self.assertAlmostEqual(hand[0].net_db, log_db(54.0) - log_db(50.0), places=9)
+        self.assertEqual(rig.flow.level_db, level)
+        self.assertLessEqual(rig.flow.heard_db, level + 1e-9)
 
     def test_the_drain_interval_grows_with_raises(self):
         # No raises: one drain step every 10 s. One settled hand raise: every 20 s. The endpoint's 1.5 dB grid is too
