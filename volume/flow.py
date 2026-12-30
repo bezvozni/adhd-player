@@ -62,19 +62,19 @@ R4  Return: while audible and nothing else is going on, Windows moves toward WIN
     |delta percent|). While Windows stays there, a down step is whole such steps and none is taken while the gain has
     less room than one, and no step is taken while one is over MAX_INC_FOR_RETURN_DB, as for an endpoint that reports
     such an increment.
-R5  Key tap: a third of what is left up to the level, the gain first and Windows for the rest (the Alt+C rule, the
-    owner 2026-12-08). One like, of what it raised: the gain's part, and the Windows part as far as its set's result
-    or read-back shows it landed, so a tap with a Windows part likes when that result comes, and its answer (the
-    flow's `tap_said`) becomes no_room when nothing it could see rose (a set nobody saw land may still have raised
-    Windows by about the part asked, or by up to one rounding of the endpoint more; whatever that puts over the level
-    comes off at the next known reading's clamp, R7, and none of it is liked). Never sets the level; nothing while
-    silent or at the level, and nothing, said so, when it has nothing to raise (the gain at 0 dB, and the share left
-    for Windows none or less than one increment of the endpoint) or while Windows is unknown and the music may sound
-    (windows_unknown: the flow cannot tell how far below the level it is; Windows stays unknown after a failed read or
-    a set nobody saw land until a reading comes, so it is the next tap that says so, and a tap whose own set went
-    unseen says no_room). While a gesture is open the level is the one it will set (R3), while a raise waits for its
-    read-back Windows is where that raise put it, and while an up step waits for a page that has not played its
-    lowered gain the tap plans from the gain before that step.
+R5  Key tap: a third of what is left up to the level, the gain first and Windows for the rest (the Alt+C rule, the owner
+    2026-12-08). One like, of what it raised: the gain's part, and the Windows part as far as its set's result or
+    read-back shows it landed, so a tap with a Windows part likes when that result comes, and its answer (the flow's
+    `tap_said`) becomes no_room when nothing it could see rose (a set nobody saw land may still have raised Windows by
+    about the part asked, or by up to one rounding of the endpoint more; whatever that puts over the level comes off at
+    the next known reading's clamp, R7, and none of it is liked). Never sets the level; nothing while silent or at the
+    level, and nothing, said so, when it has nothing to raise (the gain at 0 dB, and the share left for Windows none or
+    less than one increment of the endpoint) or while Windows is unknown and the music may sound (windows_unknown: the
+    flow cannot tell how far below the level it is; Windows stays unknown after a failed read or a set nobody saw land
+    until a reading comes, so it is the next tap that says so; a tap whose own set went unseen says no_room only when
+    its gain took nothing). While a gesture is open the level is the one it will set (R3), while a raise waits for its
+    read-back Windows is where that raise put it, and while an up step waits for a page that has not played its lowered
+    gain the tap plans from the gain before that step.
 R6  Hold (the key held longer than 500 ms, the owner 2026-12-30; keys.py decides when): Windows down HOLD_STEP_PCT
     points at most every HOLD_EVERY_MS while the keys keep repeating; it is the listener's lowering and settles like
     one (R3).
