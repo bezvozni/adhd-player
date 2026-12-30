@@ -1302,7 +1302,7 @@ const VOLUME_STORE='adhd-player.volume-flow';
 let raiseTimes=[], lastDrainAt=Date.now();
 let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or set, in dB
 let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
-let handAt=0, handStartDb=null;       // the listener's current gesture on the Windows volume
+let handAt=0, handStartDb=null, handFrom=null;   // the listener's current gesture on the Windows volume, and where it began
 let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
 try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
   if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
@@ -1338,23 +1338,30 @@ function renderVolume(){
 }
 let lastLevel=null;   // the Windows volume in percent, for the feedback record
 // A raise is recorded with the second within the track and the queue occurrence, to find the strong moments later.
-function volumeFeedback(){ api('/api/volume-event',{level:lastLevel, direction:'up', videoId:cur?.videoId||'',
-  pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null, queue_id:cur?.queue_id??null}).catch(()=>{}) }
+function volumeMoment(){ return {videoId:cur?.videoId||'', pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null,
+  queue_id:cur?.queue_id??null} }
+// `at` is where the raise began (a hand gesture is recorded once it settles); a key tap is recorded as it happens.
+function volumeFeedback(at=volumeMoment()){ api('/api/volume-event',{level:lastLevel, direction:'up', ...at}).catch(()=>{}) }
 async function setSystem(body){
   volumeSetting=true;
   try{ const r=await api('/api/volume',{...body, silent:true});
     if(Number.isFinite(r?.db)) lastDb=r.db; if(Number.isFinite(r?.volume)) lastLevel=r.volume; return r }
   finally{ volumeSetting=false }
 }
-// The listener moved the Windows volume (seen by the poll, or set by the volume key).
+// The listener moved the Windows volume (seen by the poll). The gesture counts once, when it settles (issue #275).
 function handMoved(db, now=Date.now()){
-  if(handStartDb===null) handStartDb=lastDb;
-  if(db>lastDb+0.01){ noteVolumeRaise(now); volumeFeedback() }
+  if(handStartDb===null){ handStartDb=lastDb; handFrom=volumeMoment() }
   handAt=now; lastDb=db;
 }
-// The gesture is over: decide what the player quietly does next (rules 2 and 3).
-function handSettled(){
-  handStartDb=null;
+// The gesture is over (rules 2 and 3). It counts by where Windows ended against where it began. Less than RAISE_DB
+// either way changes nothing: a blip that came back, such as the volume key's own Windows flyout presses (+2 points
+// and -2), Volume Up clipped at 100%, or a reading that arrived late. A raise is one like, at the moment it began.
+// Otherwise what they hear now is their level.
+function handSettled(now=Date.now()){
+  const net=lastDb-handStartDb, from=handFrom;
+  handStartDb=null; handFrom=null;
+  if(Math.abs(net)<RAISE_DB) return;
+  if(net>0){ noteVolumeRaise(now); volumeFeedback(from) }
   ceilingDb=lastDb+gainDb;   // what they hear now is their level
 }
 /* One quiet step of Windows toward 50% (The owner 2026-12-08: the listener sets the player's maximum with the Windows
@@ -1400,7 +1407,8 @@ async function volumeKey(){
   const r=Math.pow(10,(heard-ceilingDb)/20);
   const up=Math.min(ceilingDb-heard, ceilingDb+20*Math.log10(r+(1-r)/3)-heard);
   const toGain=Math.min(up,-gainDb), toWindows=up-toGain;
-  if(toWindows>0.01) await setSystem({db:lastDb+toWindows});
+  // The key's own Windows step is not the hand: a gesture that is still settling keeps its net change.
+  if(toWindows>0.01){ const was=lastDb; await setSystem({db:lastDb+toWindows}); if(handStartDb!==null) handStartDb+=lastDb-was }
   gainDb=Math.min(0,gainDb+toGain); applyGain();
   noteVolumeRaise(); volumeFeedback(); saveVolumeFlow(); renderVolume();
   return true;
@@ -1415,7 +1423,7 @@ async function pollVolume(now=Date.now(),seen=null){
     if(Number.isFinite(data.volume)) lastLevel=data.volume;
     if(lastDb===null){ lastDb=db; if(ceilingDb===null||ceilingDb<db+gainDb) ceilingDb=db+gainDb; applyGain() }
     else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);
-    if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled();
+    if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled(now);
     if(handStartDb===null) await moveStep(now);
     renderVolume();
   }catch(e){}
