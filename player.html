@@ -1273,10 +1273,12 @@ function switchOver(){
   showTrack();
 }
 // The track left ran out, its file failed, or something outside the player paused it, before the next one sounded:
-// the silence begins now.
+// the silence begins now. Its element is marked stale, so that the 'ended' a browser fires right after 'pause', or a
+// 'playing' when something outside plays it again, is not taken for the current track's while no other is named:
+// the skip has been reported, and the track must not be reported again as ended or started.
 function leftStopped(){
   const h=handoff; if(!h) return;
-  handoff=null; started=false;
+  handoff=null; started=false; h.audio.playGeneration=-1;
   openSilence(h.kind);
   $('player-shell').dataset.playing='false';
   // No track named yet: the window shows the wait at once, and its clock counts the silence, which begins now.

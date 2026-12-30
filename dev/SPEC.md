@@ -188,9 +188,10 @@ previous one (`test_player.cjs`).
   is never left unheard (H1), and one whose audio never starts is given up as below (issue #98). The Like key rates
   nothing meanwhile. When the skipped track runs out, its file fails or something outside the player pauses it first,
   the silence begins there and the window shows the wait above, its clock counting from then, or the named track
-  with "Waiting for audio…". A track that ended by itself, a failed file and a track that was never
-  heard have nothing to keep playing: the page moves on as before (`test_player.cjs`; `tests/visual`, states
-  `skips-nothing-prepared`, `like-while-waiting`).
+  with "Waiting for audio…". The skipped track is not reported again then: not as `end` when it runs out, nor as
+  `start` when something outside the player plays it again. A track that ended by itself, a failed file and a track
+  that was never heard have nothing to keep playing: the page moves on as before (`test_player.cjs`; `tests/visual`,
+  states `skips-nothing-prepared`, `like-while-waiting`; `swap.spec.mjs`, "after a skip").
 - When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
   from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
   listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
@@ -277,7 +278,8 @@ previous one (`test_player.cjs`).
   audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture blocks the
   handover until it finishes, and so does a skipped track that still plays on (2.1): the code is replaced once the
   next track sounds or the skipped one has stopped (`player.html` end; `test_live_ui.py`, `test_player.cjs`,
-  `tests/visual/swap.spec.mjs`).
+  `tests/visual/swap.spec.mjs`). Meanwhile the host fetches and parses the page again every second, for as long as
+  that track plays, which can be minutes when the worker is slow.
 - A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
 
 ### 2.7 Preview and dev modes
@@ -844,3 +846,13 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
     cause; the worker restarts it.
 13. **README sections are a diary.** Several dated sections ("24.11.2026", "Компактное окно", "640×560 window") describe
     superseded states. A rewrite should take this spec, not the dated README sections, as the reference.
+14. **A volume raise while a skipped track plays on.** While a skip waits for the next track to sound (2.1, issue
+    #100) the Like key rates nothing, but a left Ctrl raise, which counts as a like, still records `cur` and its
+    position (`volumeFeedback`). Once the next track is named, that is the unheard next track at 0 s while the
+    listener hears the skipped one. A raise should go to the track on show (`shownTrack()`) and the position shown.
+    The volume-flow code is changed in its own pull request (#276).
+15. **The update boundary while a skipped track plays on.** `updates.track_boundary()` runs on every `early`, `alt_x`
+    and `end` event (`player.py`) as the moment a worker restart interrupts nothing (13). Since issue #100 a skipped
+    track goes on sounding after its `early` event, so with `auto_core` on a pending worker update can restart the
+    worker while that track plays (before, the listener heard silence there). Calling the boundary when the skipped
+    track stops would restore the assumption.

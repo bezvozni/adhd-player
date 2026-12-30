@@ -282,8 +282,11 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   const skipped=gestureHarness(); await skipped.start();
   skipped.run('q=[]; exploration=null;'+waiting); skipped.run("nextTrack('early')"); await settle();
   assert.equal(skipped.run('LIVE.handover()===null&&!X.audio.paused'),true,'After a skip the track left plays on, and no handover is given');
-  skipped.run('X.audio.currentTime=X.audio.duration; X.audio.paused=true; X.audio.listeners.ended()');
+  // A browser fires 'pause' and then 'ended' when the track reaches its end.
+  skipped.run('X.audio.currentTime=X.audio.duration; X.audio.paused=true; X.audio.listeners.pause(); X.audio.listeners.ended()');
+  await settle(); await skipped.run('eventDelivery');
   assert.equal(skipped.run('!!trackWait&&X.audio.ended'),true,'When it has run out the old page waits');
+  assert.deepEqual(skipped.events().map(e=>e.kind),['early'],'and its end is not reported: the skip was');
   await replace(skipped);
   assert.deepEqual(now(skipped),{track:'b',heard:true,playing:'true',asked:true},'After a skip: the new page plays the next track');
 
@@ -1081,7 +1084,9 @@ async function testOptimisticGestures(){
       new Promise(resolve=>{releaseNext=resolve}) : Promise.resolve({}) };
   `);
   const loadingNext=oldEnded.run('altx()');
-  oldEnded.run('altxGesture.snapshot.audio.currentTime=100; altxGesture.snapshot.audio.listeners.ended()');
+  // The old track plays on (issue #100) and runs out: a browser fires 'pause' and then 'ended'.
+  oldEnded.run(`var oldAudio=altxGesture.snapshot.audio; oldAudio.currentTime=100; oldAudio.paused=true;
+    oldAudio.listeners.pause(); oldAudio.listeners.ended()`);
   assert.equal(oldEnded.events().length,0,'Queued old ended must not commit the tentative transition');
   assert.equal(oldEnded.run('altxGesture!==null'),true);
   oldEnded.tick(200); oldEnded.run('releaseNext([tracks[1]])');
@@ -2629,6 +2634,11 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
     p.silentWorker=()=>p.run(`q=[]; exploration=null;
       api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?new Promise(resolve=>nextAnswers.push(resolve)):Promise.resolve({}) };`);
     p.answer=async ids=>{ p.run(`nextAnswers.shift()(${JSON.stringify(ids)}.map(id=>({...tracks.find(t=>t.videoId===id)})))`); for(let i=0;i<3;i++) await settle() };
+    // The track left runs out. A browser fires 'pause' and then 'ended' when an element reaches its end.
+    p.runOut=async name=>{
+      p.run(`${name}.currentTime=${name}.duration; ${name}.paused=true; ${name}.listeners.pause(); ${name}.listeners.ended()`);
+      await settle(); await p.run('eventDelivery');
+    };
     return p;
   }
   const pick=(record,keys)=>Object.fromEntries(keys.map(k=>[k,record?.[k]]));
@@ -2753,16 +2763,30 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   const out=page(); await out.start(); out.silentWorker();
   out.run("var left=X.audio; command({cmd:'next'})"); await settle();
   out.tick(60000);
-  out.run('left.currentTime=left.duration; left.paused=true; left.listeners.ended()');
+  await out.runOut('left');
   assert.deepEqual([out.text('title'),out.text('status'),out.dom.get('player-shell').dataset.playing],
     ['Picking the next track…','Waiting for a track…','false'],'When the track left runs out the window shows the wait at once');
   assert.deepEqual(out.kinds(),['early:a'],'Its end is not reported: the skip was');
+  assert.equal(out.asked(),1,'and the page does not move on a second time');
   out.tick(11000);
   assert.equal(out.text('status'),'Waiting for a track · 11 s','The wait on show counts the silence');
   await out.answer(['b']);
   assert.deepEqual([out.run('cur.videoId'),out.run('X.audio.paused')],['b',false]);
   assert.deepEqual(pick(out.last(),['cause','ended','v','silence_ms','worker_ms','next_ms']),
     {cause:'early',ended:'playing',v:'b',silence_ms:11000,worker_ms:11000,next_ms:11000},'The silence counts from the end of the track left');
+  await out.run('eventDelivery');
+  assert.deepEqual(out.kinds(),['early:a','start:b']);
+  // (7b) Something outside the player pauses the track left and plays it again before a track is named: that is not a
+  // start of its own, and the window keeps the wait.
+  const resumed=page(); await resumed.start(); resumed.silentWorker();
+  resumed.run("var left=X.audio; command({cmd:'next'})"); await settle();
+  resumed.run('left.paused=true; left.listeners.pause()'); await settle();
+  resumed.run('left.paused=false; left.listeners.playing(); left.currentTime=50; left.listeners.timeupdate()'); await settle();
+  await resumed.run('eventDelivery');
+  assert.deepEqual(resumed.kinds(),['early:a'],'The skipped track playing again from outside is not reported a second time');
+  assert.deepEqual([resumed.text('title'),resumed.run('started'),resumed.run('listenedSeconds()')],['Picking the next track…',false,3]);
+  await resumed.answer(['b']); await resumed.run('eventDelivery');
+  assert.deepEqual([resumed.run('cur.videoId'),resumed.kinds()],['b',['early:a','start:b']]);
 
   // (8) A pause while a named track has not sounded stops both; the window shows that track, and Resume plays it.
   const paused=page(); await paused.start();
@@ -2798,8 +2822,9 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
     assert.deepEqual([broken.run('left.paused'),broken.text('title'),broken.text('status')],[false,'Song a','Next track is not ready yet'],
       'A next track that cannot be played leaves the track left playing: '+kind);
     assert.deepEqual(broken.kinds(),['early:a','unplayable:'+kind+':b']);
-    broken.run('left.currentTime=left.duration; left.paused=true; left.listeners.ended()');
+    await broken.runOut('left');
     assert.equal(broken.text('title'),'Picking the next track…');
+    assert.deepEqual(broken.kinds(),['early:a','unplayable:'+kind+':b'],'and its end is not reported');
   }
 
   // (11) Closing the window while the track left plays does not report the skip a second time.

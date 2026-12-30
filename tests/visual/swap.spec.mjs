@@ -170,6 +170,10 @@ test.describe('the page replaced while it waits for a track', () => {
       await standin.releaseNext();
       await player.untilHeard('basalt');
       await keepsPlaying(player, 'basalt', 3);
+      // "amber" is reported once as left. After a skip its later end is not a second report: the browser fires
+      // 'pause' and then 'ended' as it runs out, and the page must not take that for the end of a track heard to the end.
+      expect(standin.events.filter((e) => e.videoId === 'amber' && ['start', 'early', 'alt_x', 'end'].includes(e.kind)).map((e) => e.kind),
+        'amber is reported once as started and once as left').toEqual(['start', edited ? 'early' : 'end']);
     });
   }
 });
