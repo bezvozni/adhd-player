@@ -371,7 +371,9 @@ function platformLink(url,platform,label){
     return `<a href="${attr(u.href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
   }catch(error){ return text }
 }
-// `timeout` (ms) gives up on a request the worker has not answered and closes its connection.
+// `timeout` (ms) gives up on a request the worker has not answered and closes its connection. It needs
+// AbortSignal.timeout (every Chromium since 103, so WebView2 and the visual tests); without it the request waits as
+// long as it takes. Not the page's setTimeout: the live host clears that at a swap, and the request outlives the page.
 async function api(path, body, {timeout}={}){
   if(!LIVE.alive()&&path!=='/api/event') throw new Error('replaced by a newer page');
   const signal=timeout?globalThis.AbortSignal?.timeout?.(timeout):undefined;

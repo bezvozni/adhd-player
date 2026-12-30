@@ -71,10 +71,9 @@ def set_volume(body):
 
 def volume_row(videoId, level, direction=None, pos=None, queue_id=None):
     """The volume_changes row for one change, or None for a level that is not a number 0..100 (stored as a whole
-    percent). Its delta is
-    taken from the previous row in the order the changes arrived, so two at once cannot both get no delta (#91). The
-    previous level moves on when the row is taken, not when it is stored: a delta is the change the listener made,
-    whether or not the row before it could be written."""
+    percent). Its delta is taken from the previous row in the order the changes arrived, so two at once cannot both get
+    no delta (#91). The previous level moves on when the row is taken, not when it is stored: a delta is the change the
+    listener made, whether or not the row before it could be written."""
     level = number(level, int)
     if level is None or not 0 <= level <= 100:
         return None

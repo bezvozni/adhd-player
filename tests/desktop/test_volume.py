@@ -277,12 +277,24 @@ class VolumeChangeTests(unittest.TestCase):
         self.assertIsNone(volume_events.volume_row("sp:fixture", 40, queue_id=float("inf"))[5])
 
     def test_a_close_that_fails_after_the_commit_stores_the_rows_once(self):
+        import queue
+        import threading
         real, spy = _threaded_spy()
         spy.close = Mock(side_effect=OSError("close failed"))
+        lock = threading.Lock()
         with patch.object(volume_events.music, "db", return_value=spy), \
-             patch.object(volume_events.music, "_lock", nullcontext()):
-            volume_events.write_volume_rows([("sp:fixture", 40, None, "up", None, None)])
-        self.assertEqual(real.execute("select level from volume_changes").fetchall(), [(40,)])
+             patch.object(volume_events.music, "log") as log, \
+             patch.object(volume_events.music, "_lock", lock), \
+             patch.object(volume_events, "_rows", queue.SimpleQueue()), \
+             patch.object(volume_events, "_writer", {"thread": None}):
+            for level in (40, 46):
+                volume_events.queue_volume_change("sp:fixture", level, "up")
+            self.assertEqual(_stored(real, lock, 2, "level"), [(40,), (46,)])
+            self.assertTrue(_until(lambda: spy.close.call_count >= spy.commit.call_count))
+            with lock:
+                rows = real.execute("select level from volume_changes order by rowid").fetchall()
+        self.assertEqual(rows, [(40,), (46,)], "each row once")
+        log.assert_not_called()
         real.close()
 
     def test_a_level_set_for_a_track_answers_while_the_database_is_busy(self):
