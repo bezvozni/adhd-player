@@ -47,18 +47,27 @@ def register(con, platform, kind, key, title=None):
     if not all(isinstance(x, str) and x for x in (platform, kind, key)):
         raise ValueError("platform, kind and key must be nonempty strings")
     ensure(con)
+    return _register(con, platform, kind, key, title)
+
+
+def _register(con, platform, kind, key, title):
+    """register() without the checks; a known source with the same title writes nothing."""
     raw = json.dumps([platform, kind, key], ensure_ascii=False, separators=(",", ":"))
     sid = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     con.execute("insert or ignore into sources(source_id,platform,kind,key,title) values(?,?,?,?,?)",
                 (sid, platform, kind, key, title))
     if title is not None:
-        con.execute("update sources set title=? where source_id=?", (title, sid))
+        con.execute("update sources set title=? where source_id=? and title is not ?", (title, sid, title))
     return sid
 
 
 def link(con, video_id, source_id):
     """Add provenance, preserving all earlier edges. Reject dangling IDs."""
     ensure(con)
+    _link(con, video_id, source_id)
+
+
+def _link(con, video_id, source_id):
     if not con.execute("select 1 from tracks where videoId=?", (video_id,)).fetchone():
         raise ValueError("unknown track")
     if not con.execute("select 1 from sources where source_id=?", (source_id,)).fetchone():
@@ -83,23 +92,33 @@ def backfill(con):
     Original pool rows and likes are never changed. Legacy labels always retain
     their own historical edge, even when a precise query can also be recovered.
     Tracks absent from the catalog get only the recorded title and artists.
+
+    It runs on every worker start, before the server answers (#89), so it walks
+    only the pool rows whose current label has no historical edge yet: new rows,
+    and rows whose label a migration rewrote. Both edges of a row are written
+    together, so a row with its historical edge already has its search edge.
+    A pool that is already linked costs a few statements and writes nothing.
+    So a change to the query pattern below needs a one-off relink of every
+    labelled row: rows linked before it would never get their new search edge.
     """
     ensure(con)
     for table in ("pool", "liked"):
         con.execute(f"""insert or ignore into tracks(videoId,title,artists)
             select videoId,title,artists from {table} where videoId is not null and videoId<>''""")
-    for vid, label in con.execute("select videoId,source from pool where videoId is not null and videoId<>''").fetchall():
-        if not label:
-            continue
+    # The platform of a historical source follows from its key, so kind and key identify it.
+    for vid, label in con.execute("""select p.videoId,p.source from pool p
+            where p.videoId is not null and p.videoId<>'' and p.source is not null and p.source<>''
+            and not exists (select 1 from track_sources ts join sources s on s.source_id=ts.source_id
+                            where ts.videoId=p.videoId and s.kind='historical' and s.key=p.source)""").fetchall():
         match = re.match(r"^(spotify|soundcloud):", label)
         platform = match.group(1) if match else "unknown"
-        historical = register(con, platform, "historical", label, label)
-        link(con, vid, historical)
+        historical = _register(con, platform, "historical", label, label)
+        _link(con, vid, historical)
         # Only quoted query syntax written by platform_search is recoverable.
         query = re.match(r"^(spotify|soundcloud):\s*«([^»]+)»(?:\s*\[[^\]]*\])?\s*$", label)
         if query:
-            sid = register(con, platform, "search", query.group(2), query.group(2))
-            link(con, vid, sid)
+            sid = _register(con, platform, "search", query.group(2), query.group(2))
+            _link(con, vid, sid)
 
 
 def report(con, ready_ids=()):
