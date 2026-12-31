@@ -43,6 +43,7 @@ QUIET_FOR = 60         # quiet: no sound reported, and the worker awake and watc
 KEY_QUIET = 10         # quiet: no key command for this many seconds
 POLL_FRESH = 30        # quiet: every open page has polled within this (it polls at least every 25 s)
 SLEPT = 3              # a look this much later than LOOK means the computer slept: the quiet clock starts again
+RETRY_FIRST = 60       # a restart whose helper did not start is tried again after this, then after twice as long
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Never written by a token update, even if a future main ever held them.
 KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
@@ -51,7 +52,12 @@ _lock = threading.Lock()
 # waiting: an update is to apply at its next moment (after_silence; a press also at the next track boundary);
 # pressed: because the listener pressed the button.
 _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
-          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0}
+          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0,
+          "queued": False, "restart_due": False, "restart_error": "", "restart_at": 0.0, "restart_tries": 0}
+# queued: a press that came while a check ran, served when it ends; restart_due: the files are written but the helper
+# did not start, so the restart is tried again at the player's start or a quiet moment, not before restart_at, each
+# failure doubling the wait from RETRY_FIRST up to EVERY (#386). restart_error is shown in place of a check's error but
+# kept apart from it: a check's error stops automatic updates (auto), a failed restart does not.
 # started: when the worker's server began to listen (serving()), so pages could reach it; until then no automatic
 # worker update applies. awake: since when the update loop has looked every LOOK seconds with no gap (a sleep starts it
 # again); looked: its last look.
@@ -217,20 +223,24 @@ def status():
     with _lock:
         out = dict(_state)
     out["settings"] = settings()
-    out.pop("files", None)
+    for inner in ("files", "queued", "restart_at", "restart_tries"):
+        out.pop(inner, None)
+    restart_error = out.pop("restart_error", "")
+    out["error"] = out["error"] or restart_error   # the menu shows a restart still to retry
     return out
 
 
 def check(root=HERE):
-    m = mode(root)
     with _lock:
-        _state["mode"] = m
         busy = _state["busy"]
         if not busy:
             _state["busy"] = "check"
     if busy:   # still status(): the exe keeps this reply as its update state, and its menu reads the settings from it
         return status()
-    try:
+    try:   # mode() reads the token file too: a file in use must not leave busy set for ever (#386)
+        m = mode(root)
+        with _lock:
+            _state["mode"] = m
         found = check_git(root) if m == "git" else check_token(root) if m == "token" else {}
         error = "" if m != "none" else "нет входа в GitHub (кнопка в меню обновлений)"
     except Exception as e:  # network, auth, git: shown in the bar, retried next round
@@ -239,7 +249,12 @@ def check(root=HERE):
     with _lock:
         _state.update(found, error=error, checked=int(time.time()), busy="")
         _state["restart"] = needs_restart(_state.get("files") or []) or "?" in (_state.get("files") or [])
+        queued, _state["queued"] = _state["queued"], False
     auto(root)
+    with _lock:
+        queued = queued and bool(_state["behind"])   # what auto() applied, or nothing found, leaves nothing to press
+    if queued:   # the listener pressed while this check ran: serve the press now, on what it found
+        return apply(root)
     return status()
 
 
@@ -251,7 +266,8 @@ def auto(root=HERE):
             _state.update(waiting=False, pressed=False)
             return
         if _state["error"]:
-            _state["waiting"] = _state["pressed"]   # a failed check keeps a press: the commit it saw is still known
+            # A failed check keeps a waiting update, pressed or automatic: the commit it saw is still known (#386).
+            _state["waiting"] = _state["waiting"] or _state["pressed"]
             return
         if not _state["restart"]:
             go = s["auto_web"]
@@ -318,6 +334,15 @@ def after_silence(root=HERE):
     now = time.time()
     _look(now)
     with _lock:
+        due = _state["restart_due"] and not _state["busy"] and now >= _state["restart_at"]
+        if due and (boot_ready(now) or quiet(now)):
+            _state.update(restart_due=False, busy="restart", restart_error="")
+        else:
+            due = False
+    if due:
+        _restart()
+        return
+    with _lock:
         waiting, pressed, busy = _state["waiting"], _state["pressed"], _state["busy"]
     if not waiting or busy:
         return
@@ -345,7 +370,16 @@ def apply(root=HERE):
     """The button: "Обновить сейчас" in the exe's update menu (POST /api/update {action: apply}). An update that
     restarts the worker waits, while a page plays, for the next track boundary (track_boundary, or after_silence once
     the music has stopped), as auto_core does, whatever auto_core says. It is downloaded and written only then: written
-    now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109)."""
+    now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109). A press
+    while a check runs is kept and served when the check ends (#386)."""
+    with _lock:
+        if _state["busy"] == "check":
+            _state["queued"] = True
+            during_check = True
+        else:
+            during_check = False
+    if during_check:
+        return status()
     if mode(root) == "token" and not _state["latest_sha"]:
         check(root)   # no check since the worker started: learn which commit to write and whether it needs a restart
         if not _state["latest_sha"] or not _state["behind"]:
@@ -397,9 +431,33 @@ def apply_now(root=HERE, restart=None, still=None):
             restart = _state["restart"]
         _state.update(behind=0, subjects=[], files=[], error="", waiting=False, pressed=False,
                       busy="restart" if restart else "", current=_state["latest"] or _state["current"], restart=False)
+        if restart:   # a new restart: a failure of it counts its retries from the first again
+            _state.update(restart_due=False, restart_error="", restart_tries=0)
     if restart:
-        threading.Thread(target=restart_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_restart, daemon=True).start()
+        except Exception as e:   # no thread to start: busy must not stay "restart" for ever
+            _restart_failed(e)
     return status()
+
+
+def _restart():
+    """restart_worker, and when its helper does not start, an updater that goes on: busy is cleared, the error shown,
+    and the restart tried again at the player's start or the next quiet moment (after_silence), since the new files
+    are written (#386). Until then status() shows the error: the new files are not running yet."""
+    try:
+        restart_worker()
+    except Exception as e:
+        _restart_failed(e)
+
+
+def _restart_failed(e):
+    error = f"restart: {type(e).__name__}: {e}"[:200]
+    with _lock:
+        tries = _state["restart_tries"] + 1
+        _state.update(busy="", restart_due=True, restart_error=error, restart_tries=tries,
+                      restart_at=time.time() + min(EVERY, RETRY_FIRST * 2 ** (tries - 1)))
+    _log(error)
 
 
 def _retire_volume_owner():
@@ -463,17 +521,24 @@ def watch(root=HERE):
         started = _clock["started"]   # BOOT_WINDOW counts from the server's start, as booting() does
         return started is None or time.time() - started < BOOT_WINDOW
 
+    def safely(step):
+        """One round's step: an error is logged and the loop goes on, so the updater never stops for good (#386)."""
+        try:
+            step(root)
+        except Exception as e:
+            _log(f"{step.__name__}: {type(e).__name__}: {e}"[:200])
+
     def loop():
         while True:
-            check(root)
-            after_silence(root)
+            safely(check)
+            safely(after_silence)
             for _ in range(EVERY // LOOK):
                 time.sleep(LOOK)
                 with _lock:
                     failed = bool(_state["error"])
                 if failed and starting():
-                    check(root)
-                after_silence(root)
+                    safely(check)
+                safely(after_silence)
     threading.Thread(target=loop, daemon=True, name="updates").start()
 
 

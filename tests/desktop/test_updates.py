@@ -30,7 +30,8 @@ class GitUpdates(unittest.TestCase):
                    mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
         for p in patches:
             p.start(); self.addCleanup(p.stop)
-        updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
+        updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
+                              queued=False, restart_due=False, restart_error="", restart_at=0.0, restart_tries=0)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -106,7 +107,7 @@ class GitUpdates(unittest.TestCase):
         # The exe keeps the POST reply as its update state: without "settings" its menu shows every box unchecked.
         updates.save_settings({"auto_core": True})
         updates._state["busy"] = "check"
-        self.addCleanup(updates._state.update, busy="")
+        self.addCleanup(updates._state.update, busy="", queued=False)
         for action, reply in (("check", updates.check(self.root)), ("apply", updates.apply(self.root))):
             with self.subTest(action):
                 self.assertEqual(reply["busy"], "check")
@@ -142,7 +143,8 @@ class TokenUpdates(unittest.TestCase):
                    mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
         for p in patches:
             p.start(); self.addCleanup(p.stop)
-        fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
+        fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
+                     queued=False, restart_due=False, restart_error="", restart_at=0.0, restart_tries=0)
         updates._state.update(fresh)
         self.addCleanup(updates._state.update, fresh)
 
@@ -236,7 +238,7 @@ class TokenHarness(unittest.TestCase):
 
         def inline(*args, **kwargs):
             # The update's own threads run inline; every other thread stays real.
-            if kwargs.get("target") in (updates.apply_now, updates.restart_worker) or kwargs.get("name") == "updates":
+            if kwargs.get("target") in (updates.apply_now, updates._restart) or kwargs.get("name") == "updates":
                 return mock.Mock(start=lambda: kwargs["target"](*kwargs.get("args", ())))
             return real_thread(*args, **kwargs)
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
@@ -256,7 +258,8 @@ class TokenHarness(unittest.TestCase):
             p.start(); self.addCleanup(p.stop)
         # The last check found a commit that changes the worker's Python: the button restarts the worker.
         self.fresh = dict(mode="token", current=A[:7], latest=B[:7], latest_sha=B, behind=1, subjects=["faster start"],
-                          files=["music.py"], restart=True, error="", busy="", waiting=False, pressed=False)
+                          files=["music.py"], restart=True, error="", busy="", waiting=False, pressed=False,
+                          queued=False, restart_due=False, restart_error="", restart_at=0.0, restart_tries=0)
         updates._state.update(self.fresh)
         self.addCleanup(updates._state.update, dict(self.fresh, latest="", latest_sha="", behind=0, subjects=[],
                                                     files=[], restart=False))
@@ -635,6 +638,215 @@ class AutoCoreMoments(TokenHarness):
         self.look()
         self.quiet_minute()
         self.assertEqual(self.done, [])
+
+
+class NeverStops(TokenHarness):
+    """#386: one error never stops the updater for good. A round that raises is logged and the loop goes on; an
+    unreadable token clears busy; a helper that does not start clears busy and is tried again at the next quiet
+    moment; a failed check keeps an automatic update waiting; a press during a check is served when the check ends."""
+
+    def setUp(self):   # as AutoCoreMoments: auto_core on, a worker commit waiting, the update loop started at self.now
+        super().setUp()
+        updates.save_settings({"auto_core": True})
+        updates._state.update(waiting=True)
+        updates._clock.update(started=self.now, awake=self.now, looked=self.now)
+
+    look, poll = AutoCoreMoments.look, AutoCoreMoments.poll
+
+    def test_a_round_that_raises_keeps_the_loop_going(self):
+        rounds = []
+
+        def check(root):
+            rounds.append("check")
+            raise RuntimeError("boom")
+
+        def after_silence(root):
+            rounds.append("after")
+            if rounds.count("after") >= 3:
+                raise SystemExit   # ends the loop's thread, which runs inline here
+            raise ValueError("bang")
+        with mock.patch.object(updates, "check", check), \
+             mock.patch.object(updates, "after_silence", after_silence), \
+             mock.patch.object(updates, "EVERY", updates.LOOK * 2), \
+             mock.patch.object(updates.time, "sleep", lambda s: None):
+            with self.assertRaises(SystemExit):
+                updates.watch(self.root)
+        self.assertEqual(rounds, ["check", "after", "after", "after"])
+        logged = " ".join(str(c.args[0]) for c in updates._log.call_args_list)
+        self.assertIn("check: RuntimeError: boom", logged)
+        self.assertIn("after_silence: ValueError: bang", logged)
+
+    def test_an_unreadable_token_clears_busy(self):
+        with mock.patch.object(updates, "mode", side_effect=PermissionError("in use")):
+            s = updates.check(self.root)
+        self.assertEqual(s["busy"], "")
+        self.assertIn("PermissionError", s["error"])
+        self.assertEqual(updates.check(self.root)["busy"], "", "the next round checks again")
+
+    def test_a_helper_that_does_not_start_is_tried_again_at_a_quiet_moment(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            if len(starts) == 1:
+                raise OSError("no python")
+            self.done.append("restart")
+        updates.restart_worker.side_effect = restart_worker
+        self.look()                        # the player's start applies it, and the helper fails
+        self.assertEqual(self.done, ["download", "write"])
+        s = updates.status()
+        self.assertEqual((s["busy"], s["restart_due"], s["behind"]), ("", True, 0))
+        self.assertIn("restart: OSError: no python", s["error"])
+        updates.check(self.root)           # the next check finds nothing newer, and still shows the restart to retry
+        self.assertIn("restart: OSError: no python", updates.status()["error"])
+        self.poll()                        # music starts: no restart in the middle of it, past its first wait too
+        for _ in range(updates.RETRY_FIRST // updates.LOOK + 2):
+            self.poll()
+            self.look()
+        self.assertEqual(len(starts), 1)
+        for _ in range(updates.QUIET_FOR // updates.LOOK + 1):
+            self.poll(playing=False)
+            self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"], "nothing is downloaded or written again")
+        s = updates.status()
+        self.assertEqual((s["busy"], s["restart_due"], s["error"]), ("restart", False, ""))
+
+    def test_a_helper_that_fails_at_the_start_is_tried_again_while_the_start_lasts(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            if len(starts) == 1:
+                raise OSError("no python")
+            self.done.append("restart")
+        updates.restart_worker.side_effect = restart_worker
+        self.look()
+        self.poll(playing=False)           # the window is open and its first track has not started yet
+        self.look()
+        self.assertEqual(len(starts), 1, "not tried again at once")
+        self.poll(playing=False)
+        self.look(updates.RETRY_FIRST)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def fail_restarts(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            raise OSError("no python")
+        updates.restart_worker.side_effect = restart_worker
+        return starts
+
+    def test_a_helper_that_keeps_failing_is_tried_ever_less_often(self):
+        starts = self.fail_restarts()
+        self.look()                        # the start: written, and the helper fails
+        for _ in range(4000 // updates.LOOK):   # no page open: quiet all the time
+            self.look()
+        waits = [b - a for a, b in zip(starts, starts[1:])]
+        first = updates.RETRY_FIRST
+        self.assertEqual([round(w / updates.LOOK) * updates.LOOK for w in waits[:5]],
+                         [first, 2 * first, 4 * first, 8 * first, updates.EVERY])
+        self.assertTrue(all(w <= updates.EVERY + updates.LOOK for w in waits))
+        self.assertTrue(updates.status()["restart_due"])
+        self.assertIn("restart: OSError", updates.status()["error"])
+
+    def test_a_new_restart_that_fails_waits_the_first_wait_again(self):
+        starts = self.fail_restarts()
+        self.look()
+        for _ in range(2000 // updates.LOOK):
+            self.look()                    # several failed retries: the wait grew to EVERY
+        self.assertGreater(updates._state["restart_tries"], 3)
+        updates._state.update({k: v for k, v in self.fresh.items() if not k.startswith("restart_")})   # a newer worker commit
+        before = len(starts)
+        updates.apply(self.root)           # the button, with no music: it applies, and its restart fails again
+        self.assertEqual(len(starts), before + 1)
+        for _ in range(updates.RETRY_FIRST // updates.LOOK):
+            self.look()
+        self.assertEqual(len(starts), before + 2, "tried again after RETRY_FIRST, not after EVERY")
+
+    def test_a_restart_due_does_not_hold_page_updates_back(self):
+        self.fail_restarts()
+        self.look()
+        self.assertTrue(updates.status()["restart_due"])
+        self.done.clear()
+        C = "c" * 40
+        real = self.github
+
+        def github(path, token, raw=False):   # main moved on with a page-only commit
+            if path == "commits/main":
+                return {"sha": C, "commit": {"message": "new look"}}
+            if path == f"compare/{B}...{C}":
+                return {"ahead_by": 1, "commits": [{"commit": {"message": "new look"}}],
+                        "files": [{"filename": "player.html"}]}
+            if path == f"zipball/{C}" and raw:
+                self.done.append("download")
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as z:
+                    z.writestr(f"bezvozni-adhd-player-{C[:7]}/player.html", "C")
+                return buf.getvalue()
+            return real(path, token, raw)
+        updates.api.side_effect = github
+        (self.root / ".source-sha").write_text(B, encoding="utf-8")   # what the failed restart's update wrote
+        s = updates.check(self.root)
+        self.assertEqual(self.done, ["download", "write"], "auto_web applies it, and nothing restarts mid-way")
+        self.assertEqual((s["behind"], s["restart_due"]), (0, True))
+        self.assertIn("restart: OSError", s["error"], "the restart still to retry stays shown")
+
+    def test_no_thread_for_the_helper_does_not_leave_it_busy(self):
+        real = updates.threading.Thread.side_effect
+
+        def thread(*args, **kwargs):
+            if kwargs.get("target") is updates._restart:
+                raise RuntimeError("can't start new thread")
+            return real(*args, **kwargs)
+        updates.threading.Thread.side_effect = thread
+        self.look()
+        s = updates.status()
+        self.assertEqual((s["busy"], s["restart_due"]), ("", True))
+        self.assertIn("RuntimeError", s["error"])
+
+    def test_a_failed_check_keeps_an_automatic_update_waiting(self):
+        self.poll()
+        self.look()                        # the start is over; the update waits for a quiet moment
+        self.offline = True
+        s = updates.check(self.root)
+        self.assertTrue(s["error"])
+        self.assertTrue(s["waiting"], "the commit the last check saw is still known")
+        self.offline = False
+        for _ in range(updates.QUIET_FOR // updates.LOOK + 1):
+            self.poll(playing=False)
+            self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_press_during_a_check_is_served_when_it_ends(self):
+        updates.save_settings({"auto_core": False})
+        updates._state.update(waiting=False, behind=0, latest_sha="", restart=False, files=[])
+        replies = []
+        real = self.github
+
+        def github(path, token, raw=False):
+            if path == "commits/main" and not replies:
+                replies.append(updates.apply(self.root))   # "Обновить сейчас" while the check runs
+            return real(path, token, raw)
+        updates.api.side_effect = github
+        updates.check(self.root)
+        self.assertEqual(replies[0]["busy"], "check", "the press is answered at once")
+        self.assertEqual(self.done, ["download", "write", "restart"], "and served on what the check found")
+        self.assertEqual(updates.status()["busy"], "restart")
+
+    def test_a_press_during_a_check_that_finds_nothing_does_nothing(self):
+        updates.save_settings({"auto_core": False})
+        updates._state.update(waiting=False, current=B[:7], latest=B[:7], behind=0, restart=False, files=[])
+        (self.root / ".source-sha").write_text(B, encoding="utf-8")   # the folder already holds main
+        real = self.github
+
+        def github(path, token, raw=False):
+            if path == "commits/main":
+                updates._state["queued"] = True   # a press arrived while this check ran
+            return real(path, token, raw)
+        updates.api.side_effect = github
+        updates.check(self.root)
+        self.assertEqual(self.done, [], "nothing is downloaded or written again")
 
 
 class Classify(unittest.TestCase):
