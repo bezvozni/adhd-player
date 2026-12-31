@@ -1,4 +1,4 @@
-"""The quick answers read only the rows of the tracks they offer (#428): on a busy worker every row fetched waits for
+"""The remembered first answer reads only the rows of the tracks it offers (#428): on a busy worker every row fetched waits for
 the interpreter, and reading every Drive recording took 11 s right after a start."""
 import tempfile
 import unittest

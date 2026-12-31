@@ -471,12 +471,10 @@ def _ready_queue_view(current, settled):
             plan = play_queue.read_policy(con, now)
             if settled and plan['skip_burst']:
                 plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
-            ids = [t['videoId'] for t in committed]   # the rows of the committed tracks only (#428)
-            unavailable = _blocked(con, ids) | {current}
+            unavailable = _blocked(con) | {current}
             files = {vid: (p, url) for vid, p, url in con.execute(
-                "select videoId,path,source_url from local_audio where state='ready' "
-                "and videoId in (select value from json_each(?))", (json.dumps(ids),))}
-            cloud = drive_audio.recordings(con, ids)
+                "select videoId,path,source_url from local_audio where state='ready'")}
+            cloud = drive_audio.recordings(con)
             cloud_primary = drive_audio.primary(con)
 
             def ready(vid):
