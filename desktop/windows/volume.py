@@ -93,7 +93,8 @@ def set_system_volume_db(db):
 
 
 # The owner 2026-12-08: the page's Windows bar mirrors the real volume at once. Windows tells us about every change of the
-# master volume (IAudioEndpointVolumeCallback); a waiting /api/volume-wait request wakes on it instead of polling.
+# master volume (IAudioEndpointVolumeCallback); a waiting /api/volume-wait request wakes on it instead of polling. This
+# module-level watch serves /api/volume-wait only when no volume owner runs; the owner's Endpoint has its own callback.
 _changed = threading.Condition()
 _watch = {"started": False, "callback": None, "endpoint": None}
 

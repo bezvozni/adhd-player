@@ -26,6 +26,7 @@ class WorkerStartTests(unittest.TestCase):
         with patch.object(worker, 'time', clock), \
                 patch.object(worker, '_prepare_process'), patch.object(worker, '_prepare_database'), \
                 patch.object(worker, '_thread', side_effect=thread), \
+                patch.object(worker, '_start_volume_owner', side_effect=lambda: threads.append(('volume owner',))), \
                 patch.object(worker, '_keys_watch', side_effect=Stop), \
                 patch.object(updates, 'watch'), \
                 patch.object(desktop, 'single_instance', return_value=object()), \
@@ -34,8 +35,10 @@ class WorkerStartTests(unittest.TestCase):
                 patch.object(music, 'log', side_effect=logged.append):
             with self.assertRaises(Stop):
                 worker.run()
-            # The server learns the process start before its thread starts, so no first request can miss it.
-            self.assertEqual(threads[0], (server.serve, 1000.0))
+            # The volume owner starts before the server, so the volume routes find it from the first request
+            # (ADR-0009, #285), and the server learns the process start before its thread starts, so no first
+            # request can miss either.
+            self.assertEqual(threads[:2], [('volume owner',), (server.serve, 1000.0)])
             with patch.object(server, 'time', SimpleNamespace(monotonic=lambda: 1060.0)):
                 server.post_startup(None, {'ms': 4321, 'videoId': 'sp:fixture'})
         self.assertEqual(logged, ['worker: database prepared in 20.0 s before the server started',

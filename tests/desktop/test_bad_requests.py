@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import server
 
 
-class BadRequestTests(unittest.TestCase):
+class ServerCase(unittest.TestCase):
     def setUp(self):
         self.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -38,6 +38,8 @@ class BadRequestTests(unittest.TestCase):
         finally:
             conn.close()
 
+
+class BadRequestTests(ServerCase):
     def test_a_post_body_that_is_not_a_json_object_gets_400(self):
         bodies = {"not json": b"not json", "array": b"[1]", "null": b"null", "number": b"7", "string": b'"cmd"',
                   "not utf-8": b'{"cmd":"\xff"}', "nested too deep": b"[" * 100000 + b"]" * 100000}
@@ -73,6 +75,36 @@ class BadRequestTests(unittest.TestCase):
             pick.assert_not_called()
             self.assertEqual(self.send("GET", "/api/next?n=2"), (200, []))
             self.assertEqual(pick.call_args.args, (2,))
+
+
+class VolumeCommandRequests(ServerCase):
+    """With the volume owner running, /api/cmd's real route hands volume commands to it; a bad one gets 400 and says
+    that the owner answered, so the keys never fall back to lowering Windows themselves."""
+
+    def setUp(self):
+        import tempfile
+        from tests.volume.owner_fakes import FakeBus, FakeEndpoint, Recorder
+        from volume import owner as volume_owner
+        super().setUp()
+        self.route.side_effect = lambda h, body: server.post_cmd(h, body)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.owner = volume_owner.start(folder.name, endpoint_factory=FakeEndpoint, bus=FakeBus(None),
+                                        record=Recorder(), legacy=None)
+        self.addCleanup(self.owner.stop)
+
+    def test_a_bad_hold_on_voldown_gets_400_with_volume_owner(self):
+        for body in (b'{"cmd":"voldown"}', b'{"cmd":"voldown","hold":true}', b'{"cmd":"voldown","hold":-1}',
+                     b'{"cmd":"voldown","hold":1.5}', b'{"cmd":"volcancel","hold":"a b"}',
+                     b'{"cmd":"voldown","hold":1,"n":-2}', b'{"cmd":"voldown","hold":NaN}'):
+            with self.subTest(body=body):
+                status, answer = self.send("POST", "/api/cmd", body)
+                self.assertEqual(status, 400)
+                self.assertEqual(answer["volume"], "owner")
+                self.assertIn("error", answer)
+        self.assertIsNone(self.owner._hold_id)
+        self.assertEqual(self.send("POST", "/api/cmd", b'{"cmd":"voldown","hold":1,"n":0}'),
+                         (200, {"ok": True, "volume": "owner", "said": "lowering"}))
 
 
 if __name__ == "__main__":
