@@ -22,7 +22,7 @@ MODULES = {
     "keys": "listens to the two keys (tap, hold, both together, reassignment) and sends commands; never sets the "
             "volume",
     "settings": "reads the settings files and hands out their values; each setting's meaning belongs to its module",
-    "volume": "the Windows volume, the player's gain, the listener's level, inaudible fades, Windows back to 50%",
+    "volume": "the Windows volume, the player's gain, the listener's level, inaudible fades",
     "playback": "plays the current track (load, start, end, skip and its undo, pause), serves the audio bytes, "
                 "reports what was heard",
     "queue": "which track comes next; rule H1 (a track shown in the queue will play); the reserve; guest mode",

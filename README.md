@@ -51,8 +51,8 @@ only that one went down while a player key is held, never which
 arrows, media keys. New keys can be assigned only over an ordinary window. The helper lies in Program Files: turn the
 menu item off before you delete the player, and it is gone too.
 
-Your level is set with the Windows volume; the player then quietly brings Windows back to 50% and adjusts its own
-gain ([dev/volume-flow.md](dev/volume-flow.md)).
+Your level is set with the Windows volume, which is also the most the player plays: the player never moves it by
+itself, only quietly lowers its own gain, and the volume key raises toward your level ([dev/volume-flow.md](dev/volume-flow.md)).
 
 ## Run it
 

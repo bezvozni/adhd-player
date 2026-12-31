@@ -68,7 +68,6 @@ class ThePage(unittest.TestCase):
             found = re.search(r'\b' + name + r'\s*=\s*(-?[0-9.]+)', self.html)
             self.assertIsNotNone(found, name + ' is gone from player.html')
             return float(found.group(1))
-        self.assertEqual(const('WINDOWS_HOME'), flow.WINDOWS_HOME)
         self.assertEqual(const('GAIN_FLOOR_DB'), flow.GAIN_FLOOR_DB)
         self.assertEqual(const('AT_LEVEL_DB'), flow.AT_LEVEL_DB)
         self.assertEqual(const('VOLUME_PROTOCOL'), owner.PROTOCOL)

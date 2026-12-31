@@ -58,7 +58,7 @@ look. Each case's `page` line in `cache/e2e.log`, and the class check's, says ho
 test's requests failed or were slow, the first failure and the side; it is saved even when setUp fails, and when
 DevTools fails during the navigation. When a case fails, its readings are in the player's `cache/e2e.log`, Windows' own
 events in `cache/e2e-windows.log` and the audio sessions in `cache/e2e-sessions.log`, all in the run's artifact and at
-the end of the job log, which also lists every case's page, whole-case and return lines from `cache/e2e.log`.
+the end of the job log, which also lists every case's page, whole-case and steady lines from `cache/e2e.log`.
 
 ## Findings
 

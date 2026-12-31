@@ -674,7 +674,7 @@ def _retire_volume_owner():
 
 def _unretire_volume_owner():
     """The restart does not go ahead: the volume owner leads again, or the worker that keeps running would keep no
-    rule for good (no silence clamp, no return to 50%, taps that raise the gain alone)."""
+    rule for good (no silence clamp, no drain, taps that raise the gain alone)."""
     try:
         from volume import owner
         running = owner.running()

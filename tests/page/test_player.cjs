@@ -1000,7 +1000,7 @@ async function testVolumeGuestAndPreview(){
   for(const v of guest.volumes()) nearly(v,linear(-15),'a guest swapped in place plays the gain it played before');
   // A guest's own file plays for a while: it still reports nothing. A guest becomes the active page, and the owner
   // would lead it from a report, yet it holds no state poll and never plays the gains the owner publishes, so every
-  // return step would make it quieter and a tap's gain would never sound (V9).
+  // drain step would make it quieter and a tap's gain would never sound (V9).
   guest.run("var f=B.local.files.get('a'); f.paused=false; f.listeners.playing()"); await drain();
   guest.tick(5000); await drain();
   assert.deepEqual(guest.w.all.filter(c=>c.path.startsWith('/api/volume')),[],'a guest asks nothing about the volume');

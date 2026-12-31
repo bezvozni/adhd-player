@@ -6,7 +6,8 @@ why it is built that way.
 The rules are the owner's: every automatic change is inaudible and the player is never louder than the listener's
 level (2026-12-04, dev/SPEC.md H3); the listener sets the level with the Windows volume, and a raise while the music
 plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a third of what is left, never past
-it, and at the level raises the level itself toward Windows 100% at full gain (2026-12-08 and 2026-12-31, #354); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
+it, and at the level raises the level itself toward Windows 100% at full gain (2026-12-08 and 2026-12-31, #354); holding the key lowers
+Windows; the player never moves Windows by itself (2026-12-31, #442, docs/adr/0013; dev/volume-flow.md). The
 numbers come from the design on #280.
 
 This file landed before the new volume module, so it ran against the page's own volume flow and the old keys first.
@@ -47,6 +48,7 @@ B_RULE = "a tap that the gain alone could take moved the Windows volume"
 C_RULE = "at the top lowered the Windows volume"
 D2_RULE = "a raise by hand lowered the listener's level"
 E_RULE = "the music came back louder after a Windows raise in silence"
+F_RULE = "the player moved the Windows volume by itself"
 H1_RULE = "left Ctrl with the mouse wheel lowered the Windows volume"
 H2_RULE = "a 0.4 s press of the volume key lowered the Windows volume"
 
@@ -347,8 +349,7 @@ class VolumeRules(unittest.TestCase):
 
     # At 100% Windows and full gain the music is at the level, so a tap raises nothing and lowers nothing (R5): no
     # Windows Volume key press, which at 100% left Windows at 98% with the old keys and set a lower level, and no level
-    # moved by the taps. The taps come within a few seconds of the first sound, before the first drain step gives the
-    # return to 50% room for a step of its own.
+    # moved by the taps.
     @start(windows=100)
     def test_c_at_full_windows_and_full_gain_taps_change_nothing(self):
         level, heard = self.level(), self.heard()
@@ -412,48 +413,45 @@ class VolumeRules(unittest.TestCase):
                          f"what was heard before. " + self.why())
         self.assertLessEqual(self.level(), level + 0.05, "a raise in silence set the listener's level. " + self.why())
 
-    # ---- (f) the return to 50% ----
+    # ---- (f) Windows stays where the listener left it ----
 
-    def assert_the_return_keeps_heard_steady(self, seconds=30):
-        """Windows walks toward 50% (0.5 dB every 2 s) while the gain makes up for every step, so that only the drain
-        is heard (R4 of #280), checked at every change of Windows and of the gain (e2e.return_problems): never louder
-        than where it started, and never quieter than that minus the drain for longer than a step's dip. Where it
-        started is what was heard for most of the step period before (e2e.steady_before), not one sample, which a
-        step's dip could catch. Fails as well when what was heard is not known for most of the return, or Windows did
-        not come 2 dB closer to 50%, since then there was nothing to check."""
+    def assert_windows_stays_and_only_the_drain_is_heard(self, rule=F_RULE, seconds=20):
+        """The player never moves the Windows volume by itself (the owner 2026-12-31, #442, docs/adr/0013): with Windows
+        far from 50% and the gain under 0 dB, nothing moves Windows while the music plays, and what is heard only
+        drains (R2), checked at every change of Windows and of the gain (e2e.steady_problems): never louder than where
+        it started, and never quieter than that minus the drain. Where it started is what was heard for most of the
+        PERIOD_S before (e2e.steady_before), not one sample. Fails as well when what was heard is not known for most
+        of the check, since then there was nothing to check."""
         self.heard()                                    # the page plays and Windows has been read
-        self.wait(self.sounding_at + e2e.STEP_S - e2e.clock())     # a step period of sound to start from
+        self.wait(self.sounding_at + e2e.PERIOD_S - e2e.clock())   # a stretch of sound to start from
         since = e2e.clock()
         windows = self.ear.windows()
-        first = e2e.steady_before(self.ear.segments(since - e2e.STEP_S, since), since)
-        self.assertIsNotNone(first, "what was heard is not known for most of the step period before the return "
-                             "check. " + self.why())
-        end = since + seconds
-        while e2e.clock() < end and abs(self.ear.windows()["scalar"] * 100 - 50) > 1:
-            self.ear.heard()                            # for cache/e2e.log
-            self.wait(0.4)
-        self.wait(e2e.DIP_S)                           # a step's dip that began at the end has time to close
+        first = e2e.steady_before(self.ear.segments(since - e2e.PERIOD_S, since), since)
+        self.assertIsNotNone(first, "what was heard is not known for most of the stretch before the steady check. "
+                             + self.why())
+        self.wait(seconds)
         segments = self.ear.segments(since)
-        shortest = self.shortest("return")
+        shortest = self.shortest("steady")
         share = e2e.known_share(segments)
-        problems = e2e.return_problems(segments, first, since, shortest)
-        self.timeline.note("return", first=round(first, 3), changes=len(segments), known=round(share, 3),
-                           problems=problems, clock=self.ear.describe_clocks())
-        self.assertGreaterEqual(share, KNOWN_SHARE, f"what was heard is known for only {share:.0%} of the return, so "
-                                "its check saw too little. " + self.why())
-        self.assertEqual(problems, [], "the return to 50% was heard: " + "; ".join(problems) + ". " + self.why())
+        problems = e2e.steady_problems(segments, first, since, shortest)
+        moves = self.observer.events(since, e2e.clock())
+        self.timeline.note("steady", first=round(first, 3), changes=len(segments), known=round(share, 3),
+                           problems=problems, windows_moves=len(moves), clock=self.ear.describe_clocks())
+        self.assertGreaterEqual(share, KNOWN_SHARE, f"what was heard is known for only {share:.0%} of the steady "
+                                "check, so it saw too little. " + self.why())
+        self.assertEqual(moves, [], rule + ". " + self.why())
         now = self.ear.windows()
-        closer = abs(now["scalar"] - 0.5) < abs(windows["scalar"] - 0.5)
-        self.assertTrue(closer and (abs(now["db"] - windows["db"]) >= 2.0 or abs(now["scalar"] * 100 - 50) <= 1),
-                        f"the return to 50% did not bring Windows 2 dB closer within {seconds} s. " + self.why())
+        self.assertAlmostEqual(now["scalar"], windows["scalar"], delta=0.005, msg=rule + ". " + self.why())
+        self.assertEqual(problems, [], "what was heard changed by more than the drain: " + "; ".join(problems) + ". "
+                         + self.why())
 
     @start(windows=80, gain=-12)
-    def test_f1_the_return_from_above_keeps_what_is_heard_steady(self):
-        self.assert_the_return_keeps_heard_steady()
+    def test_f1_windows_above_50_stays_where_it_is(self):
+        self.assert_windows_stays_and_only_the_drain_is_heard(F_RULE)
 
     @start(windows=25)
-    def test_f2_the_return_from_below_keeps_what_is_heard_steady(self):
-        self.assert_the_return_keeps_heard_steady()
+    def test_f2_windows_below_50_stays_where_it_is(self):
+        self.assert_windows_stays_and_only_the_drain_is_heard(F_RULE)
 
     # ---- (g) holding the key ----
 
