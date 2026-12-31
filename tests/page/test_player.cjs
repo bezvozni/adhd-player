@@ -4005,6 +4005,10 @@ async function testTracksPlayFromMemory(){
   const endTiming=JSON.parse(el.run("JSON.stringify(timings.filter(t=>t.cause==='end').at(-1))"));
   assert.equal(endTiming.silence_ms,0,'and the end records no silence');
   assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400,450],'Its own start is measured too');
+  await drain();
+  const earlyEnd=el.events().filter(e=>e.kind==='end'&&e.videoId==='b').at(-1);
+  assert.equal(earlyEnd.pos,100,'The track that ended early is reported at its end');
+  assert.equal(earlyEnd.played.at(-1)[1],100,'and heard to its end, so the worker keeps it as a full listen');
   el.run('cancelAltxTransition(); var handedLead=LIVE.handover(); poll=async()=>{}; startLatencies.length=0; liveAdopt(handedLead)');
   assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400,450],'A newer page keeps the measure');
   // A position moved back after the timer was set waits for the end again; a skip first leaves the timer nothing.
@@ -4023,6 +4027,27 @@ async function testTracksPlayFromMemory(){
   assert.equal(eskip.run('cur.videoId'),'b');
   eskip.tick(2000);
   assert.equal(eskip.run('cur.videoId'),'b','The timer of a track skipped away does nothing');
+  // A skip undone in the last second lets the track end early after all; so does a newer page taking over.
+  const eundo=ending();
+  await eundo.run('play()'); await drain(); await eundo.answer('b'); await eundo.answer('c');
+  eundo.run('startLatencies.push(400)');
+  eundo.run(`var ua=X.audio; B.local.files.get('b').play=${silent}; ua.currentTime=98.9; ua.listeners.timeupdate()`);
+  eundo.tick(600); eundo.run("altx({cmd:'altx'})");
+  eundo.tick(100);
+  assert.equal(eundo.run('ua.endLead'),null,'The timer that found a skip pending is cleared');
+  eundo.run('cancelAltxTransition(); restoreAltx()'); await settle();
+  assert.deepEqual(JSON.parse(eundo.run('JSON.stringify([cur.videoId,X.audio===ua,!!handoff])')),['a',true,false],'The undo returns to the ending track');
+  {
+    eundo.run('ua.paused=false; ua.currentTime=99.2; ua.listeners.timeupdate(); ua.currentTime=99.6'); eundo.tick(400);
+    assert.equal(eundo.run('cur.videoId'),'b','After the undo the track still ends early');
+  }
+  const eswap=ending();
+  await eswap.run('play()'); await drain(); await eswap.answer('b'); await eswap.answer('c');
+  eswap.run('startLatencies.push(400)');
+  eswap.run('var sa=X.audio; sa.currentTime=98.9; sa.listeners.timeupdate()');
+  assert.notEqual(eswap.run('sa.endLead'),null);
+  eswap.run('cancelAltxTransition(); var handedEnd=LIVE.handover(); poll=async()=>{}; liveAdopt(handedEnd)');
+  assert.equal(eswap.run('sa.endLead'),null,'A newer page sets its own timer');
   // A next track that is not held does not start early: it would only begin loading.
   const enh=ending();
   await enh.run('play()'); await drain();

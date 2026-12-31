@@ -500,10 +500,13 @@ database starts with two tracks (README "Постоянная очередь"; `
   (2026-12-31), so the end does not wait for it. The page measures that time at each start of a held file
   (`startLatencies`, the last five, handed to a newer page) and starts the next track the median plus 50 ms before
   the current one ends, at most 1 s (`endLeadMs`, `leadNext`, `endEarly`). It is reported as an end, heard to its
-  last second, and runs as a skip's hand-off (2.3): the ending track plays on until the next one sounds and stops in
-  that moment, so the end loses at most that much of its tail and records no silence. A track moved back meanwhile
-  waits for its new end; a skip, a pause or a newer page first leaves the timer nothing to do; a next track that is
-  not held, or a page that has not started a held file yet, ends as before (#452, `test_player.cjs`
+  last second (its `played` ranges reach the duration, so `local_audio.finish` keeps it as a full listen), and runs
+  as a skip's hand-off (2.3): the ending track plays on until the next one sounds and stops in that moment, so the
+  end loses at most that much of its tail and records no silence. A skip press in that moment is kept and skips the
+  next track once it sounds (#479), as a press in the old silence did. A track moved back meanwhile waits for its new
+  end; a skip, a pause or a newer page first leaves the timer nothing to do, and the track sets it again after an
+  undo or a resume; a next track that is not held, also one that changed meanwhile, or a page that has not started
+  a held file yet, ends as before (#452, `test_player.cjs`
   `testTracksPlayFromMemory` (12), the guard's natural end).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long

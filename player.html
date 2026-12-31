@@ -1105,7 +1105,13 @@ function begun(){
 let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
 // The track is about to end and the next one starts now, to sound as it ends (#452): it is reported as heard to its end.
-function endEarly(){ maxPos=Math.max(maxPos,X.dur()); updateChartProgress(); nextTrack('end',false,true) }
+// Its clock counts the tail as heard: the track plays it on through the hand-off, but for at most the lead, which
+// the worker would otherwise take for a track left before its end (local_audio.finish keeps full listens).
+function endEarly(){
+  const a=X.audio, dur=X.dur(); maxPos=Math.max(maxPos,dur);
+  if(audibleTime?.audio===a&&audibleTime.observed){ audibleTime.checkpoint(); if(dur>a.currentTime) audibleTime.covered.push([a.currentTime,dur]) }
+  updateChartProgress(); nextTrack('end',false,true);
+}
 function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
 /* ---- the silence before each track start (issue #287) ----
    One record per silence. It opens when the listener leaves a track (or the page opens), after a skip only when the
@@ -1400,17 +1406,22 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   // The next track starts endLeadMs() before the current one ends (#452), if its file is held: a stream would only
   // begin loading then. Once per track; the timer gives up if the track changed, paused or a skip came first.
   leadNext(a){
-    const lead=endLeadMs(); if(!lead||a.endLead||handoff||altxGesture||!Number.isFinite(a.duration)) return;
+    const lead=endLeadMs(); if(!lead||a.endLead||handoff||altxGesture||emergencyPaused||!started||!Number.isFinite(a.duration)) return;
     const left=(a.duration-a.currentTime)*1000/(a.playbackRate||1);
-    if(!(left<lead+1000)) return;
-    const t=q[0]??exploratoryChoice(cur), n=t&&this.files.get(t.videoId);
-    if(!n||n===a||!n.held) return;
+    if(!(left<lead+1000)||!this.heldNext(a)) return;
+    // Whatever stops the timer clears it, so that the track can set it again (after an undo, a resume, a refill).
     a.endLead=setTimeout(()=>{
-      if(X!==this||this.audio!==a||a.paused||a.ended||handoff||altxGesture||emergencyPaused||!LIVE.alive()) return;
+      a.endLead=null;
+      if(X!==this||this.audio!==a||a.paused||a.ended||handoff||altxGesture||emergencyPaused||!started||!LIVE.alive()) return;
       // The track moved back meanwhile (a start moment, a restore): wait for its end again.
-      if((a.duration-a.currentTime)*1000/(a.playbackRate||1)>endLeadMs()+250){ a.endLead=null; return }
-      endEarly();
+      if((a.duration-a.currentTime)*1000/(a.playbackRate||1)>endLeadMs()+250) return;
+      if(!this.heldNext(a)) return;   // the next track changed and is not held: it ends as before
+      a.endLead=true; endEarly();
     },Math.max(0,left-lead));
+  },
+  heldNext(a){
+    const t=q[0]??exploratoryChoice(cur), n=t&&this.files.get(t.videoId);
+    return !!n&&n!==a&&!!n.held;
   },
   cool(n){
     if(!n.warming) return;
@@ -2203,6 +2214,7 @@ function liveAdopt(s){
   adoptVolume(s);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
+  for(const a of B.local.files.values()) if(a.endLead) a.endLead=null;   // the older page's early end timer dies with it (#452)
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
   else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();

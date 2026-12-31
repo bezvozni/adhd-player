@@ -217,10 +217,11 @@ async function run(media, seed) {
   // Then a track ends by itself: skip to a short one and let it play out, so the change of track at an end is measured
   // in every run (the silence check), not only when the random presses happen to leave a track alone (#452).
   let endWaited = false;
-  for (let i = 0; i < 15 && !endWaited; i++) {
+  for (let i = 0; i < 12 && !endWaited; i++) {
     const left = await page.evaluate(() => { try { return handoff || !started ? null : X.dur() - X.pos() } catch { return null } });
     if (left > 0 && left < 55) { await sleep(left * 1000 + 3000); endWaited = true; break }
-    const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(3000);
+    // 5 s apart, so that the worker's answers keep up and the short track's next one is held by its end.
+    const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(5000);
   }
   await sleep(20000);
   const { log, origin } = await page.evaluate(() => { window.__guardClose(); return { log: window.__guard, origin: performance.timeOrigin } });
