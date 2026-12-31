@@ -599,7 +599,7 @@ function renderPlaybackProgress(pos,dur){
 function primeQueue(){
   if(!LIVE.alive()) return;
   const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
-  B.local.prime([cur,...visibleQueue().slice(0,1),...q.slice(0,depth),...(exploration||[])]);   // the next on show first (#379)
+  B.local.prime([cur,...visibleQueue().filter(t=>t.videoId!==cur?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[])]);   // the next on show first (#379)
 }
 // Keep the last few confirmed reactions in this window. A new listener can
 // change direction immediately even while the next server ranking is pending.
@@ -1186,15 +1186,15 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     if(a.blobUrl){ URL.revokeObjectURL(a.blobUrl); a.blobUrl=null; a.held=false }
   },
   // The next fetch: one at a time, in prime()'s order. The current track and the next on show (the first two that
-  // prime() names) do not wait behind a later track's fetch: that one stops and comes again later (#379). A fetch of
-  // one of those two is never stopped for the other, so a reordered queue cannot keep restarting them.
+  // prime() names) do not wait behind a later track's fetch: that one stops and comes again later (#379). A fetch that
+  // began for one of those two is never stopped for another (control.first), so a queue whose top flips back and
+  // forth cannot keep restarting them; only drop() and stream() end it.
   pump(){
     if(!HOLD||!LIVE.alive()||this.starting) return;
     const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
     if(!next||this.fetching.has(next)) return;
-    const first=this.order.slice(0,2);
-    if(this.fetching.size&&!first.includes(next)) return;
-    for(const [id,control] of this.fetching) if(!first.includes(id)){ control.abort(); this.fetching.delete(id) }
+    if(this.fetching.size&&!this.order.slice(0,2).includes(next)) return;
+    for(const [id,control] of this.fetching) if(!control.first){ control.abort(); this.fetching.delete(id) }
     if(!this.fetching.size) this.hold(next,this.files.get(next));
   },
   // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379).
@@ -1205,6 +1205,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   },
   async hold(id,a){
     const control=new AbortController(); this.fetching.set(id,control);
+    control.first=this.order.slice(0,2).includes(id);
     let blob=null;
     try{
       const response=await fetch(a.holdUrl,{signal:control.signal});
@@ -1974,16 +1975,18 @@ function liveAdopt(s){
   Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});
   for(const [id,a] of B.local.files) B.local.wire(a,id);
   // The older page's fetches end with it (#93): this page fetches what is not held yet, the track to start first.
-  B.local.order=[...B.local.files.keys()]; B.local.pump();   // primeQueue() orders them again
+  B.local.order=[...B.local.files.keys()];   // primeQueue() orders them again
+  const waited=B.local.audio?.wantPlay?B.local.audio:null;   // an older page (#363) left it waiting for its bytes
+  for(const a of B.local.files.values()) a.wantPlay=false;
   adoptVolume(s);
   X=s.local?B.local:null;
-  // An older page (#363) left the track to start waiting for its bytes: it starts now, from the worker (#379).
-  const waited=B.local.audio;
-  if(X&&waited?.wantPlay){ waited.wantPlay=false; if(!emergencyPaused&&waited.paused) B.local.play() }
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
   else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
+  // A track the older page left waiting for its bytes starts now, from the worker (#379); then the fetches go on.
+  if(X&&waited&&!emergencyPaused&&waited.paused) B.local.play();
+  B.local.pump();
   // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, the
   // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
   // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the

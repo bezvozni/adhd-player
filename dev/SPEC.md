@@ -409,7 +409,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 - The page prepares the current file, the next track on show, the next five and the options, and holds each one whole
   in memory: it fetches them one at a time, in that order, with a request without Range, and plays each from a `blob:`
   URL (#346). The current track and the next on show do not wait behind a later track's fetch: that one stops and is
-  fetched again later (#379). A
+  fetched again later (#379). A fetch that began for one of those two is not stopped for another, so a top of the
+  queue that flips back and forth cannot keep restarting it. A
   paused preload element did not keep its bytes: Chromium suspends it after about 15 s idle and its media cache drops
   all but the first 32 KiB, while `readyState` still reads 4. Played, such a track sounded for a second, asked the
   worker for the rest and waited 12-23 s behind the page's own requests for one of the browser's six connections. A

@@ -3523,6 +3523,8 @@ async function testTracksPlayFromMemory(){
     waitingA.wantPlay=true; var handed=LIVE.handover(); poll=async()=>{}; liveAdopt(handed)`); await drain();
   assert.deepEqual(h.f('a'),{src:'/audio/a',held:false,streaming:true,paused:false,wantPlay:false},'It plays after the swap');
   assert.equal(h.dom.get('startbtn').hidden,true,'with no Play button');
+  assert.equal(h.run('stuckTimer!==null'),true,'and its start is watched again (#98)');
+  assert.equal(h.fetches.filter(f=>f.url==='/audio/a').length,0,'It is not fetched only to be stopped');
 
   // (7c) After a skip the new next track on show is fetched before the rest of the queue.
   const n=page(); n.run('exploration=null');
@@ -3532,6 +3534,13 @@ async function testTracksPlayFromMemory(){
   assert.equal(n.run('cur.videoId'),'b');
   assert.equal(n.fetches.filter(f=>f.url==='/audio/c').at(-1).aborted,true,'The fetch of a track further down gives way');
   assert.deepEqual(n.open(),['d'],'to the new next track on show');
+  // A top that flips back and forth does not keep restarting the fetch that began for it.
+  n.run("q=[tracks[2],tracks[3]]; primeQueue()"); await drain();
+  n.run("q=[tracks[3],tracks[2]]; primeQueue()"); await drain();
+  n.run("q=[tracks[2],tracks[3]]; primeQueue()"); await drain();
+  assert.equal(n.fetches.filter(f=>f.url==='/audio/d').length,1,'The fetch of the next on show is not restarted');
+  assert.deepEqual(n.open(),['d']);
+  await n.answer('d'); assert.deepEqual(n.open(),['c'],'and the new next on show follows it');
 
   // (8) An emergency pause: the bytes of a prepared track coming in start nothing, and Resume plays the track.
   const e=page(); e.run('exploration=null');
