@@ -12,7 +12,7 @@ into cache/update/backups/<number>-<time>-<old commit>/ with a record of what to
 is never lost (#109). The number grows with each swap, whatever the clock says, and the newest BACKUPS_KEPT are kept.
 The journal cache/update/journal.json names the backup and its phase: "begun" while files are written, "written" when
 every file is, "done" at the end. A start that finds a journal of this folder that is not done finishes or undoes it
-(rules.recover_action; step 13 calls it before the worker loads).
+(recover(), by rules.recover_action; step 13 calls it before the worker loads).
 
 Each file is checked against the stage manifest's SHA-256 as it is copied, flushed to the disk, and goes in through a
 temporary file and os.replace, ui/ and app/ first and player.html last. Windows folds the case of ASCII letters: a
@@ -119,12 +119,43 @@ def _pending(root):
     return rules.recover_action(journal(root), _key(root), None) != "none"
 
 
+def recover(root, heartbeat_age=None):
+    """What a start does with this folder's journal (U13): finishes or undoes a swap that is not done, or waits while
+    a live helper's heartbeat is younger than rules.HEARTBEAT_LIVE. Returns the action, as rules.recover_action."""
+    action = rules.recover_action(journal(root), _key(root), heartbeat_age)
+    if action == "finish":
+        finish(root)
+    elif action == "undo":
+        undo(root)
+    return action
+
+
 def _inside(root, path):
-    """`path` (relative) is plain, writable and, symbolic links resolved, still inside root."""
+    """`path` (relative) is plain, writable and, symbolic links resolved, still inside root and outside KEEP."""
     if not rules.writable(path):
         return False
     base = os.path.realpath(root)
-    return os.path.realpath(os.path.join(base, path)).startswith(base + os.sep)
+    real = os.path.realpath(os.path.join(base, path))
+    return real.startswith(base + os.sep) and rules.writable(os.path.relpath(real, base).replace(os.sep, "/"))
+
+
+def _unlock(path):
+    """Windows refuses to replace or remove a read-only file: clear the bit first (POSIX does not mind)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return
+    if stat.S_ISREG(mode) and not mode & stat.S_IWRITE:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+
+
+def _clear_empty(folder):
+    """Remove every empty folder under `folder` and `folder` itself if it ends up empty; files are never touched."""
+    for path, dirs, files in os.walk(folder, topdown=False):
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
 
 
 def _put(root, path, write, recase=True):
@@ -134,15 +165,18 @@ def _put(root, path, write, recase=True):
     target.parent.mkdir(parents=True, exist_ok=True)
     for name in stage._names(target.parent) if recase else ():
         if name != target.name and stage.folds(name, target.name) and (target.parent / name).is_file():
+            _unlock(target.parent / name)
             _retry(os.remove, target.parent / name)
     tmp = target.with_name(target.name + TMP)
     write(tmp)
+    _unlock(target)
     _retry(os.replace, tmp, target)
 
 
 def _remove(root, path):
     """Remove the file and every folder above it that is left empty, up to root."""
     target = Path(root) / path
+    _unlock(target)
     try:
         _retry(os.remove, target)
     except (FileNotFoundError, NotADirectoryError):   # gone already, or a file stands where its folder would be
@@ -168,7 +202,7 @@ def _renames(root, paths):
             if part in names:
                 folder = folder / part
                 continue
-            folded = sorted(name for name in names if stage.folds(name, part))
+            folded = sorted(name for name in names if stage.folds(name, part) and (folder / name).is_dir())
             if not folded:
                 break
             key = (parent + "/" + part).lower()
@@ -299,8 +333,13 @@ def swap(folder, root, plan=None, now=None, beat=None):
             name_now, _ = stage.on_disk(root, path)
             if name_now is not None:
                 _remove(root, name_now)
+        for path in writes:   # a folder that becomes a file: what is left of it holds no file by now
+            name_now, _ = stage.on_disk(root, path)
+            if name_now is not None and (root / name_now).is_dir() and not (root / name_now).is_symlink():
+                _clear_empty(root / name_now)
         for parent, old, new in renames:
-            _retry(os.rename, root / parent / old, root / parent / new)
+            if old in stage._names(root / parent):   # a folder the deletes above emptied away needs no rename
+                _retry(os.rename, root / parent / old, root / parent / new)
         for path in writes:
             if not _inside(root, path):   # checked again now that folders carry the commit's spelling
                 raise SwapError(f"a path the swap refuses: {path!r}")
@@ -351,6 +390,24 @@ def _whole(record, backup):
     return all((backup / "files" / path).is_file() for path in record["saved"] + record["meta"])
 
 
+def _put_back_blocked(root, record):
+    """A saved file that cannot go back because something the swap did not write holds its place (a file put into a
+    folder the swap made, or a file where its folder goes); or None."""
+    root = Path(root)
+    written = {w.lower() for w in record["writes"]}
+    for path in record["saved"]:
+        target = root / path
+        if target.is_dir():
+            inside = [p.relative_to(root).as_posix() for p in target.rglob("*") if not p.is_dir()]
+            if any(p.lower() not in written for p in inside):
+                return path
+        parts = path.split("/")
+        for end in range(1, len(parts)):
+            if root.joinpath(*parts[:end]).is_file() and "/".join(parts[:end]).lower() not in written:
+                return path
+    return None
+
+
 def _put_back(root, record, backup):
     """Undo what `record` describes, from `backup`. Safe to run again after it was cut off."""
     root = Path(root)
@@ -362,6 +419,9 @@ def _put_back(root, record, backup):
     for path in record["writes"]:
         if not (root / path).is_dir():   # a folder there is the old one the update had not cleared yet
             _remove(root, path)
+    for path in record["saved"]:   # a folder of the swap where a file goes back: it holds no file by now
+        if (root / path).is_dir() and not (root / path).is_symlink():
+            _clear_empty(root / path)
     for parent, old, new in reversed(record["renames"]):
         names = stage._names(root / parent)
         if new in names and old not in names:
@@ -404,6 +464,9 @@ def restore(root, name):
     last = journal(root) or {}
     if last.get("backup") != name or last.get("undone") or _old_sha(root) != record["sha"]:
         raise SwapError(f"backup {name!r} is not of the latest swap")
+    blocked = _put_back_blocked(root, record)
+    if blocked is not None:
+        raise SwapError(f"something the update did not bring stands where {blocked!r} goes back")
     _set_phase(root, dict(record, backup=name, restoring=True), "begun")
     _put_back(root, record, backup)
     _set_phase(root, dict(record, backup=name, undone=True), "done")

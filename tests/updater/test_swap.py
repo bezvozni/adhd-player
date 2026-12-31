@@ -239,7 +239,7 @@ class Failures(Swap):
         with self.assertRaises(Died):
             swap.swap(folder, self.root, beat=beat)
         self.assertEqual(swap.journal(self.root)["phase"], "begun")
-        self.assertEqual(rules.recover_action(swap.journal(self.root), str(self.root), None), "undo")
+        self.assertEqual(rules.recover_action(swap.journal(self.root), swap._key(self.root), None), "undo")
         with self.assertRaises(swap.SwapError):     # no new swap until it is recovered
             swap.swap(folder, self.root)
         self.assertTrue(swap.undo(self.root))
@@ -252,7 +252,7 @@ class Failures(Swap):
         files = self.new_files(music_dot_py="m()\n")
         with mock.patch.object(swap, "finish", side_effect=Died()), self.assertRaises(Died):
             swap.swap(self.staged(files), self.root)
-        self.assertEqual(rules.recover_action(swap.journal(self.root), str(self.root), None), "finish")
+        self.assertEqual(rules.recover_action(swap.journal(self.root), swap._key(self.root), None), "finish")
         self.assertEqual((self.root / ".source-sha").read_text(encoding="utf-8"), OLD)
         swap.finish(self.root)
         self.assertEqual((self.root / ".source-sha").read_text(encoding="utf-8"), SHA)
@@ -451,6 +451,36 @@ class Shape(Swap):
         swap.restore(self.root, result["backup"])
         self.assertEqual(tree(self.root), before)
 
+    def test_a_folder_with_an_empty_folder_in_it_becomes_a_file(self):
+        self.installed(dict(BASE, **{"x/a.py": "a = 1\n"}))
+        (self.root / "x/empty/deeper").mkdir(parents=True)
+        swap.swap(self.staged(dict(BASE, **{"x": "a file\n"})), self.root)
+        self.assertEqual((self.root / "x").read_text(encoding="utf-8"), "a file\n")
+
+    def test_a_case_change_and_a_shape_change_at_once(self):
+        for installed, new in (({"A/b": "f\n", "A/k.py": "k = 1\n"}, {"a/B/c.js": "c()\n", "a/k.py": "k = 1\n"}),
+                               ({"A/b": "f\n"}, {"a/B/c.js": "c()\n"}),
+                               ({"ui/FOO": "f\n"}, {"ui/foo/a.js": "a()\n"})):
+            with self.subTest(new=new):
+                self.setUp()
+                self.installed(dict(BASE, **installed))
+                before = tree(self.root)
+                result = swap.swap(self.staged(dict(BASE, **new)), self.root)
+                self.assertEqual({p: t for p, t in tree(self.root).items() if not p.startswith(".source")},
+                                 dict(BASE, **new))
+                swap.restore(self.root, result["backup"])
+                self.assertEqual(tree(self.root), before)
+
+    def test_a_restore_that_something_new_stands_in_the_way_of_is_refused_before_it_starts(self):
+        self.installed(dict(BASE, **{"ui/foo": "a file\n"}))
+        result = swap.swap(self.staged(dict(BASE, **{"ui/foo/a.js": "a()\n"})), self.root)
+        self.put({"ui/foo/notes.txt": "mine\n"})
+        after = tree(self.root)
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.restore(self.root, result["backup"])
+        self.assertEqual(tree(self.root), after)
+        self.assertEqual(swap.recover(self.root), "none")
+
     def test_what_the_update_did_not_bring_in_the_way_is_refused_before_anything_changes(self):
         for installed, mine, new in (({}, {"ui/foo": "mine\n"}, {"ui/foo/a.js": "a()\n"}),
                                      ({"x/a.py": "a = 1\n"}, {"x/mine.txt": "mine\n"}, {"x": "a file\n"})):
@@ -483,6 +513,65 @@ class Spelling(Swap):
         with self.assertRaises(swap.SwapError):
             swap.swap(folder, Path("player"))
         self.assertTrue(swap.undo(Path("player")))
+
+    def windows_read_only(self):
+        """os.replace and os.remove refuse a read-only file, as on Windows."""
+        real_replace, real_remove = os.replace, os.remove
+
+        def guarded(real):
+            def call(*args):
+                target = args[-1] if real is real_replace else args[0]
+                if os.path.isfile(target) and not os.stat(target).st_mode & 0o200:
+                    raise PermissionError(13, "Access is denied", str(target))
+                return real(*args)
+            return call
+        return [mock.patch.object(os, "replace", guarded(real_replace)),
+                mock.patch.object(os, "remove", guarded(real_remove)), mock.patch.object(swap, "TRY_AFTER", 0)]
+
+    def test_a_read_only_file_is_replaced_and_undone_as_windows_needs(self):
+        self.installed()
+        os.chmod(self.root / "music.py", 0o444)
+        os.chmod(self.root / "server.py", 0o444)
+        before = tree(self.root)
+        patches = self.windows_read_only()
+        for patch in patches:
+            patch.start()
+        self.addCleanup(lambda: [patch.stop() for patch in patches])
+        folder = self.staged(self.new_files(music_dot_py="m()\n", server_dot_py="s()\n", zz_dot_py="z()\n"))
+        real, calls = swap._put, []
+
+        def failing(root, path, write, recase=True):
+            calls.append(path)
+            if path == "zz.py":
+                raise PermissionError("in use")
+            real(root, path, write, recase)
+        with mock.patch.object(swap, "_put", failing), self.assertRaises(swap.SwapError):
+            swap.swap(folder, self.root)
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(swap.recover(self.root), "none")
+        for name in ("music.py", "server.py"):   # the put-back copies are writable; make them read-only again
+            os.chmod(self.root / name, 0o444)
+        swap.swap(folder, self.root)
+        self.assertEqual((self.root / "music.py").read_text(encoding="utf-8"), "m()\n")
+        self.assertEqual(swap.journal(self.root)["phase"], "done")
+
+    def test_a_previous_file_that_is_read_only_is_deleted_as_windows_needs(self):
+        self.installed(dict(BASE, **{"old.py": "o = 1\n"}))
+        os.chmod(self.root / "old.py", 0o444)
+        patches = self.windows_read_only()
+        for patch in patches:
+            patch.start()
+        self.addCleanup(lambda: [patch.stop() for patch in patches])
+        swap.swap(self.staged(), self.root)
+        self.assertFalse((self.root / "old.py").exists())
+
+    def test_a_link_into_keep_is_refused(self):
+        self.installed({p: t for p, t in BASE.items() if not p.startswith("ui/")})
+        (self.root / "cache/ui").mkdir(parents=True)
+        (self.root / "ui").symlink_to(self.root / "cache/ui", target_is_directory=True)
+        with self.assertRaises(swap.SwapError):
+            swap.swap(self.staged(), self.root)
+        self.assertEqual(list((self.root / "cache/ui").iterdir()), [])
 
     def test_a_read_only_file_is_backed_up_and_its_copy_can_go(self):
         self.installed()
@@ -616,9 +705,13 @@ class KillAnywhere(Swap):
         elif kind == "file to folder":
             self.installed(dict(BASE, **{"ui/foo": "a file\n"}))
             new = dict(BASE, **{"ui/foo/a.js": "a()\n", "music.py": "m4\n"})
-        else:   # folder to file
+        elif kind == "folder to file":
             self.installed(dict(BASE, **{"x/a.py": "a = 1\n", "x/b.py": "b = 1\n"}))
+            (root / "x/empty").mkdir()
             new = dict(BASE, **{"x": "now a file\n"})
+        else:   # case and shape at once
+            self.installed(dict(BASE, **{"A/b": "a file\n", "A/k.py": "k = 1\n"}))
+            new = dict(BASE, **{"a/B/c.js": "c()\n", "a/k.py": "k = 1\n"})
         self.put({"mine.txt": "mine\n"})
         return root, self.staged(new)
 
@@ -630,7 +723,7 @@ class KillAnywhere(Swap):
                 continue
             if path.is_file():
                 found[rel] = (path.read_text(encoding="utf-8"), path.stat().st_mtime if rel == ".source-sha" else 0)
-            else:
+            elif any(p.is_file() for p in path.rglob("*")):   # an empty folder may go: it holds nothing to lose
                 found[rel + "/"] = None
         return found
 
@@ -661,14 +754,10 @@ class KillAnywhere(Swap):
                 patch.stop()
 
     def recover(self, root):
-        action = rules.recover_action(swap.journal(root), str(root), None)
-        if action == "finish":
-            swap.finish(root)
-        elif action == "undo":
-            swap.undo(root)
+        swap.recover(root)
 
     def test_every_point(self):
-        for kind in ("plain", "folder case", "file case", "file to folder", "folder to file"):
+        for kind in ("plain", "folder case", "file case", "file to folder", "folder to file", "case and shape"):
             root, folder = self.scenario(kind)
             before = self.snapshot(root)
             swap.swap(folder, root)
