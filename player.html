@@ -676,6 +676,14 @@ function refreshSingleNext(tracks, options, announced){
   })].slice(0,selection.discovery_reserve??Infinity);
 }
 let refillPending=null, refillRequest='', settledTrack=null, refillTiming=null;
+// The tracks this page played last, sent with /api/next so the worker leaves them out even before it has recorded
+// their starts (#392). The page no longer waits for its whole event chain before it asks: on a busy worker each event
+// takes seconds, and after a few quick skips the page asked so late that it had nothing left to switch to.
+const recentPlayed=[], RECENT_SENT=30, EVENT_WAIT_MS=1000;
+function notePlayed(t){
+  const at=recentPlayed.indexOf(t.videoId); if(at>=0) recentPlayed.splice(at,1);
+  recentPlayed.push(t.videoId); if(recentPlayed.length>RECENT_SENT) recentPlayed.shift();
+}
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
 // the audio element and the worker are shared with the newer page, so retired code stops at every point where it
@@ -685,12 +693,14 @@ function refill(){
   if(GUEST) return refillGuest();
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
-  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(anchor?'&v='+encodeURIComponent(anchor):'');
+  const recent=recentPlayed.filter(id=>id!==anchor).map(encodeURIComponent).join(',');
+  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(recent?'&recent='+recent:'')+
+    (anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
   const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
   refillPending=(async()=>{
-    if(eventDelivery) await eventDelivery;
+    if(eventDelivery) await Promise.race([eventDelivery,new Promise(resolve=>setTimeout(resolve,EVENT_WAIT_MS))]);
     timing.asked=performance.now(); silenceWaited('event',timing.began,timing.asked);
     if(!LIVE.alive()) return;
     let data;
@@ -1553,7 +1563,7 @@ async function play(){
     if(silence) silence.empty++;
     retryPlay(); return;
   }
-  picked.add(queueKey(cur));
+  picked.add(queueKey(cur)); notePlayed(cur);
   // A replay of the track left restarts its own file, so that track stops here.
   if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
   nameSilence();

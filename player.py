@@ -104,8 +104,21 @@ def _forget_started():
 
 
 def _not_started(tracks):
+    recent = _recent_ids()
     with _started_guard:
-        return [t for t in tracks if (music.DB, t['videoId']) not in _started]
+        return [t for t in tracks if (music.DB, t['videoId']) not in _started and t['videoId'] not in recent]
+
+
+# The tracks the asking page played last (GET /api/next?recent=...), for this thread's selection only. A busy worker
+# takes seconds to record each start, and the page asks for the next tracks while its starts are still on their way:
+# without them, a selection offered again what had just played, and after a few quick skips the page had nothing to
+# switch to (#392).
+_recent = threading.local()
+RECENT_MAX = 50
+
+
+def _recent_ids():
+    return getattr(_recent, 'ids', frozenset())
 
 
 @contextmanager
@@ -427,11 +440,13 @@ def _ready_queue_view(current, settled):
         return None
 
 
-def next_tracks(n=None, current='', view=False, explore=False, settled=False):
+def next_tracks(n=None, current='', view=False, explore=False, settled=False, recent=()):
     """Fill the queue to the current trust depth without discarding admitted tracks. Also notes for this thread what
-    the call waited for and how long its steps took (next_timing)."""
+    the call waited for and how long its steps took (next_timing). recent: the ids the page played last, left out of
+    what this call offers or admits even before their starts are recorded (#392)."""
     steps = _timing.steps = _timing.running = {}
     began = time.monotonic()
+    _recent.ids = frozenset(list(recent)[:RECENT_MAX])
     try:
         answer = _next_tracks(n, current, view, explore, settled)
         steps['options'] = (len(answer.get('tracks', ())) + len(answer.get('exploration', ()))
@@ -441,6 +456,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
         if (waited := getattr(music.lock_waits, 'seconds', None)) is not None:
             steps['music lock'] = waited
         music.lock_waits.seconds = _timing.running = None
+        _recent.ids = frozenset()
         steps.update(total=time.monotonic() - began, drive=drive_audio.auth_state())
 
 
@@ -471,7 +487,7 @@ def _next_tracks(n, current, view, explore, settled):
                 profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], size)
                 committed = play_queue.snapshot(con)
                 parked = {t['videoId'] for t in committed}
-                blocked = unavailable | {current} | parked
+                blocked = unavailable | {current} | parked | _recent_ids()
                 trust = profile['selection_trust'] / 100
                 target = 1 if explore else profile['selection_depth']
                 priced = con.execute('select pricing_key from queue_policy where id=1').fetchone()[0]

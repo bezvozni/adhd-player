@@ -8,7 +8,8 @@ Only the player's own page and programs on this machine get an answer; another w
 
   GET  /                  the page (uncached, so an edit shows at once)
   GET  /video             YouTube's player for the track card, framed from localhost (app/video.html)
-  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
+  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track,
+                          recent=<id,...> the tracks the page played last (left out, #392)
   POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard|stalled, pos, dur, ...}
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
@@ -253,8 +254,9 @@ def get_next(h, qs):
         return h._send(400, '{"error":"n must be a whole number"}')
     note = start_timing.begin("next")   # the start record joins the worker's own time for it (issue #287)
     try:
+        recent = [v for v in qs.get('recent', [''])[0].split(',') if v and len(v) <= 128][:player.RECENT_MAX]
         tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
-                                    settled=qs.get('settled') == ['1'])
+                                    settled=qs.get('settled') == ['1'], recent=recent)
     finally:
         start_timing.end(note)
         player.first_pick_answered()   # answered, or failed: from now on /api/stats may collect its numbers
