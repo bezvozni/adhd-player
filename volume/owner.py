@@ -19,7 +19,8 @@ What it promises the flow (volume/flow.py's contract):
 - the first `adopt()` of its flow says `restarted=True`, because the page may have played on under an earlier worker,
   and every adopt() gets the store's `windowsDb` and `deviceId`, which that restart counts by (see _enter);
 - a tap is answered with the flow's `tap_said` once key_up's actions are done (its Windows set, that set's
-  `set_result` and, after 'unknown', the read-back), so a Windows part that did not land is never answered 'raised'.
+  `set_result` and, after 'unknown', the read-back), so a Windows part that did not land is never answered 'raised';
+- a hold's `volcancel` is answered with `steps`, how many of that hold's sets moved Windows, for the keys' log (#340).
 
 When it leads. The page that page_bus counts as active leads the volume when its latest report says protocol 2, it
 is not leaving, and its generation has not been replaced. Otherwise the owner follows: an older page runs its own
@@ -295,6 +296,7 @@ class Owner:
         self._left = {}                   # pid -> deque of generations that left or were replaced
         self._lead_pid = self._lead_gen = self._last_lead_pid = None
         self._hold_id = None
+        self._hold_steps = None           # [hold id, its hold sets that moved Windows]: the volcancel answers "steps"
         self._ended = deque(maxlen=ENDED_HOLDS)
         self._keys_lower = None           # the hold the keys lower Windows for themselves (no Endpoint when it began)
         self._routed = not self.portable
@@ -887,6 +889,8 @@ class Owner:
         else:
             fields['error'] = result[1] if len(result) > 1 else None
         self._log('set', **fields)
+        if outcome == 'moved' and action.kind == 'hold' and self._hold_steps is not None:
+            self._hold_steps[1] += 1          # the flow sets Windows for a hold only while it is the current one
         if outcome == 'moved':
             self._input('set_result', now, action, 'moved', result[1], result[2])
         elif outcome == 'changed':
@@ -1244,6 +1248,8 @@ class Owner:
                 return 200, {'ok': True, 'said': 'no_system_volume'}
             if self._hold_id is not None and self._hold_id != hold:
                 self._end_hold(self._hold_id)
+            if self._hold_id != hold:
+                self._hold_steps = [hold, 0]
             self._hold_id = hold
             self._input('key_down', now, hold)
             return 200, {'ok': True, 'volume': 'owner', 'said': 'lowering'}
@@ -1252,7 +1258,11 @@ class Owner:
             return 200, {'ok': True}
         self._input('key_cancel', now, hold)
         self._end_hold(hold)
-        return 200, {'ok': True, 'volume': 'owner'}
+        answer = {'ok': True, 'volume': 'owner'}
+        if self._hold_steps is not None and self._hold_steps[0] == hold:
+            # How far the hold took Windows down, for the keys' log line (#340); also after a tap overtook it.
+            answer['steps'] = self._hold_steps[1]
+        return 200, answer
 
     def _key_up(self, now):
         """A tap the flow takes (R5), answered with what it turned out to do: _input has performed key_up's actions by

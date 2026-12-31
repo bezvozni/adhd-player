@@ -81,6 +81,9 @@ SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": 
         "windows_unknown": None}
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
+# A hold's end line waits for the answer to its volcancel, which comes after the answers to its voldowns (one thread
+# sends them in order): at most one voldown still on its way and the volcancel, each up to ANSWER_S.
+END_WAIT_MS = 2 * ANSWER_S * 1000 + 1000
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
 # A held key repeats (only the key pressed last), and the helper hands the repeats over too. With the usual keyboard
 # settings the first repeat comes within 1 s and the next ones faster, so a handed key the keys cannot read on the
@@ -229,7 +232,7 @@ def answer_text(outcome, volume=False):
     if outcome is None:
         return "no answer"
     if not outcome:
-        return "an answer that is no JSON object"
+        return "an empty or unreadable answer"      # post(): an empty body, no JSON, or not a JSON object
     if outcome.get("error") and not outcome.get("ok"):
         text = f"error {str(outcome['error'])[:80]}"
     elif isinstance(outcome.get("said"), str):
@@ -242,14 +245,30 @@ def answer_text(outcome, volume=False):
 
 
 TAPS = {"volup": "tap volume", "altx": "tap skip", "pausetoggle": "pause"}    # the commands logged one line each
+UNANSWERED = object()                  # hold_text: the volcancel got no reply within END_WAIT_MS
 
 
-def hold_text(lowering, now):
-    """The line for a hold that has ended: how long it lasted and what the worker did with its voldowns. Answers that
-    come after the end are not counted; a voldown the Sender dropped as stale never answers."""
-    line = (f"hold volume {lowering['id']} ended after {round(now - lowering['since'])} ms: {lowering['n']} voldown "
-            f"sent, {lowering['answered']} answered, {lowering['lowering']} lowering, "
-            f"slowest {lowering['slowest']} ms")
+def hold_text(lowering, cancelled=UNANSWERED):
+    """The line for a hold that has ended, once the worker answered its volcancel (cancelled) or END_WAIT_MS passed:
+    how long the key was held, what the worker answered to the voldowns (a voldown the Sender dropped as stale was
+    never sent), how many the volume module took (said "lowering"), and the steps it moved Windows down by, which the
+    answer to the volcancel tells ("steps"; an older worker does not)."""
+    parts = [f"{lowering['n']} voldown sent", f"{lowering['answered']} answered"]
+    if lowering["silent"]:
+        parts.append(f"{lowering['silent']} no answer")
+    if lowering["refused"]:
+        parts.append(f"{lowering['refused']} no worker")
+    taken = f"{lowering['taken']} taken by the volume module"
+    steps = cancelled.get("steps") if isinstance(cancelled, dict) else None
+    if isinstance(steps, int) and not isinstance(steps, bool):
+        taken += f" ({steps} steps down)"
+    parts.append(taken)
+    line = (f"hold volume {lowering['id']} ended after {round(lowering['ended'] - lowering['since'])} ms: "
+            + ", ".join(parts) + f", slowest answer {lowering['slowest']} ms")
+    if cancelled is UNANSWERED:
+        line += "; volcancel not answered"
+    elif not isinstance(cancelled, dict):
+        line += f"; volcancel: {answer_text(cancelled)}"
     if lowering["here"]:
         line += f"; the keys lowered Windows {lowering['steps']} steps themselves"
     return line
@@ -272,9 +291,11 @@ class Keys:
         self.peek, self.unpeek = peek, unpeek
         self.down, self.tap, self.down_at = set(), set(), {}
         self.holding, self.hold_at = False, 0
-        # the hold that lowers: {id, n (voldowns sent), here, last, and for its log line: since, answered,
-        # lowering (answers that say the worker lowers), slowest (ms), steps (the keys' own steps, lowering here)}
+        # the hold that lowers: {id, n (voldowns sent), here, last, and for its log line: since, ended, answered (a
+        # dict came), silent (no answer), refused (no worker), taken (said "lowering"), slowest (ms), steps (the keys'
+        # own steps, lowering here)}
         self.lowering = None
+        self.ending = {}                        # hold id -> a hold that has ended, until its volcancel is answered
         self.paused_by_hold = False
         self.assigning, self.assigned = False, []
         self.handed = set()                     # presses from the administrator helper, until both keys are up
@@ -396,6 +417,10 @@ class Keys:
         while self.replies:
             what, outcome, ms = self.replies.popleft()
             self._answered(what, outcome, now, ms)
+        for hold, ended in list(self.ending.items()):
+            if now >= ended["ended"] + END_WAIT_MS:
+                del self.ending[hold]
+                self.log(hold_text(ended))
         self._check_held(now)
         self._check_repeats(now)
         if (self.held is not None and self.vol in self.down and (self.vol in self.tap or self.lowering)
@@ -452,17 +477,27 @@ class Keys:
         return lambda outcome: self.replies.append((what, outcome, round(self.clock() - sent)))
 
     def _answered(self, what, outcome, now, ms=0):
+        if isinstance(what, tuple):             # ("volcancel", hold id): the hold's last answer, so its line
+            ended = self.ending.pop(what[1], None)
+            if ended:
+                self.log(hold_text(ended, outcome))
+            return
         if what in TAPS:
             self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms")
             if what == "volup":
                 self._say(outcome, now)
             return
         lowering = self.lowering
-        if lowering and lowering["id"] == what:
-            lowering["answered"] += 1
-            lowering["slowest"] = max(lowering["slowest"], ms)
-            if isinstance(outcome, dict) and outcome.get("said") == "lowering":
-                lowering["lowering"] += 1
+        counted = lowering if lowering and lowering["id"] == what else self.ending.get(what)
+        if counted:                             # an answer to one of its voldowns, also one read after the release
+            counted["slowest"] = max(counted["slowest"], ms)
+            if outcome is None:
+                counted["silent"] += 1
+            elif outcome is REFUSED:
+                counted["refused"] += 1
+            else:
+                counted["answered"] += 1
+                counted["taken"] += outcome.get("said") == "lowering"
         if not lowering or lowering["id"] != what or lowering["here"] or not lowers_here(outcome):
             return                              # a hold that has ended, one already lowering here, or the module
         lowering["here"], lowering["last"] = True, None      # the first step here on this very tick
@@ -604,7 +639,8 @@ class Keys:
                 return False
             self.tap.discard(self.vol)          # the release is not a tap
             lowering = self.lowering = {"id": next(self.hold_ids), "n": 0, "here": False, "last": None,
-                                        "since": now, "answered": 0, "lowering": 0, "slowest": 0, "steps": 0}
+                                        "since": now, "ended": None, "answered": 0, "silent": 0, "refused": 0,
+                                        "taken": 0, "slowest": 0, "steps": 0}
             self.log(f"hold volume {lowering['id']} started")
             self._show(QUIETER, 0)
         if lowering["last"] is None or now - lowering["last"] >= LOWER_EVERY_MS:
@@ -623,10 +659,14 @@ class Keys:
     def _stop_lowering(self):
         lowering, self.lowering = self.lowering, None
         if lowering:
+            lowering["ended"] = self.clock()
             if lowering["n"]:
-                self.send({"cmd": "volcancel", "hold": lowering["id"]})
+                # Its line waits for the answer to the volcancel, which comes after the answers to the voldowns.
+                self.ending[lowering["id"]] = lowering
+                self.send({"cmd": "volcancel", "hold": lowering["id"]}, reply=self._reply(("volcancel", lowering["id"])))
+            else:
+                self.log(hold_text(lowering, {}))
             self._hide()
-            self.log(hold_text(lowering, self.clock()))
 
     def _cancel_hold(self):
         self.holding, self.hold_at = False, 0

@@ -45,9 +45,10 @@ class Rig:
             answer = self.answer(body) if callable(self.answer) else self.answer
             self.waiting.append((body, reply)) if answer is LATER else reply(answer)
 
-    def answer_now(self, answer, hold=None):
-        """Answer the commands still waiting (only those of one hold, when given)."""
-        for body, reply in [w for w in self.waiting if hold is None or w[0].get("hold") == hold]:
+    def answer_now(self, answer, hold=None, cmd=None):
+        """Answer the commands still waiting (only those of one hold, or one command, when given)."""
+        for body, reply in [w for w in self.waiting if (hold is None or w[0].get("hold") == hold)
+                            and (cmd is None or w[0]["cmd"] == cmd)]:
             reply(answer)
             self.waiting.remove((body, reply))
 
@@ -613,7 +614,7 @@ class TapLog(unittest.TestCase):
             ({"error": K.NO_PAGE}, "error no player page open, no volume module"),
             (K.REFUSED, "no worker"),
             (None, "no answer"),
-            ({}, "an answer that is no JSON object"),
+            ({}, "an empty or unreadable answer"),
         ]
         for answer, said in cases:
             with self.subTest(said):
@@ -634,31 +635,103 @@ class TapLog(unittest.TestCase):
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
         self.assertEqual(self.commands(r), ["tap skip: ok, 60 ms", "pause: error no player page open, 90 ms"])
 
-    def test_a_hold_leaves_a_line_when_it_starts_and_one_when_it_ends(self):
-        r = Rig(answer={"ok": True, "volume": "owner", "said": "lowering"})
+    def test_a_hold_leaves_a_line_when_it_starts_and_one_when_its_volcancel_is_answered(self):
+        owner = {"ok": True, "volume": "owner", "said": "lowering"}
+        r = Rig(answer=lambda body: {"ok": True, "volume": "owner", "steps": 14} if body["cmd"] == "volcancel" else owner)
         r.down(Q)
         r.run(3000)                                     # the hold starts at 510 ms, a voldown every 90 ms
         r.up(Q)
         r.run(300)
         self.assertEqual(r.sent.count("voldown"), 28)
+        self.assertEqual(r.sent[-1], "volcancel")
         self.assertEqual(self.commands(r), ["hold volume 1 started",
                                             "hold volume 1 ended after 2490 ms: 28 voldown sent, 28 answered, "
-                                            "28 lowering, slowest 0 ms"])
+                                            "28 taken by the volume module (14 steps down), slowest answer 0 ms"])
 
-    def test_a_hold_counts_only_the_answers_that_came_before_it_ended_and_keeps_the_slowest(self):
-        r = Rig(answer=lambda body: LATER if body["cmd"] == "voldown" else {"ok": True})
+    def test_a_hold_counts_the_answers_to_its_voldowns_until_its_volcancel_is_answered(self):
+        r = Rig(answer=lambda body: LATER)
         r.down(Q)
         r.run(600)                                      # the hold starts at 510 ms: voldown 1, then 2 at 600
         r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
-        r.run(90)                                       # voldown 3 at 690
-        r.answer_now({"ok": True, "volume": "owner", "said": "ended"})
+        r.run(90)                                       # voldown 3 at 690, still on its way at the release
         r.run(30)
-        r.up(Q)
-        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})    # after the end: not counted
+        r.up(Q)                                         # at 720 ms: the key was held 210 ms after the hold began
+        r.answer_now({"ok": True, "volume": "owner", "said": "ended"}, cmd="voldown")
+        r.run(30)
+        self.assertEqual(self.commands(r), ["hold volume 1 started"], "the line waits for the volcancel's answer")
+        r.answer_now({"ok": True, "volume": "owner", "steps": 2}, cmd="volcancel")
         r.run(30)
         self.assertEqual(self.commands(r), ["hold volume 1 started",
                                             "hold volume 1 ended after 210 ms: 3 voldown sent, 3 answered, "
-                                            "2 lowering, slowest 90 ms"])
+                                            "2 taken by the volume module (2 steps down), slowest answer 90 ms"])
+
+    def test_an_answer_read_after_the_release_still_counts(self):
+        # The answer came before the release but is read on the next tick, after it.
+        r = Rig(answer=lambda body: LATER if body["cmd"] == "voldown" else {"ok": True, "volume": "owner", "steps": 1})
+        r.down(Q)
+        r.run(510)                                      # voldown 1 at 510
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
+        r.up(Q)
+        r.run(60)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                               "1 taken by the volume module (1 steps down), slowest answer 0 ms")
+
+    def test_no_answer_and_no_worker_are_counted_apart_from_the_answers(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(600)                                      # voldowns 1 and 2
+        r.answer_now(None)                              # both timed out
+        r.run(30)
+        r.up(Q)
+        r.answer_now(None, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 120 ms: 2 voldown sent, 0 answered, "
+                                               "2 no answer, 0 taken by the volume module, slowest answer 90 ms; "
+                                               "volcancel: no answer")
+        r = Rig(volume=50, answer=K.REFUSED)
+        r.down(Q)
+        r.run(600)                                      # voldown 1 refused: the keys lower Windows once by 600
+        r.up(Q)
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 90 ms: 1 voldown sent, 0 answered, "
+                                               "1 no worker, 0 taken by the volume module, slowest answer 0 ms; "
+                                               "volcancel: no worker; the keys lowered Windows 1 steps themselves")
+
+    def test_a_volcancel_never_answered_still_leaves_the_line_after_the_wait(self):
+        r = Rig(answer=lambda body: {"ok": True, "volume": "owner", "said": "lowering"} if body["cmd"] == "voldown"
+                else LATER)
+        r.down(Q)
+        r.run(510)
+        r.up(Q)
+        r.run(K.END_WAIT_MS - 30)
+        self.assertEqual(self.commands(r), ["hold volume 1 started"])
+        r.run(60)
+        self.assertEqual(self.commands(r), ["hold volume 1 started",
+                                            "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                            "1 taken by the volume module, slowest answer 0 ms; volcancel not answered"])
+        r.answer_now({"ok": True, "volume": "owner", "steps": 1})          # too late: no second line
+        r.run(30)
+        self.assertEqual(len([line for line in self.commands(r) if "ended" in line]), 1)
+
+    def test_a_late_answer_of_an_earlier_hold_counts_for_that_hold(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(510)                                      # hold 1: voldown 1
+        r.up(Q)
+        r.run(30)
+        r.down(Q)
+        r.run(510)                                      # hold 2: its voldown 1
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"}, hold=1, cmd="voldown")
+        r.answer_now({"ok": True, "volume": "owner", "steps": 1}, hold=1, cmd="volcancel")
+        r.run(30)
+        r.up(Q)
+        r.answer_now({"ok": True, "volume": "owner", "said": "ended"}, hold=2)
+        r.run(30)
+        ends = [line for line in self.commands(r) if "ended" in line]
+        self.assertEqual(ends, ["hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                "1 taken by the volume module (1 steps down), slowest answer 540 ms",
+                                "hold volume 2 ended after 30 ms: 1 voldown sent, 1 answered, "
+                                "0 taken by the volume module, slowest answer 30 ms"])
 
     def test_a_hold_the_keys_lower_themselves_says_how_many_steps_they_took(self):
         r = Rig(volume=50, answer=OLD)
@@ -666,9 +739,11 @@ class TapLog(unittest.TestCase):
         r.run(505, step=5)
         r.run(225, step=5)
         r.up(Q)
+        r.run(30)
         self.assertEqual(r.sets, [48, 46, 44, 42])
         self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 230 ms: 1 voldown sent, 1 answered, "
-                                               "0 lowering, slowest 0 ms; the keys lowered Windows 4 steps themselves")
+                                               "0 taken by the volume module, slowest answer 0 ms; "
+                                               "the keys lowered Windows 4 steps themselves")
 
     def test_a_tap_cancelled_by_another_key_leaves_no_line(self):
         r = Rig(answer=NEW)
@@ -709,6 +784,20 @@ class KeysLogFile(unittest.TestCase):
                 self.assertLessEqual(self.path.stat().st_size, 2 * 120)
         self.assertFalse(self.path.with_name("keys.log.1").exists())
         self.assertTrue(self.path.read_text(encoding="utf-8").rstrip().endswith("line 29"))
+
+    def test_a_held_log_grows_past_its_cap_and_starts_over_only_past_twice_the_cap(self):
+        from unittest.mock import patch
+        with patch.object(K.os, "replace", side_effect=PermissionError("held by a reader")):
+            K.log("first", path=self.path, max_bytes=100)
+            sizes = []
+            for _ in range(20):                         # each line is 31 bytes: 20 of time, 10 x, a newline
+                K.log("x" * 10, path=self.path, max_bytes=100)
+                sizes.append(self.path.stat().st_size)
+                if "first" not in self.path.read_text(encoding="utf-8"):
+                    break
+            self.assertLessEqual(max(sizes), 200)
+            self.assertGreater(max(sizes), 100, "past the cap, under twice it, the held file keeps its lines")
+            self.assertNotIn("first", self.path.read_text(encoding="utf-8"), "past twice the cap it starts over")
 
     def test_the_keys_write_their_log_where_the_live_tests_read_it(self):
         self.assertEqual(K.KEYS_LOG, K.ROOT / "cache" / "keys.log")
