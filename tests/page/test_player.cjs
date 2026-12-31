@@ -3397,6 +3397,151 @@ async function testVolumeMomentFollowsTheSkippedTrackThatPlaysOn(){
   assert.deepEqual([after.videoId,after.queue_id,after.playing,p.run('left.paused')],['b','q-b',true,true],
     'When the next track sounds, the moment is its own and the track left has stopped');
 }
+// Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
+// and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
+// plays it from a blob: URL, and starts a track only once its bytes are in.
+async function testTracksPlayFromMemory(){
+  function page(){
+    const fetches=[], made=[], revoked=[];
+    const fetch=(url,options={})=>{
+      if(!String(url).startsWith('/audio/')) return Promise.resolve({ok:false,status:404,json:async()=>({})});
+      return new Promise((resolve,reject)=>{
+        const f={url:String(url),aborted:false,done:false,
+          // size: the Content-Length the worker sends; body: the bytes that came.
+          answer(size=3500000,{status=200,body=size}={}){ f.done=true; resolve({ok:status<400,status,
+            headers:{get:k=>k==='Content-Length'?String(size):null},blob:async()=>({size:body})}) }};
+        options.signal?.addEventListener('abort',()=>{ f.aborted=true; reject(Object.assign(new Error('aborted'),{name:'AbortError'})) });
+        fetches.push(f);
+      });
+    };
+    const HeldURL=class extends URL{
+      static createObjectURL(){ const u='blob:held/'+(made.length+1); made.push(u); return u }
+      static revokeObjectURL(u){ revoked.push(u) }
+    };
+    const p=gestureHarness('',null,{fetch,AbortController,URL:HeldURL});
+    p.fetches=fetches; p.made=made; p.revoked=revoked;
+    p.asked=()=>fetches.map(f=>f.url.slice(7));
+    p.open=()=>fetches.filter(f=>!f.done&&!f.aborted).map(f=>f.url.slice(7));
+    p.answer=async(id,...a)=>{ fetches.find(f=>f.url==='/audio/'+id&&!f.done&&!f.aborted).answer(...a); await drain() };
+    p.file=id=>p.run(`(()=>{ const a=B.local.files.get(${JSON.stringify(id)}); return a&&JSON.stringify({src:a.src??null,held:!!a.held,
+      streaming:!!a.streaming,paused:a.paused,wantPlay:!!a.wantPlay}) })()`);
+    p.f=id=>JSON.parse(p.file(id)??'null');
+    return p;
+  }
+
+  // (1) The first track waits for its whole file, then plays from memory; the others follow one fetch at a time.
+  const p=page(); p.run('exploration=null');
+  await p.run('play()'); await drain();
+  assert.deepEqual(p.asked(),['a'],'The track to start is fetched first, and alone');
+  assert.deepEqual(p.f('a'),{src:null,held:false,streaming:false,paused:true,wantPlay:true},'It does not start before its bytes are in');
+  p.tick(2000); assert.equal(p.dom.get('status').textContent,'Waiting for audio…');
+  await p.answer('a');
+  assert.deepEqual(p.f('a'),{src:'blob:held/1',held:true,streaming:false,paused:false,wantPlay:false},'Then it plays from memory');
+  assert.equal(p.run('started'),true); assert.equal(p.run('cur.videoId'),'a');
+  assert.deepEqual(p.open(),['b'],'The next prepared track is fetched after it, one at a time');
+  await p.answer('b'); assert.deepEqual(p.open(),['c']);
+  await p.answer('c'); assert.deepEqual(p.open(),['d']);
+  await p.answer('d'); assert.deepEqual(p.open(),[]);
+  assert.equal(p.run("bufferedFile(tracks[1])"),true,'A held track counts as ready');
+  p.run("B.local.files.get('b').held=false; B.local.files.get('b').readyState=4");
+  assert.equal(p.run("bufferedFile(tracks[1])"),false,'readyState alone does not: the browser may have dropped the bytes');
+  p.run("B.local.files.get('b').held=true");
+
+  // (2) A skip to a held track asks nothing of the network and starts at once.
+  p.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.equal(p.run('cur.videoId'),'b');
+  assert.deepEqual(p.f('b'),{src:'blob:held/2',held:true,streaming:false,paused:false,wantPlay:false});
+  assert.equal(p.run('left.paused'),true,'The track left stops when the next one sounds');
+  assert.deepEqual(p.asked(),['a','b','c','d'],'No audio request at the skip');
+  assert.equal(p.run('X.audio.currentTime'),0);
+
+  // (3) A skip to a track whose bytes are still on their way: the track left sounds on until they are in (#100).
+  const w=page(); w.run('exploration=null');
+  await w.run('play()'); await drain(); await w.answer('a');
+  assert.deepEqual(w.open(),['b']);
+  w.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.equal(w.run('cur.videoId'),'b');
+  assert.equal(w.f('b').paused,true,'The next track does not start without its bytes');
+  assert.equal(w.f('b').wantPlay,true);
+  assert.equal(w.run('left.paused'),false,'The track left plays on meanwhile');
+  assert.deepEqual(w.open(),['b'],'and its fetch is not asked twice');
+  await w.answer('b');
+  assert.equal(w.f('b').paused,false); assert.equal(w.f('b').src,'blob:held/2');
+  assert.equal(w.run('left.paused'),true,'The track left stops once the next one sounds');
+
+  // (4) The track to start does not wait behind a preload's fetch: it is fetched beside it.
+  const u=page(); u.run('exploration=null');
+  await u.run('play()'); await drain(); await u.answer('a');
+  assert.deepEqual(u.open(),['b']);
+  u.run("q=[tracks[2],tracks[1],tracks[3]]; var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.equal(u.run('cur.videoId'),'c');
+  assert.deepEqual(u.open(),['b','c'],'The skipped-to track is fetched at once, beside the preload');
+  await u.answer('c'); assert.equal(u.f('c').paused,false);
+
+  // (5) A track no longer prepared: its fetch stops and its memory is let go.
+  u.run("q=[]; exploration=null; B.local.prime([cur])");
+  assert.equal(u.fetches.find(f=>f.url==='/audio/b').aborted,true,'A dropped track\'s fetch is aborted');
+  assert.equal(u.run("B.local.files.has('b')"),false);
+  u.run("B.local.prime([cur,tracks[3]])"); await drain(); await u.answer('d');
+  const heldD=u.f('d').src;
+  u.run("B.local.prime([cur])");
+  assert(u.revoked.includes(heldD),'A dropped held track lets its memory go');
+  assert(!u.revoked.includes(u.f('c').src),'The playing track keeps its own');
+
+  // (6) The worker does not answer the whole file: the track plays from the worker's address, as before #346, and a
+  // failure there reads as before (H2). A file over the cap is not held either.
+  const s=page(); s.run('exploration=null');
+  await s.run('play()'); await drain();
+  await s.answer('a',3500000,{body:1000000});
+  assert.deepEqual(s.f('a'),{src:'/audio/a',held:false,streaming:true,paused:false,wantPlay:false},'A cut answer is not played from memory');
+  await s.answer('b',0,{status:503});
+  assert.equal(s.f('b').src,'/audio/b','A refused fetch leaves the track to the worker\'s address');
+  await s.answer('c',200*1024*1024);
+  assert.equal(s.f('c').src,'/audio/c','A file over the cap streams');
+  assert.equal(s.made.length,0);
+  // A track that failed is fetched afresh when it is chosen again.
+  s.run("B.local.files.get('d')||B.local.prime([cur,tracks[3]])"); await drain(); await s.answer('d');
+  s.run("B.local.files.get('d').preloadFailed=true; q=[tracks[3]]; var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.equal(s.run('cur.videoId'),'d');
+  assert.equal(s.fetches.filter(f=>f.url==='/audio/d').length,2,'A failed track is fetched again when chosen');
+  await s.answer('d'); assert.equal(s.f('d').paused,false); assert.equal(s.f('d').held,true);
+
+  // (7) A newer page generation fetches what is not held yet; the older page's answer changes nothing.
+  const r=page(); r.run('exploration=null');
+  await r.run('play()'); await drain();
+  assert.equal(r.dom.get('startbtn').hidden,true);
+  r.run(`var handed=LIVE.handover(); poll=async()=>{}; liveAdopt(handed)`); await drain();
+  assert.equal(r.fetches.filter(f=>f.url==='/audio/a')[0].aborted,true,'The older page\'s fetch stops with it');
+  assert.equal(r.fetches.filter(f=>f.url==='/audio/a').length,2,'The newer page fetches the track to start itself');
+  assert.equal(r.dom.get('startbtn').hidden,true,'A track waiting for its bytes needs no Play button after the swap');
+  assert.equal(r.run('stuckTimer!==null'),true,'and its start is watched again (#98)');
+  r.fetches.filter(f=>f.url==='/audio/a')[1].answer(); await drain();
+  assert.equal(r.f('a').paused,false); const src=r.f('a').src;
+  r.fetches.filter(f=>f.url==='/audio/a')[0].answer(); await drain();
+  assert.equal(r.f('a').src,src,'The older fetch does not change the playing track\'s source (H9)');
+  r.run('LIVE.alive=()=>false'); await r.answer('b'); r.run('LIVE.alive=()=>true');
+  assert.equal(r.f('b').src,null,'A retired generation touches no element (#93)');
+
+  // (8) An emergency pause while a track waits for its bytes: it stays paused when they come, and Resume plays it.
+  const e=page(); e.run('exploration=null');
+  await e.run('play()'); await drain();
+  e.run('emergencyPause()');
+  await e.answer('a');
+  assert.equal(e.f('a').paused,true,'The bytes coming in do not start a paused player');
+  assert.equal(e.f('a').wantPlay,false);
+  await e.run('resumePlayback()'); await drain();
+  assert.equal(e.f('a').paused,false,'Resume plays the held track');
+
+  // (9) Past 512 MiB held in all, a further file plays from the worker's address.
+  const m=page(); m.run('exploration=null');
+  await m.run('play()'); await drain(); await m.answer('a',96*1024*1024);
+  m.run(`var more=['e','f','g'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
+    B.local.prime([cur,...q,...more])`);
+  for(const id of ['b','c','d','e']){ await drain(); await m.answer(id,96*1024*1024) }
+  await drain(); await m.answer('f',96*1024*1024);
+  assert.deepEqual(['a','b','c','d','e'].map(id=>m.f(id).held),[true,true,true,true,true]);
+  assert.equal(m.f('f').streaming,true,'The sixth file of 96 MiB is over the budget and streams');
+}
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
     const p=gestureHarness();
@@ -3718,6 +3863,7 @@ return vm.runInContext('pendingRefill',context);
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();
+  await testTracksPlayFromMemory();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`

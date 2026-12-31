@@ -134,6 +134,7 @@ export class StandIn {
     this.pageEdits = [];
     this.pageVersion = 1;
     this.blockVersion = 1;
+    this.blockEdits = new Map();       // block name -> changes to its ui/<name>.js, in order (editBlock)
     this.closed = false;
   }
 
@@ -169,6 +170,16 @@ export class StandIn {
   }
   // A new version of the page arrives (an update, or a local edit): the page swaps it in without a reload.
   editPage(change) { this.pageEdits.push(change); this.pageVersion++; return this }
+  // One new page version whose only edit is `change`: the earlier edits are gone, as a later commit that fixes them.
+  replacePage(change) { this.pageEdits = [change]; this.pageVersion++; return this }
+  // A new version of one UI block (ui/<name>.js): the worker names it in /api/ui-blocks, and the page loads and
+  // mounts it without replacing the page code.
+  editBlock(name, change) { this.blockEdits.set(name, [...(this.blockEdits.get(name) ?? []), change]); return this }
+  block(name) {
+    let code = readFileSync(ROOT + 'ui/' + name + '.js', 'utf8');
+    for (const change of this.blockEdits.get(name) ?? []) code = change(code);
+    return code;
+  }
 
   page() {
     let html = readFileSync(ROOT + 'player.html', 'utf8');
@@ -273,13 +284,13 @@ export class StandIn {
     this.asked.set(path, (this.asked.get(path) ?? 0) + 1);
     if (path === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', headers: { 'Cache-Control': 'no-store' }, body: this.page() });
     if (path.startsWith('/ui/') && path.endsWith('.js')) {
-      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: readFileSync(ROOT + path.slice(1), 'utf8') });
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: this.block(path.slice(4, -3)) });
     }
     if (path === '/app/manifest.webmanifest') return this.json(route, { name: 'ADHD Player', display: 'standalone', start_url: '/' });
     if (path === '/api/audio') return this.sendAudio(route);
     if (path === '/api/ui-version') return this.json(route, { v: String(this.pageVersion) });
     if (path === '/api/ui-blocks') {
-      return this.json(route, Object.fromEntries(readdirSync(ROOT + 'ui').filter((n) => n.endsWith('.js')).map((n) => [n.slice(0, -3), String(this.blockVersion)])));
+      return this.json(route, Object.fromEntries(readdirSync(ROOT + 'ui').filter((n) => n.endsWith('.js')).map((n) => [n.slice(0, -3), String(this.blockVersion + (this.blockEdits.get(n.slice(0, -3))?.length ?? 0))])));
     }
     if (path === '/api/next') {
       if (this.mode.next === 'hold') { this.held.next.push(route); return }

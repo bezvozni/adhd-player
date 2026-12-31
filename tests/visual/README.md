@@ -62,9 +62,9 @@ without a mark is a finding: open an issue for it, then either fix the page or a
 ## Adding a state
 
 Add a test to `states.spec.mjs`: script the stand-in (`standin.holdNext()`, `standin.ready(3)`,
-`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`), wait
-for what should be heard (`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then
-`player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
+`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`,
+`standin.replacePage(...)`, `standin.editBlock('track-stage', ...)`), wait for what should be heard
+(`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then `player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
 position so that the picture repeats. A new answer the page needs from the worker goes into
 `support/standin.mjs`; a request the stand-in does not know fails the test, so the stand-in cannot silently fall
 behind the page.
@@ -97,7 +97,11 @@ another one still gives way (issue #93), and a swap keeps the gain heard while t
 leading the newer code (#285), including a gain the owner publishes between the leaving and the newer code's hello
 (`standin.atLeaving`). A page replaced while it waited for the worker to name a track (its first one, "No
 track ready", after a track ended, after a skip) starts the music by itself once a track is ready, one track at a
-time, and the window tells the truth about it (issue #92). It takes no pictures and runs in the wide window only.
+time, and the window tells the truth about it (issue #92). New page code that throws, at its start or after it took
+the playing track over, leaves the previous code playing the same track with one voice: `playerLive.lastError` and
+the notice say so, the keys still work, and the next good version swaps in (#178). A changed UI block
+(`standin.editBlock`) is mounted with the old block's `state()` without replacing the page code, and a block version
+that fails to mount leaves the previous one drawing. It takes no pictures and runs in the wide window only.
 `standin.active` names another window as the one that plays.
 
 ## The volume owner
