@@ -699,8 +699,8 @@ class NeverStops(TokenHarness):
         self.assertIn("restart: OSError: no python", s["error"])
         updates.check(self.root)           # the next check finds nothing newer, and still shows the restart to retry
         self.assertIn("restart: OSError: no python", updates.status()["error"])
-        self.poll()                        # music starts: no restart in the middle of it
-        for _ in range(3):
+        self.poll()                        # music starts: no restart in the middle of it, past its first wait too
+        for _ in range(updates.RETRY_FIRST // updates.LOOK + 2):
             self.poll()
             self.look()
         self.assertEqual(len(starts), 1)
@@ -749,6 +749,20 @@ class NeverStops(TokenHarness):
         self.assertTrue(all(w <= updates.EVERY + updates.LOOK for w in waits))
         self.assertTrue(updates.status()["restart_due"])
         self.assertIn("restart: OSError", updates.status()["error"])
+
+    def test_a_new_restart_that_fails_waits_the_first_wait_again(self):
+        starts = self.fail_restarts()
+        self.look()
+        for _ in range(2000 // updates.LOOK):
+            self.look()                    # several failed retries: the wait grew to EVERY
+        self.assertGreater(updates._state["restart_tries"], 3)
+        updates._state.update({k: v for k, v in self.fresh.items() if not k.startswith("restart_")})   # a newer worker commit
+        before = len(starts)
+        updates.apply(self.root)           # the button, with no music: it applies, and its restart fails again
+        self.assertEqual(len(starts), before + 1)
+        for _ in range(updates.RETRY_FIRST // updates.LOOK):
+            self.look()
+        self.assertEqual(len(starts), before + 2, "tried again after RETRY_FIRST, not after EVERY")
 
     def test_a_restart_due_does_not_hold_page_updates_back(self):
         self.fail_restarts()

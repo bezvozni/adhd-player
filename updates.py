@@ -431,6 +431,8 @@ def apply_now(root=HERE, restart=None, still=None):
             restart = _state["restart"]
         _state.update(behind=0, subjects=[], files=[], error="", waiting=False, pressed=False,
                       busy="restart" if restart else "", current=_state["latest"] or _state["current"], restart=False)
+        if restart:   # a new restart: a failure of it counts its retries from the first again
+            _state.update(restart_due=False, restart_error="", restart_tries=0)
     if restart:
         try:
             threading.Thread(target=_restart, daemon=True).start()
