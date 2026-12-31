@@ -33,6 +33,7 @@ class AnswersWhileBusy(unittest.TestCase):
     def setUp(self):
         before = sys.getswitchinterval()
         self.addCleanup(sys.setswitchinterval, before)
+        self.enterContext(patch.object(music, 'log'))   # a slow answer is not written to the checkout's log
         self.enterContext(patch.dict(server.GET_ROUTES, {'/api/ping': lambda h, *_: h._send(200, '{"ok": true}')}))
         self.httpd = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -72,8 +73,10 @@ class AnswersWhileBusy(unittest.TestCase):
         root = self.enterContext(tempfile.TemporaryDirectory(prefix='switch-'))
         self.enterContext(patch.object(music, 'HERE', root))
         self.enterContext(patch.dict(os.environ))
-        worker._prepare_process()
+        with patch.object(worker.desktop, 'fine_timer') as fine_timer:
+            worker._prepare_process()
         self.assertEqual(sys.getswitchinterval(), worker.SWITCH_INTERVAL_S)
+        fine_timer.assert_called_once_with()   # on Windows a 1 ms interval would round up to the 15.6 ms tick
 
 
 if __name__ == '__main__':

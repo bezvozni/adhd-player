@@ -39,6 +39,16 @@ def hide_child_consoles():
     subprocess.Popen._music_quiet = True
 
 
+def fine_timer():
+    """Waits of this process end within about 1 ms instead of on the 15.6 ms system tick. Since Windows 10 2004 the
+    setting is per process. Without it the worker's 1 ms GIL switch interval rounds up to a tick (#429)."""
+    try:
+        import ctypes
+        return ctypes.WinDLL("winmm").timeBeginPeriod(1) == 0
+    except (OSError, AttributeError):
+        return False
+
+
 def single_instance(path):
     import msvcrt
     os.makedirs(os.path.dirname(path), exist_ok=True)

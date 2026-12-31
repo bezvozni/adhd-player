@@ -27,12 +27,14 @@ KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each chec
 
 # The interpreter hands the GIL to a waiting thread after this long (Python's default is 5 ms). The HTTP thread waits
 # for it after every system call, so with a dozen busy threads a key press waited 1-3 s for its answer; at 1 ms the
-# answer comes in about a tenth of that, for about a fifth less background throughput (#429). The full fix, the
+# answer came in about a fifth of that on Linux, for about a fifth less background throughput (#429). On Windows a
+# wait ends on the 15.6 ms system tick unless the process asks for a fine timer, so it asks. The full fix, the
 # background work in its own process, is #370.
 SWITCH_INTERVAL_S = 0.001
 
 
 def share_the_interpreter():
+    desktop.fine_timer()
     sys.setswitchinterval(SWITCH_INTERVAL_S)
 
 

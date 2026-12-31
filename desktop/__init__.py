@@ -46,13 +46,13 @@ def app_window_args(chrome, url, profile):
 
 
 if sys.platform == "win32":
-    from .windows import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
-                          keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
+    from .windows import (NO_WINDOW, chrome_path, ensure_hotkeys, fine_timer, firefox_path, hide_child_consoles,
+                          is_locked, keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
                           single_instance, spawn_detached, system_install, system_programs, system_volume,
                           system_volume_db, unlock_handle, wait_volume_event)
 else:
-    from .portable import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
-                           keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
+    from .portable import (NO_WINDOW, chrome_path, ensure_hotkeys, fine_timer, firefox_path, hide_child_consoles,
+                           is_locked, keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
                            single_instance, spawn_detached, system_install, system_programs, system_volume,
                            system_volume_db, unlock_handle, wait_volume_event)
 
