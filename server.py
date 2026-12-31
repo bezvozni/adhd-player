@@ -48,7 +48,7 @@ import updates
 import volume_events
 
 PORT = 8791
-WORKER_STARTED = time.time()
+WORKER_STARTED = time.monotonic()   # worker.run() sets it to the process start before the server opens (#89)
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d+)?", re.IGNORECASE)
@@ -405,14 +405,14 @@ def post_startup(h, body):
     """Time from opening the page to the first sound: one log line per page."""
     if isinstance(body, dict) and isinstance(body.get("ms"), (int, float)):
         music.log(f"player: first sound {int(body['ms'])} ms after the page opened, "
-                  f"worker up {int(time.time() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
+                  f"worker up {int(time.monotonic() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
 
 
 def post_start_timing(h, body):
     """The page's record of the silence before a track start: one worker log line (start_timing.py, issue #287).
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
     now = time.time()
-    line = start_timing.record(body, now, now - WORKER_STARTED)
+    line = start_timing.record(body, now, time.monotonic() - WORKER_STARTED)   # WORKER_STARTED is monotonic (#89)
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)

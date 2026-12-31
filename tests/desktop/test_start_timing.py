@@ -98,6 +98,14 @@ class StartTimingLine(unittest.TestCase):
             self.assertTrue(answered.wait(5), "the beacon is answered while music._lock is held")
 
 
+    def test_up_s_is_the_worker_age_on_the_monotonic_start_clock(self):
+        # server.WORKER_STARTED is a time.monotonic() reading since #89, so the route measures the age on that clock
+        # too: on the wall clock up_s would come out as decades.
+        with patch.object(server, "WORKER_STARTED", time.monotonic() - 42):
+            status, lines = post({"silence_ms": 100, "cause": "end", "ended": "playing"})
+        self.assertEqual(status, 200)
+        self.assertEqual(int(dict(fields(lines[0]))["up_s"]), 42)
+
 class WorkerJoin(unittest.TestCase):
     def setUp(self):
         start_timing._notes.clear()

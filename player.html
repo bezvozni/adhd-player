@@ -861,10 +861,16 @@ async function loadBlock(name,version){
   finally{ blockLoading.delete(name) }
 }
 // Load what is missing or changed. The worker says which version of each block it has (/api/ui-blocks).
-async function checkBlocks(){
+// One check at a time (#103): an unanswered check holds one of the browser's six connections to the worker, which the
+// next track's audio needs, so a tick while one is pending is skipped. A change pushed meanwhile is checked after it.
+let blocksChecking=false, blocksPushed=false;
+async function checkBlocks(pushed){
   if(!LIVE.alive()) return;
+  if(blocksChecking){ if(pushed===true) blocksPushed=true; return }
+  blocksChecking=true; blocksPushed=false;
   let versions=null;
   try{ const r=await fetch('/api/ui-blocks',{cache:'no-store'}); if(r.ok) versions=await r.json() }catch{}
+  finally{ blocksChecking=false }
   if(!LIVE.alive()) return;
   for(const name of Object.keys(BLOCK_HOSTS)){
     if(blockLoading.has(name)) continue;
@@ -872,10 +878,11 @@ async function checkBlocks(){
     if(blocks[name]&&version===blockVersions[name]) continue;
     blockVersions[name]=version; loadBlock(name,version);
   }
+  if(blocksPushed) checkBlocks(true);
 }
 if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(playerBlocks[name]) mountBlock(name,playerBlocks[name]) }   // tests hand the modules in
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
-if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
+if(globalThis.playerLive) playerLive.reloadBlocks=()=>checkBlocks(true);   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
 function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track-screens','render') }
 function refreshTrackScreens(){ return callBlock('track-screens','refresh') }

@@ -507,7 +507,7 @@ class SourceHistoryMemoTests(unittest.TestCase):
         import server
         import worker
         with patch.object(worker, '_thread') as thread, patch.object(server, 'open_server'):
-            worker._start_background_jobs()
+            worker._start_background_jobs(server.WORKER_STARTED)   # the start time as it is (#89)
         self.assertIn((retention.warm_source_history, 'music-source-history', (music.DB,)),
                       [call.args for call in thread.call_args_list])
         self.history()
