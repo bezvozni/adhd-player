@@ -981,20 +981,23 @@ class Zipball(unittest.TestCase):
             z.writestr("bezvozni-adhd-player-abc/music.py", "new worker")
             z.writestr("bezvozni-adhd-player-abc/docs/a.md", "same length!")
             z.writestr("bezvozni-adhd-player-abc/new.py", "added")
+            z.writestr("bezvozni-adhd-player-abc/rules/a.txt", "a longer text now")
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "player"
             (root / "ui").mkdir(parents=True)
             (root / "docs").mkdir()
+            (root / "rules").mkdir()
             old = {"player.html": "same page", "ui/queue-view.js": "same block", "music.py": "old worker",
-                   "docs/a.md": "other text!!"}
+                   "docs/a.md": "other text!!", "rules/a.txt": "short"}
             for name, text in old.items():
                 (root / name).write_text(text)
                 os.utime(root / name, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
             n = updates.write_tree(zipfile.ZipFile(buf), root)
-            self.assertEqual(n, 3, "music.py, docs/a.md (same size, other bytes) and new.py")
+            self.assertEqual(n, 4, "music.py and docs/a.md (same size, other bytes), rules/a.txt (other size), new.py")
             for name in ("player.html", "ui/queue-view.js"):
                 self.assertEqual((root / name).stat().st_mtime_ns, 1_000_000_000_000_000_000, name)
-            for name, text in (("music.py", "new worker"), ("docs/a.md", "same length!"), ("new.py", "added")):
+            for name, text in (("music.py", "new worker"), ("docs/a.md", "same length!"), ("new.py", "added"),
+                               ("rules/a.txt", "a longer text now")):
                 self.assertEqual((root / name).read_text(), text)
             self.assertNotEqual((root / "music.py").stat().st_mtime_ns, 1_000_000_000_000_000_000)
             self.assertEqual(sorted(p.name for p in root.rglob("*.update")), [])
