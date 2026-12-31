@@ -1904,13 +1904,14 @@ class TestWorkerContracts(unittest.TestCase):
         taken = owner_commands(read(module_file(OWNER_MODULE)))
         self.assertIsNotNone(taken, f"{module_file(OWNER_MODULE)} has no COMMANDS literal any more: "
                                     f"owner_commands() in {THIS} cannot tell which commands the volume owner "
-                                    f"takes. If COMMANDS moved, point OWNER_MODULE at the module that keeps it, or "
-                                    f"teach owner_commands() the new form.")
-        problems = [f"The volume owner (volume/owner.py COMMANDS) no longer takes '{command}' ({why}), which keys.py "
+                                    f"takes. If COMMANDS moved, import it back into {module_file(OWNER_MODULE)} "
+                                    f"absolutely (from volume.<module> import COMMANDS), or teach owner_commands() "
+                                    f"the new form.")
+        problems = [f"The volume owner ({OWNER_MODULE}.COMMANDS) no longer takes '{command}' ({why}), which keys.py "
                     f"sends: the worker would hand it to the page, which ignores it. Take it again, or say in "
                     f"OWNER_COMMANDS in {THIS} who answers it now."
                     for command, why in sorted(OWNER_COMMANDS.items()) if command not in taken]
-        problems += [f"volume/owner.py COMMANDS has '{command}', which OWNER_COMMANDS in {THIS} does not list: add it "
+        problems += [f"{OWNER_MODULE}.COMMANDS has '{command}', which OWNER_COMMANDS in {THIS} does not list: add it "
                      f"with what it does, and to COMMAND_SENDERS once something sends it."
                      for command in sorted(taken - set(OWNER_COMMANDS))]
         if not hands_to_owner(self.routes.get("POST /api/cmd")):
