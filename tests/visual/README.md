@@ -160,6 +160,23 @@ then plays its own stored gain and reports raises on `/api/volume-event` as befo
 reported, that a gain the owner does not lead with is not played, and that against an older worker the page plays its
 stored gain and draws the scale from `GET /api/volume`. It takes no pictures and runs in the wide window only.
 
+## The playback guard
+
+`playback/guard.mjs` (#434, dev/SPEC.md H10) is the owner's rule that playback never breaks, as a run. It is not a
+Playwright test: it serves the stand-in worker over real sockets on the stand-in's port, as slow as the live worker
+(one connection per request, `/api/next` 8-25 s, events 7-13 s, slow audio, Range answers capped at 1 MiB), plays
+synthetic Opus that ffmpeg makes at the start, and skips at random for three minutes per seed while the page is
+measured every 50 ms. It fails on a stall, a silence after the first start, a skip to a held file over 0.5 s, any
+skip over 2.5 s, a skip that never sounds, a first track more than 3 s after the worker named it, or an undo: every
+press carries the key's press time, as keys.py sends it, and sometimes two presses 0.8 s apart reach the page
+together and in the wrong order, as when the worker was slow; they are two skips, never a skip and an undo (#445). A skip is timed
+from its first press (more presses before it sounds join it), and it has sounded only when the page's current track
+advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. Each run
+prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
+`node playback/guard.mjs [minutes] [seed ...]` (needs ffmpeg); CI runs `node playback/guard.mjs 3 11 4` in
+`playback.yml`. On the page before #381, where a skip waited for the next file to arrive whole, it failed with a
+51 s skip.
+
 ## Findings
 
 A run on the schedule or on `main` that fails opens issues by itself (`support/findings.mjs`, the `Findings` job):

@@ -42,6 +42,7 @@ These rules come from the owner and override convenience in any rewrite:
 | H7 | **Personal accounts, listening history and media stay local.** Nothing personal goes to GitHub. | AGENTS.md; `data_scopes.py`; `dev/fork_check.py`; `test_fork_check.py`, `test_data_scopes.py` |
 | H8 | **Keys never swallow input.** Global keys only listen, so they still type in other apps. | `desktop/windows/hotkeys/keys.py`; `test_keys.py` |
 | H9 | **Updates never interrupt a track and never touch the listener's data folders.** | `updates.py`; `test_updates.py` |
+| H10 | **Playback never breaks, whoever changes the code** (2026-12-31). The music starts at once, a skip sounds at once (within 0.5 s when the page holds the file, 2.5 s at most), a playing track never stalls and never goes silent; the recommendations are the next thing that must never break. | `tests/visual/playback/guard.mjs` (`playback.yml`); AGENTS.md section 7 |
 
 ---
 
