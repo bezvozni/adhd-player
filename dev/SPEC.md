@@ -503,11 +503,11 @@ database starts with two tracks (README "Постоянная очередь"; `
   last second (its `played` ranges reach the duration, so `local_audio.finish` keeps it as a full listen), and runs
   as a skip's hand-off (2.3): the ending track plays on until the next one sounds and stops in that moment, so the
   end loses at most that much of its tail and records no silence. A skip press in that moment is kept and skips the
-  next track once it sounds (#479), so the listener hears a fraction of a second of it. A track moved back meanwhile waits for its new
-  end; a skip, a pause or a newer page first leaves the timer nothing to do, and the track sets it again after an
-  undo or a resume; a next track that is not held, also one that changed meanwhile, or a page that has not started
-  a held file yet, ends as before (#452, `test_player.cjs`
-  `testTracksPlayFromMemory` (12), the guard's natural end).
+  next track once it sounds (#479), so the listener hears a fraction of a second of it. A track moved back meanwhile
+  waits for its new end; a skip, a pause or a newer page first leaves the timer nothing to do, and the track sets it
+  again after an undo or a resume; a next track that is not held, also one that changed meanwhile, or a page that has
+  not started a held file yet, ends as before (#452, `test_player.cjs` `testTracksPlayFromMemory` (12), the guard's
+  natural end).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
   file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's

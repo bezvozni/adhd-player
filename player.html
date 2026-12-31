@@ -1109,7 +1109,7 @@ function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('
 // the worker would otherwise take for a track left before its end (local_audio.finish keeps full listens).
 function endEarly(){
   const a=X.audio, dur=X.dur(); maxPos=Math.max(maxPos,dur);
-  if(audibleTime?.audio===a&&audibleTime.since!==null){   // only while it sounds: a stalled or muted tail is not heard
+  if(audibleTime?.audio===a&&audibleTime.observed){   // also through a stall at that moment: the track was not left
     audibleTime.checkpoint(); if(dur>a.currentTime) audibleTime.covered.push([a.currentTime,dur]) }
   updateChartProgress(); nextTrack('end',false,true);
 }

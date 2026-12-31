@@ -4046,10 +4046,18 @@ async function testTracksPlayFromMemory(){
   eswap.run('startLatencies.push(400)');
   eswap.run('var sa=X.audio; sa.currentTime=98.9; sa.listeners.timeupdate()');
   assert.notEqual(eswap.run('sa.endLead'),null);
-  eswap.run('cancelAltxTransition(); var handedEnd=LIVE.handover(); poll=async()=>{}; liveAdopt(handedEnd)');
+  // The live host clears the older page's timers as it retires it (retire()); here that is done by hand.
+  eswap.run('cancelAltxTransition(); clearTimeout(sa.endLead); var handedEnd=LIVE.handover(); poll=async()=>{}; liveAdopt(handedEnd)');
   assert.equal(eswap.run('sa.endLead'),null,'A newer page sets its own timer');
   eswap.run('sa.listeners.timeupdate(); sa.currentTime=99.6'); eswap.tick(700);
   assert.equal(eswap.run('cur.videoId'),'b','and ends the track early');
+  // A stall at the moment the timer fires still reports the track heard to its end: it was not left.
+  const estall=ending();
+  await estall.run('play()'); await drain(); await estall.answer('b'); await estall.answer('c');
+  estall.run('startLatencies.push(400)');
+  estall.run('var ta=X.audio; ta.currentTime=98.9; ta.listeners.timeupdate(); ta.currentTime=99.5; ta.listeners.waiting?.()'); estall.tick(700);
+  assert.equal(estall.run('cur.videoId'),'b'); await drain();
+  assert.equal(estall.events().filter(e=>e.kind==='end'&&e.videoId==='a').at(-1).played.at(-1)[1],100,'A stall does not make it a track left');
   // The next file let go meanwhile, an emergency pause, or a page not started: the timer does nothing.
   const egone=ending();
   await egone.run('play()'); await drain(); await egone.answer('b'); await egone.answer('c');
@@ -4060,7 +4068,8 @@ async function testTracksPlayFromMemory(){
   await epause.run('play()'); await drain(); await epause.answer('b'); await epause.answer('c');
   epause.run('startLatencies.push(400)');
   epause.run('var pa=X.audio; pa.currentTime=98.9; pa.listeners.timeupdate(); emergencyPaused=true; pa.currentTime=99.6'); epause.tick(700);
-  assert.equal(epause.run('cur.videoId'),'a','An emergency pause leaves the timer nothing to do');
+  assert.deepEqual(JSON.parse(epause.run('JSON.stringify([cur.videoId,maxPos<100,pa.endLead])')),['a',true,null],
+    'An emergency pause leaves the timer nothing to do');
   epause.run('pa.listeners.timeupdate()');
   assert.equal(epause.run('pa.endLead'),null,'and no timer is set while it lasts');
   epause.run('emergencyPaused=false; started=false; pa.currentTime=99.2; pa.listeners.timeupdate()');
