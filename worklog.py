@@ -4,7 +4,9 @@ import os
 import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import player_paths
+
+HERE = player_paths.HERE
 
 
 def log(*a):

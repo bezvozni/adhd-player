@@ -100,6 +100,7 @@ The `Visual` workflow runs them on every pull request and every three hours.
 |---|---|
 | `music.py` | the shared core: database, candidate pool, `verdict()`, taste; the command line |
 | `worker.py`, `server.py` | the background loop and the local HTTP API on 127.0.0.1:8791 |
+| `player_paths.py` | the player folder, the database path, the worker's lock file and port, for every module |
 | `player.py`, `player.html`, `page_bus.py` | the queue, the page and the page's command channel |
 | `ytsearch.py`, `spotify.py`, `sc.py`, `platforms/` | access to the platforms |
 | `sources/`, `rules/` | where candidates come from and how they are judged |

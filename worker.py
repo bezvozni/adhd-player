@@ -16,10 +16,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import player_paths
 import desktop
 import music
 
-LOCK = os.path.join(music.HERE, "cache", "worker.lock")
+LOCK = player_paths.WORKER_LOCK
 PASS_PAUSE_S = 10   # between two upkeep passes
 KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each check lists every process
 

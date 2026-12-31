@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import player_paths
 import codex_planner
 import desktop
 import drive_audio
@@ -52,7 +53,7 @@ import updates
 import volume_events
 from volume import owner as volume_owner
 
-PORT = 8791
+PORT = player_paths.PORT
 WORKER_STARTED = time.monotonic()   # worker.run() sets it to the process start before the server opens (#89)
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")

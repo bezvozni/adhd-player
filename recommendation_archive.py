@@ -18,6 +18,7 @@ try:
 except ImportError:
     psutil = None
 
+import player_paths
 import catalog
 import audio_staging
 import drive_audio
@@ -367,7 +368,7 @@ def preparing():
     if 'player' in sys.modules:
         return music.preparation_allowed()
     try:
-        with urlopen('http://127.0.0.1:8791/api/alive', timeout=3) as response:
+        with urlopen(player_paths.PLAYER_URL + 'api/alive', timeout=3) as response:
             return json.load(response)['pages'] == 0
     except (OSError, ValueError, KeyError):
         return False

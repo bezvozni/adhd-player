@@ -36,8 +36,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 import catalog
+import player_paths
 
-HERE = Path(__file__).resolve().parent
+HERE = player_paths.ROOT
 PRIVATE = HERE / 'state' / 'drive'
 CONFIG = PRIVATE / 'rclone.conf'        # the login: client and token, in the format rclone wrote (the name stays)
 STATUS = PRIVATE / 'connection.json'
