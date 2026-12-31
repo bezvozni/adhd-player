@@ -580,9 +580,8 @@ class Commands(unittest.TestCase):
         rig.lead()
         self.assertEqual(rig.answer({'cmd': 'volup'}), (200, {'ok': True, 'volume': 'owner', 'said': 'raised'}))
         rig = Rig(self)
-        rig.ep.move(pct=100.0)
-        rig.lead(applied=0.0, level=rig.ep.db)
-        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'no_room')       # #354: nothing left to raise
+        rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'at_level')
         rig = Rig(self)
         rig.lead(sounding=False)
         self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'silent')
@@ -1090,9 +1089,8 @@ class Swap(unittest.TestCase):
         # The page writes its store one latency after each Publish and stops at the leaving, so the store both
         # generations send can lack a level the flow has just set: a hold or a raise by hand that settled by quiet a
         # moment before the swap, or one that would settle inside the wait for the hello. The lead entry keeps the
-        # flow's own level; from the store, a lowering would come undone and the next tap would raise toward the
-        # older, higher level (a third of that gap, more than the 2 dB a tap at the level adds, #354), and a raise would
-        # come off at the next pause.
+        # flow's own level; from the store, a lowering would come undone and the next tap would raise over the level
+        # the listener has just chosen, and a raise would come off at the next pause.
         timings = (
             ('settled 10 ms before the leaving', 'settled', 20, True),
             ('settled 10 ms before the hello, which comes first', 'settled', 20, False),
@@ -1142,15 +1140,15 @@ class Swap(unittest.TestCase):
                     rig.run_for(300)
                     rig.answer({'cmd': 'volup'})
                     rig.run_for(300)
-                    tapped = rig.ep.db + rig.flow.gain_db
-                    # A return step's dip in between, if any, is given back by the tap (R4): measured from the level.
-                    self.assertAlmostEqual(tapped, set_by_hand + F.TAP_MIN_DB, places=3,
-                                           msg='a tap planned against another level than the one just chosen')
-                    self.assertAlmostEqual(rig.flow.level_db, tapped, places=3)
+                    self.assertLessEqual(rig.ep.db + rig.flow.gain_db, set_by_hand + F.EPS_DB,
+                                         'a tap raised over the level the listener has just chosen')
                     rig.send_report(gen='g2', applied=rig.flow.gain_db, sounding=False)   # a pause: the silence clamp
                     rig.run_for(500)
                     heard = rig.ep.db + rig.flow.gain_db
-                    self.assertAlmostEqual(heard, tapped, places=3, msg='the pause took the raise or the tap off')
+                    if change == 'raise':
+                        self.assertAlmostEqual(heard, set_by_hand, places=3, msg='the pause took the raise off')
+                    else:
+                        self.assertLessEqual(heard, set_by_hand + F.EPS_DB)
 
     def test_after_an_older_page_the_lead_entry_takes_the_store_again(self):
         # The swap went to older code (no hello: the owner follows after the wait), which runs its own flow and writes

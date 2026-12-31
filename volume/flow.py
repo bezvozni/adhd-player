@@ -62,17 +62,13 @@ R4  Return: while audible and nothing else is going on, Windows moves toward WIN
     |delta percent|). While Windows stays there, a down step is whole such steps and none is taken while the gain has
     less room than one, and no step is taken while one is over MAX_INC_FOR_RETURN_DB, as for an endpoint that reports
     such an increment.
-R5  Key tap: a third of what is left up to the level, or TAP_MIN_DB, whichever is more (the Alt+C rule, the owner
-    2026-12-08; at least TAP_MIN_DB, #354), the gain first and Windows for the rest, never above a gain of 0 dB and
-    Windows at 100%. What it puts over the level becomes the new level (its planned height, so no clamp takes
-    it back; a Windows part that lands short only leaves the music under it). Inside an open hand gesture it is the
-    least level the gesture sets, until the hand changes Windows again while the music sounds. One like, of what it
-    raised: the gain's part, and the Windows part as far as its set's result or
+R5  Key tap: a third of what is left up to the level, the gain first and Windows for the rest (the Alt+C rule, the owner
+    2026-12-08). One like, of what it raised: the gain's part, and the Windows part as far as its set's result or
     read-back shows it landed, so a tap with a Windows part likes when that result comes, and its answer (the flow's
     `tap_said`) becomes no_room when nothing it could see rose (a set nobody saw land may still have raised Windows by
     about the part asked, or by up to one rounding of the endpoint more; whatever that puts over the level comes off at
-    the next known reading's clamp, R7, and none of it is liked). Nothing while silent, and nothing, said so, when it
-    has nothing to raise (the gain at 0 dB, and the share left for Windows none or
+    the next known reading's clamp, R7, and none of it is liked). Never sets the level; nothing while silent or at the
+    level, and nothing, said so, when it has nothing to raise (the gain at 0 dB, and the share left for Windows none or
     less than one increment of the endpoint) or while Windows is unknown and the music may sound (windows_unknown: the
     flow cannot tell how far below the level it is; Windows stays unknown after a failed read or a set nobody saw land
     until a reading comes, so it is the next tap that says so; a tap whose own set went unseen says no_room only when
@@ -146,8 +142,7 @@ RAISE_WINDOW_MS = 600_000
 SETTLE_MS = 4_000
 RAISE_DB = 0.5               # a net raise of at least this is a like
 LOWER_DB = 0.05              # a net lowering of at least this sets the level
-AT_LEVEL_DB = 0.05           # within this of the level the music is at it (the page's scale; R5 takes no third)
-TAP_MIN_DB = 2.0             # every tap is at least this much louder while anything can rise (R5, #354)
+AT_LEVEL_DB = 0.05           # a tap within this of the level does nothing
 MOVE_STEP_DB = 0.5
 MOVE_EVERY_MS = 2_000
 MAX_STUCK = 5
@@ -654,15 +649,8 @@ class Flow:
         return self._finish(before, out)
 
     def key_up(self, now: int) -> tuple[list, str]:
-        """R5, a tap of the volume key. Returns (actions, said): raised, silent, no_level, no_room, windows_unknown or
-        forward (at_level only from a worker before #354).
-
-        It raises what is heard by a third of what is left up to the level or by TAP_MIN_DB, whichever is more, as far
-        as a gain of 0 dB and Windows at 100% allow, and what goes over the level becomes the new level (#354: at the
-        level a tap did nothing, and a third of a small gap could not be heard). Inside an open hand gesture the tap
-        plans against the level that gesture will set, and what it puts over it is the least level the gesture sets,
-        so a tap right after a hand lowering raises from that lower level and the settle keeps the tap; a later change
-        by hand while the music sounds sets its own level again.
+        """R5, a tap of the volume key. Returns (actions, said): raised, at_level, silent, no_level, no_room,
+        windows_unknown or forward.
 
         It never says it raised more than it did, and its like carries only what it really raised: the gain's part,
         and the Windows part as far as it landed (cut to nothing for audio elsewhere, Windows at 100% or a set waiting
@@ -710,7 +698,7 @@ class Flow:
             unknown = self.windows_db is None or self.windows_pct is None
             return [], 'windows_unknown' if unknown and self.sounding and not self.muted else 'silent'
         # R5 against the level an open gesture will set (R3), the ceiling the silence clamp uses too (R7): right after
-        # a hand lowering the tap raises from that lower level, and what it puts over it is the gesture's level too.
+        # a hand lowering the tap is at that lower level, and a tap above it would be taken back at the next silence.
         level = self._gesture_level(self.gesture)
         if level is None:
             return [], 'no_level'
@@ -722,12 +710,10 @@ class Flow:
         gain = self.gain_db + (pending['want'] if restore else 0.0)
         windows = self._windows_for_tap()
         heard = windows + gain
-        third = 0.0
-        if heard < level - AT_LEVEL_DB:
-            r = 10 ** ((heard - level) / 20)
-            third = min(level - heard, level + 20 * math.log10(r + (1 - r) / 3) - heard)
-        # At least TAP_MIN_DB (#354): over the level too, which then rises with the tap.
-        up = max(third, TAP_MIN_DB)
+        if heard >= level - AT_LEVEL_DB:
+            return [], 'at_level'
+        r = 10 ** ((heard - level) / 20)
+        up = min(level - heard, level + 20 * math.log10(r + (1 - r) / 3) - heard)
         to_gain = min(up, -gain)
         to_windows = up - to_gain
         if not self.routed or self.windows_pct >= 100 or self.readback is not None:
@@ -748,20 +734,6 @@ class Flow:
         self.gain_db = min(GAIN_CEIL_DB, self.gain_db + to_gain)
         tap = {'action': None, 'to_gain': to_gain, 'to_windows': to_windows, 'windows': windows, 'gain': self.gain_db,
                'moment': self._moment_now(now), 'at': now, 'last': True}
-        planned = heard + to_gain + to_windows
-        if planned > level + EPS_DB:
-            # R5 (#354): what the tap puts over the level is the listener's new level, at its planned height, so
-            # neither the clamp at its read-back nor the next silence takes it back (a Windows part that lands short
-            # only leaves the music under it). An open hand gesture keeps it as the least level it sets (R3), until
-            # the hand changes Windows again while the music sounds: a lowering made after the tap sets the lower level.
-            was = self.level_db
-            if was is None or planned > was:
-                self.levels[self._key] = planned
-                out.append(Log('level', {'from_db': was, 'to_db': planned}))
-            if self.gesture is not None:
-                # Only a change heard can follow it in this gesture: a change during an in-place page swap comes in a
-                # gesture of its own (follow() settles this one), and a tap needs the music audible.
-                self.gesture['tap_level'] = planned
         if to_windows > 0:
             # The like waits for the set's result: it records only what landed (the eleventh review of #282).
             tap['action'] = SetWindows(self.windows_db + to_windows, self.windows_db, 'tap')
@@ -1026,11 +998,8 @@ class Flow:
             if heard_now:
                 # R3: what the listener heard right after their last change while the music sounded decides the
                 # gesture. A change made after it in silence just moves Windows, so it does not touch this record.
-                # It also ends what a tap set inside the gesture (R5, #354): a lowering after the tap sets the lower
-                # level.
                 self.gesture['sounded'] = True
                 self.gesture['heard'] = record
-                self.gesture['tap_level'] = None
             elif not muted and self._swap is not None:
                 # R3: during an in-place page swap, before the new page's first report, nobody knows whether the music
                 # sounds. The change waits for that report (see _end_swap); meanwhile the gesture does not settle and
@@ -1083,13 +1052,9 @@ class Flow:
         verdict, level = self._verdict(record), self.level_db
         if verdict == 'raise':
             heard = record['heard_db']
-            level = heard if level is None else max(level, heard)
-        elif verdict == 'lower':
-            level = record['heard_db']
-        # R5 (#354): a tap inside the gesture, after its last change heard, raised the level it sets.
-        tapped = gesture.get('tap_level') if gesture is not None else None
-        if tapped is not None and (level is None or tapped > level):
-            level = tapped
+            return heard if level is None else max(level, heard)
+        if verdict == 'lower':
+            return record['heard_db']
         return level
 
     def _settle(self, now, out, why='quiet') -> None:

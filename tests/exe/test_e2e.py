@@ -33,7 +33,6 @@ from unittest import mock
 from tests.exe import e2e, live, test_volume_live, volume_observer
 from tests.exe import test_volume_e2e_live as cases
 from tests.paths import ROOT
-from volume import flow
 
 
 class Tones(unittest.TestCase):
@@ -224,17 +223,14 @@ class Heard(unittest.TestCase):
         self.assertIsNone(ear.heard(tries=2))
         self.assertEqual(ear.timeline.items[-1]["what"], "heard")
 
-    def test_a_tap_adds_a_third_of_what_is_left_or_two_db_whichever_is_more(self):
-        # -12 dB below a level of -10.35 dB a tap ends at -16.357 dB (the Alt+C rule); at the level it is 2 dB over it,
-        # and a third of a small gap is less than 2 dB (#354).
+    def test_a_tap_adds_a_third_of_what_is_left_and_never_passes_the_level(self):
+        # The page's own volumeKey for -12 dB below a level of -10.35 dB ends at -16.357 dB (Alt+C rule).
         self.assertAlmostEqual(e2e.after_tap(-22.35, -10.35), -16.357, places=3)
-        self.assertAlmostEqual(e2e.after_tap(-10.35, -10.35), -8.35, places=12)
-        self.assertEqual(e2e.TAP_MIN_DB, flow.TAP_MIN_DB)
+        self.assertEqual(e2e.after_tap(-10.35, -10.35), -10.35)
         for gap in (0.1, 3, 12, 40):
             with self.subTest(gap=gap):
-                after = e2e.after_tap(-10 - gap, -10)
-                self.assertGreaterEqual(after, -10 - gap + e2e.TAP_MIN_DB - 1e-9)
-                self.assertLessEqual(after, max(-10.0, -10 - gap + e2e.TAP_MIN_DB) + 1e-9)
+                self.assertLess(e2e.after_tap(-10 - gap, -10), -10 + 1e-9)
+                self.assertGreater(e2e.after_tap(-10 - gap, -10), -10 - gap)
 
 
 T0 = 1_000_000.0       # a moment on the test's clock for the made-up timelines, in seconds
