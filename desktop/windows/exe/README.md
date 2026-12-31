@@ -119,6 +119,8 @@ the most the player can play; «слышно», what is really heard with the pl
 the listener's own level and a dot at the 50 % Windows returns to. Every mark is on the Windows slider's axis (34.32 dB
 a decade). It reads only `GET /api/volume/state` and never writes. The title bar and the strip are the exe's own parts:
 both sit on the exe's background with a seam line where they meet the page, so the web part is what lies between.
+With a worker that has no volume owner (older than the owner thread) the strip stays blank and the page, told by the
+shell, draws none either: the exe and the worker ship from the same commit, so this happens only with a hand-mixed pair.
 
 ## What a different exe writes into `player\`
 

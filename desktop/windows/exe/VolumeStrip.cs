@@ -151,26 +151,36 @@ namespace AdhdPlayer
                     using (var reader = new StreamReader(response.GetResponseStream())) text = reader.ReadToEnd();
                     var state = json.Deserialize<Dictionary<string, object>>(text);
                     object t;
-                    token = state != null && state.TryGetValue("token", out t) && t is string ? (string)t : "";
+                    // The token moves on only with a state that reached the strip, so none is skipped.
+                    if (Show(state)) token = state != null && state.TryGetValue("token", out t) && t is string ? (string)t : "";
                     failures = 0;
-                    Show(state);
+                }
+                catch (WebException e)
+                {
+                    if (e.Response != null) e.Response.Close();   // a 404 from an older worker carries a body
+                    Failed(ref token, ref failures);
                 }
                 catch (Exception)
                 {
-                    // Not up yet, restarting, or an older worker without the volume owner: nothing to show after a
-                    // second failure in a row, so a stale volume never stays on screen.
-                    token = "";
-                    if (++failures >= 2) Show(null);
-                    Thread.Sleep(2000);
+                    Failed(ref token, ref failures);
                 }
             }
         }
 
-        void Show(IDictionary<string, object> state)
+        // Not up yet, restarting, or an older worker without the volume owner: nothing to show after a second failure
+        // in a row, so a stale volume never stays on screen.
+        void Failed(ref string token, ref int failures)
         {
-            if (stopping || !IsHandleCreated) return;
-            try { BeginInvoke((MethodInvoker)delegate { Take(state); }); }
-            catch (InvalidOperationException) { }   // the window closed meanwhile
+            token = "";
+            if (++failures >= 2) Show(null);
+            Thread.Sleep(2000);
+        }
+
+        bool Show(IDictionary<string, object> state)
+        {
+            if (stopping || !IsHandleCreated) return false;
+            try { BeginInvoke((MethodInvoker)delegate { Take(state); }); return true; }
+            catch (InvalidOperationException) { return false; }   // the window closed meanwhile
         }
 
         protected override void OnPaint(PaintEventArgs e)

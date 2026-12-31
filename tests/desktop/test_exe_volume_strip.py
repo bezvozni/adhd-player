@@ -92,9 +92,12 @@ namespace AdhdPlayer
                                           TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
                     TextRenderer.DrawText(g, "веб-страница", new Font("Segoe UI", 9f), new Rectangle(0, 28, 400, 160 - 28 - VolumeStrip.StripHeight),
                                           Color.FromArgb(90, 90, 96), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
-                    g.TranslateTransform(0, 160 - VolumeStrip.StripHeight);
-                    VolumeStrip.Draw(g, new Size(400, VolumeStrip.StripHeight), Bar, Seam, StripMarks.From(Read(args[1]), double.NaN), font);
-                    g.ResetTransform();
+                    using (var strip = new Bitmap(400, VolumeStrip.StripHeight))
+                    {
+                        using (var sg = Graphics.FromImage(strip))
+                            VolumeStrip.Draw(sg, strip.Size, Bar, Seam, StripMarks.From(Read(args[1]), double.NaN), font);
+                        g.DrawImageUnscaled(strip, 0, 160 - VolumeStrip.StripHeight);
+                    }
                     bitmap.Save(args[2], ImageFormat.Png);
                 }
                 return 0;
