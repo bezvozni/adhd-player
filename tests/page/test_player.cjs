@@ -3078,6 +3078,15 @@ async function testStallAfterStartIsRecorded(){
   assert.deepEqual([stalls()[1].ended,stalls()[1].stall_ms],['left',1500]);
   p.run('X.audio.listeners.playing()');
   assert.equal(stalls().length,2,'Each stall is recorded once');
+
+  // A track skipped while it stood sounds on until the next one does (#100): when it plays on, the listener had left it.
+  p.run("q=[tracks[1]]; primeQueue(); X.audio.paused=false; X.audio.listeners.waiting()");
+  p.tick(1000);
+  p.run("B.local.files.get('b').play=function(){ this.paused=false; return Promise.resolve() }");
+  await p.run("nextTrack('skip')"); await settle();
+  assert.equal(p.run("handoff?.audio===B.local.files.get('a')"),true,'The skipped track is left sounding');
+  p.run("B.local.files.get('a').listeners.playing()");
+  assert.deepEqual([stalls().at(-1).ended,stalls().at(-1).v],['left','a']);
 }
 
 async function testSilenceBeforeEveryStart(){

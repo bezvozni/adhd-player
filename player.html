@@ -1116,7 +1116,7 @@ function closeSilence(ended){
 // heard. A pause of a seek is not a stall, nor is a wait shorter than STALL_MIN_MS.
 const STALL_MIN_MS=200;
 function stallBegan(a){
-  if(!Number.isFinite(a.soundedAt)||a.seeking||Number.isFinite(a.stallFrom)) return;
+  if(GUEST||PREVIEW||!Number.isFinite(a.soundedAt)||a.seeking||Number.isFinite(a.stallFrom)) return;   // as start records
   a.stallFrom=performance.now(); a.stallAt=a.currentTime;
 }
 function stallEnded(a,videoId,ended){
@@ -1272,7 +1272,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       a.addEventListener('playing',()=>{
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
-        stallEnded(a,t.videoId,'playing');
+        stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
         if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now() }
       });
       a.addEventListener('pause',()=>{

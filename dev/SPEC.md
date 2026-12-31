@@ -204,7 +204,8 @@ handler does, so time before that (the connection, the thread start) shows only 
 
   `ended`: `playing` (it played on) or `left` (a skip, a pause, its end or a failure came first); `at_ms`: where in the
   track it stood; `after_ms`: how long after its first sound; `held`: whether its whole file was in the page's memory
-  (#346). The stalls: `grep -h 'player: stall ' worker.log*`.
+  (#346). Nothing is recorded for a guest or a preview; after a swap from an older page the playing track's stalls
+  are not recorded. The stalls: `grep -h 'player: stall ' worker.log*`.
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
