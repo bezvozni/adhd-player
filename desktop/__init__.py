@@ -46,13 +46,13 @@ def app_window_args(chrome, url, profile):
 
 
 if sys.platform == "win32":
-    from .windows import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
-                          keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
+    from .windows import (NO_WINDOW, chrome_path, ensure_hotkeys, fine_timer, firefox_path, hide_child_consoles,
+                          is_locked, keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
                           single_instance, spawn_detached, system_install, system_programs, system_volume,
                           system_volume_db, unlock_handle, wait_volume_event)
 else:
-    from .portable import (NO_WINDOW, chrome_path, ensure_hotkeys, firefox_path, hide_child_consoles, is_locked,
-                           keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
+    from .portable import (NO_WINDOW, chrome_path, ensure_hotkeys, fine_timer, firefox_path, hide_child_consoles,
+                           is_locked, keys_code_time, lock_handle, open_player, set_system_volume, set_system_volume_db,
                            single_instance, spawn_detached, system_install, system_programs, system_volume,
                            system_volume_db, unlock_handle, wait_volume_event)
 
@@ -73,7 +73,7 @@ def open_signin(url, profile, fallback=True, separate=True):
     return False
 
 
-__all__ = ["PLAYER_URL", "NO_WINDOW", "chrome_path", "ensure_hotkeys", "firefox_path", "hide_child_consoles",
-           "is_locked", "keys_code_time", "open_player", "open_signin", "set_system_volume", "set_system_volume_db",
-           "single_instance", "spawn_detached",
-           "system_install", "system_programs", "system_volume", "system_volume_db", "lock_handle", "unlock_handle", "wait_volume_event"]
+__all__ = ["PLAYER_URL", "NO_WINDOW", "chrome_path", "ensure_hotkeys", "fine_timer", "firefox_path",
+           "hide_child_consoles", "is_locked", "keys_code_time", "open_player", "open_signin", "set_system_volume",
+           "set_system_volume_db", "single_instance", "spawn_detached", "system_install", "system_programs",
+           "system_volume", "system_volume_db", "lock_handle", "unlock_handle", "wait_volume_event"]
