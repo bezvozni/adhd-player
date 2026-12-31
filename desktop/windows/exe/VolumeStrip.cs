@@ -151,9 +151,11 @@ namespace AdhdPlayer
                     using (var reader = new StreamReader(response.GetResponseStream())) text = reader.ReadToEnd();
                     var state = json.Deserialize<Dictionary<string, object>>(text);
                     object t;
-                    // The token moves on only with a state that reached the strip, so none is skipped.
-                    if (Show(state)) token = state != null && state.TryGetValue("token", out t) && t is string ? (string)t : "";
                     failures = 0;
+                    // The token moves on only with a state that reached the strip, so none is skipped; one that did not
+                    // waits a moment, so an empty token that the worker answers at once never makes a tight loop.
+                    if (Show(state)) token = state != null && state.TryGetValue("token", out t) && t is string ? (string)t : "";
+                    else Thread.Sleep(500);
                 }
                 catch (WebException e)
                 {
