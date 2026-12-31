@@ -60,7 +60,7 @@ const KNOWN = [
   // Seen at drawn sizes only, so no fixed size fails once it is fixed: the fix of #413 removes this mark by hand.
   { claim: 'the window has no large empty area', issue: 413,
     when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 &&
-      (empty.box.top >= size.height * 0.6 || empty.box.bottom >= size.height - 2 * LIMITS.margin - 16),
+      empty.share < 0.2 && (empty.box.top >= size.height * 0.6 || empty.box.bottom >= size.height - 2 * LIMITS.margin - 16 && empty.box.top >= size.height * 0.5),
     fixed: () => false },
   // The block above a lower current card: it starts at the chart's top, ends inside the chart, and is not most of it.
   { claim: 'the window has no large empty area', issue: 403,
