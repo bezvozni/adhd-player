@@ -4,7 +4,8 @@ music plays, so nothing in the live tree changes before the moment comes.
     stage(data, sha, root)   checks a GitHub zipball of `sha` and unpacks it into cache/update/stage/<sha>/, with a
                              manifest of every file's SHA-256 written last; a partial stage never counts
     plan(folder, root)       what the swap would write and delete, compared with the disk itself (no GitHub compare,
-                             so no 404 for an unknown commit and no "?" past 300 files), and the change's classes
+                             so no 404 for an unknown commit and no "?" past 300 files; a name the disk holds only
+                             in another case is written too), and the change's classes
                              (updater/rules.py U6, with the live host compared too)
     prefetch_wheels(...)     downloads the wheels a changed runtime lock needs into cache/update/wheels/
 
@@ -51,7 +52,7 @@ def _sha(sha):
 def members(archive, sha):
     """{path: ZipInfo} of the archive's files, paths relative to its one top folder. KEEP paths (in any case) are
     left out, as the swap never writes them. Refused: two names that are one file on Windows (they differ only in
-    case), and a name that is a file and a folder at once."""
+    case), one folder spelled in two cases, and a name that is a file and a folder at once."""
     _sha(sha)
     try:
         bad = archive.testzip()
@@ -76,7 +77,7 @@ def members(archive, sha):
         if not rules.writable(path):
             raise StageError(f"a path the swap would refuse: {path!r}")
         found[path] = info
-    seen, folders = {}, set()
+    seen, folders, spelled = {}, set(), {}
     for path in found:
         key = path.casefold()
         if key in seen:
@@ -84,6 +85,10 @@ def members(archive, sha):
         seen[key] = path
         parts = key.split("/")
         folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
+        for end in range(1, len(parts)):
+            folder = path.rsplit("/", len(parts) - end)[0]
+            if spelled.setdefault(folder.casefold(), folder) != folder:
+                raise StageError(f"one folder spelled two ways: {spelled[folder.casefold()]!r} and {folder!r}")
     clash = sorted(set(seen) & folders)
     if clash:
         raise StageError(f"a name that is a file and a folder: {seen[clash[0]]!r}")
@@ -191,6 +196,54 @@ def local_hashes(root, paths):
     return found
 
 
+def _names(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+def on_disk(root, path, cache=None):
+    """The name the disk holds for `path`, each part matched exactly or else without case (Windows folds case, so a
+    folder or file that differs only in case is the same one there), and the other names in its folder that fold to
+    the same final part; (None, []) when a part is missing. Windows' rule holds on every system, as the exe's folder
+    is a Windows one."""
+    folder, parts, names = Path(root), [], []
+    for part in path.split("/"):
+        if cache is None:
+            names = _names(folder)
+        else:
+            if str(folder) not in cache:
+                cache[str(folder)] = _names(folder)
+            names = cache[str(folder)]
+        if part in names:
+            hit = part
+        else:
+            folded = sorted(name for name in names if name.casefold() == part.casefold())
+            if not folded:
+                return None, []
+            hit = folded[0]
+        parts.append(hit)
+        folder = folder / hit
+    final = path.rsplit("/", 1)[-1].casefold()
+    prefix = "/".join(parts[:-1])
+    others = sorted((prefix + "/" if prefix else "") + name for name in names
+                    if name != parts[-1] and name.casefold() == final)
+    return "/".join(parts), others
+
+
+def recased(root, paths):
+    """The paths among `paths` that the disk holds only under another case (in a folder or the file's own name):
+    their bytes may be equal, but the swap writes them so that the disk takes the commit's names (Python's import on
+    Windows checks case, also when no previous manifest names the old one)."""
+    found, cache = [], {}
+    for path in paths:
+        name, others = on_disk(root, path, cache)
+        if (name is not None and name != path) or others:
+            found.append(path)
+    return found
+
+
 def previous_manifest(root):
     """The paths the last update brought (.source-manifest), so only those may be deleted (U8). None yet: none."""
     try:
@@ -217,6 +270,7 @@ def plan(folder, root):
     previous = previous_manifest(root)
     current = local_hashes(root, set(new) | previous)
     writes, deletes = rules.exact_writes(previous, new, current)
+    writes = sorted(set(writes) | {p for p in recased(root, new) if rules.writable(p)})
     host = "player.html" in writes and rules.host_changed(_text(root / "player.html"),
                                                          _text(folder / "files" / "player.html"))
     kinds = rules.classes(writes + deletes, host)

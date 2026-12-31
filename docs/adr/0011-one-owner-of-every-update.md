@@ -69,5 +69,10 @@ more rules, and spread over three places they would break the way the volume rul
   quarantines; a waiting exe is never starved; an update never writes or deletes what it did not bring.
 - `tests/updater/test_mutations.py` — more than 90 single-rule mutations of `updater/rules.py`, each of which must
   fail an assertion in one of the two suites above, while the unmutated module passes them all.
+- `tests/updater/test_swap.py` — the swap writes only changed bytes, ui/ and app/ first and player.html last, each
+  checked against the stage manifest; deletes only what the previous update brought; never touches KEEP or leaves the
+  folder; keeps a backup of what it replaces and the newest three of them; writes `.source-manifest` and then
+  `.source-sha` last; a swap cut off at any point is undone or finished from its journal, with `.source-sha`'s own
+  modification time back; and a name the disk holds in another case takes the commit's spelling.
 - `tests/updater/test_rules_match_updates.py` — until the switch, `updates.py` and the rules share their limits and
   classes, and no production file imports `updater`.
