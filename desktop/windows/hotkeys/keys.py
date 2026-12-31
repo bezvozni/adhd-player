@@ -344,6 +344,10 @@ class Keys:
             return
         if vk in self.tap:
             self.tap.discard(vk)
+            if vk == self.vol and now - self.down_at.get(vk, now) >= TAP_MAX_MS:
+                # Too long for a tap also when no tick came in between (a starved timer) or a handed key was taken
+                # up again with its tap (_resume): the volume key only adds, and a long press does nothing (#443).
+                return
             if other not in self.down:
                 self._fire(vk, now)
 
@@ -478,10 +482,10 @@ class Keys:
     def _check_repeats(self, now):
         """A held key repeats as long as it is the key pressed last, and the helper hands the repeats over. So a handed
         volume key that is the latest key, with no key_down for REPEAT_GAP_MS, has been let go where nobody heard it
-        (a secure desktop opened over the administrator window, or the helper ended): it is forgotten, and a hold
-        stops. Only while the keyboard has not shown it down since it was handed: where the keys can read the keyboard
-        there, _check_held knows, also when the keyboard repeats slowly or not at all. A key pressed earlier does not
-        repeat, so the both-keys countdown is left alone."""
+        (a secure desktop opened over the administrator window, or the helper ended): it is forgotten. Only while the
+        keyboard has not shown it down since it was handed: where the keys can read the keyboard there, _check_held
+        knows, also when the keyboard repeats slowly or not at all. A key pressed earlier does not repeat, so the
+        both-keys countdown is left alone."""
         vk = self.vol
         if (vk in self.down and vk in self.handed and vk not in self.misses and self.latest == vk
                 and now - self.last_down.get(vk, now) >= REPEAT_GAP_MS):
@@ -767,8 +771,7 @@ def run():  # pragma: no cover - Windows only
     WM_INPUT, WM_TIMER, WM_SETTEXT = 0x00FF, 0x0113, 0x000C
     hinstance = kernel32.GetModuleHandleW(None)
 
-    # A small always-on-top label in the top-right corner (the answer to a tap, "Quieter", hold timer, assignment
-    # prompts).
+    # A small always-on-top label in the top-right corner (the answer to a tap, the pause, assignment prompts).
     overlay = user32.CreateWindowExW(0x08 | 0x80 | 0x08000000 | 0x20, "STATIC", "", 0x80000000 | 0x1 | 0x200,
                                      user32.GetSystemMetrics(0) - 460, 24, 420, 34, None, None, hinstance, None)
 

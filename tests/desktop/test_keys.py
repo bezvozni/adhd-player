@@ -3,6 +3,7 @@ import itertools
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -214,6 +215,45 @@ class KeyLogic(unittest.TestCase):
         r.answer_now(NEW)                                          # ... during the reassign prompt
         r.run(60)
         self.assertEqual(r.shown[-1], "Нажми новую клавишу громкости (Esc — отмена)")
+
+    def test_a_late_tap_answer_never_cuts_the_pause_label_short(self):
+        """A label shown after a tap's answer stays until its own end: the tap's 0.6 s never hides it."""
+        r = Rig(answer=lambda body: LATER if body["cmd"] == "volup" else NEW)
+        r.press(Q)
+        r.down(P)
+        r.run(510)                                                 # the skip key held, not yet a pause
+        r.answer_now(NEW)                                          # the tap's answer comes late
+        r.run(30)
+        self.assertEqual(r.shown, ["Громче"])
+        r.run(120)                                                 # the pause, inside the tap label's 0.6 s
+        r.run(900)                                                 # past the tap label's end, the key still held
+        self.assertEqual(r.shown, ["Громче", "Пауза / продолжить"])
+
+    def test_a_long_press_with_no_tick_before_its_release_does_nothing(self):
+        """A starved timer: no tick between the press and a release 0.8 s later. Still no tap (#443)."""
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.now = 800
+        r.up(Q)
+        r.run(1000)
+        self.assertEqual((r.sent, r.shown), ([], []))
+        r.down(Q)
+        r.now += 499
+        r.up(Q)
+        self.assertEqual(r.sent, ["volup"], "a press under 0.5 s is a tap, ticks or none")
+
+    def test_a_handed_press_taken_up_again_near_half_a_second_does_nothing_at_its_late_release(self):
+        """Forgotten at 0.5 s while still a tap (the keyboard showed it up over an administrator window), taken up
+        again by the helper's next repeat, and let go before the next tick: 0.54 s, no tap (#443)."""
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.run(480)
+        r.real.discard(Q)                                          # the keyboard shows it up; no release came
+        r.run(60)                                                  # two ticks: forgotten
+        r.hand(Q)                                                  # the helper's repeat: its press goes on
+        r.hand(Q, up=True)                                         # its release, before the next tick
+        r.run(300)
+        self.assertEqual(r.sent, [])
 
     def test_auto_repeat_is_one_press(self):
         r = Rig()
@@ -1518,17 +1558,12 @@ class Sending(unittest.TestCase):
         self.addCleanup(self.go.set)
         return deliver
 
-    def settle(self, count):
-        for _ in range(500):
-            if len(self.arrived) >= count:
-                break
-            threading.Event().wait(0.01)
-        threading.Event().wait(0.05)                               # and nothing more comes
-
     def test_a_tap_does_not_wait_behind_a_slow_command(self):
         slow = {"cmd": "altx", "at": 1}
         send, answered = K.Sender(self.worker(slow=slow)), threading.Event()
+        began = time.monotonic()
         send(slow)
+        self.assertLess(time.monotonic() - began, 2, "sending a command returns at once, whatever the worker does")
         self.assertTrue(self.started.wait(5))
         send({"cmd": "volup"}, reply=lambda outcome: answered.set())
         self.assertTrue(answered.wait(5))
