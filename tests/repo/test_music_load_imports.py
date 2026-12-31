@@ -34,36 +34,66 @@ def tracked_modules():
     return modules
 
 
+def _is_type_checking(test):
+    """True for `if TYPE_CHECKING:` and `if typing.TYPE_CHECKING:`, whose body never runs."""
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
+
+
+def _literal_import(node):
+    """The module name in importlib.import_module('x') or __import__('x') with a string literal, or None."""
+    if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)):
+        return None
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+    return node.args[0].value if name in ("import_module", "__import__") else None
+
+
 def load_time_imports(source, module, is_package=False):
-    """The dotted names a module's load-time statements import, with the line of each: module-level `import` and
-    `from ... import` (absolute or relative), also inside `if`, `try` and `with` blocks; not inside a function or a
-    class body that is only defined. A `from X import a` yields X and X.a, since a may be a submodule."""
+    """The dotted names a module's load-time code imports, with the line of each: `import` and `from ... import`
+    (absolute or relative) and importlib.import_module('x') or __import__('x') with a literal, anywhere that runs
+    while the module loads: at module level and inside `if`, `try`, `with`, `for`, `while`, `match` and class bodies,
+    but not inside a function or a lambda, and not under `if TYPE_CHECKING:`. A `from X import a` yields X and X.a,
+    since a may be a submodule. A relative import that climbs above the top package is left out (Python refuses it).
+    Known gap: a function defined here and called at load time is not followed."""
     package = module if is_package else module.rpartition(".")[0]
     found = []
 
-    def walk(body):
-        for node in body:
-            if isinstance(node, ast.Import):
-                found.extend((alias.name, node.lineno) for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                base = node.module or ""
-                if node.level:
-                    parts = package.split(".") if package else []
-                    parts = parts[:len(parts) - (node.level - 1)] if node.level > 1 else parts
-                    base = ".".join(part for part in [*parts, base] if part)
-                if base:
-                    found.append((base, node.lineno))
-                found.extend((f"{base}.{alias.name}" if base else alias.name, node.lineno) for alias in node.names)
-            elif isinstance(node, (ast.If, ast.Try, getattr(ast, "TryStar", ast.Try))):
-                walk(node.body)
-                walk(node.orelse)
-                for handler in getattr(node, "handlers", []):
-                    walk(handler.body)
-                walk(getattr(node, "finalbody", []))
-            elif isinstance(node, (ast.With, ast.AsyncWith)):
-                walk(node.body)
+    def visit(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for default in [*node.args.defaults, *node.args.kw_defaults]:   # defaults run when the def runs
+                if default is not None:
+                    visit(default)
+            for decorator in getattr(node, "decorator_list", []):
+                visit(decorator)
+            return
+        if isinstance(node, ast.If) and _is_type_checking(node.test):
+            for child in node.orelse:
+                visit(child)
+            return
+        if isinstance(node, ast.Import):
+            found.extend((alias.name, node.lineno) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".") if package else []
+                if node.level - 1 >= len(parts):    # no package to climb to: Python refuses the import
+                    return
+                parts = parts[:len(parts) - (node.level - 1)]
+                base = ".".join(part for part in [*parts, base] if part)
+            if base:
+                found.append((base, node.lineno))
+            found.extend((f"{base}.{alias.name}" if base else alias.name, node.lineno) for alias in node.names)
+        else:
+            name = _literal_import(node)
+            if name:
+                found.append((name, node.lineno))
+        for child in ast.iter_child_nodes(node):
+            visit(child)
 
-    walk(ast.parse(source).body)
+    for statement in ast.parse(source).body:
+        visit(statement)
     return found
 
 
@@ -117,9 +147,26 @@ class TestLoadTimeImportsReader(unittest.TestCase):
     def test_relative_imports_resolve_from_the_package(self):
         self.assertEqual([n for n, _ in load_time_imports("from . import titles\nfrom .. import music\n",
                                                           "rules.evidence")],
-                         ["rules", "rules.titles", "music"])
+                         ["rules", "rules.titles"])        # `..` climbs above the top package: Python refuses it
+        self.assertEqual(load_time_imports("from . import music\n", "worklog"), [])
+        self.assertEqual([n for n, _ in load_time_imports("from .. import x\n", "a.b.c")], ["a", "a.x"])
         self.assertEqual([n for n, _ in load_time_imports("from .titles import t\n", "rules", is_package=True)],
                          ["rules.titles", "rules.titles.t"])
+
+    def test_class_bodies_loops_match_and_literal_import_calls_run_at_load_time(self):
+        source = ("class C:\n    import worklog\nfor _ in [0]:\n    import player\nwhile False:\n    import sources\n"
+                  "match 1:\n    case 1:\n        import rules\n"
+                  "import importlib\nimportlib.import_module('rules.titles')\nm = __import__('music')\n"
+                  "def f(x=__import__('json')):\n    importlib.import_module('player')\n")
+        names = [name for name, _ in load_time_imports(source, "a")]
+        self.assertEqual(names, ["worklog", "player", "sources", "rules", "importlib", "rules.titles", "music",
+                                 "json"])
+
+    def test_imports_under_type_checking_never_run(self):
+        source = ("from typing import TYPE_CHECKING\nimport typing\nif TYPE_CHECKING:\n    import music\n"
+                  "else:\n    import worklog\nif typing.TYPE_CHECKING:\n    import player\n")
+        self.assertEqual([n for n, _ in load_time_imports(source, "a")],
+                         ["typing", "typing.TYPE_CHECKING", "typing", "worklog"])
 
     def test_a_dotted_import_loads_each_package_on_the_way(self):
         self.assertEqual(loaded_files("rules.titles.clean", self.MODULES), ["rules", "rules.titles"])

@@ -68,12 +68,13 @@ have shown which calls remain. Allowing all of shell now would also allow import
    `music.py`, `updates.py`, `desktop/windows/hotkeys/keys.py`, `desktop/windows/volume.py`,
    `desktop/windows/runtime_packages.py`, `desktop/windows/runtime-lock.json` (`FROZEN` in
    `tests/repo/test_launch_paths.py`, which says why for each).
-2. Code moves one file per pull request, and the moved module leaves a stub at its old place that aliases the new
-   module in `sys.modules`: an update of the exe's folder does not delete files, a git checkout does, and old code
-   imports the old name in both. An old name is never reused for something else, and no package is called `queue`.
+2. One move per pull request, and a move changes no behaviour unless the owner said yes to that step (the approval
+   on #14). The moved module leaves a stub at its old place that aliases the new module in `sys.modules`: an update
+   of the exe's folder does not delete files, a git checkout does, and old code imports the old name in both. An old
+   name is never reused for something else, and no package is called `queue`.
 3. A module that `music.py` loads at start never imports `music` at its own load time: it would load `music.py` a
-   second time, with a second database lock. Paths and the port live in a small module without imports from the
-   player, and a `music.py` facade follows the same rule.
+   second time, with a second database lock. Paths and the port will live in one small module without imports from
+   the player (#337), and a `music.py` facade follows the same rule.
 4. Every change to the contract between the window and the worker works both ways, because a new page talks to an
    old worker and an old page to a new one during an update. The routes, commands and answer keys that the exe, the
    keys and the page rely on are pinned in `tests/repo/test_worker_contracts.py`; a moved handler changes its `ROUTES`
@@ -102,6 +103,10 @@ have shown which calls remain. Allowing all of shell now would also allow import
 - **Costs:** stubs stay at old places for as long as installed exes may import them; some links (the OS adapter, the
   `KNOWN_CROSSINGS`) stay as recorded exceptions until their stage; the module-level import check allows any file of
   an allowed module, so a file-level boundary needs its own test.
+- **Checked by the reviewer, not by a test:** rule 2 (one move, no behaviour change, the stub), rule 5 except the
+  peek events that `tests/repo/test_module_boundaries.py` pins and the volume store key that the page tests use by
+  name (`Local\ADHDPlayerKeys` and the handover keys are not pinned), and the mocks and docs of rule 6. The music test does not follow a function that the module
+  defines and calls at load time.
 
 ## Verification
 
