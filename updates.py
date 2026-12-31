@@ -31,7 +31,7 @@ when the old worker exited, whether the helper started the new one, when that on
                                 loaded_sha, history, last_restart, settings}
   POST /api/update {action: check|apply}
 """
-import importlib.util, io, json, os, subprocess, sys, threading, time, zipfile
+import importlib.util, io, json, os, subprocess, sys, tempfile, threading, time, zipfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -41,6 +41,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "bezvozni/adhd-player"
 BRANCH = "main"
 EVERY = 600            # seconds between checks
+AGGRESSIVE_EVERY = 60  # and with aggressive updates on (#444)
 LOOK = 10              # seconds between looks whether a waiting update may apply because the music has stopped
 BOOT_GRACE = 8         # a page that kept playing across a worker restart polls again within this (it retries every 3 s)
 BOOT_WINDOW = 180      # a worker update found this early, before any page has reported sound, applies at once
@@ -76,7 +77,8 @@ _loaded = {"sha": "", "at": 0.0, "sounded": False}
 # worker serves the new files, the page must not see them: server answers the page, its blocks and their versions from
 # `snap`, the files as they were right before the first write (#455). Never cleared in this process once anything was
 # written: the restart replaces it. Later page-only updates wait for that restart too.
-_page = {"held": False, "snap": None}
+_page = {"held": False, "snap": None, "since": 0.0}
+# since: when an update last changed the page files in this process (0.0: they are the ones the worker started with)
 
 
 def file_version(path):
@@ -124,6 +126,7 @@ def hold_page(root=HERE):
         return
     with _lock:
         if not _page["held"]:
+            snap.update(sha=_page_sha(), since=_page.get("since") or _loaded["at"])
             _page.update(snap=snap, held=True)
 
 
@@ -159,7 +162,12 @@ def page_snapshot():
 #   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs) when the worker
 #              stamps boundary_at. Since #368 nothing stamps it: the automatic exe swap waits for reported pauses
 #              (stage 4 of #330) and the exe batch (stage 6); the tray's manual exe update still works.
-DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False}
+# The owner 2026-12-31 (#444): a tray checkbox «Агрессивные обновления».
+#   aggressive every update applies as soon as it is seen, mid-track too: a check every AGGRESSIVE_EVERY seconds, a
+#              page-only change at once whatever auto_web says, a worker change at once with a restart; a restart that
+#              failed keeps its back-off. The exe's own swap waits for its shell to read the setting (#444).
+#              Off: as above.
+DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False, "aggressive": False}
 SETTINGS = HERE / "state" / "update-settings.json"
 
 
@@ -168,14 +176,39 @@ def settings():
         saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
+    if not isinstance(saved, dict):   # a file the tray cannot read back must not stop the update loop
+        saved = {}
     return {k: bool(saved.get(k, v)) for k, v in DEFAULTS.items()}
 
 
+_settings_lock = threading.Lock()
+
+
 def save_settings(change):
-    now = settings()
-    now.update({k: bool(v) for k, v in (change or {}).items() if k in DEFAULTS})
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    """Whole or not at all, since the loop reads the file at every look: written beside it, then moved over it. Two
+    saves at once (two tray clicks) keep both changes; on Windows a reader holding the file open makes the move fail
+    for a moment, so it is tried a few times."""
+    with _settings_lock:
+        now = settings()
+        now.update({k: bool(v) for k, v in (change or {}).items() if k in DEFAULTS})
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        fd, part = tempfile.mkstemp(dir=SETTINGS.parent, prefix=SETTINGS.name + ".", suffix=".part")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(now, indent=1))
+            for attempt in range(6):
+                try:
+                    os.replace(part, SETTINGS)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.05)
+        finally:
+            try:
+                os.remove(part)   # gone after a move; a remove that fails must not hide why the save failed
+            except OSError:
+                pass
     return now
 
 
@@ -351,7 +384,30 @@ def status(root=HERE):
     except Exception:
         out.update(history=[], last_restart={})
     out["loaded_sha"] = _loaded["sha"]
+    out["versions"] = versions()
     return out
+
+
+def _backing_off(now=None):
+    """A restart that failed waits for restart_at: a newer worker update does not restart before it either (U25)."""
+    now = time.time() if now is None else now
+    return _state["restart_due"] and now < _state["restart_at"]
+
+
+def _page_sha():
+    """The commit the folder holds, as the last check saw it, or as the worker started ("?" is unknown). Under _lock."""
+    current = _state["current"]
+    return current if current and current != "?" else _loaded["sha"]
+
+
+def versions():
+    """What the tray shows (#444): the commit the page runs and the worker runs, each with when it began, in seconds
+    since the epoch. The page runs the files on disk, or the held ones while a worker update waits for its restart."""
+    with _lock:
+        held = _page["snap"] if _page["held"] else None
+        page = ({"sha": held.get("sha", ""), "at": held.get("since", 0.0)} if held else
+                {"sha": _page_sha(), "at": _page.get("since") or _loaded["at"]})
+        return {"page": page, "worker": {"sha": _loaded["sha"], "at": _loaded["at"]}}
 
 
 # ---------------- history (#401) ----------------
@@ -533,12 +589,20 @@ def auto(root=HERE):
             _state["waiting"] = _state["waiting"] or _state["pressed"]
             return
         if not _state["restart"]:
-            go = s["auto_web"]
+            go = "auto_web" if s["auto_web"] else "aggressive" if s["aggressive"] else ""
+        elif s["aggressive"] and _clock["started"] is not None and not _backing_off():   # U25: now, mid-track too
+            go = "aggressive_worker"
+            _state.update(waiting=False, pressed=False)
+        elif s["aggressive"]:   # not before the server listens (#368), nor in a failed restart's back-off: after_silence()
+            go = ""
+            _state["waiting"] = True
         else:
-            go = False
+            go = ""
             _state["waiting"] = s["auto_core"] or _state["pressed"]   # applied by after_silence(), a press also by track_boundary()
-    if go:
-        apply_now(root, restart=False, why="auto_web")
+    if go == "aggressive_worker":
+        apply_now(root, why="aggressive")
+    elif go:
+        apply_now(root, restart=False, why=go)
 
 
 def track_boundary(root=HERE):
@@ -596,6 +660,7 @@ def after_silence(root=HERE):
     applies at the player's start (boot_ready) or at a quiet moment (quiet)."""
     now = time.time()
     _look(now)
+    aggressive = settings()["aggressive"]
     heard = page_bus.first_sound()
     if _loaded["at"] and not _loaded["sounded"] and heard:   # recorded at the next look, stamped when it was heard
         _loaded["sounded"] = True
@@ -604,6 +669,8 @@ def after_silence(root=HERE):
     with _lock:
         due = _state["restart_due"] and not _state["busy"] and now >= _state["restart_at"]
         moment = "boot" if due and boot_ready(now) else "quiet" if due and quiet(now) else ""
+        if due and not moment and aggressive and _clock["started"] is not None:
+            moment = "aggressive"   # U25: the retry keeps its back-off, but no longer waits for silence
         if moment:
             _state.update(restart_due=False, busy="restart", restart_error="")
         due = bool(moment)
@@ -620,12 +687,14 @@ def after_silence(root=HERE):
         if page_bus.playing():
             return
         still, why = None, "press_silence"
-    elif not settings()["auto_core"]:
+    elif not (aggressive or settings()["auto_core"]):
         return
     elif boot_ready(now):
         still, why = booting, "boot"   # a page that starts to sound while the update downloads stops it before the write
     elif quiet(now):
         still, why = quiet, "quiet"
+    elif aggressive and _clock["started"] is not None and not _backing_off(now):   # U25: boot and quiet keep their names
+        still, why = None, "aggressive"
     else:
         return
     with _lock:
@@ -656,7 +725,7 @@ def apply(root=HERE):
             return status()   # the check failed, found nothing new, or auto() has already applied it
     with _lock:
         restarts = _state["behind"] and _state["restart"] and not _state["busy"]
-    if restarts and page_bus.playing():
+    if restarts and page_bus.playing() and not settings()["aggressive"]:
         with _lock:
             _state.update(waiting=True, pressed=True)
         _log("update waits for the end of the track")
@@ -668,7 +737,7 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
     """Download, write and, when needed, restart, now. restart None: restart the worker only when the update changes
     code it runs. Its callers come after a check: apply() makes sure of one in a token folder. still: asked right
     before the first write; False leaves everything as it was and the update waiting for the next moment. why: what
-    started it, for the history (auto_web, boot, quiet, press, press_boundary, press_silence)."""
+    started it, for the history (auto_web, aggressive, boot, quiet, press, press_boundary, press_silence)."""
     with _lock:
         busy = _state["busy"]
         if not busy:
@@ -715,6 +784,9 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
         if restart:   # a new restart: a failure of it counts its retries from the first again
             _state.update(restart_due=False, restart_error="", restart_tries=0)
     kind = "worker" if restart else "page" if any(classify(f) == "page" for f in files) else "none"
+    if kind != "worker" and not page_held():   # the page's commit moved, its files too for a page update
+        with _lock:
+            _page["since"] = time.time()
     record("applied", root, kind=kind, trigger=why, mode=m, restart=bool(restart), took=_since(began),
            **{"from": was, "to": now})
     if restart:
@@ -817,12 +889,21 @@ def watch(root=HERE):
         except Exception as e:
             _log(f"{step.__name__}: {type(e).__name__}: {e}"[:200])
 
+    def every():
+        """U25: AGGRESSIVE_EVERY with aggressive updates on, else EVERY."""
+        try:
+            return AGGRESSIVE_EVERY if settings()["aggressive"] else EVERY
+        except Exception:
+            return EVERY
+
     def loop():
         while True:
             safely(check)
             safely(after_silence)
-            for _ in range(EVERY // LOOK):
+            looks = 0
+            while looks < every() // LOOK:   # read at every look: the checkbox takes effect at the next look
                 time.sleep(LOOK)
+                looks += 1
                 with _lock:
                     failed = bool(_state["error"])
                 if failed and starting():

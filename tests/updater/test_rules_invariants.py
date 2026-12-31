@@ -102,6 +102,20 @@ class MomentWalk(unittest.TestCase):
                     self.assertEqual(r.worker_moment(boot, is_quiet, event), bare)
 
 
+class AggressiveWalk(unittest.TestCase):
+    def test_aggressive_only_fills_the_moments_that_were_not(self):
+        for boot in (False, True):
+            for is_quiet in (False, True):
+                for event in (None, "early", "alt_x", "end"):
+                    plain = r.worker_moment(boot, is_quiet, event)
+                    self.assertEqual(r.worker_moment(boot, is_quiet, event, True), plain or "aggressive")
+                    self.assertEqual(r.worker_moment(boot, is_quiet, event, False), plain)
+        for aggressive in (False, True):
+            self.assertEqual(r.check_every(aggressive), 60 if aggressive else 600)
+            for auto_web in (False, True):
+                self.assertEqual(r.page_applies(auto_web, aggressive), auto_web or aggressive)
+
+
 class PauseWalk(unittest.TestCase):
     def test_pause_moment_matches_the_pages(self):
         rnd = random.Random(3)
@@ -344,9 +358,10 @@ class SpacingWalk(unittest.TestCase):
         rnd = random.Random(4)
         for _ in range(3000):
             last = None if rnd.random() < 0.1 else T0 - rnd.uniform(0, 1200)
-            rollback, disk = rnd.random() < 0.1, rnd.random() < 0.1
-            ok = r.restart_spaced(T0, last, rollback, disk)
-            self.assertEqual(ok, rollback or disk or last is None or T0 - last >= 600)
+            rollback, disk, aggressive = rnd.random() < 0.1, rnd.random() < 0.1, rnd.random() < 0.3
+            failed = rnd.random() < 0.5
+            ok = r.restart_spaced(T0, last, rollback, disk, aggressive, failed)
+            self.assertEqual(ok, rollback or disk or (aggressive and not failed) or last is None or T0 - last >= 600)
 
 
 class ExeWalk(unittest.TestCase):
@@ -363,8 +378,9 @@ class ExeWalk(unittest.TestCase):
             self.assertEqual(dead, now - silent_since >= 300 and (beat is None or beat >= 15)
                              and (lease is None or now - lease >= 180))
             moment = rnd.choice(["pause", "no_page", "", "quiet", "boot"])
-            busy, auto = rnd.random() < 0.3, rnd.random() < 0.7
-            self.assertEqual(r.exe_swap_allowed(moment, busy, auto), moment in ("pause", "no_page") and not busy and auto)
+            busy, auto, aggressive = rnd.random() < 0.3, rnd.random() < 0.7, rnd.random() < 0.3
+            self.assertEqual(r.exe_swap_allowed(moment, busy, auto, aggressive),
+                             not busy and (aggressive or (moment in ("pause", "no_page") and auto)))
 
     def test_start_paused_only_after_what_the_module_did_in_a_pause(self):
         rnd = random.Random(14)

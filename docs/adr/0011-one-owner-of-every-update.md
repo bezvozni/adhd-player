@@ -25,11 +25,12 @@ more rules, and spread over three places they would break the way the volume rul
 
 - The update module, the package `updater/`, owns every update decision: the page in place, a page reload for a
   live-host change, a worker swap with restart, a runtime package install, and the permission for an exe swap.
-- Its rules live in one place, `updater/rules.py`: pure functions with no I/O, no clock, no threads and no
-  randomness, numbered as the plan's rules in their docstrings (U1, U2/U2a, U3, U5-U8, U11-U15, U17-U21 and U24; the
-  others are duties of the adapters, tested in their own steps). Each rule has a pinned test, invariant walks
-  check them from the plan alone, and a mutation gate checks that breaking any one of them fails a test. A new update
-  rule goes into `updater/rules.py` with its tests, not into `updates.py`, the page, the exe or `keys.py`.
+- Its rules live in one place, `updater/rules.py`: pure functions with no I/O, no clock, no threads and no randomness,
+  numbered as the plan's rules in their docstrings (U1, U2/U2a, U3, U5-U8, U11-U15, U17-U21, U24, and U25 for the
+  listener's aggressive updates, #444; the others are duties of the adapters, tested in their own steps). Each rule
+  has a pinned test, invariant walks check them from the plan alone, and a mutation gate checks that breaking any one
+  of them fails a test. A new update rule goes into `updater/rules.py` with its tests, not into `updates.py`, the
+  page, the exe or `keys.py`.
 - The adapters do the I/O around the rules (the plan's `source.py`, `stage.py`, `swap.py`, `recover.py`, `helper.py`,
   `hooks.py` and `owner.py`). `updates.py` stays at its path as the facade, because installed exes, the restart
   helper and old workers start it by path; `updates.py restart <pid>` keeps working forever.

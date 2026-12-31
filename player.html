@@ -560,6 +560,34 @@ function appendQueue(tracks){
   if(selection?.single_next) q=q.slice(0,1);
 }
 let selection=null, exploration=null, previewNext=null;
+// Spare options (#441): the worker's spares (the next best options after an answer's own) and the options of earlier
+// answers, newest first, that never played. A burst of quick skips can use every option of the last answer before a
+// busy worker answers again (8-25 s): the next skip then takes a spare at once instead of leaving the track it left
+// playing on while the skip key seems dead. While the answer has options left, the page chooses among them as before.
+const spareOptions=[], SPARES_KEPT=16, SPARES_HELD=2;
+function keepSpares(tracks){
+  for(const t of [...tracks].reverse()){
+    if(!t?.videoId||!t.audio_url) continue;
+    const at=spareOptions.findIndex(s=>s.videoId===t.videoId); if(at>=0) spareOptions.splice(at,1);
+    spareOptions.unshift(t);
+  }
+  // What played already goes first, so that a stale answer full of played tracks cannot push unplayed spares out.
+  const fresh=spareOptions.filter(t=>!picked.has(queueKey(t))&&!recentPlayed.includes(t.videoId));
+  spareOptions.splice(0,spareOptions.length,...fresh.slice(0,SPARES_KEPT));
+}
+function usableSpares(anchor){
+  return spareOptions.filter(t=>t.videoId!==anchor?.videoId&&t.videoId!==cur?.videoId&&!picked.has(queueKey(t))&&
+    !recentPlayed.includes(t.videoId)&&!B.local.files.get(t.videoId)?.preloadFailed);
+}
+// The spare already on show as next stays (H1); otherwise one whose file is held, so the skip sounds at once, or the
+// worker's first.
+function spareChoice(anchor){
+  const spares=usableSpares(anchor); if(!spares.length) return undefined;
+  const key=anchor?queueKey(anchor):null;
+  const choice=(previewNext?.anchor===key&&spares.find(t=>t.videoId===previewNext.videoId))||spares.find(bufferedFile)||spares[0];
+  previewNext={anchor:key,videoId:choice.videoId};
+  return choice;
+}
 let guestCatalog=[], guestDeck=[], guestSerial=0, guestLoading=null, guestRefreshAt=0;
 const guestFailed=new Set();
 function fillGuestChoices(){
@@ -619,8 +647,16 @@ function renderPlaybackProgress(pos,dur){
 }
 function primeQueue(){
   if(!LIVE.alive()) return;
-  const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
-  B.local.prime([cur,...visibleQueue().filter(t=>t.videoId!==cur?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[])]);   // the next on show first (#379)
+  B.local.prime(primeList(cur,Math.min(5,Math.max(1,selection?.selection_depth??5))));
+}
+// The tracks to hold, in order: the current one, the next on show first (#379), the queue, the options, and once the
+// last answer is nearly used up two spares, so that a quick third or fourth skip sounds at once (#441).
+function primeList(first,depth){
+  const left=(exploration||[]).filter(t=>t.videoId!==first?.videoId&&!picked.has(queueKey(t))).length;
+  // Spares that are options or queued already are held as those; these are the others.
+  const named=new Set([...q,...(exploration||[])].map(t=>t.videoId));
+  const spares=!GUEST&&q.length+left<3?usableSpares(first).filter(t=>!named.has(t.videoId)).slice(0,SPARES_HELD):[];
+  return [first,...visibleQueue().filter(t=>t.videoId!==first?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[]),...spares];
 }
 // Keep the last few confirmed reactions in this window. A new listener can
 // change direction immediately even while the next server ranking is pending.
@@ -668,6 +704,7 @@ function exploratoryChoice(anchor){
   const singleGuest=GUEST&&guestCatalog.length-guestFailed.size===1;
   const choices=exploration?.filter(t=>(t.videoId!==anchor?.videoId||(singleGuest&&queueKey(t)!==queueKey(anchor)))&&
     !picked.has(queueKey(t))&&!guestFailed.has(t.videoId)&&!B.local.files.get(t.videoId)?.preloadFailed)||[];
+  if(!choices.length) return GUEST?undefined:spareChoice(anchor);   // the last answer is used up (#441)
   const key=anchor?queueKey(anchor):null;
   const existing=previewNext?.anchor===key&&choices.find(t=>t.videoId===previewNext.videoId);
   const explore=!queueVisible()||selection?.skip_burst;
@@ -732,6 +769,7 @@ function refill(){
     if(!LIVE.alive()) return;
     const announced=selection?.single_next?visibleQueue()[0]:null;
     if(!Array.isArray(data)) selection=data;
+    if(!Array.isArray(data)) keepSpares([...(data.tracks??[]),...(data.exploration??[]),...(data.spare??[])]);
     const previous=new Map((exploration||[]).map(t=>[t.videoId,t]));
     exploration=Array.isArray(data.exploration)?data.exploration.filter(t=>t.videoId!==cur?.videoId).map(t=>{
       const old=previous.get(t.videoId);
@@ -1350,7 +1388,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     loadSilence(before,t);
     if(HOLD&&before&&before!==handoff?.audio&&(before.preloadFailed||before.error)) this.drop(t.videoId,before);   // fetched afresh
     this.starting=true;   // the track to start is not fetched only to stop at play()
-    try{ this.prime([t,...visibleQueue().filter(n=>n.videoId!==t.videoId).slice(0,1),...q.slice(0,5),...(exploration||[])]) }
+    try{ this.prime(primeList(t,5)) }
     finally{ this.starting=false }
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
     if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause();
@@ -2067,7 +2105,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -2088,6 +2126,7 @@ function liveAdopt(s){
     emergencyPaused,emergencyResume,started_,playVersion}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
+  spareOptions.push(...(s.spareOptions||[]));   // nor one from before #441 its spares
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;
