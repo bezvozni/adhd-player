@@ -420,9 +420,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   #425: no volume drawn by the web, and the window shows where the web part ends): the shell tells the page before
   its scripts run, and only then does the page hide its own strip, so an older exe and a browser keep the page's.
   One module owns every update (2026-12-31, #330, ADR-0011, Proposed): its rules are pure functions in
-  `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and
-  a mutation gate. Put a new update rule there; until the switch (step 19 of #330) nothing imports `updater` and
-  `updates.py` decides, so a change to a moment goes into both.
+  `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and a mutation gate. Put a new
+  update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change to a moment goes into both,
+  and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
+  worker starts (`updater/boot.py`, #435).
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
