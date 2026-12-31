@@ -1,0 +1,165 @@
+// UI block: the stage of the current track's card. The owner 2026-12-29: the background of the track block depends on
+// the track, not one look per platform. Behind the card's text it shows a large, blurred and darkened copy of the
+// track's own cover, tinted with a colour taken from that cover. A track without a cover, or whose cover cannot be
+// read, gets a colour drawn from its artist and title, so the same track always looks the same and two tracks from one
+// platform look different. See ui/README.md for what a block is.
+//
+// host.cur() is the track on show (null when none), host.artwork(track) its cover addresses (already checked by the
+// queue view), host.reducedMotion() whether the listener asked for less motion.
+// FADE_MS: how long a new cover fades in. Every animation is agreed with the owner first (dev/SPEC.md 11.5); the
+// owner agreed to this one on 2026-12-30.
+const FADE_MS=700;
+export function mount(host, saved){
+  const {$}=host;
+  // Colours read from covers, kept across a new version of this file: key -> colour.
+  const covers=new Map(Object.entries(saved?.covers&&typeof saved.covers==='object'?saved.covers:{}));
+  let shown=null;   // {key, urls, color, source, cover: loading|shown|failed|none} of the track the stage shows now
+  // The brightest a cover may be behind the text, as a share of white: the card's grey text stays readable on it.
+  const BRIGHTEST=.32;
+
+  // The same text always gives the same colour (FNV-1a over the name, spread over the hue circle).
+  function nameColor(track){
+    const text=[track?.artists,track?.title].filter(Boolean).join(' — ').toLowerCase()||String(track?.videoId??'');
+    let hash=2166136261;
+    for(const char of text){ hash^=char.codePointAt(0); hash=Math.imul(hash,16777619)>>>0 }
+    return 'hsl('+(hash%360)+' 52% 62%)';
+  }
+  // The colour of a cover: the hue that carries most colour (saturated, neither black nor white), brought to one
+  // lightness so it reads on the dark card. A grey cover gives null: the name's colour is used instead.
+  function coverColor(data){
+    const bins=Array.from({length:12},()=>({weight:0,hue:0,sat:0}));
+    let total=0;
+    for(let i=0;i+3<data.length;i+=4){
+      if(data[i+3]<128) continue;
+      const r=data[i]/255, g=data[i+1]/255, b=data[i+2]/255, max=Math.max(r,g,b), min=Math.min(r,g,b);
+      const chroma=max-min, light=(max+min)/2;
+      if(chroma<.08) continue;
+      const sat=chroma/(1-Math.abs(2*light-1)||1);
+      let hue=max===r?((g-b)/chroma)%6:max===g?(b-r)/chroma+2:(r-g)/chroma+4;
+      hue=(hue*60+360)%360;
+      const weight=chroma*(1-Math.abs(2*light-1)*.6), bin=bins[Math.floor(hue/30)%12];
+      bin.weight+=weight; bin.hue+=hue*weight; bin.sat+=sat*weight; total+=weight;
+    }
+    const best=bins.reduce((a,b)=>b.weight>a.weight?b:a);
+    if(!best.weight||total<(data.length/4)*.02) return null;
+    const hue=Math.round(best.hue/best.weight), sat=Math.round(Math.max(.45,Math.min(.75,best.sat/best.weight))*100);
+    return 'hsl('+hue+' '+sat+'% 62%)';
+  }
+  // The cover's pixels made fit to stand behind the text: more saturated, and every one darkened by how bright it looks,
+  // so that even a small white spot stays under BRIGHTEST while the dark parts keep their depth and colour.
+  function darken(data){
+    const out=new Uint8ClampedArray(data.length);
+    for(let i=0;i+3<data.length;i+=4){
+      const rgb=[data[i]/255,data[i+1]/255,data[i+2]/255], grey=.213*rgb[0]+.715*rgb[1]+.072*rgb[2];
+      const strong=rgb.map(value=>Math.min(1,Math.max(0,grey+(value-grey)*1.8)));
+      const [r,g,b]=strong.map(value=>value**2.2), level=(.213*r+.715*g+.072*b)**(1/2.2);
+      const share=level?BRIGHTEST*(1-Math.exp(-level/BRIGHTEST))/level:1;
+      strong.forEach((value,n)=>{ out[i+n]=Math.round(value*share*255) });
+      out[i+3]=data[i+3];
+    }
+    return out;
+  }
+  function trackKey(track){ return String(track?.videoId??track?.queue_id??'') }
+  function colorFor(track){ return covers.get(trackKey(track))??nameColor(track) }
+  function setAccent(color){
+    const row=$('track-current');
+    if(row.style.setProperty) row.style.setProperty('--track-accent',color); else row.style['--track-accent']=color;
+  }
+  // Read the cover: its colour, and a small darkened copy to show instead of it (the blur hides how small it is). Only a
+  // cover served with CORS can be read; otherwise the picture itself is shown, as dark as a white one needs.
+  function readCover(image){
+    try{
+      const canvas=document.createElement('canvas'), width=32;
+      const height=Math.max(8,Math.min(64,Math.round(width*(image.naturalHeight/image.naturalWidth)||width)));
+      canvas.width=width; canvas.height=height;
+      const context=canvas.getContext?.('2d',{willReadFrequently:true});
+      if(!context) return null;
+      context.imageSmoothingQuality='high';
+      context.drawImage(image,0,0,width,height);
+      const pixels=context.getImageData(0,0,width,height), color=coverColor(pixels.data);
+      pixels.data.set(darken(pixels.data)); context.putImageData(pixels,0,0);
+      canvas.className='track-ambient-image'; canvas.style.filter='blur(28px)';
+      return {color,picture:canvas};
+    }catch{ return null }
+  }
+  const images=()=>[...$('track-ambient').children];
+  // The new cover fades in over the old one, which goes only when it is fully covered: the card never drops to black.
+  function showImage(image){
+    const ambient=$('track-ambient');
+    for(const old of images().slice(1,-1)) old.remove();   // a fast series of skips keeps the first, opaque one and the last
+    ambient.appendChild(image);
+    const below=()=>{ const all=images(); for(const old of all.slice(0,Math.max(0,all.indexOf(image)))) old.remove() };
+    const fade=host.reducedMotion()?null:image.animate?.([{opacity:0},{opacity:.9}],{duration:FADE_MS,easing:'ease-out'});
+    if(fade) fade.onfinish=below; else below();
+  }
+  function hideImages(){
+    for(const old of images()){
+      if(old.dataset.leaving==='') continue;
+      old.dataset.leaving=''; delete old.dataset.urls;   // on its way out: an undone skip loads it again
+      const fade=host.reducedMotion()?null:old.animate?.([{opacity:.9},{opacity:0}],{duration:FADE_MS,easing:'ease-out',fill:'forwards'});
+      if(fade) fade.onfinish=()=>old.remove(); else old.remove();
+    }
+  }
+  function takeColor(key,color){
+    if(!color) return;
+    covers.delete(key); covers.set(key,color);
+    while(covers.size>300) covers.delete(covers.keys().next().value);   // the oldest go first
+    shown.color=color; shown.source='cover';
+  }
+  // Each address first with CORS, so the colour can be read; a cover host without CORS refuses that, then the picture
+  // alone; then the next address. The colour changes together with the picture.
+  function loadCover(key,urls,index,cors){
+    const all=urls.join(' '), url=urls[index], current=()=>shown?.key===key&&shown.urls===all;
+    const image=document.createElement('img');
+    image.className='track-ambient-image';
+    image.setAttribute('alt',''); image.setAttribute('decoding','async'); image.setAttribute('referrerpolicy','no-referrer');
+    if(cors) image.crossOrigin='anonymous';
+    image.onload=()=>{
+      if(!current()) return;
+      const read=cors?readCover(image):null, picture=read?.picture??image;
+      picture.dataset.urls=all; if(read?.color) picture.dataset.color=read.color;
+      showImage(picture); shown.cover='shown';
+      takeColor(key,read?.color);
+      setAccent(shown.color); mark();
+    };
+    image.onerror=()=>{
+      if(!current()) return;
+      if(cors) return loadCover(key,urls,index,false);
+      if(index+1<urls.length) return loadCover(key,urls,index+1,true);
+      hideImages(); setAccent(shown.color);
+      shown.cover='failed'; mark();   // not asked again until the track or its cover changes
+    };
+    image.setAttribute('src',url);
+  }
+  function mark(){
+    const ambient=$('track-ambient');
+    ambient.dataset.source=shown?.source??'';
+    ambient.dataset.cover=shown?.cover??'none';
+  }
+  function render(){
+    const track=host.cur(), row=$('track-current');
+    if(!track){
+      if(shown){ shown=null; for(const old of images()) old.remove(); delete row.dataset.ambient; mark() }
+      return;
+    }
+    const key=trackKey(track), list=host.artwork(track)||[], urls=list.join(' ');
+    if(shown?.key===key&&shown.urls===urls) return;
+    const known=covers.get(key);
+    const top=images().at(-1);
+    shown={key,urls,color:known??nameColor(track),source:known?'cover':'name',cover:list.length?'loading':'none'};
+    row.dataset.ambient='';
+    if(list.length&&top?.dataset.urls===urls){   // an undone skip, or the next track of the same album: it is on show
+      shown.cover='shown'; takeColor(key,top.dataset.color);
+    }
+    else if(list.length) loadCover(key,list,0,true);
+    else hideImages();
+    if(shown.cover!=='loading'||!top) setAccent(shown.color);   // else the old cover keeps its own colour until then
+    mark();
+  }
+  function dispose(){
+    for(const old of images()) old.remove();
+    shown=null;
+  }
+  return {render, dispose, remounted(){ render() }, state:()=>({covers:Object.fromEntries(covers)}),
+    colorFor, nameColor, coverColor, darken, shownColor:()=>shown?.color??null};
+}
