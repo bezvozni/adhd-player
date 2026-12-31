@@ -34,7 +34,8 @@ SWITCH_INTERVAL_S = 0.001
 
 
 def share_the_interpreter():
-    desktop.fine_timer()
+    if not desktop.fine_timer():
+        music.log("worker: the system refused a 1 ms timer; waits end on its own tick")
     sys.setswitchinterval(SWITCH_INTERVAL_S)
 
 
