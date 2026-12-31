@@ -331,6 +331,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
 | Python unittests, Player page contracts (node) | `tests.yml` | every PR, push to `main` |
+| Playback guard (#434: start, skips and stalls in real Chromium against a worker as slow as the live one) | `playback.yml` | every PR, push to `main`, manual |
 | States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
@@ -360,6 +361,13 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 ## 7. Area rules
 
 Read the listed files before you change an area. A rule with a date is the owner's decision.
+
+- **Playback never breaks** (2026-12-31, the owner's foundation rule, #434). Whoever changes the code, and however
+  often, the music starts at once, a skip sounds at once and a playing track never stalls; the next thing that must
+  never break is the recommendations. Every change that can touch playback keeps the playback guard green
+  (`tests/visual/playback/guard.mjs`, check `Playback guard`), with the page contracts, the Python suite and Visual.
+  Never weaken a limit of the guard, skip it or mark it known to get a change in: fix the change instead, and ask
+  the owner if the limit itself seems wrong. dev/SPEC.md H10.
 
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the

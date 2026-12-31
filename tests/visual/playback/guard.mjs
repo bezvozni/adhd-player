@@ -1,0 +1,193 @@
+// The playback guard (#434): the owner's rule is that playback never breaks, whoever changes the code. This run is
+// the real page (player.html and ui/ of this checkout) in real Chromium, talking over real sockets to a stand-in
+// worker that is as slow as the owner's busy one: one connection per request (Connection: close, as the worker's
+// HTTP/1.0), /api/next 8-25 s, /api/event 7-13 s, /api/stats 3-5 s, audio sent slowly after a first-byte delay, and
+// Range answers capped at 1 MiB. The audio is synthetic Opus made with ffmpeg. Random skips, quick bursts of skips
+// and natural track ends, for MINUTES minutes per seed. It measures from inside the page, every 50 ms, the time from
+// each skip to the next track sounding, every silence after the first start and every stall of the playing track,
+// and fails when playback breaks:
+//   - a playing track stalls, or the music goes silent after the first start (a gap over 150 ms);
+//   - a skip to a track whose file the page holds takes over 0.5 s to sound, any skip over 2.5 s, or a skip never
+//     sounds;
+//   - the first track sounds more than 3 s after the worker first named it.
+// usage: node playback/guard.mjs [minutes] [seed ...]   (from tests/visual; defaults: 3 minutes, seeds 11 and 4)
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from '@playwright/test';
+import { StandIn, TRACKS, ORIGIN } from '../support/standin.mjs';
+
+const MINUTES = Number(process.argv[2] || 3);
+const SEEDS = process.argv.slice(3).map(Number).filter(Number.isFinite);
+const LIMITS = { heldSkipMs: 500, anySkipMs: 2500, firstAfterNamedMs: 3000, gapMs: 150 };
+
+// Twelve synthetic tracks, 30 s to 4 min, as large as real 160 kbit/s Opus (0.6-4.8 MB).
+const DURATIONS = [30, 45, 200, 35, 180, 240, 40, 160, 210, 50, 190, 220];
+function makeMedia() {
+  const dir = mkdtempSync(join(tmpdir(), 'playback-guard-'));
+  return DURATIONS.map((seconds, k) => {
+    const file = join(dir, `t${k + 1}.webm`);
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=${220 + 40 * k}:duration=${seconds}`,
+      '-c:a', 'libopus', '-b:a', '160k', '-vbr', 'off', file]);
+    return file;
+  });
+}
+
+async function run(media, seed) {
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 };
+  const between = (a, b) => a + (b - a) * rand();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const catalog = Array.from({ length: 600 }, (_, k) => {
+    const base = TRACKS[k % 8];
+    return { ...base, videoId: 's' + k, queue_id: k + 1, title: base.title + ' ' + k, duration_s: DURATIONS[k % 12],
+      audio_url: '/api/audio?v=s' + k, file: media[k % 12], artwork_urls: [] };
+  });
+  const standin = new StandIn();
+  standin.catalog = catalog; standin.readyCount = catalog.length;
+  standin.sendAudio = (route) => {
+    const url = new URL(route.request().url()), track = catalog.find((t) => t.videoId === url.searchParams.get('v'));
+    if (!track) return route.fulfill({ status: 404, body: '' });
+    const body = readFileSync(track.file), wanted = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range ?? '');
+    const headers = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+    if (!wanted) return route.fulfill({ status: 200, contentType: 'audio/webm', headers, body, slow: true });
+    const start = Number(wanted[1]);
+    const end = Math.min(wanted[2] ? Number(wanted[2]) : body.length - 1, start + 1024 * 1024 - 1, body.length - 1);
+    headers['Content-Range'] = `bytes ${start}-${end}/${body.length}`;
+    return route.fulfill({ status: 206, contentType: 'audio/webm', headers, body: body.subarray(start, end + 1), slow: true });
+  };
+  const realNext = standin.next.bind(standin);
+  standin.next = (route) => {   // the worker leaves out what the page says it played (#392)
+    const recent = new Set((new URL(route.request().url()).searchParams.get('recent') || '').split(',').filter(Boolean));
+    const saved = standin.started; standin.started = new Set([...saved, ...recent]);
+    try { return realNext(route) } finally { standin.started = saved }
+  };
+  const answer = standin.answer.bind(standin);
+  const delayed = { '/api/next': [8000, 25000], '/api/event': [7000, 13000], '/api/stats': [3000, 5000], '/api/usage': [1000, 3000] };
+  const RATE = 1.5 * 1024 * 1024;   // bytes per second of an audio body
+  let firstNamed = null;
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      const raw = Buffer.concat(chunks).toString();
+      let done = false;
+      res.on('close', () => { done = true });
+      const route = {
+        request: () => ({ url: () => ORIGIN + req.url, method: () => req.method, headers: () => req.headers,
+          postDataJSON: () => { try { return JSON.parse(raw) } catch { return null } }, postData: () => raw }),
+        async fulfill({ status = 200, contentType, headers = {}, body = '', slow = false }) {
+          if (done) return;
+          const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
+          res.writeHead(status, { ...headers, ...(contentType ? { 'Content-Type': contentType } : {}), 'Content-Length': buf.length, Connection: 'close' });
+          if (!slow) { res.end(buf); return }
+          await sleep(between(100, 1500));   // the worker finds the file
+          for (let at = 0; at < buf.length && !done; at += 65536) {
+            const part = buf.subarray(at, at + 65536);
+            if (!res.write(part)) await new Promise((r) => res.once('drain', r));
+            await sleep(1000 * part.length / RATE);
+          }
+          res.end();
+        },
+        abort: () => res.destroy(),
+      };
+      const path = new URL(req.url, ORIGIN).pathname;
+      if (delayed[path]) await sleep(between(...delayed[path]));
+      try {
+        await answer(route);
+        if (path === '/api/next' && firstNamed === null) firstNamed = Date.now();
+      } catch { if (!done) res.destroy() }
+    });
+  });
+  server.keepAliveTimeout = 0;
+  await new Promise((r) => server.listen(new URL(ORIGIN).port, '127.0.0.1', r));
+
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'] });
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await context.route('**/*', (route) => route.request().url().startsWith(ORIGIN) ? route.continue() : answer(route).catch(() => {}));
+  await context.addInitScript(() => {
+    const made = [], Real = window.Audio;
+    window.Audio = function (...a) { const el = new Real(...a); made.push(el); return el };
+    window.Audio.prototype = Real.prototype;
+    const log = window.__guard = [];
+    let last = new Map(), silentSince = null, firstSound = null, skip = null, stallOn = null;
+    const idOf = (el) => { try { for (const [id, a] of B.local.files) if (a === el) return id } catch {} return el.__id ?? null };
+    setInterval(() => {
+      const t = performance.now(), now = new Map(), sounding = [];
+      for (const el of made) {
+        const id = idOf(el); if (id) el.__id = id;
+        const prev = last.get(el); now.set(el, el.currentTime);
+        if (prev != null && !el.paused && el.currentTime > prev + 0.001) sounding.push(el);
+      }
+      last = now;
+      if (sounding.length && firstSound == null) { firstSound = t; log.push({ k: 'first', t }) }
+      if (firstSound != null) {
+        if (!sounding.length) silentSince ??= t;
+        else if (silentSince != null) { const ms = t - silentSince; if (ms > 150) log.push({ k: 'silence', t, ms: Math.round(ms) }); silentSince = null }
+      }
+      try {   // a stall: the current track is meant to play and does not advance
+        const a = B.local.audio;
+        if (a && !a.paused && a.currentTime > 0.2 && !(a.duration - a.currentTime < 0.5) && !sounding.includes(a)) stallOn ??= t;
+        else if (stallOn != null) { const ms = t - stallOn; if (ms > 150) log.push({ k: 'stall', t, ms: Math.round(ms), id: a?.__id }); stallOn = null }
+      } catch {}
+      const c = window.__cmd; if (c) { skip = { ...c, early: firstSound == null }; window.__cmd = null }
+      const next = skip && sounding.find((el) => el.__id && el.__id !== skip.from);
+      if (next) { log.push({ k: 'skip', t, ms: Math.round(t - skip.t), id: next.__id, held: !!next.held, early: skip.early }); skip = null }
+      else if (skip && t - skip.t > 60000) { log.push({ k: 'skip-lost', t, early: skip.early }); skip = null }
+    }, 50);
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(ORIGIN + '/');
+  await page.waitForFunction(() => typeof command === 'function' && typeof B === 'object');
+  await page.evaluate(() => {
+    const real = command;
+    command = function (c) { if (c?.cmd === 'next') window.__cmd = { t: performance.now(), from: cur?.videoId }; return real.apply(this, arguments) };
+  });
+  await page.evaluate(() => { const b = document.getElementById('startbtn'); if (b && !b.hidden) b.click() });
+
+  const end = Date.now() + MINUTES * 60000;
+  let presses = 0;
+  while (Date.now() < end) {
+    await sleep(rand() < 0.15 ? between(500, 1500) : between(2000, 25000));
+    if (rand() < 0.7) { await standin.press('next'); presses++ }
+  }
+  await sleep(20000);
+  const { log, origin } = await page.evaluate(() => ({ log: window.__guard, origin: performance.timeOrigin }));
+  await browser.close(); server.close();
+
+  const of = (k) => log.filter((e) => e.k === k);
+  const skips = of('skip'), first = of('first')[0];
+  const failures = [];
+  for (const e of of('stall')) failures.push(`a playing track stalled for ${e.ms} ms`);
+  for (const e of of('silence')) failures.push(`the music went silent for ${e.ms} ms`);
+  for (const e of skips.filter((s) => s.held && s.ms > LIMITS.heldSkipMs)) failures.push(`a skip to a held track took ${e.ms} ms`);
+  for (const e of skips.filter((s) => !s.early && s.ms > LIMITS.anySkipMs)) failures.push(`a skip took ${e.ms} ms`);
+  for (const e of of('skip-lost').filter((s) => !s.early)) failures.push('a skip never sounded');
+  if (!first) failures.push('nothing ever sounded');
+  else if (firstNamed !== null && origin + first.t - firstNamed > LIMITS.firstAfterNamedMs)
+    failures.push(`the first track sounded ${Math.round(origin + first.t - firstNamed)} ms after the worker named it`);
+  for (const message of errors) failures.push(`page error: ${message}`);
+  // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
+  const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
+  const q = (p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null;
+  return { presses, skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
+    beforeFirstSound: skips.filter((s) => s.early).length,
+    skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures };
+}
+
+const media = makeMedia();
+const results = [];
+for (const seed of SEEDS.length ? SEEDS : [11, 4]) {
+  const result = { seed, ...(await run(media, seed)) };
+  results.push(result);
+  console.log(JSON.stringify(result));
+}
+const failed = results.filter((r) => r.failures.length);
+const lines = ['### Playback guard', '', '| seed | skips (to held files) | skip p50 / p90 / max | result |', '|---|---|---|---|',
+  ...results.map((r) => `| ${r.seed} | ${r.skips} (${r.held}) | ${r.skip_ms.p50} / ${r.skip_ms.p90} / ${r.skip_ms.max} ms | ${r.failures.length ? r.failures.join('; ') : 'ok'} |`)];
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+console.log(failed.length ? `Playback guard FAILED: ${failed.flatMap((r) => r.failures).join('; ')}` : 'Playback guard passed');
+process.exit(failed.length ? 1 : 0);
