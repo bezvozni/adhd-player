@@ -135,10 +135,13 @@ EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe"}
 # method of Accounts or of the update feed called with one string literal counts as a read, except the ones that send
 # or read a setting; a read through another variable or a new class is not seen: add its pattern here.
 EXE_READERS = {
-    "/api/ping": [(EXE + "Shell.cs", r'\bdata\s*\.\s*TryGetValue\(\s*"(\w+)"')],
-    "/api/accounts": [(None, r'\bAccounts\s*\.\s*(?!Post\b)\w+\(\s*"(\w+)"\s*\)')],
+    "/api/ping": [(EXE + "Shell.cs", r'\bdata\s*\.\s*TryGetValue\(\s*"(\w+)"'),
+                  (EXE + "Shell.cs", r'\bdata\s*\[\s*"(\w+)"\s*\]')],
+    "/api/accounts": [(None, r'\bAccounts\s*\.\s*(?!Post\b)\w+\(\s*"(\w+)"\s*\)'),
+                      (EXE + "Accounts.cs", r'\bstate\s*\[\s*"(\w+)"\s*\]')],
     "/api/update": [(None, r'\b[Ff]eed\s*\.\s*(?!Send\b|Setting\b)\w+\(\s*"(\w+)"\s*\)'),
-                    (EXE + "Frame.cs", r'\bState\s*\.\s*TryGetValue\(\s*"(\w+)"')],
+                    (EXE + "Frame.cs", r'\bState\s*\.\s*TryGetValue\(\s*"(\w+)"'),
+                    (EXE + "Frame.cs", r'\bState\s*\[\s*"(\w+)"\s*\]')],
 }
 SETTINGS_READERS = [r'\b[Ff]eed\s*\.\s*Setting\(\s*"(\w+)"\s*\)', r'\bAddSetting\([^;]*?,\s*"(\w+)"\s*\)\s*;']
 
@@ -298,6 +301,10 @@ def _literal_prefix(pattern):
 HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 
 
+# The dict methods that change a route table; reading one (.get(), .keys(), .items()) at load time is harmless.
+CHANGING_METHODS = {"update", "pop", "popitem", "setdefault", "clear", "__setitem__", "__delitem__", "__ior__"}
+
+
 class UnreadableRoutes(Exception):
     """The worker builds a route table in a way served_routes() cannot read, so it cannot list the routes."""
 
@@ -329,7 +336,7 @@ def served_routes(source, module="server"):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             for inner in ast.walk(node):
                 if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
-                        and method_of(inner.func.value)):
+                        and method_of(inner.func.value) and inner.func.attr in CHANGING_METHODS):
                     unreadable(node, f"changes {inner.func.value.id} with .{inner.func.attr}()")
         if isinstance(node, ast.Delete) and any(isinstance(t, ast.Subscript) and method_of(t.value)
                                                 for t in node.targets):
@@ -353,6 +360,8 @@ def served_routes(source, module="server"):
             if method_of(target):
                 if not isinstance(node.value, ast.Dict):
                     unreadable(node, f"builds {target.id} with something other than a dict literal")
+                for old in [route for route in routes if route.split(" ", 1)[0] == method_of(target)]:
+                    del routes[old]       # a table assigned again replaces the first one
                 for key, value in zip(node.value.keys, node.value.values):
                     if key is None:
                         unreadable(node, f"spreads another table into {target.id} with **")
@@ -484,18 +493,38 @@ def _is_error_answer(value):
     return status is not None and status != 200
 
 
+def _falls_off(function):
+    """True when the last statement of a function is not a return, a raise or an answer (h._json(...) as a statement),
+    so it may end answering nothing."""
+    last = function.body[-1]
+    answer = (isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
+              and isinstance(last.value.func, ast.Attribute) and last.value.func.attr in ("_json", "_send"))
+    return not (answer or isinstance(last, (ast.Return, ast.Raise)))
+
+
+def _answers(function):
+    """(line, value) of each answer of a handler: its returns, and the h._json(...) and h._send(...) calls it makes
+    as statements, which answer as well (do_GET ignores what the handler returns)."""
+    for node in _own_nodes(function):
+        if isinstance(node, ast.Return):
+            yield node.lineno, node.value
+        elif (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+              and isinstance(node.value.func, ast.Attribute) and node.value.func.attr in ("_json", "_send")):
+            yield node.lineno, node.value
+
+
 def literal_answer_keys(function):
     """(keys, [lines]) of what a function answers with: the keys that every dict literal it returns has, directly or
     through h._json({...}), so a key missing on one path is missing; error answers (_is_error_answer) are passed
     over. lines are the returns that answer with something else, whose keys this reader cannot see (the function's own
     line when it has no successful return to read)."""
     keys, unread = None, []
-    for node in _own_nodes(function):
-        if not isinstance(node, ast.Return):
-            continue
-        value = node.value
+    answers = list(_answers(function))
+    for line, value in answers:
         if _is_error_answer(value):
             continue
+        if value is None and any(earlier < line and answer is not None for earlier, answer in answers):
+            continue              # a bare return after h._json(...) has answered: not an answer of its own
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "_json":
             value = value.args[0] if value.args else None
         if isinstance(value, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str)
@@ -503,9 +532,9 @@ def literal_answer_keys(function):
             found = {k.value for k in value.keys}
             keys = found if keys is None else keys & found
         else:
-            unread.append(node.lineno)
-    if keys is None and not unread:
-        unread.append(function.lineno)
+            unread.append(line)
+    if (keys is None and not unread) or _falls_off(function):
+        unread.append(function.end_lineno if _falls_off(function) else function.lineno)
     return keys or set(), sorted(unread)
 
 
@@ -517,9 +546,8 @@ def forwarded_answer(function, answer):
     tree = ast.parse(read(module_file(module)))
     imported = imported_names(tree)
     defined = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    returns = [node.value for node in _own_nodes(function) if isinstance(node, ast.Return)
-               and not _is_error_answer(node.value)]
-    if len(returns) != 1:
+    returns = [value for _, value in _answers(function) if not _is_error_answer(value)]
+    if len(returns) != 1 or _falls_off(function):
         return None
     value = returns[0]
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "_json":
@@ -537,12 +565,13 @@ def _fresh_update_state():
     raise AssertionError(f"updates.py has no _state literal any more: teach _fresh_update_state() in {THIS}")
 
 
-UPDATE_STATES = ({}, {"busy": "check"}, {"error": "x"}, {"behind": 1, "waiting": True, "restart": True})
+UPDATE_STATES = ({}, {"busy": "check"}, {"error": "x"}, {"behind": 1, "waiting": True, "restart": True},
+                 {"mode": "none", "error": "x"}, {"mode": "token", "latest_sha": "x"}, {"mode": "git"})
 
 
 def update_answer():
     """The keys every GET /api/update answer (updates.status) carries, with no settings file and updates._state as
-    updates.py writes it, idle, busy, failed and behind; a dict of those keys."""
+    updates.py writes it, idle, busy, failed, behind and in each mode (UPDATE_STATES); a dict of those keys."""
     import updates
     shared = None
     with tempfile.TemporaryDirectory(dir=CACHE) as folder:
@@ -557,7 +586,7 @@ def update_answer():
     return {key: last[key] for key in shared}
 
 
-def answer_keys(route, routes, seen=None):
+def answer_keys(route, routes, seen=None, followed=()):
     """(keys, problem or None) of the answer of a GET route, read from the function that answers it (routes:
     served_routes()), followed through a handler that only forwards another function's answer. /api/update is answered
     by calling updates.status(): its keys come from a dict the module keeps, which a static reader cannot follow."""
@@ -570,8 +599,9 @@ def answer_keys(route, routes, seen=None):
     if function is None:
         return set(), unresolved(f"GET {route}", answer, path)
     forwarded = forwarded_answer(function, answer)
-    if forwarded and forwarded != answer and (forwarded == "updates.status" or function_node(forwarded)[1]):
-        return answer_keys(route, routes, forwarded)
+    if (forwarded and forwarded not in (answer, *followed)
+            and (forwarded == "updates.status" or function_node(forwarded)[1])):
+        return answer_keys(route, routes, forwarded, (*followed, answer))
     keys, unread = literal_answer_keys(function)
     if unread:
         return keys, (f"{answer} ({path}) answers GET {route} with something other than a dict literal at line(s) "
@@ -581,21 +611,27 @@ def answer_keys(route, routes, seen=None):
 
 
 def reshaping_lambdas(source):
-    """{"GET /path": line} for each lambda in GET_ROUTES whose answer is not exactly another function's answer, f(...)
-    or h._json(f(...)): such a lambda may add, drop or rename keys, which answer_keys() cannot see."""
+    """{"GET /path": line} for each lambda in GET_ROUTES (its literal or GET_ROUTES["/path"] = ...) whose answer is not
+    exactly another function's answer, f(...) or h._json(f(...)): such a lambda may add, drop or rename keys, which
+    answer_keys() cannot see."""
     found = {}
     for node in _module_statements(ast.parse(source)):
-        if not (isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict)):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if not any(isinstance(t, ast.Name) and t.id == "GET_ROUTES" for t in targets):
-            continue
-        for key, value in zip(node.value.keys, node.value.values):
+        entries = []
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id == "GET_ROUTES" and isinstance(node.value, ast.Dict):
+                entries.extend(zip(node.value.keys, node.value.values))
+            elif (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+                  and target.value.id == "GET_ROUTES"):
+                entries.append((target.slice, node.value))
+        for key, value in entries:
             if not (isinstance(key, ast.Constant) and isinstance(value, ast.Lambda)):
                 continue
             body = value.body
             if isinstance(body, ast.Call) and isinstance(body.func, ast.Attribute) and body.func.attr == "_json":
-                body = body.args[0] if len(body.args) == 1 and not body.keywords else None
+                body = body.args[0] if body.args and _answer_status(body) == 200 else None
             if not isinstance(body, ast.Call):
                 found[f"GET {key.value}"] = value.lineno
     return found
@@ -908,6 +944,8 @@ def non_status_returns(answer, status="updates.status", seen=None):
                                 and not non_status_returns(called, status, seen)):
             continue
         wrong.append(f"{path}:{node.lineno}")
+    if _falls_off(function):
+        wrong.append(f"{path}:{function.end_lineno}")
     return sorted(wrong)
 
 
@@ -1205,6 +1243,11 @@ class Handler:
             with self.subTest(change=change), self.assertRaises(UnreadableRoutes):
                 served_routes('GET_ROUTES = {"/a": f}\n' + change)
 
+    def test_reading_a_table_is_harmless_and_a_table_assigned_again_replaces_it(self):
+        source = 'GET_ROUTES = {"/a": f}\nTIMED = {p for p in GET_ROUTES.keys()}\nassert GET_ROUTES.get("/a")\n'
+        self.assertEqual(set(served_routes(source)), {"GET /a"})
+        self.assertEqual(set(served_routes('GET_ROUTES = {"/a": f}\nGET_ROUTES = {"/b": f}\n')), {"GET /b"})
+
 
 class TestAnswersOnMadeUpFunctions(unittest.TestCase):
     def function(self, source):
@@ -1234,13 +1277,22 @@ class TestAnswersOnMadeUpFunctions(unittest.TestCase):
                           '    return h._json({"root": 1})\n')
         self.assertEqual(literal_answer_keys(f), ({"root"}, [3]))
         g = self.function('def g(h):\n    h._json({"root": 1})\n')
-        self.assertEqual(literal_answer_keys(g), (set(), [1]))
+        self.assertEqual(literal_answer_keys(g), ({"root"}, []))
 
     def test_a_lambda_that_reshapes_an_answer_is_reported(self):
         source = ('GET_ROUTES = {\n    "/a": lambda h, qs: h._json(states()),\n    "/b": lambda h, qs: states(),\n'
                   '    "/c": lambda h, qs: h._json({k: v for k, v in states().items() if k}),\n'
-                  '    "/d": lambda h, qs: h._json(states(), 500),\n}\n')
-        self.assertEqual(reshaping_lambdas(source), {"GET /c": 4, "GET /d": 5})
+                  '    "/d": lambda h, qs: h._json(states(), 500),\n'
+                  '    "/e": lambda h, qs: h._json(states(), 200),\n}\n'
+                  'GET_ROUTES["/f"] = lambda h, qs: h._json({k: 1 for k in states()})\n')
+        self.assertEqual(reshaping_lambdas(source), {"GET /c": 4, "GET /d": 5, "GET /f": 8})
+
+    def test_an_answer_made_without_return_counts_and_falling_off_the_end_cannot_be_read(self):
+        f = self.function('def f(h, x):\n    if x:\n        h._json({"ok": 1})\n        return\n'
+                          '    return h._json({"ok": 1, "root": 2})\n')
+        self.assertEqual(literal_answer_keys(f), ({"ok"}, []))
+        g = self.function('def g(h, x):\n    if x:\n        return h._json({"root": 2})\n')
+        self.assertEqual(literal_answer_keys(g), ({"root"}, [3]))
 
     def test_a_named_handler_that_forwards_is_followed(self):
         f = ast.parse('def handler(h, qs):\n    return h._json(states())\n').body[0]
