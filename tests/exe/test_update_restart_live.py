@@ -62,18 +62,22 @@ class WorkerRestart(unittest.TestCase):
         lines_before, log_before = len(history()), len(helper_log())
 
         # The worker's own code starts the helper for this worker, as an update's restart does: its pid on the command
-        # line, pythonw.exe beside python.exe, a detached process. Only its exit is left out: the old worker is ended
-        # below, as os._exit would end it.
-        live.bundled(
-            "from pathlib import Path\n"
-            "import updates\n"
-            "updates.os.getpid = lambda: %d\n"
-            "updates.os._exit = lambda code: None\n"
-            "updates.time.sleep = lambda seconds: None\n"
-            "updates.restart_worker(Path(%r))\n"
-            "print(json.dumps(True))\n" % (old["pid"], str(live.PLAYER)))
+        # line, pythonw.exe beside python.exe, a detached process. Its exit is left out (the old worker is ended below,
+        # as os._exit would end it), and so is the hand-over of the volume owner: none runs in this process, so
+        # _retire_volume_owner() does nothing here (tests/volume/test_owner.py covers it). MUSIC_NO_INSTALL reaches
+        # the helper and through it the new worker, which then installs no ffmpeg under the later tests either.
+        with live.no_install():
+            live.bundled(
+                "from pathlib import Path\n"
+                "import updates\n"
+                "updates.os.getpid = lambda: %d\n"
+                "updates.os._exit = lambda code: None\n"
+                "updates.time.sleep = lambda seconds: None\n"
+                "updates.restart_worker(Path(%r))\n"
+                "print(json.dumps(True))\n" % (old["pid"], str(live.PLAYER)))
         began = time.monotonic()
-        subprocess.run(["taskkill", "/F", "/PID", str(old["pid"])], capture_output=True, timeout=30)
+        killed = subprocess.run(["taskkill", "/F", "/PID", str(old["pid"])], capture_output=True, text=True, timeout=30)
+        self.assertEqual(killed.returncode, 0, "the old worker could not be ended: %s%s" % (killed.stdout, killed.stderr))
 
         answers = {}
 
