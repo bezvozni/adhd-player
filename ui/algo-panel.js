@@ -151,7 +151,8 @@ export function mount(host, saved){
   }
   return {render, refresh,
     dispose(){ resized?.disconnect() },
+    remounted(){ resized?.observe($('algo-panel')) },   // also when the page brings this version back after a newer one failed
     recheckSoon(ms=0){ algoRecheckAt=host.now()+ms },                 // a like asks for a fresh read
-    reset(){ algoStats=null; algoSignature=null },
+    reset(){ algoStats=null; algoSignature=null; fitKey=null },
     state:()=>({stats:algoStats, recheckAt:algoRecheckAt})};
 }
