@@ -821,8 +821,9 @@ const BLOCK_HOSTS={
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
   'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
-  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>visibleQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
-    position:()=>shownTrack()&&X?X.pos():0, playing:()=>$('player-shell').dataset.playing==='true',
+  // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+    position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};

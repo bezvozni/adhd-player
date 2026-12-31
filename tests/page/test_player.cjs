@@ -3021,6 +3021,10 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   named.run('fit()');
   assert.deepEqual([named.text('buffer'),named.run("shownQueue().map(t=>t.videoId).join()")],['3 in queue','b,c,d'],
     'The named track is shown as the next one');
+  named.run('left.currentTime=95');
+  assert.deepEqual(JSON.parse(named.run("var screens=BLOCK_HOSTS['track-screens'](); "+
+    "JSON.stringify([screens.cur()?.videoId,screens.position(),screens.next()?.videoId])")),['a',95,'b'],
+    'The media screens follow the track on show: its position, and the named track as the next one (#281)');
   named.run("var b=B.local.files.get('b'), playing=b.listeners.playing, leftAtSound;"+
     "b.listeners.playing=()=>{ leftAtSound=left.paused; playing() }; b.listeners.playing()");
   assert.deepEqual([named.run('leftAtSound'),named.run('left.paused')],[false,true],'It stops the moment the next track sounds');
