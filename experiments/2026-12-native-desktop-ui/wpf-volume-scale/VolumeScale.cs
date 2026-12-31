@@ -14,12 +14,13 @@
 //
 // What it draws (dev/volume-flow.md), every mark on one axis, the Windows slider's (VolumeState.Marks):
 //   Windows part   windowsPct
-//   heard part     windowsPct * 10^(gainDb/34.6)               (what is heard = Windows + the player's gain, in dB)
-//   level mark     windowsPct * 10^((levelDb - windowsDb)/34.6) (the listener's own level), capped at 100
-//   home mark      50 %                                         (where Windows returns to, volume/flow.py WINDOWS_HOME)
-// 34.6 dB per tenfold is Windows' slider taper (about -10.4 dB at 50 %). player.html renderVolume() uses 20 there (the
-// gain as amplitude against the slider's percent), so its heard part shrinks while Windows returns to 50 % with the
-// gain making up for it, though nothing sounds different; --page-formula shows that formula for comparison.
+//   heard part     windowsPct * 10^(gainDb/34.32)                (what is heard = Windows + the player's gain, in dB)
+//   level mark     windowsPct * 10^((levelDb - windowsDb)/34.32) (the listener's own level), capped at 100
+//   home mark      50 %                                          (where Windows returns to, volume/flow.py WINDOWS_HOME)
+// 34.32 dB per tenfold is the generic Windows slider taper (about -10.3 dB at 50 %; tests/volume use it too).
+// player.html renderVolume() uses 20 there (the gain as amplitude against the slider's percent), so its heard part
+// shrinks while Windows returns to 50 % with the gain making up for it, though nothing sounds different;
+// --page-formula shows that formula for comparison.
 // Values move to their new place with a short exponential glide (about 0.1 s); the display fades in and out. Both
 // are animations, which need the owner's agreement before they reach the player (AGENTS.md section 7): --no-motion
 // shows every change at once.
@@ -71,14 +72,14 @@ namespace AdhdPlayer.Native
         public bool Known { get { return !double.IsNaN(WindowsPct) && !double.IsNaN(WindowsDb); } }
 
         // The marks as fractions of the scale's width, on ONE axis: the Windows volume slider's. Windows' slider is an
-        // audio taper (about -10.4 dB at 50 %, so one dB moves it by the same share everywhere: Taper dB per tenfold),
+        // audio taper (about -10.3 dB at 50 %, so one dB moves it by the same share everywhere: Taper dB per tenfold),
         // so every mark is placed by its loudness in dB on that taper, measured from where Windows stands now:
         //   x(dB) = windowsPct * 10^((dB - windowsDb) / Taper)
         // The Windows part sits exactly at windowsPct; heard, the level and 50 % keep their place when Windows moves
         // and the gain makes up for it (the return to 50 %), which is what the scale has to show (#24).
         // pageFormula: today's web scale instead (player.html renderVolume: the gain and the level as amplitude,
         // 10^(dB/20), against the slider's percent), where heard and the level drift while Windows returns.
-        public const double Taper = 34.6;
+        public const double Taper = 34.32;   // the generic log taper the volume tests use (tests/volume/test_flow_invariants.py log_db)
 
         public void Marks(bool pageFormula, out double windows, out double heard, out double level)
         {
@@ -149,7 +150,8 @@ namespace AdhdPlayer.Native
     }
 
     // A synthetic scenario: what the volume owner would publish, and what the keys would answer, second by second.
-    // Windows' own curve is stood in for by dB = 34.6 * log10(percent / 100), about -10.4 dB at 50 %.
+    // Windows' own curve is stood in for by dB = 34.32 * log10(percent / 100), about -10.3 dB at 50 %. An endpoint with
+    // another curve (some are linear in dB) makes the marks drift a little while Windows moves; see the card's plan.
     static class Demo
     {
         public sealed class Beat
@@ -159,7 +161,7 @@ namespace AdhdPlayer.Native
 
         public const double LengthMs = 15000;
 
-        public static double Db(double pct) { return 34.6 * Math.Log10(Math.Max(pct, 0.01) / 100.0); }
+        public static double Db(double pct) { return 34.32 * Math.Log10(Math.Max(pct, 0.01) / 100.0); }
 
         public static VolumeState Start()
         {
@@ -175,7 +177,7 @@ namespace AdhdPlayer.Native
             double gain = Math.Min(0, s.GainDb + step);
             double rest = step - (gain - s.GainDb);
             s.GainDb = gain;
-            if (rest > 0) { s.WindowsDb += rest; s.WindowsPct = 100 * Math.Pow(10, s.WindowsDb / 34.6); }
+            if (rest > 0) { s.WindowsDb += rest; s.WindowsPct = 100 * Math.Pow(10, s.WindowsDb / 34.32); }
         }
 
         static void Windows(VolumeState s, double pct, bool makeUp)
@@ -613,7 +615,7 @@ namespace AdhdPlayer.Native
 
             var window = new Border
             {
-                Width = 300, Height = oldStrip == null ? 150 : 190, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+                Width = oldStrip == null ? 300 : 440, Height = oldStrip == null ? 150 : 190, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(0, 0, 24, 24), Background = new SolidColorBrush(Color.FromRgb(0x09, 0x09, 0x09)),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x2a, 0x2a, 0x2a)), BorderThickness = new Thickness(1),
             };
@@ -630,18 +632,18 @@ namespace AdhdPlayer.Native
             if (oldStrip != null)
             {
                 // The same state drawn twice: today's web formula above, one axis below (in the frame's own strip).
-                title.Text = "сверху формула веб-шкалы сейчас, снизу одна ось";
+                title.Text = "одно и то же состояние, две формулы";
                 Func<string, TextBlock> label = t => new TextBlock
                 {
                     Text = t, FontFamily = new FontFamily("Segoe UI"), FontSize = 11, Margin = new Thickness(12, 6, 12, 2),
                     Foreground = new SolidColorBrush(Color.FromRgb(0x9a, 0x9a, 0x9a)),
                 };
-                var newLabel = label("одна ось: слышно и твой уровень стоят на месте");
+                var newLabel = label("одна ось: слышно и твой уровень стоят");
                 DockPanel.SetDock(newLabel, Dock.Bottom);
                 inside.Children.Add(newLabel);
                 DockPanel.SetDock(oldStrip.Root, Dock.Bottom);
                 inside.Children.Add(oldStrip.Root);
-                var oldLabel = label("сейчас в вебе: слышно и уровень плывут, хотя звук тот же");
+                var oldLabel = label("как в вебе сейчас: плывут, хотя звук тот же");
                 DockPanel.SetDock(oldLabel, Dock.Bottom);
                 inside.Children.Add(oldLabel);
             }
