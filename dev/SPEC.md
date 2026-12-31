@@ -614,7 +614,13 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 11.5 Look
 
 - Black and grey palette (`background:#090909`), own CSS and SVG. Reduced motion disables all motion.
-  No CSS gradients. Specific animations are agreed with the owner first.
+  No CSS gradients. Specific animations are agreed with the owner first; since 2026-12-29 the owner leaves most of the
+  design to the agents.
+- The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a blurred, darkened copy of
+  its own cover tinted with a colour read from that cover; a track without a readable cover gets a colour from its
+  artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
+  (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened
+  so that the card's grey text keeps a contrast of at least 4.5:1.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
 ### 11.6 Algorithm panel (M73, draft PR #42)

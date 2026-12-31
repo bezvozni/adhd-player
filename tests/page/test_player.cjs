@@ -2085,6 +2085,112 @@ async function testBetGraphRescalesOnQueueGrowth(){
   assert.equal(graph.run("chartNodes.get('q:q-b').row.getAttribute('data-inside')"),'','Next track keeps its info card inside the column');
 }
 
+// #264 (the owner 2026-12-29): the current track's card takes its background from the track. A blurred copy of its own
+// cover tinted with a colour from that cover; without a cover, a colour from the track's name. The same track always
+// looks the same, two tracks look different even when they come from one platform.
+async function testTrackCardBackgroundFollowsTheTrack(){
+  const page=gestureHarness(); await page.start();
+  const stage=()=>page.run("blocks['track-stage']"), ambient=page.run('document').getElementById('track-ambient'), row=page.run('document').getElementById('track-current');
+  const accent=()=>row.style.setProperty?null:row.style['--track-accent'];
+  // Pure colour rules.
+  const a={artists:'Northern Relay',title:'Amber Lines'}, b={artists:'Mira Holt Trio',title:'Basalt'};
+  assert.equal(stage().nameColor(a),stage().nameColor({...a}),'The same name always gives the same colour');
+  assert.notEqual(stage().nameColor(a),stage().nameColor(b),'Two names give two colours');
+  assert.match(stage().nameColor(a),/^hsl\(\d+ 52% 62%\)$/);
+  const pixels=(...rgb)=>{ const data=[]; for(let i=0;i<64;i++){ const [r,g,bb]=rgb[i%rgb.length]; data.push(r,g,bb,255) } return data };
+  assert.match(stage().coverColor(pixels([20,60,200],[20,60,200],[230,230,230])),/^hsl\(22[0-9] /,'A blue cover gives a blue accent');
+  assert.match(stage().coverColor(pixels([200,40,30])),/^hsl\((?:[0-9]|[12][0-9]) /,'A red cover gives a red accent');
+  assert.equal(stage().coverColor(pixels([40,40,40],[200,200,200])),null,'A grey cover leaves the colour to the name');
+
+  // A track with a cover: the cover is asked for with CORS (so its colour can be read), shown behind the text.
+  page.run("cur.artists='Northern Relay'; cur.title='Amber Lines'; cur.artwork_urls=['https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg']; fit()");
+  let image=ambient.children[0];
+  assert.equal(row.dataset.ambient,'','The card shows the track behind its text');
+  assert.equal(ambient.children.length,0,'The cover appears once it has loaded');
+  const loading=page.run("blocks['track-stage']").shownColor();
+  assert.equal(loading,stage().nameColor(a),'Until the cover is read the name gives the colour');
+  assert.equal(accent(),stage().nameColor(a));
+  // The image the block asked for is not in the DOM yet: reach it through the next load (onload is its own property).
+  const created=[]; const realCreate=page.run('document.createElement');
+  page.run('document').createElement=tag=>{ const e=realCreate(tag); if(tag==='img') created.push(e); return e };
+  page.run("cur.videoId='other-cover'; cur.artwork_urls=['https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg']; fit()");
+  assert.equal(created.length,1); image=created[0];
+  assert.equal(image.crossOrigin,'anonymous','The cover is asked for with CORS first');
+  assert.equal(image.getAttribute('referrerpolicy'),'no-referrer');
+  assert.equal(image.getAttribute('src'),'https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg');
+  image.onerror();   // a cover host without CORS
+  assert.equal(created.length,2,'Without CORS the cover is asked for again as a plain picture');
+  assert.equal(created[1].crossOrigin,undefined);
+  created[1].onload();
+  assert.deepEqual(ambient.children,[created[1]],'The cover fills the background');
+  assert.equal(ambient.dataset.cover,'shown');
+  assert.equal(ambient.dataset.source,'name','A cover that cannot be read leaves the colour to the name');
+  // Another track replaces the picture and the colour; a late answer about the old track changes nothing.
+  page.run("cur.videoId='third'; cur.artists='Mira Holt Trio'; cur.title='Basalt'; cur.artwork_urls=['https://i.scdn.co/image/basalt']; fit()");
+  const third=created.at(-1);
+  created[1].onload(); created[0].onload();
+  assert.deepEqual(ambient.children,[created[1]],'Until the new cover loads the old one stays, a late answer changes nothing');
+  assert.equal(accent(),stage().nameColor({...a,videoId:'other-cover'}),'The old cover keeps its colour while it is on show');
+  third.onload();
+  assert.equal(accent(),stage().nameColor(b),'The colour changes together with the cover');
+  assert.deepEqual(ambient.children,[third],'The new cover replaces the old one');
+  // A cover that fails both ways leaves only the colour.
+  page.run("cur.videoId='broken'; cur.artwork_urls=['https://i.scdn.co/image/broken']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(ambient.children.length,0,'A cover that does not load leaves the tinted colour alone');
+  assert.equal(ambient.dataset.cover,'failed');
+  const asked=created.length; page.run('fit(); fit()');
+  assert.equal(created.length,asked,'A cover that failed is not asked for again on every redraw');
+  // The next address is tried when the first fails.
+  page.run("cur.videoId='two'; cur.artwork_urls=['https://i.scdn.co/image/gone','https://i.scdn.co/image/good']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(created.at(-1).getAttribute('src'),'https://i.scdn.co/image/good'); assert.equal(created.at(-1).crossOrigin,'anonymous');
+  created.at(-1).onload(); assert.equal(ambient.dataset.cover,'shown');
+  // The fade (agreed with the owner 2026-12-30): the new cover fades in over the old one, which goes when it ends.
+  const fades=[]; let calm=false;
+  const live=page.run('document').createElement;
+  page.run('document').createElement=tag=>{ const e=live(tag); e.animate=(frames,options)=>{ const fade={e,frames,options}; fades.push(fade); return fade }; return e };
+  page.run('window').matchMedia=()=>({matches:calm});
+  const to=name=>{ page.run(`cur.videoId='${name}'; cur.artwork_urls=['https://i.scdn.co/image/${name}']; fit()`); return created.at(-1) };
+  const good=ambient.children[0], one=to('one'); one.onload();
+  assert.deepEqual(ambient.children,[good,one],'The old cover stays under the new one'); assert.equal(fades.length,1);
+  assert.equal(fades[0].options.duration,700); assert.equal(fades[0].frames[0].opacity,0);
+  const two=to('skip2'); two.onload(); const skip3=to('skip3'); skip3.onload();
+  assert.equal(ambient.children.at(-1),skip3); assert(ambient.children.length<=3,'A series of skips does not pile up covers');
+  fades[0].onfinish(); assert.equal(ambient.children.at(-1),skip3,'An older fade that ends takes nothing newer away');
+  fades[2].onfinish(); assert.deepEqual(ambient.children,[skip3]);
+  const loads=created.length; to('never'); to('skip3');
+  assert.equal(created.length,loads+1,'An undone skip keeps the cover still on show'); assert.equal(ambient.dataset.cover,'shown'); assert.equal(fades.length,3);
+  calm=true; const still=to('still'); still.onload();
+  assert.equal(fades.length,3,'Reduced motion never fades'); assert.deepEqual(ambient.children,[still]);
+  page.run('document').createElement=live;
+  // Bright parts are darkened one by one, so the text stays readable; dark ones keep their depth and colour.
+  const dark=rgb=>[...stage().darken([...rgb,255])], level=([r,g,bb])=>(.213*(r/255)**2.2+.715*(g/255)**2.2+.072*(bb/255)**2.2)**(1/2.2);
+  for(const rgb of [[255,255,255],[230,220,40],[0,255,255],[255,30,30]]) assert(level(dark(rgb))<=.325,'Dark enough: '+rgb);
+  assert(level(dark([30,30,30]))>.09); assert(dark([20,40,200])[2]>120,'A strong blue keeps its colour');
+  const spot=[...stage().darken([...[16,16,16,255],...[255,255,255,255]])]; assert(spot[0]>=12&&spot[4]<=83,'A white spot does not darken the rest');
+  assert.equal(still.style.filter,undefined,'A cover that cannot be read keeps the filter of the page');
+  // The next track of an album has the same cover: it stays, and gives this track its colour too.
+  still.dataset.color='hsl(330 45% 62%)'; const same=created.length; calm=false;
+  page.run("cur.videoId='same-album'; fit()");
+  assert.equal(created.length,same); assert.equal(accent(),'hsl(330 45% 62%)'); assert.equal(ambient.dataset.source,'cover');
+  // No cover at all: the colour of the name, nothing loaded.
+  const before=created.length;
+  page.run("cur.videoId='bare'; cur.artwork_urls=[]; fit()");
+  assert.equal(created.length,before,'A track without a cover loads nothing');
+  assert.equal(ambient.dataset.cover,'none');
+  assert.equal(accent(),stage().nameColor(b));
+  // A colour read from a cover is kept for the track and handed to the next version of the block.
+  const saved={covers:{bare:'hsl(200 60% 62%)'}};
+  page.run(`blocks['track-stage'].dispose(); blocks['track-stage']=playerBlocks['track-stage'].mount(BLOCK_HOSTS['track-stage'](),${JSON.stringify(saved)}); blocks['track-stage'].render()`);
+  assert.equal(accent(),'hsl(200 60% 62%)','A new version keeps the colours read from covers');
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify(blocks['track-stage'].state())")),saved);
+  // No track on show: the background goes.
+  page.run('(()=>{ const playing=cur; cur=null; fit(); cur=playing })()');
+  assert.equal(row.dataset.ambient,undefined,'Without a track the card has no track background');
+  page.run('document').createElement=realCreate;
+}
+
 // Issue #141: a block reads the page only through its host. After an in-place update the newer page code runs inside
 // new Function(), so its state no longer has global names, and a block that names page state reads the state of the
 // first page code that ran in the window. Here every block is mounted in a world with the page's browser objects and
@@ -2292,6 +2398,7 @@ return vm.runInContext('pendingRefill',context);
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
+  await testTrackCardBackgroundFollowsTheTrack();
   await testBrokenBlockKeepsTheMusic();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
