@@ -240,7 +240,7 @@ export function mount(host){
   // the status lasts. LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can be
   // measured the floor is two rows: 7 px above + a 23.2 px title line + 3 px margin + a 15.9 px clock row, rounded
   // up to 50, + 7 px below.
-  const LIST_EDGE_PX=7, LIST_SAYS_PX=57;
+  const LIST_EDGE_PX=7, LIST_SAYS_PX=57, ONE_COVER_PX=287;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
@@ -370,11 +370,15 @@ export function mount(host){
       if(shown&&phase!=='current'&&(artwork||revealed)) showTrackArtwork(n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
       if(shown) shownCards.push([row,height]);
     });
-    // The current track's cover is on the stage under the cards (#382): one picture, in the room from the stage's top
-    // to the window's bottom, measured once every card has its height.
+    // The current track's cover is on the stage under the cards (#382): one picture, no taller than the room from the
+    // stage's top to the bottom of the shell's content (above the volume scale), measured once every card has its
+    // height. ONE_COVER_PX keeps the gallery at one picture.
     if(current){
-      const stage=$('list-stage')?.getBoundingClientRect?.(), bottom=document.documentElement.clientHeight||innerHeight;
-      showTrackArtwork($('track-current-artwork'),current.n.artwork,stage?Math.min(stage.width,287):320,stage?bottom-stage.top:0);
+      const node=$('list-stage'), stage=node?.getBoundingClientRect?.(), shell=$('player-shell');
+      const bottom=(shell?.getBoundingClientRect?.().bottom??innerHeight)-(parseFloat(shell&&globalThis.getComputedStyle?.(shell)?.paddingBlockEnd)||0);
+      const room=stage?Math.max(0,Math.floor(bottom-stage.top)):0;
+      node?.style?.setProperty?.('--stage-room',room+'px');
+      showTrackArtwork($('track-current-artwork'),current.n.artwork,stage?Math.min(stage.width,ONE_COVER_PX):320,room);
     }
     // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
     // of the last track would otherwise keep its rows hidden.
