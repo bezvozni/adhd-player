@@ -504,8 +504,14 @@ function nextBackground(){
   const timer=setTimeout(()=>{ control?.abort(); finish() },BACKGROUND_TURN_MS);
   Promise.resolve().then(()=>job.ask(control?.signal)).then(job.resolve,job.reject).finally(finish);
 }
-// The track screens' read for the track on show goes first.
-function mediaOfShown(path){ const shown=shownTrack(); return !!shown&&new URL(path,'http://localhost/').searchParams.get('v')===shown.videoId }
+// The track screens' first read for the track on show goes first; its later reads (lyrics still being looked up)
+// wait their turn like the others, so the other panels keep half the slot no more.
+let mediaFirstFor='';
+function mediaOfShown(path){
+  const shown=shownTrack(), v=new URL(path,'http://localhost/').searchParams.get('v');
+  if(!shown||v!==shown.videoId||v===mediaFirstFor) return false;
+  mediaFirstFor=v; return true;
+}
 function backgroundApi(path,body,first=false){ return body?api(path,body):background(signal=>api(path,undefined,signal),first) }
 
 /* ---- dev mode: the diagnostics show with ?dev, never for a guest ---- */

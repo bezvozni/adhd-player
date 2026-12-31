@@ -2981,7 +2981,15 @@ async function testWindowReadsTakeTurns(){
   page.run("$('dev').open=true; refreshResources(); refreshResources(); refreshResources()"); await settleAll();
   assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),0,'The resources read waits for its turn');
   await answer('/api/track?');
-  assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),1,'Ticks while a read is open add none');
+  assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),1);
+  await answer('/api/resources');
+  assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),1,'Ticks while a read was open or queued added none');
+  await answer('/api/downloads');   // the dev panel's second read
+  page.run("BLOCK_HOSTS['algo-panel']().api('/api/stats'); BLOCK_HOSTS['usage-rows']().api('/api/jev-usage')"); await settleAll();
+  page.run("BLOCK_HOSTS['track-screens']().api('/api/track-media?v=a&artist=Artist&title=Song%20a')"); await settleAll();
+  await answer('/api/stats');
+  assert.deepEqual(open().filter(u=>!u.startsWith('/api/next')&&u!=='/api/ffmpeg'),['/api/jev-usage'],
+    'A later read for the same track (lyrics still being looked up) waits its turn');
 }
 
 // Issue #101: the worker writes one "first sound N ms after the page opened" line per page (POST /api/startup). A page
