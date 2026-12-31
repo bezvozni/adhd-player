@@ -27,7 +27,8 @@ class GitUpdates(unittest.TestCase):
         sh(base, "clone", "-q", str(self.origin), str(self.root))
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
                    mock.patch.object(updates, "restart_worker", lambda *a, **k: None),
-                   mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
+                   mock.patch.dict(page_bus._heard, {}, clear=True),   # no page plays: the button applies at once
+                   mock.patch.dict(updates._page, held=False, snap=None)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
@@ -46,6 +47,74 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual(s["mode"], "git")
         self.assertEqual((self.root / "player.html").read_text(), "v2")   # auto_web is on by default
         self.assertEqual(s["behind"], 0)
+        self.assertFalse(updates.page_held())   # the open page swaps to it at once
+
+    def test_a_worker_update_holds_the_page_from_before_its_first_write(self):
+        self.push("music.py", "v2", "faster start")
+        self.push("player.html", "v2", "a page that needs it")
+        updates.check(self.root)
+        self.assertFalse(updates.page_held())
+        held_at_write = []
+        real = updates.apply_git
+
+        def apply_git(root):
+            held_at_write.append(updates.page_held())
+            return real(root)
+        with mock.patch.object(updates, "apply_git", apply_git):
+            updates.apply_now(self.root, still=lambda: False)   # music started: nothing written, nothing held
+            self.assertFalse(updates.page_held())
+            updates.apply_now(self.root)
+        self.assertEqual(held_at_write, [True])
+        self.assertTrue(updates.page_held())   # until the new worker answers
+        self.assertEqual((self.root / "player.html").read_text(), "v2")
+        self.assertEqual(updates.page_snapshot()["page"][1], b"v1")   # the page the old worker keeps serving
+
+    def test_a_worker_update_that_writes_nothing_holds_nothing(self):
+        self.push("music.py", "v2", "faster start")
+        updates.check(self.root)
+        sh(self.root, "checkout", "-q", "-b", "elsewhere")   # the fast-forward refuses: nothing is written
+        updates.apply_now(self.root)
+        self.assertIn("not main", updates.status()["error"])
+        self.assertFalse(updates.page_held())
+
+    def test_a_held_page_keeps_its_first_snapshot_through_a_second_worker_update(self):
+        self.push("music.py", "v2", "faster start")
+        self.push("player.html", "v2", "a page that needs it")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        updates._restart_failed(OSError("the helper did not start"), self.root)   # the old worker keeps running
+        self.push("music.py", "v3", "faster still")
+        self.push("player.html", "v3", "a page that needs that")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        self.assertEqual((self.root / "player.html").read_text(), "v3")
+        self.assertEqual(updates.page_snapshot()["page"][1], b"v1", "v2 does not fit the old worker either")
+
+    def test_a_refused_fast_forward_keeps_an_earlier_hold(self):
+        self.push("music.py", "v2", "faster start")
+        self.push("player.html", "v2", "a page that needs it")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        updates._restart_failed(OSError("the helper did not start"), self.root)
+        self.push("music.py", "v3", "faster still")
+        updates.check(self.root)
+        sh(self.root, "checkout", "-q", "-b", "elsewhere")   # this fast-forward refuses, the first one's files stay
+        updates.apply_now(self.root)
+        self.assertIn("not main", updates.status()["error"])
+        self.assertTrue(updates.page_held())
+        self.assertEqual(updates.page_snapshot()["page"][1], b"v1")
+
+    def test_a_failed_apply_keeps_the_hold_an_earlier_worker_only_update_took(self):
+        self.push("music.py", "v2", "faster start")   # the page files stay as they are
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        updates._restart_failed(OSError("the helper did not start"), self.root)
+        self.push("music.py", "v3", "faster still")
+        updates.check(self.root)
+        sh(self.root, "checkout", "-q", "-b", "elsewhere")
+        updates.apply_now(self.root)
+        self.assertIn("not main", updates.status()["error"])
+        self.assertTrue(updates.page_held(), "only the restart ends a hold an earlier apply took")
 
     def test_worker_change_waits_for_the_button_by_default(self):
         self.push("music.py", "v2", "faster start")
@@ -162,7 +231,8 @@ class TokenUpdates(unittest.TestCase):
                    mock.patch.object(updates, "restart_worker", self.restarted.set),
                    mock.patch.object(updates, "_log"),
                    mock.patch.object(updates, "api", side_effect=self.github),
-                   mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
+                   mock.patch.dict(page_bus._heard, {}, clear=True),   # no page plays: the button applies at once
+                   mock.patch.dict(updates._page, held=False, snap=None)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
@@ -254,6 +324,69 @@ class TokenUpdates(unittest.TestCase):
         self.assertEqual((self.read("music.py"), self.read(".source-sha"), s["busy"]), ("C", C, "restart"))
         self.assertTrue(self.restarted.wait(5))
 
+    def test_a_worker_update_holds_the_page_as_it_was_right_before_the_first_write(self):
+        updates.save_settings({"auto_web": False})
+        (self.root / "ui").mkdir()
+        (self.root / "ui" / "one.js").write_text("A", encoding="utf-8")
+        self.push(B, "faster start", {"music.py": "B", "player.html": "B", "ui/one.js": "B"})
+        updates.check(self.root)
+        self.offline = True                   # the download fails: nothing written, nothing held
+        updates.apply(self.root)
+        self.assertFalse(updates.page_held())
+        self.offline = False
+        updates.apply_now(self.root, still=lambda: False)   # music started after the download: nothing held
+        self.assertFalse(updates.page_held())
+        updates.apply(self.root)
+        self.assertEqual(self.read("player.html"), "B")
+        self.assertTrue(updates.page_held())
+        held = updates.page_snapshot()
+        self.assertEqual((held["page"][1], held["blocks"]["one"][1]), (b"A", b"A"))
+        self.assertNotEqual(held["page"][0], updates.file_version(self.root / "player.html"))   # the new file moved on
+
+    def test_a_failed_write_releases_the_hold_only_while_the_page_files_are_untouched(self):
+        updates.save_settings({"auto_web": False})
+        self.push(B, "faster start", {"music.py": "B", "player.html": "B"})
+        updates.check(self.root)
+
+        def fails_first(archive, root):
+            raise PermissionError("music.py is locked")
+        with mock.patch.object(updates, "write_tree", fails_first):
+            updates.apply(self.root)
+        self.assertIn("locked", updates.status()["error"])
+        self.assertFalse(updates.page_held(), "nothing the page loads was written")
+
+        (self.root / "app").mkdir()
+        (self.root / "app" / "video.html").write_text("A", encoding="utf-8")
+
+        def fails_after_the_frame(archive, root):   # the same length, other bytes
+            (Path(root) / "app" / "video.html").write_text("B", encoding="utf-8")
+            raise PermissionError("music.py is locked")
+        with mock.patch.object(updates, "write_tree", fails_after_the_frame):
+            updates.apply(self.root)
+        self.assertTrue(updates.page_held(), "the new video frame is on disk")
+        self.assertEqual(updates.page_snapshot()["app"]["video.html"], b"A")
+        updates._page.update(held=False, snap=None)
+        (self.root / "app" / "video.html").write_text("A", encoding="utf-8")
+
+        def fails_after_the_page(archive, root):
+            (Path(root) / "player.html").write_text("B", encoding="utf-8")
+            raise PermissionError("music.py is locked")
+        with mock.patch.object(updates, "write_tree", fails_after_the_page):
+            updates.apply(self.root)
+        self.assertTrue(updates.page_held(), "the new page is on disk, the old worker still runs")
+        self.assertEqual(updates.page_snapshot()["page"][1], b"A")
+
+    def test_a_page_that_cannot_be_read_is_not_held(self):
+        (self.root / "player.html").unlink()
+        updates.hold_page(self.root)
+        self.assertFalse(updates.page_held(), "with no old page to serve, the page behaves as before")
+
+    def test_a_page_only_update_holds_nothing(self):
+        self.push(B, "new look", {"player.html": "B"})
+        updates.check(self.root)
+        self.assertEqual(self.read("player.html"), "B")
+        self.assertIsNone(updates.page_snapshot())
+
     def test_auto_web_writes_the_commit_the_check_saw(self):
         self.push(B, "new look", {"player.html": "B"})
         self.after_read.append(lambda: self.push(C, "faster start", {"music.py": "C"}))   # lands seconds after the check
@@ -310,7 +443,8 @@ class TokenHarness(unittest.TestCase):
                    mock.patch.dict(page_bus._seen, {}, clear=True),
                    mock.patch.object(page_bus, "_sounded", [False]),
                    mock.patch.object(page_bus, "_key", [0.0]),
-                   mock.patch.dict(updates._clock, started=None, awake=None, looked=None)]
+                   mock.patch.dict(updates._clock, started=None, awake=None, looked=None),
+                   mock.patch.dict(updates._page, held=False, snap=None)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         # The last check found a commit that changes the worker's Python: the button restarts the worker.
@@ -821,7 +955,8 @@ class NeverStops(TokenHarness):
             self.look()
         self.assertEqual(len(starts), before + 2, "tried again after RETRY_FIRST, not after EVERY")
 
-    def test_a_restart_due_does_not_hold_page_updates_back(self):
+    def test_a_restart_due_does_not_hold_page_writes_back(self):
+        (self.root / "player.html").write_text("A", encoding="utf-8")   # the page the old worker fits
         self.fail_restarts()
         self.look()
         self.assertTrue(updates.status()["restart_due"])
@@ -848,6 +983,7 @@ class NeverStops(TokenHarness):
         self.assertEqual(self.done, ["download", "write"], "auto_web applies it, and nothing restarts mid-way")
         self.assertEqual((s["behind"], s["restart_due"]), (0, True))
         self.assertIn("restart: OSError", s["error"], "the restart still to retry stays shown")
+        self.assertTrue(updates.page_held(), "the page keeps the old worker's files until the restart (#455)")
 
     def test_no_thread_for_the_helper_does_not_leave_it_busy(self):
         real = updates.threading.Thread.side_effect
