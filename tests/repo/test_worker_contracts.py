@@ -493,38 +493,63 @@ def _is_error_answer(value):
     return status is not None and status != 200
 
 
+def _is_answer_statement(node):
+    """True for h._json(...) or h._send(...) written as a statement: it answers, as do_GET ignores what a handler
+    returns."""
+    return (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute) and node.value.func.attr in ("_json", "_send"))
+
+
+def _ends(statements):
+    """True when a list of statements always ends in a return, a raise or an answer, whichever branch runs."""
+    if not statements:
+        return False
+    last = statements[-1]
+    if isinstance(last, (ast.Return, ast.Raise)) or _is_answer_statement(last):
+        return True
+    if isinstance(last, ast.If):
+        return _ends(last.body) and _ends(last.orelse)
+    if isinstance(last, (ast.With, ast.AsyncWith)):
+        return _ends(last.body)
+    if isinstance(last, ast.Try):
+        return _ends(last.finalbody) or ((_ends(last.body) or _ends(last.orelse))
+                                         and all(_ends(handler.body) for handler in last.handlers))
+    return False
+
+
 def _falls_off(function):
-    """True when the last statement of a function is not a return, a raise or an answer (h._json(...) as a statement),
-    so it may end answering nothing."""
-    last = function.body[-1]
-    answer = (isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
-              and isinstance(last.value.func, ast.Attribute) and last.value.func.attr in ("_json", "_send"))
-    return not (answer or isinstance(last, (ast.Return, ast.Raise)))
+    """True when a function may reach its end without a return, a raise or an answer, so it may answer nothing."""
+    return not _ends(function.body)
 
 
 def _answers(function):
     """(line, value) of each answer of a handler: its returns, and the h._json(...) and h._send(...) calls it makes
-    as statements, which answer as well (do_GET ignores what the handler returns)."""
+    as statements. A bare return right after such a call, in the same block, is not an answer of its own."""
+    after_answer = set()
+    for node in [function, *_own_nodes(function)]:
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(node, field, None)
+            if isinstance(block, list):
+                after_answer.update(id(second) for first, second in zip(block, block[1:])
+                                    if _is_answer_statement(first) and isinstance(second, ast.Return)
+                                    and second.value is None)
     for node in _own_nodes(function):
-        if isinstance(node, ast.Return):
+        if isinstance(node, ast.Return) and id(node) not in after_answer:
             yield node.lineno, node.value
-        elif (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-              and isinstance(node.value.func, ast.Attribute) and node.value.func.attr in ("_json", "_send")):
+        elif _is_answer_statement(node):
             yield node.lineno, node.value
 
 
 def literal_answer_keys(function):
-    """(keys, [lines]) of what a function answers with: the keys that every dict literal it returns has, directly or
-    through h._json({...}), so a key missing on one path is missing; error answers (_is_error_answer) are passed
-    over. lines are the returns that answer with something else, whose keys this reader cannot see (the function's own
-    line when it has no successful return to read)."""
+    """(keys, [lines]) of what a function answers with: the keys that every dict literal it answers with has,
+    returned, through h._json({...}) or by h._json({...}) as a statement, so a key missing on one path is missing;
+    error answers (_is_error_answer) are passed over. lines are the answers that are something else, whose keys this
+    reader cannot see (a bare return among them: it answers nothing; the function's own line when it has no
+    successful answer to read). Whether it may end answering nothing is _falls_off()."""
     keys, unread = None, []
-    answers = list(_answers(function))
-    for line, value in answers:
+    for line, value in _answers(function):
         if _is_error_answer(value):
             continue
-        if value is None and any(earlier < line and answer is not None for earlier, answer in answers):
-            continue              # a bare return after h._json(...) has answered: not an answer of its own
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "_json":
             value = value.args[0] if value.args else None
         if isinstance(value, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str)
@@ -533,15 +558,17 @@ def literal_answer_keys(function):
             keys = found if keys is None else keys & found
         else:
             unread.append(line)
-    if (keys is None and not unread) or _falls_off(function):
-        unread.append(function.end_lineno if _falls_off(function) else function.lineno)
+    if keys is None and not unread:
+        unread.append(function.lineno)
     return keys or set(), sorted(unread)
 
 
 def forwarded_answer(function, answer):
-    """The "module.function" a handler answers with when its only successful return is h._json(f(...)) or f(...) of a
-    function defined in its module or imported there, so a named handler reads like the lambda it replaces; else
-    None."""
+    """The "module.function" a handler (h, qs) answers with when its only successful answer is h._json(f(...)) or
+    f(...) of a function defined in its module or imported there, so a named handler reads like the lambda it
+    replaces; else None. A plain function is not followed: what it returns is the answer's value, not the answer."""
+    if len(function.args.args) < 2:
+        return None
     module = answer.rpartition(".")[0]
     tree = ast.parse(read(module_file(module)))
     imported = imported_names(tree)
@@ -586,12 +613,23 @@ def update_answer():
     return {key: last[key] for key in shared}
 
 
-def answer_keys(route, routes, seen=None, followed=()):
+def answer_keys(route, routes, lambdas=None, seen=None, followed=()):
     """(keys, problem or None) of the answer of a GET route, read from the function that answers it (routes:
-    served_routes()), followed through a handler that only forwards another function's answer. /api/update is answered
-    by calling updates.status(): its keys come from a dict the module keeps, which a static reader cannot follow."""
+    served_routes()), followed through a handler that only forwards another function's answer. lambdas
+    (route_lambdas()): a route answered by a lambda gives the keys of the dict literal it answers with, or is followed
+    when it forwards a call, or cannot be read. /api/update is answered by calling updates.status(): its keys come
+    from a dict the module keeps, which a static reader cannot follow."""
     if f"GET {route}" not in routes:
         return set(), f"the worker does not serve GET {route}"
+    if seen is None and f"GET {route}" in (lambdas or {}):
+        node = lambdas[f"GET {route}"]
+        kind, keys = lambda_answer(node)
+        if kind == "keys":
+            return keys, None
+        if kind == "reshaped":
+            return set(), (f"the lambda at {SERVER}:{node.lineno} answers GET {route} with something other than a dict "
+                           f"literal or another function's answer, so this test cannot read its keys: name a function "
+                           f"that answers, or teach answer_keys() in {THIS}")
     answer = seen or routes[f"GET {route}"]
     if answer == "updates.status":
         return set(update_answer()), None
@@ -601,19 +639,20 @@ def answer_keys(route, routes, seen=None, followed=()):
     forwarded = forwarded_answer(function, answer)
     if (forwarded and forwarded not in (answer, *followed)
             and (forwarded == "updates.status" or function_node(forwarded)[1])):
-        return answer_keys(route, routes, forwarded, (*followed, answer))
+        return answer_keys(route, routes, lambdas, forwarded, (*followed, answer))
     keys, unread = literal_answer_keys(function)
     if unread:
         return keys, (f"{answer} ({path}) answers GET {route} with something other than a dict literal at line(s) "
                       f"{', '.join(map(str, unread))}, so this test cannot read its keys: answer with a dict literal, "
                       f"or teach answer_keys() in {THIS} to read it")
+    if _falls_off(function):
+        return keys, (f"{answer} ({path}) may end without answering GET {route} (after line {function.end_lineno}): "
+                      f"end every path with a return or an answer, or teach _ends() in {THIS} the new form")
     return keys, None
 
 
-def reshaping_lambdas(source):
-    """{"GET /path": line} for each lambda in GET_ROUTES (its literal or GET_ROUTES["/path"] = ...) whose answer is not
-    exactly another function's answer, f(...) or h._json(f(...)): such a lambda may add, drop or rename keys, which
-    answer_keys() cannot see."""
+def route_lambdas(source):
+    """{"GET /path": the lambda} for each lambda in GET_ROUTES, in its literal or as GET_ROUTES["/path"] = ..."""
     found = {}
     for node in _module_statements(ast.parse(source)):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -627,14 +666,23 @@ def reshaping_lambdas(source):
                   and target.value.id == "GET_ROUTES"):
                 entries.append((target.slice, node.value))
         for key, value in entries:
-            if not (isinstance(key, ast.Constant) and isinstance(value, ast.Lambda)):
-                continue
-            body = value.body
-            if isinstance(body, ast.Call) and isinstance(body.func, ast.Attribute) and body.func.attr == "_json":
-                body = body.args[0] if body.args and _answer_status(body) == 200 else None
-            if not isinstance(body, ast.Call):
-                found[f"GET {key.value}"] = value.lineno
+            if isinstance(key, ast.Constant) and isinstance(value, ast.Lambda):
+                found[f"GET {key.value}"] = value
     return found
+
+
+def lambda_answer(node):
+    """What a route's lambda answers with: ("keys", {...}) for a dict literal with string keys, returned or through
+    h._json(...); ("forward", None) for exactly another function's answer, f(...) or h._json(f(...)); else
+    ("reshaped", None): it may add, drop or rename keys, which this reader cannot see."""
+    body = node.body
+    if isinstance(body, ast.Call) and isinstance(body.func, ast.Attribute) and body.func.attr == "_json":
+        body = body.args[0] if body.args and _answer_status(body) == 200 else None
+    if isinstance(body, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in body.keys):
+        return "keys", {k.value for k in body.keys}
+    if isinstance(body, ast.Call):
+        return "forward", None
+    return "reshaped", None
 
 
 def unresolved(route, answer, path):
@@ -945,7 +993,7 @@ def non_status_returns(answer, status="updates.status", seen=None):
             continue
         wrong.append(f"{path}:{node.lineno}")
     if _falls_off(function):
-        wrong.append(f"{path}:{function.end_lineno}")
+        wrong.append(f"{path}:{function.end_lineno} (it may end there without a return)")
     return sorted(wrong)
 
 
@@ -1279,26 +1327,52 @@ class TestAnswersOnMadeUpFunctions(unittest.TestCase):
         g = self.function('def g(h):\n    h._json({"root": 1})\n')
         self.assertEqual(literal_answer_keys(g), ({"root"}, []))
 
-    def test_a_lambda_that_reshapes_an_answer_is_reported(self):
+    def test_what_a_route_lambda_answers_with(self):
         source = ('GET_ROUTES = {\n    "/a": lambda h, qs: h._json(states()),\n    "/b": lambda h, qs: states(),\n'
                   '    "/c": lambda h, qs: h._json({k: v for k, v in states().items() if k}),\n'
                   '    "/d": lambda h, qs: h._json(states(), 500),\n'
-                  '    "/e": lambda h, qs: h._json(states(), 200),\n}\n'
+                  '    "/e": lambda h, qs: h._json(states(), 200),\n'
+                  '    "/g": lambda h, qs: h._json({"cmd": poll(qs)}),\n}\n'
                   'GET_ROUTES["/f"] = lambda h, qs: h._json({k: 1 for k in states()})\n')
-        self.assertEqual(reshaping_lambdas(source), {"GET /c": 4, "GET /d": 5, "GET /f": 8})
+        found = {route: lambda_answer(node) for route, node in route_lambdas(source).items()}
+        self.assertEqual(found, {"GET /a": ("forward", None), "GET /b": ("forward", None),
+                                 "GET /c": ("reshaped", None), "GET /d": ("reshaped", None),
+                                 "GET /e": ("forward", None), "GET /g": ("keys", {"cmd"}),
+                                 "GET /f": ("reshaped", None)})
+        routes = served_routes(source)
+        self.assertEqual(answer_keys("/g", routes, route_lambdas(source)), ({"cmd"}, None))
+        self.assertIn("the lambda at", answer_keys("/c", routes, route_lambdas(source))[1])
 
-    def test_an_answer_made_without_return_counts_and_falling_off_the_end_cannot_be_read(self):
+    def test_an_answer_made_without_return_counts_and_a_bare_return_answers_nothing(self):
         f = self.function('def f(h, x):\n    if x:\n        h._json({"ok": 1})\n        return\n'
                           '    return h._json({"ok": 1, "root": 2})\n')
         self.assertEqual(literal_answer_keys(f), ({"ok"}, []))
-        g = self.function('def g(h, x):\n    if x:\n        return h._json({"root": 2})\n')
-        self.assertEqual(literal_answer_keys(g), ({"root"}, [3]))
+        g = self.function('def g(h, x):\n    if x == 1:\n        return h._send(400, "{}")\n    if x:\n'
+                          '        return\n    return h._json({"root": 2})\n')
+        self.assertEqual(literal_answer_keys(g), ({"root"}, [5]))
 
-    def test_a_named_handler_that_forwards_is_followed(self):
+    def test_a_function_falls_off_only_when_some_path_reaches_its_end(self):
+        ends = ['def f(h):\n    return 1\n', 'def f(h):\n    h._json({})\n',
+                'def f(h, x):\n    if x:\n        return 1\n    else:\n        raise ValueError\n',
+                'def f(h):\n    try:\n        return 1\n    except OSError:\n        return 2\n',
+                'def f(h):\n    with lock:\n        return 1\n']
+        falls = ['def f(h, x):\n    if x:\n        return 1\n',
+                 'def f(h):\n    try:\n        return 1\n    except OSError:\n        pass\n',
+                 'def f(h):\n    x = 1\n']
+        for source in ends:
+            with self.subTest(source=source):
+                self.assertFalse(_falls_off(self.function(source)))
+        for source in falls:
+            with self.subTest(source=source):
+                self.assertTrue(_falls_off(self.function(source)))
+
+    def test_a_named_handler_that_forwards_is_followed_but_not_a_plain_function(self):
         f = ast.parse('def handler(h, qs):\n    return h._json(states())\n').body[0]
+        plain = ast.parse('def poll(qs):\n    return poll_command(qs)\n').body[0]
         with mock.patch(f"{__name__}.read", return_value="def handler(h, qs): pass\ndef states(): pass\n"), \
                 mock.patch(f"{__name__}.module_file", return_value="server.py"):
             self.assertEqual(forwarded_answer(f, "server.handler"), "server.states")
+            self.assertIsNone(forwarded_answer(plain, "server.poll"))
 
     def test_read_problems_name_missing_unknown_and_unreadable_keys(self):
         problems = read_problems({"/r": {"a", "new"}}, {"/r": {"a", "gone"}}, {"/r": ({"a"}, None)})
@@ -1521,13 +1595,8 @@ class TestWorkerContracts(unittest.TestCase):
         for route, keys in EXE_READS.items():
             self.assertTrue(found.get(route), f"EXE_READERS in {THIS} finds no key the exe reads from GET {route}: has "
                                               f"the exe's accessor changed?")
-        produced = {route: answer_keys(route, self.routes) for route in EXE_READS}
-        reshaped = reshaping_lambdas(read(SERVER))
-        for route in EXE_READS:
-            if f"GET {route}" in reshaped:
-                produced[route] = (set(), f"the lambda at {SERVER}:{reshaped[f'GET {route}']} answers GET {route} with "
-                                          f"something other than another function's answer, so this test cannot read "
-                                          f"its keys: name a function that answers, or teach answer_keys() in {THIS}")
+        lambdas = route_lambdas(read(SERVER))
+        produced = {route: answer_keys(route, self.routes, lambdas) for route in EXE_READS}
         problems = read_problems(found, EXE_READS, produced)
         self.assertFalse(problems, "\n".join(problems))
 
@@ -1641,7 +1710,7 @@ class TestWorkerContracts(unittest.TestCase):
         self.assertTrue(ok, f"{PAGE} has no function command(c): page_commands() in {THIS} cannot find the dispatcher")
         self.assertTrue(handled, f"{PAGE} has function command(c), but page_commands() in {THIS} finds no command in "
                                  f"it: teach it the dispatcher's new form.")
-        keys, problem = answer_keys("/api/cmd", self.routes)
+        keys, problem = answer_keys("/api/cmd", self.routes, route_lambdas(read(SERVER)))
         self.assertIsNone(problem, problem)
         self.assertIn(COMMAND_KEY, keys, f"The worker's answer to GET /api/cmd no longer carries the command under "
                                          f"'{COMMAND_KEY}', which the page reads as c.{COMMAND_KEY}: every key "
