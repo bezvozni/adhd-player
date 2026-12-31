@@ -12,8 +12,8 @@ Interface (every backend provides the same names):
   lock_handle(f) / unlock_handle(f)  non-blocking exclusive lock on an open file (OSError when taken)
   spawn_detached(argv, cwd)  start a background process that outlives the caller, without a window
   open_player(url)           show the player as its own app window (no tabs, no address bar)
-  ensure_hotkeys(log)        keep the two global keys (volume / skip) running; True when they had to be started
-  keys_code_time()           when the keys' code last changed (file time), 0 without global keys
+  ensure_hotkeys(log)        keep the two global keys running, restarted only for new code; True when started
+  keys_code_time()           when the keys' code files were last written (a cue to look again), 0 without global keys
   system_volume()            system master volume 0..100, or None when unavailable
   set_system_volume(level)   set it; returns the new level (or None)
   system_volume_db() / set_system_volume_db(db)  the same volume in decibels (the volume flow's unit), or None

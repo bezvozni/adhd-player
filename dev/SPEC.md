@@ -767,8 +767,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
   their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
+  An update writes every file anew, so the code decides, not the file times: the keys write which code they started
+  with (a digest of `keys.py` and `desktop/windows/volume.py`) into `cache/keys-code.json`, and an update that leaves
+  both files as they were leaves the running keys alone; keys that wrote no such stamp (older copies) go by the file
+  times (#339, `test_desktop.py` `KeysRestartOnlyForNewCode`).
 - The worker checks that the keys run at most every 30 s, also while an open page keeps the style model waiting,
-  and at once when their code changed: each check lists every process on the PC (`test_worker_keys.py`).
+  and at once when their code's files changed: each check lists every process on the PC (`test_worker_keys.py`).
 - **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
   Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
 
