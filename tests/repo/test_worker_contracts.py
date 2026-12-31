@@ -207,8 +207,10 @@ OWNER_COMMANDS = {
 }
 OWNER_MODULE = "volume.owner"
 # The keys of the POST /api/cmd answer that keys.py reads, found by KEYS_READER: the worker or its volume owner must
-# still send each one (as a dict key or a JSON key in volume/owner.py or server.py). An entry outlives its last reader
-# for as long as an older keys.py may run.
+# still send each one (as a dict key or a JSON key in server.py, volume/*.py or the file of the POST /api/cmd handler).
+# This checks only that a key exists somewhere; tests/volume/test_keys_contract.py and
+# tests/desktop/test_volume_routes.py pin which answer carries which value. An entry outlives its last reader for as
+# long as an older keys.py may run.
 KEYS_READS = {
     "ok": "the command was taken (server.py's default answer, the owner's answers)",
     "error": "what went wrong: no page open (409), a bad command (400), a busy owner (503)",
@@ -216,7 +218,7 @@ KEYS_READS = {
     "said": "what the owner did with a volume command; the keys' corner label comes from it",
     "steps": "how many of a hold's sets moved Windows, in the answer to volcancel",
 }
-KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*\.\s*get\(\s*"(\w+)"'
+KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*(?:\.\s*get\(\s*|\[\s*)["\'](\w+)["\']'
 KEYS = "desktop/windows/hotkeys/keys.py"
 
 # The exe keeps the answer of POST /api/update as its update state, as it keeps that of GET /api/update: the
@@ -435,7 +437,7 @@ def served_routes(source, module="server"):
 
 
 def route_problems(found, pinned):
-    """found: served_routes() without the volume routes; pinned: ROUTES."""
+    """found: served_routes(); pinned: ROUTES."""
     problems = []
     for route in sorted(found):
         if found[route] is None:
@@ -1136,13 +1138,23 @@ def python_commands(path, source):
     return found
 
 
-def owner_commands(source):
-    """The commands volume/owner.py's COMMANDS tuple, list or set literal names, or None when it is not one."""
-    for node in _module_statements(ast.parse(source)):
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "COMMANDS" for t in node.targets):
+def owner_commands(source, follow=True):
+    """The commands volume/owner.py's COMMANDS tuple, list or set literal names (also with an annotation, or imported
+    from another module of this repository by from ... import COMMANDS), or None when it cannot be read."""
+    tree = ast.parse(source)
+    for node in _module_statements(tree):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
+            node, ast.AnnAssign) and node.value is not None else []
+        if any(isinstance(t, ast.Name) and t.id == "COMMANDS" for t in targets):
             if isinstance(node.value, (ast.Tuple, ast.List, ast.Set)) and all(
                     isinstance(item, ast.Constant) and isinstance(item.value, str) for item in node.value.elts):
                 return {item.value for item in node.value.elts}
+            return None
+    origin = imported_names(tree).get("COMMANDS", "")
+    if follow and origin.endswith(".COMMANDS"):
+        try:
+            return owner_commands(read(module_file(origin.rpartition(".")[0])), follow=False)
+        except OSError:
             return None
     return None
 
@@ -1186,18 +1198,20 @@ def answer_key_literals(source):
     return found
 
 
-def keys_read_problems(found, pinned, sent):
+def keys_read_problems(found, pinned, sent, sources=("server.py", "volume/*.py")):
     """found: {key: [lines]} keys.py reads from POST /api/cmd answers (KEYS_READER); pinned: KEYS_READS; sent:
-    answer_key_literals() of volume/owner.py and server.py."""
+    answer_key_literals() of the sources: server.py, volume/*.py and the file of the function that answers
+    POST /api/cmd."""
     problems = []
     for key in sorted(set(found) - set(pinned)):
         problems.append(f"{KEYS}:{found[key][0]} reads '{key}' from the answer of POST /api/cmd, which KEYS_READS in "
                         f"{THIS} does not list: add it, so the worker cannot stop sending it unnoticed. If that is not "
                         f"an answer the worker gives, leave its variable out of KEYS_READER.")
     for key in sorted(set(pinned) - set(sent)):
-        problems.append(f"Neither volume/owner.py nor server.py puts '{key}' into an answer any more, and {KEYS} reads "
-                        f"it from the answer of POST /api/cmd ({pinned[key]}): send it again. If it is sent in a new "
-                        f"way, teach answer_key_literals() in {THIS}.")
+        problems.append(f"No answer in {', '.join(sources)} has '{key}' any more, and {KEYS} reads it from the "
+                        f"answer of POST /api/cmd ({pinned[key]}): send it again. If the answer moved to another file, "
+                        f"add that file to the sources in {THIS}; if it is sent in a new way, teach "
+                        f"answer_key_literals().")
     return problems
 
 
@@ -1389,9 +1403,15 @@ class Handler:
         self.assertIn("cannot tell which function answers GET /api/odd", problem)
         self.assertEqual(answer_keys("/api/gone", {})[1], "the worker does not serve GET /api/gone")
 
-    def test_volume_routes_are_left_for_later(self):
+    def test_the_owners_commands_are_read_from_its_literal(self):
         self.assertEqual(owner_commands('COMMANDS = ("volup", "voldown")\n'), {"volup", "voldown"})
         self.assertIsNone(owner_commands('COMMANDS = make()\n'))
+        self.assertEqual(owner_commands('COMMANDS: tuple = ("volup",)\n'), {"volup"})
+        with mock.patch(f"{__name__}.module_file", return_value="volume/commands.py"), \
+                mock.patch(f"{__name__}.read", return_value='COMMANDS = ("volup", "voldown")\n'):
+            self.assertEqual(owner_commands('from volume.commands import COMMANDS\n'), {"volup", "voldown"})
+        lines = 'a = outcome.get("said")\nb = cancelled["steps"]\nc = answer.get(\'ok\')\nd = other.get("x")\n'
+        self.assertEqual(re.findall(KEYS_READER, lines), ["said", "steps", "ok"])
 
     def test_a_deleted_or_popped_route_cannot_be_read(self):
         for change in ('del GET_ROUTES["/a"]\n', '_gone = GET_ROUTES.pop("/a")\n'):
@@ -1874,14 +1894,18 @@ class TestWorkerContracts(unittest.TestCase):
             sent = python_commands(name, read(name))
             if sent:
                 senders[name] = sent
-        taken = owner_commands(read(module_file(OWNER_MODULE))) or set()
+        taken = owner_commands(read(module_file(OWNER_MODULE)))
+        if taken is None:                  # the owner test reports it; here the pinned commands stand in
+            taken = set(OWNER_COMMANDS)
         problems = command_problems(handled, senders, COMMANDS, COMMAND_SENDERS, taken & set(OWNER_COMMANDS))
         self.assertFalse(problems, "\n".join(problems))
 
     def test_the_worker_hands_the_volume_keys_commands_to_its_owner(self):
         taken = owner_commands(read(module_file(OWNER_MODULE)))
-        self.assertIsNotNone(taken, f"volume/owner.py has no COMMANDS literal any more: owner_commands() in {THIS} "
-                                    f"cannot tell which commands the volume owner takes")
+        self.assertIsNotNone(taken, f"{module_file(OWNER_MODULE)} has no COMMANDS literal any more: "
+                                    f"owner_commands() in {THIS} cannot tell which commands the volume owner "
+                                    f"takes. If COMMANDS moved, point OWNER_MODULE at the module that keeps it, or "
+                                    f"teach owner_commands() the new form.")
         problems = [f"The volume owner (volume/owner.py COMMANDS) no longer takes '{command}' ({why}), which keys.py "
                     f"sends: the worker would hand it to the page, which ignores it. Take it again, or say in "
                     f"OWNER_COMMANDS in {THIS} who answers it now."
@@ -1903,8 +1927,11 @@ class TestWorkerContracts(unittest.TestCase):
                 found.setdefault(key, []).append(line)
         self.assertIn("said", found, f"KEYS_READER in {THIS} finds no key keys.py reads from its answers: has the way "
                                      f"it reads them changed?")
-        sent = answer_key_literals(read(module_file(OWNER_MODULE))) | answer_key_literals(read(SERVER))
-        problems = keys_read_problems(found, KEYS_READS, sent)
+        handler_file = function_node(self.routes.get("POST /api/cmd") or "")[0]
+        sources = sorted({SERVER, *(name for name in self.tracked if re.fullmatch(r"volume/\w+\.py", name)),
+                          *([handler_file] if handler_file else [])})
+        sent = set().union(*(answer_key_literals(read(name)) for name in sources))
+        problems = keys_read_problems(found, KEYS_READS, sent, sources)
         if problems:
             self.fail("\n".join(problems))
 
