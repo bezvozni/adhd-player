@@ -1212,6 +1212,9 @@ let audibleTime=null;
    is the blob), streaming (src is the worker's address). An element is given its src only once,
    so the playing track's source never changes (H9). Past HOLD_BUDGET held in all, a further file streams too. */
 const WARM_BEFORE_END_S=3;   // the next track's file wakes this long before the current one ends (#452)
+// The level it wakes at: -80 dB, unheard. Not muted, nor 0: Chromium can give a muted player no audio output
+// (SuspendMutedAudio), and the output may be what has to wake.
+const WARM_VOLUME=1e-4;
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
 B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map(),
@@ -1309,20 +1312,21 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       a.addEventListener('error',()=>{ stallEnded(a,t.videoId,'left'); volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
   },
   // A file that sat paused for minutes takes 0.2-0.7 s to sound after play() in the window (worker.log audio_ms, #452),
-  // and a track end has no track left that plays on meanwhile, as a skip has (#100). So the next track's file plays
-  // muted a few seconds before the current one ends and pauses at its start once it sounds: at the end it starts
-  // awake. Only a held file: a stream would begin loading here.
+  // and a track end has no track left that plays on meanwhile, as a skip has (#100). So the next track's file plays,
+  // unheard (WARM_VOLUME), a few seconds before the current one ends and pauses at its start once it sounds: at the
+  // end it starts awake. Only a held file: a stream would begin loading here.
   warmNext(a){
     if(a.warmedNext||!(a.duration-a.currentTime<WARM_BEFORE_END_S)) return;
-    a.warmedNext=true;
     const t=q[0]??exploratoryChoice(cur), n=t&&this.files.get(t.videoId);
-    if(!n||n===a||n===handoff?.audio||!n.held||!n.paused||n.warming) return;
-    n.warming=true; n.muted=true;
+    if(!n||n===a||n===handoff?.audio||!n.held||!n.paused||n.warming) return;   // a file held later still wakes
+    a.warmedNext=true;
+    n.warming=true; n.volume=WARM_VOLUME;
     n.play()?.catch?.(()=>this.cool(n));
+    setTimeout(()=>this.cool(n),2000);   // a file that never sounds is not left waking
   },
   cool(n){
     if(!n.warming) return;
-    n.warming=false; n.pause(); n.muted=false;
+    n.warming=false; n.pause(); n.volume=gainLinear();
     if(n.currentTime) n.currentTime=0;
   },
   load(t){ if(!LIVE.alive()) return;
@@ -1336,7 +1340,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause();
     this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
-    if(a.warming){ a.warming=false; a.muted=false }   // it plays for real now, from its start (below)
+    if(a.warming){ a.warming=false; a.volume=gainLinear() }   // it plays for real now, heard, from its start (below)
     a.warmedNext=false;
     if(!HOLD&&(a.preloadFailed||a.error)){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
@@ -1862,7 +1866,7 @@ function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
 function applyGain(db=gainDb){
   if(!Number.isFinite(db)) return;
   const was=gainDb; gainDb=clampGain(db);
-  const v=gainLinear(); for(const a of B.local.files.values()) a.volume=v;
+  const v=gainLinear(); for(const a of B.local.files.values()) if(!a.warming) a.volume=v;   // a waking file stays unheard
   renderVolume();
   if(Math.abs(gainDb-was)>0.001) reportVolume();
 }
@@ -2039,6 +2043,8 @@ LIVE.handover=()=>{
   // Finish the gesture first: the host tries again a second later. So it does while a skip waits for the next track
   // to sound (issue #100): the track left plays on meanwhile, and only one generation may stop it.
   if(altxGesture||altxTransition||handoff) return null;
+  // A file waking for the next track (#452) finishes first, within a second: older code would play it unheard.
+  if([...B.local.files.values()].some(a=>a.warming)) return null;
   // The newer page fetches what is not held yet itself (#346): this page's fetches would hold connections for nothing.
   for(const control of B.local.fetching.values()) control.abort();
   B.local.fetching.clear();
