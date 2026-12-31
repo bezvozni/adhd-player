@@ -3626,6 +3626,34 @@ async function testNextCarriesWhatPlayed(){
   p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
   assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
 }
+// Issue #441: a burst of quick skips used every option of the worker's last answer, and the next skip waited 15-20 s
+// for a busy worker while the track left played on. The worker now sends spares, the next best options after the
+// answer's own; the page takes one at once when the answer is used up, never while an option of it is left.
+async function testSkipBurstTakesASpare(){
+  const p=gestureHarness(); await p.start();
+  p.run(`var nextAsks=0, track=id=>({queue_id:-Math.random(),videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id});
+    api=(url,body)=>{ calls.push({url,body});
+      if(url.startsWith('/api/next')){ nextAsks++; return nextAsks===1?Promise.resolve({single_next:true,discovery_reserve:2,
+        tracks:[track('n1')],exploration:[track('e1'),track('e2')],spare:[track('s1'),track('s2')]}):new Promise(()=>{}) }
+      return Promise.resolve({}) }`);
+  p.run('q=[]; exploration=[]; refill()'); await settle(); p.tick(1000); await settle();
+  assert.equal(p.run('nextAsks'),1);
+  assert.deepEqual(JSON.parse(p.run('JSON.stringify(spareOptions.map(t=>t.videoId))')),['n1','e1','e2','s1','s2']);
+  const skip=async()=>{ p.run('nextTrack("early")'); await settle() };
+  const seen=[];
+  for(let i=0;i<5;i++){ await skip(); seen.push(p.run('cur?.videoId')) }
+  assert.equal(seen[0],'n1','The answer\'s own track first');
+  assert.deepEqual(new Set(seen.slice(1,3)),new Set(['e1','e2']),'then its options, chosen as before');
+  assert.deepEqual(seen.slice(3),['s1','s2'],'and only then the spares, in the worker\'s order, without waiting for an answer');
+  assert.equal(p.run('trackWait'),null,'Nothing waits for the worker');
+  await skip();
+  assert.equal(p.run('cur?.videoId'),'s2','With every spare played the skip waits for the worker, as before');
+  assert.notEqual(p.run('trackWait'),null);
+  // A spare never comes back once played, also from an older answer, and a guest page has none.
+  assert.equal(p.run("usableSpares(null).length"),0);
+  p.run("keepSpares([track('s1'),track('s3')])");
+  assert.deepEqual(JSON.parse(p.run('JSON.stringify(usableSpares(null).map(t=>t.videoId))')),['s3']);
+}
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
 // plays it from a blob: URL. A track to start that is not held yet plays at once from the worker's address (#379).
@@ -4219,6 +4247,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipKeepsTheTrackUntilTheNextSounds();
   await testTracksPlayFromMemory();
   await testNextCarriesWhatPlayed();
+  await testSkipBurstTakesASpare();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`

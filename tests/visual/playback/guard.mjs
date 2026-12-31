@@ -3,7 +3,7 @@
 // worker that is as slow as the owner's busy one: one connection per request (Connection: close, as the worker's
 // HTTP/1.0), /api/next 8-25 s, /api/event 7-13 s, /api/stats 3-5 s, audio sent slowly after a first-byte delay, and
 // Range answers capped at 1 MiB. The audio is synthetic Opus made with ffmpeg. Random skips (the skip key's `altx`, as
-// keys.py sends it), quick bursts of skips
+// keys.py sends it), quick bursts of skips (once a run four presses a second apart, #441)
 // and natural track ends, for MINUTES minutes per seed. It measures from inside the page, every 50 ms, the time from
 // each skip to the next track sounding, every silence after the first start and every stall of the playing track,
 // and fails when playback breaks:
@@ -171,10 +171,18 @@ async function run(media, seed) {
   });
   await page.evaluate(() => { const b = document.getElementById('startbtn'); if (b && !b.hidden) b.click() });
 
-  const end = Date.now() + MINUTES * 60000;
-  let presses = 0;
+  const end = Date.now() + MINUTES * 60000, burstAt = Date.now() + 60000;
+  let presses = 0, burst = false;
   while (Date.now() < end) {
     await sleep(rand() < 0.15 ? between(500, 1500) : between(2000, 25000));
+    // Once a run, four presses a second apart, as a listener leafing through: they used every option of the worker's
+    // last answer, and the fourth skip waited 15-20 s for its next one (#441). They come 2 s after the press before,
+    // so that none of them is a quick second tap.
+    if (!burst && Date.now() > burstAt) {
+      burst = true; await sleep(2000);
+      for (let i = 0; i < 4; i++) { const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(1000) }
+      continue;
+    }
     if (rand() >= 0.7) continue;
     const now = Date.now();
     // Sometimes two presses 0.8 s apart reach the page together and in the wrong order, as when the worker was slow

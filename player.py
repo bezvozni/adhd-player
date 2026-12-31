@@ -90,6 +90,7 @@ _started_guard = threading.Lock()
 _started = set()   # (database, videoId) of the starts recorded since a selection last read the exclusions
 _open_views = 0    # queue views in flight: they read the database without any lock
 _EXPLORATION_POOL = 96
+SPARE_OPTIONS = 4   # options offered beyond the reserve, for a burst of skips (#441)
 _GENERIC_SOURCES = {'', 'youtube_recommendations'}
 
 
@@ -361,17 +362,25 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
                           trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'], mode=mode)
     chosen = _diverse_pick(bets, reserve, cluster_by_id, reserve_explore=(mode == 'source_only'))
+    # Spares (#441): the next best options after the chosen ones, marked `spare`. The page takes one only once every
+    # option of this answer has played, so a third or fourth quick skip sounds at once instead of waiting for a busy
+    # worker's next answer; while options are left, the page chooses among the same ones as before.
+    chosen_ids = {t['videoId'] for t in chosen}
+    spares = [t for t in _diverse_pick(bets, reserve + SPARE_OPTIONS, cluster_by_id, reserve_explore=(mode == 'source_only'))
+              if t['videoId'] not in chosen_ids][:SPARE_OPTIONS]
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=origins.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
-    by_id = {t['videoId']: t for t in chosen}
+    by_id = {t['videoId']: t for t in chosen + spares}
     with music._lock:
         artwork = catalog.artwork_urls(con, by_id)
         return [dict(t, queue_id=-(secrets.randbits(52) or 1),
                      exploratory=bool(plan['skip_burst']) or profile['selection_trust']<=50,
-                     distances=distances[t['videoId']], sources=source_graph.sources_for(con, t['videoId']),
+                     distances=distances.get(t['videoId'], {}), sources=source_graph.sources_for(con, t['videoId']),
                      start_fraction=_start_fraction(t, plan['rapid_skipping']),
-                     excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], [])) for t in chosen]
+                     excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
+                     **({'spare': True} if spare else {}))
+                for spare, group in ((False, chosen), (True, spares)) for t in group]
 
 
 def _eligible_committed(con, committed, current, unavailable):
@@ -458,7 +467,8 @@ def _remembered_options():
     options = [fresh(t, queue_id=-(secrets.randbits(52) or 1)) for t in options]
     if not planned and not options:
         return None
-    return {**answer, 'tracks': planned, 'exploration': options, 'single_next': True, 'skip_burst': 0,
+    # Spares are not carried over: what played since is checked above for the options only (#441).
+    return {**answer, 'tracks': planned, 'exploration': options, 'spare': [], 'single_next': True, 'skip_burst': 0,
             'discovery_reserve': play_queue.DISCOVERY_RESERVE}
 
 
@@ -588,6 +598,8 @@ def _next_tracks(n, current, view, explore, settled):
                     plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
                 reserve = plan['discovery_reserve']
                 options = _exploration_options(con, current, blocked, parked, plan, profile, playable)
+                spares = [t for t in options if t.get('spare')]
+                options = [t for t in options if not t.get('spare')]
                 planned = []
                 if trust > .5 or plan['skip_burst'] or not options:
                     eligible = _not_started(list(_eligible_committed(con, committed, current, unavailable)))
@@ -604,7 +616,9 @@ def _next_tracks(n, current, view, explore, settled):
                         options = (accepted[1:] + play_queue.alternating_stakes(options,
                                    low_first=plan['next_low'], primary_since_soundcloud=plan['primary_since_soundcloud']))[:reserve]
                 # A track that started while this selection ran is not offered again.
+                taken = {t['videoId'] for t in planned + options}
                 answer = {**profile, 'tracks': _not_started(planned), 'exploration': _not_started(options),
+                          'spare': _not_started([t for t in spares if t['videoId'] not in taken]),
                           'selection_depth': 1, 'single_next': True,
                           'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
                 _remember_options(answer)

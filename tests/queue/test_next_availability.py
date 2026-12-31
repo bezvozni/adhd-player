@@ -300,11 +300,20 @@ class Library(unittest.TestCase):
             answer = player.next_tracks(**kwargs)
         return answer, list(self.prefetched)
 
+    def assert_same_offer(self, new, old):
+        """The same answer as the old logic, which offered no spares (#441). The spares come on top: none of them is
+        offered already, and the options and their order stay what they were, so the page chooses as before."""
+        self.assertEqual(old.get('spare'), [])
+        offered = {t['videoId'] for t in new['tracks'] + new['exploration']}
+        self.assertFalse(offered & {t['videoId'] for t in new['spare']})
+        self.assertLessEqual(len(new['spare']), player.SPARE_OPTIONS)
+        self.assertEqual({**new, 'spare': []}, old)
+
     def assert_same_request(self, label, **kwargs):
         old, old_prefetch = self.request(True, label + '-old.sqlite', **kwargs)
         new, new_prefetch = self.request(False, label + '-new.sqlite', **kwargs)
         self.assertEqual([t['videoId'] for t in new['exploration']], [t['videoId'] for t in old['exploration']])
-        self.assertEqual(new, old)
+        self.assert_same_offer(new, old)
         self.assertEqual(new_prefetch, old_prefetch)
         return new, new_prefetch
 
@@ -316,7 +325,9 @@ class SamePlayableTracks(Library):
             with self.subTest(current=current):
                 view, prefetch = self.assert_same_request('dense' + current, current=current, view=True, explore=True)
                 self.assertEqual(len(view['exploration']), view['discovery_reserve'])
-                self.assertTrue(all(t['audio_storage'] == 'google_drive' for t in view['exploration']))
+                self.assertEqual(len(view['spare']), player.SPARE_OPTIONS, 'a burst of skips has spares (#441)')
+                self.assertTrue(all(t.get('spare') for t in view['spare']))
+                self.assertTrue(all(t['audio_storage'] == 'google_drive' for t in view['exploration'] + view['spare']))
                 self.assertGreater(len(prefetch), 2)     # several chunks were walked, two requests for each
 
     def test_sparse_drive_library_is_walked_to_the_end_the_same_way(self):
@@ -346,7 +357,7 @@ class SamePlayableTracks(Library):
             con.commit()
         old, old_prefetch = self.request(True, 'gaps-old.sqlite', current='v0000000033', view=True, explore=True)
         new, new_prefetch = self.request(False, 'gaps-new.sqlite', current='v0000000033', view=True, explore=True)
-        self.assertEqual(new, old)
+        self.assert_same_offer(new, old)
         self.assertTrue(new_prefetch)
         self.assertLessEqual(set(new_prefetch), set(old_prefetch))
         self.assertLessEqual(len(new_prefetch), len(old_prefetch))
