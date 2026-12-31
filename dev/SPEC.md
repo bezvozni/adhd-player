@@ -231,7 +231,8 @@ handler does, so time before that (the connection, the thread start) shows only 
   give-up on the same track reports it again and skips it. With
   nothing buffered the page keeps waiting on the track, with "Waiting for audio…", and looks again every 2 s. A
   pause stops the count and Resume starts it again; a start the browser refused waits for **Play music** instead; a
-  page replaced in place watches the track again (issue #98; `test_player.cjs`, `test_unheard.py`). Among options
+  page replaced in place, and a skip taken back (2.3), watch the track again (issue #98; `test_player.cjs`,
+  `test_unheard.py`). Among options
   with equal scores the page prefers one whose audio is buffered; which options are offered stays the worker's choice.
 
 ### 2.2 Events the page reports

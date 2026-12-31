@@ -1533,6 +1533,7 @@ function restoreAltx(){
   }
   nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
+  if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
   status('Previous track restored · Jumped ahead 30% of the remaining time');
 }
 function altx(){
