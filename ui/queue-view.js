@@ -426,7 +426,9 @@ export function mount(host){
   function renderChart(){
     const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();
     const list=$('track-list'), currentRow=$('track-current');
-    if(list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
+    // A page whose code was replaced in place gets one stand-in node for every id (#372): it draws nowhere, and a node
+    // cannot go inside itself.
+    if(list!==currentRow&&list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
     if(!host.cur()){
       currentRow.dataset.key='';
       currentRow.dataset.hide='';
