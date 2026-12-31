@@ -162,12 +162,13 @@ def boundary_problems(found, allowed, known):
         if (a, b) not in found:
             problems.append(
                 f"('{a}', '{b}') in KNOWN_CROSSINGS in {MAP}: the crossing is gone (no file of {a} imports a file of "
-                f"{b} any more): delete it from KNOWN_CROSSINGS, so it cannot come back unnoticed, and fix the comment "
-                f"above it if that comment also explains other pairs.")
+                f"{b} any more): delete it from KNOWN_CROSSINGS, so it cannot come back unnoticed, with its comment "
+                f"(if the comment also explains other pairs, take out only what it says about this one).")
         if b in allowed.get(a, ()):
             problems.append(
                 f"('{a}', '{b}') is in KNOWN_CROSSINGS and ALLOWED['{a}'] allows '{b}' in {MAP}: an allowed link is "
-                f"not a crossing: delete it from KNOWN_CROSSINGS.")
+                f"not a crossing: delete it from KNOWN_CROSSINGS, with its comment (or only what that comment says "
+                f"about this pair).")
     return problems
 
 
@@ -183,7 +184,8 @@ def folder_module(path, home):
 
 def map_problems(production, modules, home, mixed, allowed, known):
     """What is wrong with the map itself: a production file without a module, an entry for a file that is gone, a
-    name that is not a module, a module without an ALLOWED row, and a module allowed to import the developer tools."""
+    name that is not a module, a module without an ALLOWED row, a module allowed to import the developer tools, and a
+    listed crossing into them."""
     problems = []
     for path in production:
         if path not in home:
@@ -242,11 +244,11 @@ _API = re.compile(r"/api(?:/[A-Za-z0-9_\-./]*)?(?![A-Za-z0-9_])")
 # The start of a URL that reaches the worker: its address on this machine, or a path relative to the page. The page is
 # served at /, and fetch, an iframe's src and the like resolve a relative URL against the page, not against the
 # block's own /ui/<name>.js, so 'api/x', './api/x' and '../api/x' all reach /api/x.
-_LOOPBACK = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?=/)")
-# An origin (scheme://host or //host) right before an /api path: the path is on that server, which is the worker only
-# when the host is this machine.
-_ORIGIN_BEFORE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//([^/\s]*)$")
-_LOOPBACK_HOST = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?")
+_LOOPBACK = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?=/)", re.IGNORECASE)
+# An origin (scheme://host or //host) earlier in the same URL as an /api path: the path is on that server, which is
+# the worker only when the host is this machine (host names are case-insensitive).
+_ORIGIN_BEFORE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//([^/\s?#]*)\S*\Z")
+_LOOPBACK_HOST = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", re.IGNORECASE)
 _DOTS = re.compile(r"(?:\.\.?/)+")
 _PATH = re.compile(r"/?[A-Za-z0-9_\-./]*")
 
@@ -356,9 +358,9 @@ def worker_routes(server_source):
 
 def string_worker_paths(text, routes):
     """The worker paths one JavaScript string (or one literal part of a template) reaches, query strings dropped:
-    an /api path anywhere in it, unless another server's origin stands right before it; and at its start, after the worker's own address or ./ and ../, an /api path or a
-    route of the worker (routes: worker_routes()), with or without its leading "/". A relative path without a "/" or
-    a "?" ('video', 'api') is a word, not a URL."""
+    an /api path anywhere in it, unless it is part of a URL on another server; and at its start, after the worker's
+    own address or ./ and ../, an /api path or a route of the worker (routes: worker_routes()), with or without its
+    leading "/". A relative path without a "/" or a "?" ('video', 'api') is a word, not a URL."""
     found = set()
     for match in _API.finditer(text):
         origin = _ORIGIN_BEFORE.search(text, 0, match.start())
@@ -560,7 +562,7 @@ class TestBoundariesOnMadeUpMaps(unittest.TestCase):
         [problem] = boundary_problems({}, self.ALLOWED, {("keys", "volume")})
         self.assertIn("the crossing is gone", problem)
         self.assertIn("delete it from KNOWN_CROSSINGS", problem)
-        self.assertIn("fix the comment above it", problem)
+        self.assertIn("with its comment", problem)
 
     def test_a_known_crossing_that_is_allowed_is_redundant(self):
         found = crossings([("keys.py", 9, "core.py")], self.HOME)
@@ -642,6 +644,9 @@ class TestUiOnMadeUpBlocks(unittest.TestCase):
         source = ("a('https://example.com/api/x');b('//cdn.example.com/api/y');\n"
                   "c('http://localhost:8791/api/z');d('see /api/w here');\n")
         self.assertEqual(self.paths(source), {"/api/z": [2], "/api/w": [2]})
+        # Deeper on another server, a loopback host in capitals, and a line break between an origin and a path.
+        source = ("a('https://ex.com/v2/api/y');b('http://LocalHost:8791/api/up');\nc(`see //notes\n/api/x`);\n")
+        self.assertEqual(self.paths(source), {"/api/up": [1], "/api/x": [2]})
 
     def test_a_path_relative_to_the_page_counts(self):
         # The page is served at /, so 'api/x' reaches /api/x; a lone word is not a URL.
