@@ -728,13 +728,19 @@ class Packages(unittest.TestCase):
         self.assertEqual(self.sync(), 0)
         self.assertIn("packages not updated: OSError: offline", self.log.call_args.args[0])
 
-    def test_the_restart_helper_installs_before_the_worker_starts(self):
+    def test_the_restart_helper_installs_before_the_worker_starts_and_holds_the_lock_meanwhile(self):
+        import desktop
         order = []
-        with mock.patch.object(updates, "sync_packages", side_effect=lambda: order.append("packages")), \
-             mock.patch.object(updates.subprocess, "Popen", side_effect=lambda *a, **k: order.append("worker")), \
-             mock.patch("desktop.is_locked", side_effect=lambda path: order.append("lock free") or False):
-            updates._restart_main("1")
-        self.assertEqual(order, ["lock free", "packages", "worker"])
+        lock = self.root / "cache" / "worker.lock"
+
+        def packages(root, log):
+            order.append(("packages", desktop.is_locked(str(lock))))
+        with mock.patch.object(updates, "sync_packages", side_effect=packages), \
+             mock.patch.object(updates, "_pid_alive", return_value=False), \
+             mock.patch.object(updates, "_start_worker", side_effect=lambda log, root: order.append("worker")):
+            updates._restart_main("1", root=self.root, log=lambda msg: None)
+        self.assertEqual(order, [("packages", True), "worker"], "nothing else starts a worker on half-installed packages")
+        self.assertFalse(desktop.is_locked(str(lock)), "the lock is free again for the new worker")
 
 
 if __name__ == "__main__":
