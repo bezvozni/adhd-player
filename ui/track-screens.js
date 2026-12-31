@@ -26,7 +26,7 @@ export function mount(host, saved){
   const SLOT=12;                    // seconds a screen keeps the focus
   // The share of the stage the large screen takes: a video needs height, text needs width.
   const BIG={clip:[.56,.76],live:[.56,.76],lyrics:[.66,.56],genius:[.6,.56]};
-  const GAP=6;
+  const GAP=6, COLUMN_MIN=90;
   const GLIDE={duration:600,easing:'ease-in-out'};
   const ASK_EVERY=3000, MISSING_WAIT=60000;   // ms between asks while the worker is still looking; after a 404
   const ANSWER_WAIT=60000;                    // ms after which an unanswered question no longer holds up the next
@@ -101,6 +101,22 @@ export function mount(host, saved){
   // ---- where each screen goes: always its own corner; the row with the large screen is taller, and that screen wider ----
   function layout(screens,focus,width,height){
     if(!screens.length||!focus) return {};
+    // A tall stage (the docked playlist's room under the cards, #382) stacks the screens in one column, in the order
+    // of their corners: the large one takes half the height (a video no more than its 16:9 picture), the others share
+    // the rest, and those that would be lower than COLUMN_MIN go, from the bottom.
+    if(screens.length>1&&height>=1.3*width&&width>=200){
+      let shown=[...screens].sort((a,b)=>PLACE[a][1]-PLACE[b][1]||PLACE[a][0]-PLACE[b][0]);
+      // A large video is no taller than its 16:9 picture, so it is not cut to a narrow slice.
+      const big=()=>Math.round(Math.min((height-GAP*(shown.length-1))*.5,(focus==='clip'||focus==='live')?width*9/16:Infinity));
+      while(shown.length>1&&(height-big()-GAP*(shown.length-1))/(shown.length-1)<COLUMN_MIN){
+        const drop=shown.findLastIndex(name=>name!==focus); shown.splice(drop,1);
+      }
+      if(shown.length===1) return {[focus]:{x:0,y:0,w:width,h:height}};
+      const large=big(), small=Math.floor((height-large-GAP*(shown.length-1))/(shown.length-1)), rects={};
+      let y=0;
+      for(const name of shown){ const h=name===focus?large:small; rects[name]={x:0,y,w:width,h}; y+=h+GAP }
+      return rects;
+    }
     if(screens.length===1||width<460||height<190) return {[focus]:{x:0,y:0,w:width,h:height}};
     const [bigW,bigH]=BIG[focus], fr=PLACE[focus][1];
     const rows=[0,1].map(r=>screens.filter(name=>PLACE[name][1]===r)).filter(row=>row.length);
