@@ -430,6 +430,9 @@ class VideoTests(Base):
         for title, artist, song, channel, good in (
                 ("What's Up - 4 Non Blondes (Live)", "4 Non Blondes", "What's Up", "Someone", True),
                 ("The Who - My Generation, 8 June 1967 live", "The Who", "My Generation", "Someone", True),
+                ("Mira Vale - Liar (Part II) (Live)", ARTIST, TITLE, ARTIST, False),
+                ("Mira Vale - Liar, Pt. 2 (Live)", ARTIST, TITLE, ARTIST, False),
+                ("Mira Vale - Liar - Part II (Live)", ARTIST, TITLE, ARTIST, False),
                 ("Metallica - The Unforgiven III (Live)", "Metallica", "The Unforgiven", "Metallica", False),
                 ("Iron Maiden (Live Long Beach Arena)", "Iron Maiden", "Iron Maiden", "Iron Maiden", True),
                 ("Iron Maiden (Live Long Beach Arena)", "Iron Maiden", "Iron Maiden", "Someone", False)):

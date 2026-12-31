@@ -29,8 +29,9 @@ LIVE_MAX_RATIO = 3
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CLIP_MAX_RATIO, CLIP_MIN_RATIO = 3, .5   # a clip's length against the song's
 # After the song's title, in the same part of the video's title: another song ("The Unforgiven II"), but not a date
-# ("My Generation, 8 June 1967").
-SEQUEL = r"(((part|pt|vol) )?(ii|iii|iv|vi|vii)( |$)|(part|pt|vol) [2-9]( |$)|[2-9]($| official| live))"
+# ("My Generation, 8 June 1967"). A "Part II" counts in brackets or after a dash as well.
+PART = r"(part|pt|vol) (ii|iii|iv|vi|vii|[2-9])( |$)"
+SEQUEL = r"((ii|iii|iv|vi|vii)( |$)|[2-9]($| official| live))"
 CLIP_SKIP = ("lyric", "lyrics", "audio", "visualizer", "visualiser", "live", "concert", "cover", "karaoke",
              "reaction", "slowed", "sped up", "nightcore", "8d", "instrumental", "remix", "full album", "teaser", "trailer",
              "making of", "behind the scenes", "dance practice",
@@ -117,7 +118,8 @@ def names_song(name, title, artist, own=False):
     song = match.normalise(title)
     if not match.contains(name, title):
         return False
-    if any(re.search(rf"(^| ){re.escape(song)} {SEQUEL}", part) for part in match.parts(name)):
+    if re.search(rf"(^| ){re.escape(song)} {PART}", match.loose(name)) or any(
+            re.search(rf"(^| ){re.escape(song)} {SEQUEL}", part) for part in match.parts(name)):
         return False
     if song not in map(match.normalise, match.name_forms(artist)):
         return True
