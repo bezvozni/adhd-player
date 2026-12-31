@@ -33,7 +33,9 @@ that stops repeating for 1.1 s is forgotten, and taken up again, without a tap, 
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
-cache/keys.log gets one line per tap and pause, with the worker's answer and how long it took (#340).
+cache/keys.log gets one line per tap and pause, with the worker's answer and how long it took (#340); a press the
+keyboard showed but no key event brought (another program took it) gets an "unheard" line with the program in front,
+and a program run as administrator coming to the front gets one line saying whether the helper hands keys over (#470).
 """
 import collections
 import hashlib
@@ -77,6 +79,8 @@ SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": 
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
+UNHEARD_TICKS = 2                      # ticks in a row the real keyboard shows a player key down that no event brought
+FRONT_AGAIN_MS = 600000                # the same administrator program in front is logged again after 10 minutes
 # A held key repeats (only the key pressed last), and the helper hands the repeats over too. With the usual keyboard
 # settings the first repeat comes within 1 s and the next ones faster, so a handed key the keys cannot read on the
 # keyboard, with no key_down for REPEAT_GAP_MS, is taken as let go. Slower repeats exist (Filter Keys, or a keyboard at
@@ -259,6 +263,11 @@ class Keys:
         # player key -> why its press will end without a tap (#440). Only the skip key's reason is logged; the volume
         # key's (a shortcut, the mouse) are kept the same way in case it logs one day.
         self.dropped = {}
+        # #470: the program in front (run() sets it), and player key -> ticks in a row the real keyboard showed it
+        # down while no key event brought it, so a press that never reached the keys leaves a line saying where.
+        # A key counts only once the keyboard has shown it up since the keys started, so keys started (or restarted
+        # after an update) while Ctrl is held blame nobody.
+        self.front, self.unheard, self.seen_up = "", {}, set()
 
     def key_down(self, vk, now, handed=False):
         since = now - self.last_down.get(vk, -REPEAT_GAP_MS)
@@ -381,6 +390,7 @@ class Keys:
             self._answered(what, outcome, now, ms)
         self._check_held(now)
         self._check_repeats(now)
+        self._check_unheard()
         if (self.held is not None and self.vol in self.down and self.vol in self.tap
                 and any(self.held(button) for button in MOUSE_BUTTONS)):
             # Ctrl+click as a key: this also catches a click that Raw Input did not report (its mouse registration
@@ -456,6 +466,28 @@ class Keys:
                 return                          # windows_unknown: nothing raised, and nothing known about the music
         self._show(text, 1)
         self.said_until = now + SAID_MS
+
+    def _check_unheard(self):
+        """A player key the real keyboard shows down on UNHEARD_TICKS ticks in a row, with no key event for it (#470):
+        a program took the press before Raw Input (a low-level keyboard hook that swallows it, or the keyboard focus
+        held elsewhere), so the keys log it once, with the program in front. A press over an administrator window,
+        where only the helper hands keys over, may leave such a line or none, as far as the keys can read the keyboard
+        there (front_line logs such a window when it comes to the front). The program named is the one in front when
+        the line is written: a key pressed in one window and still held after another came to the front names the
+        second."""
+        if self.held is None:
+            return
+        for vk in (self.vol, self.skip):
+            if not self.held(vk):
+                self.seen_up.add(vk)
+            if vk in self.down or vk not in self.seen_up or not self.held(vk):
+                self.unheard.pop(vk, None)
+                continue
+            self.unheard[vk] = self.unheard.get(vk, 0) + 1
+            if self.unheard[vk] == UNHEARD_TICKS:
+                name = "volume" if vk == self.vol else "skip"
+                front = f" (in front: {self.front})" if self.front else ""
+                self.log(f"press {name} unheard: the keyboard shows it down, but no key event came{front}")
 
     def _check_held(self, now):
         """Windows delivers no release made over an administrator's window or on the secure desktop (#261). A key the
@@ -658,6 +690,24 @@ class Sender:
 _log_lock = threading.Lock()
 
 
+def front_line(name, elevated, helper_running, helper_installed):
+    """The keys.log line for the program that came to the front, or None (#470). A program run as administrator gets
+    no key events through to an ordinary program (UIPI), so the player keys reach the keys there only through the
+    administrator helper (docs/adr/0008); elevated None means its rights could not be read, which mostly means it runs
+    as administrator too."""
+    if elevated is False:
+        return None
+    what = "runs as administrator" if elevated else "has rights these keys cannot read (mostly: runs as administrator)"
+    if helper_running:
+        helper = "the administrator helper is running and hands the player keys over"
+    elif helper_installed:
+        helper = "the administrator helper is turned on but not running yet"
+    else:
+        helper = ("the administrator helper is off, so the player keys do nothing there; turn it on in the tray menu, "
+                  "Клавиши поверх окон администратора")
+    return f"in front: {name or 'a program'} {what}: {helper}"
+
+
 def log(line, path=None, max_bytes=None):
     """One line in cache/keys.log. At LOG_MAX_BYTES the file moves to keys.log.1 (one older file kept); when a reader
     holds a file so that it cannot move (Windows), the line still goes in, and past twice the cap the file starts over
@@ -785,6 +835,60 @@ def run():  # pragma: no cover - Windows only
     def held(vk):
         return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+
+    def front_of(window):
+        """The program of a window, and whether it runs as administrator (None when its rights cannot be read)."""
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        process = kernel32.OpenProcess(0x1000, False, pid.value)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return "", None
+        try:
+            path, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            name = Path(path.value).name if kernel32.QueryFullProcessImageNameW(process, 0, path,
+                                                                                 ctypes.byref(size)) else ""
+            token = wintypes.HANDLE()
+            if not advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):   # TOKEN_QUERY
+                return name, None
+            try:
+                elevation, got = wintypes.DWORD(), wintypes.DWORD()
+                if not advapi32.GetTokenInformation(token, 20, ctypes.byref(elevation), 4, ctypes.byref(got)):
+                    return name, None                                        # 20: TokenElevation
+                return name, bool(elevation.value)
+            finally:
+                kernel32.CloseHandle(token)
+        finally:
+            kernel32.CloseHandle(process)
+
+    front = {"window": None, "told": {}}
+
+    def watch_front(now):
+        """#470: which program is in front, for the keys' unheard line, and one line when it runs as administrator."""
+        window = user32.GetForegroundWindow()
+        if window == front["window"]:
+            return
+        front["window"] = window
+        try:
+            name, elevated = front_of(window) if window else ("", False)
+        except OSError as error:                         # never at the cost of the keys' tick
+            log(f"error reading the program in front: {error}")
+            name, elevated = "", False
+        keys.front = name
+        line = front_line(name, elevated, bool(user32.FindWindowW(None, HELPER_TITLE)), HELPER.is_file())
+        if line and now - front["told"].get(name, -FRONT_AGAIN_MS) >= FRONT_AGAIN_MS:
+            front["told"][name] = now
+            log(line)
+
     kernel32.OpenEventW.restype = ctypes.c_void_p
     kernel32.OpenEventW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
     kernel32.SetEvent.argtypes = kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
@@ -858,6 +962,7 @@ def run():  # pragma: no cover - Windows only
                 listen_to_mouse(hwnd)
             elif msg == WM_TIMER:
                 now = time.monotonic() * 1000
+                watch_front(now)
                 keys.tick(now)
                 listen_to_mouse(hwnd)
                 helper(hwnd, now)
