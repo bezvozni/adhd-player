@@ -244,7 +244,7 @@ class Failures(Swap):
             swap.swap(folder, self.root)
         self.assertTrue(swap.undo(self.root))
         self.check_put_back(before)
-        self.assertTrue(swap.undo(self.root))       # again: nothing changes
+        self.assertFalse(swap.undo(self.root))      # again: it is done, nothing changes
         self.assertEqual(tree(self.root), before)
 
     def test_a_process_that_dies_after_the_last_file_is_finished_at_the_next_start(self):
@@ -347,6 +347,247 @@ class Case(Swap):
         swap.swap(self.staged(), self.root)
         self.assertEqual(self.names("ui"), ["card.js"])
         self.assertEqual((self.root / "ui/card.js").read_text(encoding="utf-8"), BASE["ui/card.js"])
+
+
+class Guards(Swap):
+    def test_a_delete_the_previous_update_did_not_bring_is_refused(self):
+        self.installed()
+        self.put({"mine.txt": "mine"})
+        folder = self.staged()
+        for deletes in (["mine.txt"], ["ui/Card.js"]):
+            plan = {"writes": ["ui/card.js"], "deletes": deletes}
+            with self.subTest(deletes=deletes), self.assertRaises(swap.SwapError):
+                swap.swap(folder, self.root, plan=plan)
+        self.assertEqual((self.root / "mine.txt").read_text(encoding="utf-8"), "mine")
+
+    def test_a_delete_that_is_the_same_file_as_a_write_on_windows_is_refused(self):
+        old = dict(BASE, **{"ui/Card.js": "old()\n"})
+        del old["ui/card.js"]
+        self.installed(old)
+        with self.assertRaises(swap.SwapError):
+            swap.swap(self.staged(), self.root, plan={"writes": ["ui/card.js"], "deletes": ["ui/Card.js"]})
+        self.assertIsNone(swap.journal(self.root))
+
+    def test_a_folder_link_in_another_case_is_never_followed(self):
+        self.installed({p: t for p, t in BASE.items() if not p.startswith("ui/")})
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        (self.root / "UI").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(swap.SwapError):
+            swap.swap(self.staged(), self.root)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((self.root / "UI").is_symlink())
+        self.assertIsNone(swap.journal(self.root))     # refused before anything changed
+
+    def test_only_ascii_letters_fold(self):
+        """NTFS folds ASCII letters only: "straße" and "strasse" are two files there, and the listener's stays."""
+        self.installed()
+        self.put({"ui/straße.js": "mine\n"})
+        swap.swap(self.staged(self.new_files(ui__strasse_dot_js="new()\n")), self.root)
+        self.assertEqual(sorted(os.listdir(self.root / "ui")), ["card.js", "strasse.js", "straße.js"])
+        self.assertFalse(stage.folds("straße", "STRASSE"))
+        self.assertTrue(stage.folds("Card.JS", "card.js"))
+
+    def test_undo_and_finish_leave_another_folders_journal_alone(self):
+        self.installed()
+        before = tree(self.root)
+        journal = self.root / swap.JOURNAL
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        for phase in ("begun", "written"):
+            journal.write_text(json.dumps({"root": "elsewhere", "phase": phase, "backup": "x", "sha": OTHER,
+                                           "writes": ["music.py"], "saved": [], "meta": [], "renames": []}))
+            self.assertFalse(swap.undo(self.root))
+            with self.assertRaises(swap.SwapError):
+                swap.finish(self.root)
+        self.assertEqual(tree(self.root), before)
+
+    def test_undo_refuses_a_backup_that_is_not_whole_and_touches_nothing(self):
+        self.installed()
+        folder = self.staged(self.new_files(music_dot_py="m()\n"))
+        with mock.patch.object(swap, "finish", side_effect=Died()), self.assertRaises(Died):
+            swap.swap(folder, self.root)
+        after = tree(self.root)
+        backup = self.root / swap.BACKUPS / swap.journal(self.root)["backup"]
+        (backup / "files/music.py").unlink()
+        with self.assertRaises(swap.SwapError):
+            swap.undo(self.root)
+        self.assertEqual(tree(self.root), after)
+
+    def test_an_undo_removes_a_temporary_file_a_cut_off_write_left(self):
+        self.installed()
+        before = tree(self.root)
+        real = swap._put
+
+        def dying(root, path, write, recase=True):
+            if path == "ui/new.js":
+                tmp = Path(root) / (path + swap.TMP)
+                tmp.parent.mkdir(parents=True, exist_ok=True)
+                write(tmp)
+                raise Died()
+            real(root, path, write, recase)
+        with mock.patch.object(swap, "_put", dying), self.assertRaises(Died):
+            swap.swap(self.staged(self.new_files(ui__new_dot_js="n()\n")), self.root)
+        swap.undo(self.root)
+        self.assertEqual(tree(self.root), before)
+        self.assertFalse(list(self.root.rglob("*" + swap.TMP)))
+
+
+class RestoreGuards(Swap):
+    def test_only_the_latest_swap_is_restored(self):
+        self.installed()
+        first = swap.swap(self.staged(self.new_files(music_dot_py="m1()\n")), self.root)
+        swap.swap(self.staged(self.new_files(music_dot_py="m2()\n", ui__new_dot_js="n()\n"), sha=OTHER), self.root)
+        with self.assertRaises(swap.SwapError):
+            swap.restore(self.root, first["backup"])
+        self.assertTrue((self.root / "ui/new.js").exists())
+
+    def test_a_pending_swap_is_recovered_before_any_restore(self):
+        self.installed()
+        first = swap.swap(self.staged(self.new_files(music_dot_py="m1()\n")), self.root)
+        beats = iter([Died()])
+
+        def beat():
+            raise next(beats)
+        with self.assertRaises(Died):
+            swap.swap(self.staged(self.new_files(ui__y_dot_js="y()\n", zz_dot_py="z()\n"), sha=OTHER), self.root,
+                      beat=beat)
+        with self.assertRaises(swap.SwapError):
+            swap.restore(self.root, first["backup"])
+        self.assertEqual(swap.journal(self.root)["phase"], "begun")
+
+    def test_the_swaps_own_backup_survives_a_clock_that_steps_back(self):
+        self.installed()
+        for n in range(4):
+            sha = (SHA, OTHER)[n % 2]
+            result = swap.swap(self.staged(self.new_files(music_dot_py=f"print({n})\n"), sha=sha), self.root,
+                               now=PAST + 3600 * (10 - 3 * n))
+        names = sorted(os.listdir(self.root / swap.BACKUPS))
+        self.assertEqual(len(names), 3)
+        self.assertEqual(names[-1], result["backup"])
+        self.assertEqual([n[:6] for n in names], ["000002", "000003", "000004"])
+        swap.restore(self.root, result["backup"])
+        self.assertEqual((self.root / "music.py").read_text(encoding="utf-8"), "print(2)\n")
+
+    def test_a_backup_cut_off_while_copying_goes_first(self):
+        self.installed()
+        real = swap._copy
+        calls = []
+
+        def dying(source, target):
+            calls.append(1)
+            if len(calls) == 2:
+                raise Died()
+            real(source, target)
+        with mock.patch.object(swap, "_copy", dying), self.assertRaises(Died):
+            swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
+        self.assertIsNone(swap.journal(self.root))      # nothing was written, nothing to recover
+        result = swap.swap(self.staged(self.new_files(music_dot_py="p()\n"), sha=OTHER), self.root)
+        self.assertEqual(os.listdir(self.root / swap.BACKUPS), [result["backup"]])
+
+
+class KillAnywhere(Swap):
+    """The process dies at each call that changes the disk, during the swap and again during its recovery. Whatever
+    the point, recovery ends with the folder exactly as before the swap or exactly as the commit."""
+
+    CALLS = ("replace", "remove", "rename", "rmdir")
+
+    def scenario(self, kind):
+        root = Path(tempfile.mkdtemp(prefix="kill-")) / "player"
+        root.mkdir()
+        self.addCleanup(shutil.rmtree, root.parent, ignore_errors=True)
+        self.root = root
+        if kind == "plain":
+            self.installed(dict(BASE, **{"old/gone.py": "g = 1\n", "ui/keep.js": "k\n"}))
+            new = dict(BASE, **{"music.py": "m2\n", "ui/new.js": "n\n", "ui/keep.js": "k2\n",
+                                "player.html": HOST.format("x")})
+        elif kind == "folder case":
+            old = {p: t for p, t in BASE.items() if not p.startswith("ui/")}
+            self.installed(dict(old, **{"UI/Card.js": BASE["ui/card.js"], "UI/o.js": "o\n"}), manifest=False)
+            self.put({"UI/mine.txt": "mine\n"})
+            new = dict(BASE, **{"ui/o.js": "o2\n"})
+        else:
+            old = dict(BASE)
+            old["ui/Card.js"] = old.pop("ui/card.js")
+            self.installed(old)
+            new = dict(BASE, **{"music.py": "m3\n"})
+        self.put({"mine.txt": "mine\n"})
+        return root, self.staged(new)
+
+    def snapshot(self, root):
+        found = {}
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            if rel.startswith("cache") or rel.endswith(swap.TMP):
+                continue
+            if path.is_file():
+                found[rel] = (path.read_text(encoding="utf-8"), path.stat().st_mtime if rel == ".source-sha" else 0)
+            else:
+                found[rel + "/"] = None
+        return found
+
+    def dies_at(self, limit, action):
+        """Run `action` with the limit-th disk-changing call raising Died; True if it ran to its end."""
+        count = [0]
+        reals = {name: getattr(os, name) for name in self.CALLS}
+        real_copy = shutil.copy2
+
+        def wrap(real):
+            def call(*args, **kwargs):
+                count[0] += 1
+                if count[0] == limit:
+                    raise Died()
+                return real(*args, **kwargs)
+            return call
+        patches = [mock.patch.object(os, name, wrap(real)) for name, real in reals.items()]
+        patches.append(mock.patch.object(shutil, "copy2", wrap(real_copy)))
+        for patch in patches:
+            patch.start()
+        try:
+            action()
+            return True
+        except Died:
+            return False
+        finally:
+            for patch in patches:
+                patch.stop()
+
+    def recover(self, root):
+        action = rules.recover_action(swap.journal(root), str(root), None)
+        if action == "finish":
+            swap.finish(root)
+        elif action == "undo":
+            swap.undo(root)
+
+    def test_every_point(self):
+        for kind in ("plain", "folder case", "file case"):
+            root, folder = self.scenario(kind)
+            before = self.snapshot(root)
+            swap.swap(folder, root)
+            after = {k: v for k, v in self.snapshot(root).items() if k != ".source-sha"}
+            limit = 1
+            while True:
+                root, folder = self.scenario(kind)
+                if self.dies_at(limit, lambda: swap.swap(folder, root)):
+                    break
+                cut = root.parent.parent / (root.parent.name + "-cut")
+                shutil.copytree(root.parent, cut, symlinks=True)
+                again = 1
+                while True:
+                    shutil.rmtree(root.parent)
+                    shutil.copytree(cut, root.parent, symlinks=True)
+                    finished = self.dies_at(again, lambda: self.recover(root))
+                    self.recover(root)
+                    now = self.snapshot(root)
+                    with self.subTest(kind=kind, swap_died_at=limit, recovery_died_at=again):
+                        self.assertIn(now if now == before else {k: v for k, v in now.items() if k != ".source-sha"},
+                                      (before, after))
+                        self.assertIn((swap.journal(root) or {"phase": "none yet"})["phase"], ("done", "none yet"))
+                    if finished:
+                        break
+                    again += 1
+                shutil.rmtree(cut)
+                limit += 1
+            self.assertGreater(limit, 10, kind)
 
 
 class OnDisk(Swap):

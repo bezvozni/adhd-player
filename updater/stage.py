@@ -205,6 +205,11 @@ def _names(folder):
         return []
 
 
+def folds(a, b):
+    """`a` and `b` name one file on Windows (NTFS folds ASCII letters only; "straße" and "strasse" stay two files)."""
+    return a.isascii() and b.isascii() and a.lower() == b.lower()
+
+
 def on_disk(root, path, cache=None):
     """The name the disk holds for `path`, each part matched exactly or else without case (Windows folds case, so a
     folder or file that differs only in case is the same one there), and the other names in its folder that fold to
@@ -221,16 +226,16 @@ def on_disk(root, path, cache=None):
         if part in names:
             hit = part
         else:
-            folded = sorted(name for name in names if name.casefold() == part.casefold())
+            folded = sorted(name for name in names if folds(name, part))
             if not folded:
                 return None, []
             hit = folded[0]
         parts.append(hit)
         folder = folder / hit
-    final = path.rsplit("/", 1)[-1].casefold()
+    final = path.rsplit("/", 1)[-1]
     prefix = "/".join(parts[:-1])
     others = sorted((prefix + "/" if prefix else "") + name for name in names
-                    if name != parts[-1] and name.casefold() == final)
+                    if name != parts[-1] and folds(name, final))
     return "/".join(parts), others
 
 

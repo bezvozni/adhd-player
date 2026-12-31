@@ -4,24 +4,27 @@
                          commit no longer has, as stage.plan() says; returns what it did
     finish(root)         completes a swap whose files are all written: .source-manifest, then .source-sha
     undo(root)           puts back what a cut-off swap changed, from its backup
-    restore(root, name)  the same from a kept backup, for a rollback after the swap was done (step 14)
+    restore(root, name)  the same from the latest swap's backup once it was done, for a rollback after a failed
+                         start (step 14); a hand edit made after that swap is not in any backup and is lost
 
 Before the first write, every file the swap will overwrite or delete, and .source-sha and .source-manifest, are copied
-into cache/update/backups/<time>-<old commit>/ with a record of what to put back (the last BACKUPS_KEPT are kept), so a
-change made by hand is never lost (#109). The journal cache/update/journal.json names the backup and its phase:
-"begun" while files are written, "written" when every file is, "done" at the end. A start that finds a journal that
-is not done finishes or undoes it (rules.recover_action; step 13 calls it before the worker loads).
+into cache/update/backups/<number>-<time>-<old commit>/ with a record of what to put back, so a change made by hand
+is never lost (#109). The number grows with each swap, whatever the clock says, and the newest BACKUPS_KEPT are kept.
+The journal cache/update/journal.json names the backup and its phase: "begun" while files are written, "written" when
+every file is, "done" at the end. A start that finds a journal of this folder that is not done finishes or undoes it
+(rules.recover_action; step 13 calls it before the worker loads).
 
-Each file is checked against the stage manifest's SHA-256 as it is copied and goes in through a temporary file and
-os.replace, ui/ and app/ first and player.html last. Windows folds case: a folder or file that the disk holds under
-another case is renamed to the commit's spelling (an open-for-writing would keep the old case, and Python's import
-checks it). .source-sha is written last, and a restore gives it back its own modification time, which Payload.cs
-compares with the exe's build time.
+Each file is checked against the stage manifest's SHA-256 as it is copied, flushed to the disk, and goes in through a
+temporary file and os.replace, ui/ and app/ first and player.html last. Windows folds the case of ASCII letters: a
+folder or file that the disk holds under another case is renamed to the commit's spelling (an open-for-writing would
+keep the old case, and Python's import checks it). .source-sha is written last, and a restore gives it back its own
+modification time, which Payload.cs compares with the exe's build time.
 """
 
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -38,10 +41,13 @@ SOURCE_MANIFEST = ".source-manifest"
 TMP = ".swap-tmp"
 TRIES = 5          # a file another process holds open for a moment (Windows refuses to replace it) is tried again
 TRY_AFTER = 0.2
+NUMBER = re.compile(r"(\d{6})-")
+HEX = re.compile(r"[0-9a-f]{7,40}")
 
 
 class SwapError(Exception):
-    """The swap did not happen: what it had changed is put back."""
+    """The swap did not finish: what it had changed is put back, or (if every file was written) the next start
+    finishes it."""
 
 
 def _retry(action, *args):
@@ -54,13 +60,29 @@ def _retry(action, *args):
             time.sleep(TRY_AFTER)
 
 
-def _atomic(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + TMP)
-    with open(tmp, "wb") as out:
+def _flush(path):
+    """Make the file's bytes durable before a journal phase relies on them (a power cut keeps NTFS's names, not
+    necessarily its data)."""
+    with open(path, "r+b") as out:
+        os.fsync(out.fileno())
+
+
+def _write_bytes(path, data):
+    with open(path, "wb") as out:
         out.write(data)
         out.flush()
         os.fsync(out.fileno())
+
+
+def _copy(source, target):
+    shutil.copy2(source, target)   # keeps the modification time
+    _flush(target)
+
+
+def _atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + TMP)
+    _write_bytes(tmp, data)
     _retry(os.replace, tmp, path)
 
 
@@ -83,6 +105,10 @@ def _set_phase(root, record, phase):
     return record
 
 
+def _pending(root):
+    return rules.recover_action(journal(root), str(root), None) != "none"
+
+
 def _inside(root, path):
     """`path` (relative) is plain, writable and, symbolic links resolved, still inside root."""
     if not rules.writable(path):
@@ -92,12 +118,12 @@ def _inside(root, path):
 
 
 def _put(root, path, write, recase=True):
-    """Write `path` through a temporary file and os.replace, after removing any other name in its folder that folds to
-    the same one (with `recase`), so the disk takes this spelling. `write(tmp)` fills the temporary file."""
+    """Write `path` through a temporary file and os.replace, after removing any other name in its folder that is the
+    same file on Windows (with `recase`), so the disk takes this spelling. `write(tmp)` fills the temporary file."""
     target = Path(root) / path
     target.parent.mkdir(parents=True, exist_ok=True)
     for name in stage._names(target.parent) if recase else ():
-        if name != target.name and name.casefold() == target.name.casefold() and (target.parent / name).is_file():
+        if name != target.name and stage.folds(name, target.name) and (target.parent / name).is_file():
             _retry(os.remove, target.parent / name)
     tmp = target.with_name(target.name + TMP)
     write(tmp)
@@ -132,10 +158,10 @@ def _renames(root, paths):
             if part in names:
                 folder = folder / part
                 continue
-            folded = sorted(name for name in names if name.casefold() == part.casefold())
+            folded = sorted(name for name in names if stage.folds(name, part))
             if not folded:
                 break
-            key = (parent + "/" + part).casefold()
+            key = (parent + "/" + part).lower()
             if key not in done:
                 done.add(key)
                 found.append((parent, folded[0], part))
@@ -143,15 +169,18 @@ def _renames(root, paths):
     return found
 
 
-def _backup_name(root, now, old):
+def _backups(root):
     base = Path(root) / BACKUPS
+    try:
+        return sorted(p.name for p in base.iterdir() if p.is_dir())
+    except OSError:
+        return []
+
+
+def _backup_name(root, now, old):
+    numbers = [int(m.group(1)) for m in map(NUMBER.match, _backups(root)) if m]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
-    name = f"{stamp}-{(old or 'none')[:12]}"
-    count = 1
-    while (base / name).exists():
-        count += 1
-        name = f"{stamp}-{(old or 'none')[:12]}-{count}"
-    return name
+    return f"{max(numbers, default=0) + 1:06d}-{stamp}-{old[:12] if HEX.fullmatch(old) else 'none'}"
 
 
 def _old_sha(root):
@@ -161,23 +190,36 @@ def _old_sha(root):
         return ""
 
 
+def _refused(root, plan, files):
+    """The first path of `plan` the swap must not touch, or None."""
+    writes, deletes = plan["writes"], plan["deletes"]
+    previous = stage.previous_manifest(root)
+    written = {w.lower() for w in writes}
+    for path in writes:
+        if path not in files or not _inside(root, path):
+            return path
+    for path in deletes:   # U8: only what the previous update brought, and never a name the swap also writes
+        if path not in previous or path in files or path.lower() in written or not _inside(root, path):
+            return path
+    return None
+
+
 def swap(folder, root, plan=None, now=None, beat=None):
-    """Write the stage in `folder` into `root`. Returns {"sha", "written", "deleted", "backup"}. Raises SwapError after
-    putting back what it changed; a journal from another swap that is not done is refused (recover it first)."""
+    """Write the stage in `folder` into `root`. Returns {"sha", "written", "deleted", "backup"}. Raises SwapError; a
+    journal of this folder that is not done is refused (recover it first)."""
     folder, root = Path(folder), Path(root)
     now = time.time() if now is None else now
-    pending = journal(root)
-    if rules.recover_action(pending, str(root), None) != "none":
+    if _pending(root):
         raise SwapError("a swap that is not done waits for recovery")
     manifest = stage.read_manifest(folder)
     if not manifest:
         raise SwapError("the stage is not finished")
     plan = plan or stage.plan(folder, root)
     sha, files = manifest["sha"], manifest["files"]
-    writes, deletes = rules.write_order(plan["writes"]), list(plan["deletes"])
-    refused = [p for p in writes + deletes if not _inside(root, p) or (p in writes and p not in files)]
-    if refused:
-        raise SwapError(f"a path the swap refuses: {refused[0]!r}")
+    writes, deletes = rules.write_order(plan["writes"]), sorted(plan["deletes"])
+    refused = _refused(root, {"writes": writes, "deletes": deletes}, files)
+    if refused is not None:
+        raise SwapError(f"a path the swap refuses: {refused!r}")
 
     # What to put back: every file on disk under a name the swap replaces or removes, in its own spelling.
     saved, cache = [], {}
@@ -185,35 +227,40 @@ def swap(folder, root, plan=None, now=None, beat=None):
         name, others = stage.on_disk(root, path, cache)
         saved.extend(([name] if name is not None else []) + others)
     saved = sorted(set(saved))
+    renames = _renames(root, writes)
+    for parent, old, new in renames:
+        if os.path.islink(root / parent / old) or not _inside(root, f"{parent}/{old}".lstrip("/")):
+            raise SwapError(f"a folder the swap refuses to rename: {parent}/{old}")
+    outside = [p for p in saved if not _inside(root, p)]
+    if outside:
+        raise SwapError(f"a path the swap refuses: {outside[0]!r}")
     record = {"root": str(root), "sha": sha, "from": _old_sha(root), "at": now, "writes": writes, "deletes": deletes,
-              "saved": saved, "renames": _renames(root, writes),
+              "saved": saved, "renames": renames,
               "meta": [name for name in rules.FINISH_ORDER if (root / name).is_file()]}
     name = _backup_name(root, now, record["from"])
     backup = root / BACKUPS / name
     try:
         for path in saved + record["meta"]:
             (backup / "files" / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(root / path, backup / "files" / path)
+            _copy(root / path, backup / "files" / path)
         next_manifest = {"sha": sha, "files": dict(sorted(files.items()))}
         _atomic(backup / NEXT_MANIFEST, json.dumps(next_manifest, sort_keys=True).encode("utf-8"))
         _atomic(backup / RECORD, json.dumps(record, sort_keys=True).encode("utf-8"))
+        record = _set_phase(root, dict(record, backup=name), "begun")
     except OSError as error:
         shutil.rmtree(backup, ignore_errors=True)
         raise SwapError(f"the backup failed, nothing was written: {error}") from None
-    record = _set_phase(root, dict(record, backup=name), "begun")
 
     try:
-        for parent, old, new in record["renames"]:
+        for parent, old, new in renames:
             _retry(os.rename, root / parent / old, root / parent / new)
         for path in writes:
+            if not _inside(root, path):   # checked again now that folders carry the commit's spelling
+                raise SwapError(f"a path the swap refuses: {path!r}")
             data = (folder / "files" / path).read_bytes()
             if hashlib.sha256(data).hexdigest() != files[path]:
                 raise SwapError(f"{path} in the stage does not match its manifest")
-
-            def write(tmp, data=data):
-                with open(tmp, "wb") as out:
-                    out.write(data)
-            _put(root, path, write)
+            _put(root, path, lambda tmp, data=data: _write_bytes(tmp, data))
             if beat:
                 beat()
         for path in deletes:
@@ -224,32 +271,47 @@ def swap(folder, root, plan=None, now=None, beat=None):
     except (OSError, SwapError) as error:
         try:
             undo(root)
-        except OSError:
+        except (OSError, SwapError):
             pass   # the journal still says "begun": the next start undoes it
         raise SwapError(f"the swap failed and was undone: {error}") from None
-    finish(root)
+    try:
+        finish(root)
+    except OSError as error:
+        raise SwapError(f"every file is written; the next start finishes the swap: {error}") from None
     return {"sha": sha, "written": len(writes), "deleted": len(deletes), "backup": name}
 
 
 def finish(root):
-    """Complete a swap whose files are all written: .source-manifest, then .source-sha, then the journal is done and
-    backups beyond the newest BACKUPS_KEPT go."""
+    """Complete this folder's swap whose files are all written: .source-manifest, then .source-sha, then the journal
+    is done and backups beyond the newest BACKUPS_KEPT go, and any a cut-off swap left unfinished."""
     root = Path(root)
     record = journal(root)
-    if not record or record.get("phase") != "written":
-        raise SwapError("no written swap to finish")
+    if not record or record.get("root") != str(root) or record.get("phase") != "written":
+        raise SwapError("no written swap of this folder to finish")
     backup = root / BACKUPS / record["backup"]
     _atomic(root / SOURCE_MANIFEST, (backup / NEXT_MANIFEST).read_bytes())
     _atomic(root / SOURCE_SHA, record["sha"].encode("utf-8"))
     _set_phase(root, record, "done")
-    base = root / BACKUPS
-    for old in rules.backups_to_drop([p.name for p in base.iterdir() if p.is_dir()]):
+    base, names = root / BACKUPS, _backups(root)
+    whole = [n for n in names if (base / n / RECORD).is_file() or n == record["backup"]]
+    drop = [n for n in names if n not in whole] + rules.backups_to_drop(whole)
+    for old in drop:   # the journal's own backup has the highest number, so it is never among them
         shutil.rmtree(base / old, ignore_errors=True)
+
+
+def _whole(record, backup):
+    """Every file the record would put back is in the backup."""
+    return all((backup / "files" / path).is_file() for path in record["saved"] + record["meta"])
 
 
 def _put_back(root, record, backup):
     """Undo what `record` describes, from `backup`. Safe to run again after it was cut off."""
     root = Path(root)
+    for path in record["writes"] + record["saved"] + record["meta"]:
+        try:
+            os.remove(root / (path + TMP))   # a temporary file a cut-off write left behind
+        except OSError:
+            pass
     for path in record["writes"]:
         _remove(root, path)
     for parent, old, new in reversed(record["renames"]):
@@ -259,30 +321,38 @@ def _put_back(root, record, backup):
     # Every written name is gone by now (on Windows in any case), so each saved one goes back under its own spelling,
     # also two that a disk which keeps case held side by side.
     for path in record["saved"] + record["meta"]:
-        _put(root, path, lambda tmp, path=path: shutil.copy2(backup / "files" / path, tmp), recase=False)
+        _put(root, path, lambda tmp, path=path: _copy(backup / "files" / path, tmp), recase=False)
     for name in rules.FINISH_ORDER:
         if name not in record["meta"]:
             _remove(root, name)
 
 
 def undo(root):
-    """Put back what the swap in the journal changed, whatever its phase, and mark it done."""
+    """Put back what this folder's swap in the journal changed, if it is not done, and mark it done. False when there
+    is nothing to undo."""
     root = Path(root)
     record = journal(root)
-    if not record:
+    if not _pending(root):
         return False
-    _put_back(root, record, root / BACKUPS / record["backup"])
+    backup = root / BACKUPS / record["backup"]
+    if not _whole(record, backup):
+        raise SwapError("the backup is not whole: nothing was put back")
+    _put_back(root, record, backup)
     _set_phase(root, dict(record, undone=True), "done")
     return True
 
 
 def restore(root, name):
-    """Put back the folder as it was before the swap that made backup `name` (a rollback after a failed start)."""
+    """Put back the folder as it was before the swap that made backup `name`: only the latest swap, once done."""
     root = Path(root)
     backup = root / BACKUPS / name
     record = _json(backup / RECORD)
-    if not record or record.get("root") != str(root):
-        raise SwapError(f"no backup {name!r} of this folder")
+    if not record or record.get("root") != str(root) or not _whole(record, backup):
+        raise SwapError(f"no whole backup {name!r} of this folder")
+    if _pending(root):
+        raise SwapError("a swap that is not done waits for recovery")
+    if _old_sha(root) != record["sha"]:
+        raise SwapError(f"backup {name!r} is not of the latest swap")
     _set_phase(root, dict(record, backup=name, restoring=True), "begun")
     _put_back(root, record, backup)
     _set_phase(root, dict(record, backup=name, undone=True), "done")
