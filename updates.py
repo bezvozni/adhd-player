@@ -165,7 +165,8 @@ def page_snapshot():
 # The owner 2026-12-31 (#444): a tray checkbox «Агрессивные обновления».
 #   aggressive every update applies as soon as it is seen, mid-track too: a check every AGGRESSIVE_EVERY seconds, a
 #              page-only change at once whatever auto_web says, a worker change at once with a restart; a restart that
-#              failed keeps its back-off. The exe's own swap waits for its shell to read the setting (#444).
+#              failed keeps its back-off. The exe swaps itself at once too, with its own 10-minute wait after a
+#              failed swap (Frame.cs AutoExe, #444).
 #              Off: as above.
 DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False, "aggressive": False}
 SETTINGS = HERE / "state" / "update-settings.json"
