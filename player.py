@@ -63,12 +63,17 @@ def _tables(con):
         con.commit()
 
 
-def _blocked(con):
-    return {r[0] for r in con.execute("select videoId from served where at > datetime('now','-3 day') "
-                                    "union select videoId from unplayable union "
-                                    "select videoId from plays where outcome='done' union "
-                                    "select videoId from plays where outcome='unheard' "
-                                    "and at > datetime('now','-30 minutes')")}
+def _blocked(con, ids=None):
+    """What may not be offered again: served in the last 3 days, unplayable, heard through, or just left unheard.
+    With ids, only those of them: each table is read by key, so a busy worker fetches a few rows, not thousands."""
+    arms = ("select videoId from served where at > datetime('now','-3 day')", "select videoId from unplayable",
+            "select videoId from plays where outcome='done'",
+            "select videoId from plays where outcome='unheard' and at > datetime('now','-30 minutes')")
+    if ids is None:
+        return {r[0] for r in con.execute(' union '.join(arms))}
+    keyed = ' union '.join(arm + (' and' if ' where ' in arm else ' where') + ' videoId in (select value from json_each(?))'
+                           for arm in arms)
+    return {r[0] for r in con.execute(keyed, (json.dumps(list(ids)),) * len(arms))}
 
 
 def _already_unheard(con, event):
@@ -408,13 +413,21 @@ def _remembered_options():
         return None
     uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
     try:
+        # Only the rows of the tracks offered (#428): right after a start every row fetched waited for busy threads,
+        # and reading every Drive recording took 11 s.
+        ids = [t['videoId'] for t in planned + options if isinstance(t, dict) and isinstance(t.get('videoId'), str)]
+        keyed = json.dumps(ids)
         with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
             con.execute('begin')
-            unavailable = _blocked(con)
-            rejected = {r[0] for r in con.execute('select videoId from disliked union select videoId from unplayable')}
+            unavailable = _blocked(con, ids)
+            rejected = {r[0] for r in con.execute(
+                'select videoId from disliked where videoId in (select value from json_each(?)) union '
+                'select videoId from unplayable where videoId in (select value from json_each(?))', (keyed, keyed))}
             committed = {t['queue_id'] for t in play_queue.read_snapshot(con)}
-            files = {vid: p for vid, p in con.execute("select videoId,path from local_audio where state='ready'")}
-            cloud = drive_audio.recordings(con)
+            files = {vid: p for vid, p in con.execute(
+                "select videoId,path from local_audio where state='ready' and videoId in (select value from json_each(?))",
+                (keyed,))}
+            cloud = drive_audio.recordings(con, ids)
             cloud_primary = drive_audio.primary(con)
 
             def playable(t):
@@ -458,10 +471,12 @@ def _ready_queue_view(current, settled):
             plan = play_queue.read_policy(con, now)
             if settled and plan['skip_burst']:
                 plan.update(skip_burst=0, discovery_reserve=play_queue.DISCOVERY_RESERVE, rapid_skipping=False)
-            unavailable = _blocked(con) | {current}
+            ids = [t['videoId'] for t in committed]   # the rows of the committed tracks only (#428)
+            unavailable = _blocked(con, ids) | {current}
             files = {vid: (p, url) for vid, p, url in con.execute(
-                "select videoId,path,source_url from local_audio where state='ready'")}
-            cloud = drive_audio.recordings(con)
+                "select videoId,path,source_url from local_audio where state='ready' "
+                "and videoId in (select value from json_each(?))", (json.dumps(ids),))}
+            cloud = drive_audio.recordings(con, ids)
             cloud_primary = drive_audio.primary(con)
 
             def ready(vid):
