@@ -13,6 +13,7 @@ import unittest
 
 import player_paths
 from tests.paths import ROOT
+from tests.repo.test_music_load_imports import load_time_imports, loaded_files
 
 MODULE = "player_paths.py"
 STANDARD_LIBRARY_ONLY = {"os", "pathlib"}
@@ -27,6 +28,11 @@ COPIES = {
 # Files that must not import player_paths (ADR-0010, rule 1): they run where an older player folder may lack it.
 INDEPENDENT = ("desktop/windows/hotkeys/keys.py", "updates.py", "desktop/__init__.py", "desktop/windows/__init__.py",
                "desktop/windows/volume.py")
+# Files that may still compute their own folder: player_paths itself, the files that run without it (INDEPENDENT,
+# keys.py and updates.py among them), desktop/windows/__init__.py and desktop/portable.py (their own folder, not the
+# player's root), and the developer tools, which are not part of the player.
+OWN_FOLDER = {MODULE, *INDEPENDENT, "desktop/portable.py", "desktop/windows/exe/build.py", "jev_tasks.py",
+              "project_board.py"}
 # A literal port or lock file name in the player's own Python code, outside player_paths.py and COPIES, is a new copy.
 ADDRESS = re.compile(r"\b8791\b|worker\.lock")
 NOT_PRODUCTION = ("tests/", "dev/", "experiments/", ".github/")
@@ -50,6 +56,52 @@ def imported_modules(source):
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             names.add(node.module.split(".")[0])
     return names
+
+
+def tracked_modules():
+    """Dotted module name -> path of every tracked production .py file."""
+    modules = {}
+    for name in tracked():
+        if name.endswith(".py") and not name.startswith(NOT_PRODUCTION):
+            parts = name[:-len(".py")].split("/")
+            if parts[-1] == "__init__":
+                parts.pop()
+            modules[".".join(parts)] = name
+    return modules
+
+
+def reaches(start, target, modules, read_file):
+    """The chain of load-time imports from the file `start` to the file `target`, or None (see
+    tests/repo/test_music_load_imports.py for what counts as load time)."""
+    by_path = {path: name for name, path in modules.items()}
+    chain = {start: [start]}
+    todo = [start]
+    while todo:
+        path = todo.pop(0)
+        for name, _ in load_time_imports(read_file(path), by_path.get(path, ""), path.endswith("__init__.py")):
+            for module in loaded_files(name, modules):
+                found = modules[module]
+                if found == target:
+                    return chain[path] + [found]
+                if found not in chain:
+                    chain[found] = chain[path] + [found]
+                    todo.append(found)
+    return None
+
+
+def own_folder_lines(path, text):
+    """Lines that use __file__ or build a path to music.sqlite: a module computing the player folder or the database
+    path itself. A help text or a message that only mentions the file does not count."""
+    found = []
+    tree = ast.parse(text)
+    docs = _docstrings(tree)
+    lines = text.splitlines()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Name) and node.id == "__file__") or (
+                isinstance(node, ast.Constant) and id(node) not in docs and isinstance(node.value, str)
+                and re.fullmatch(r"[\w./\\-]*music\.sqlite", node.value)):    # a path, not a sentence about one
+            found.append((node.lineno, f"{path}:{node.lineno}: {lines[node.lineno - 1].strip()}"))
+    return [line for _, line in sorted(set(found))]
 
 
 def copy_problems(sources, url, copies=COPIES):
@@ -118,6 +170,23 @@ class TestReaders(unittest.TestCase):
         self.assertEqual(stray_addresses(sources), ['x.py:2: URL = "http://127.0.0.1:8791/"', 'x.py:6: return 8791',
                                                     'y.py:1: LOCK = os.path.join(HERE, "cache", "worker.lock")'])
 
+    def test_a_file_that_loads_it_through_another_module_is_found(self):
+        modules = {"updates": "updates.py", "page_bus": "page_bus.py", "player_paths": MODULE, "music": "music.py"}
+        files = {"updates.py": "import page_bus\ndef log():\n    import music\n",
+                 "page_bus.py": "import player_paths\n", "music.py": "import player_paths\n"}
+        self.assertEqual(reaches("updates.py", MODULE, modules, files.get), ["updates.py", "page_bus.py", MODULE])
+        files["page_bus.py"] = "import json\n"
+        self.assertIsNone(reaches("updates.py", MODULE, modules, files.get))   # music only inside a function
+
+    def test_file_and_the_database_name_mark_a_module_computing_its_folder(self):
+        text = ('"""Reads cache/music.sqlite."""\nimport os\nHERE = os.path.dirname(os.path.abspath(__file__))\n'
+                'DB = os.path.join(player_paths.HERE, "cache", "music.sqlite")\nX = player_paths.DB\n'
+                'p.add_argument("--db", help="database (default: cache/music.sqlite)")\nY = "cache/music.sqlite"\n')
+        self.assertEqual(own_folder_lines("sc.py", text), [
+            "sc.py:3: HERE = os.path.dirname(os.path.abspath(__file__))",
+            'sc.py:4: DB = os.path.join(player_paths.HERE, "cache", "music.sqlite")',
+            'sc.py:7: Y = "cache/music.sqlite"'])
+
     def test_imported_modules_reads_every_import(self):
         self.assertEqual(imported_modules("import os\nfrom pathlib import Path\ndef f():\n    import music.x\n"),
                          {"os", "pathlib", "music"})
@@ -125,10 +194,11 @@ class TestReaders(unittest.TestCase):
 
 class TestPlayerPaths(unittest.TestCase):
     def test_the_values_are_the_player_folder_s(self):
-        self.assertEqual(player_paths.ROOT, ROOT.resolve())
-        self.assertEqual(player_paths.HERE, str(ROOT.resolve()))
-        self.assertEqual(player_paths.DB, os.path.join(str(ROOT.resolve()), "cache", "music.sqlite"))
-        self.assertEqual(player_paths.WORKER_LOCK, os.path.join(str(ROOT.resolve()), "cache", "worker.lock"))
+        folder = os.path.dirname(os.path.abspath(ROOT / MODULE))     # what the os.path users computed before
+        self.assertEqual(player_paths.ROOT, (ROOT / MODULE).resolve().parent)   # what the Path users computed
+        self.assertEqual(player_paths.HERE, folder)
+        self.assertEqual(player_paths.DB, os.path.join(folder, "cache", "music.sqlite"))
+        self.assertEqual(player_paths.WORKER_LOCK, os.path.join(folder, "cache", "worker.lock"))
         self.assertEqual(player_paths.PLAYER_URL, f"http://127.0.0.1:{player_paths.PORT}/")
 
     def test_it_imports_only_the_standard_library(self):
@@ -142,10 +212,24 @@ class TestPlayerPaths(unittest.TestCase):
         self.assertFalse(problems, "\n".join(problems))
 
     def test_the_files_started_by_path_do_not_import_it(self):
-        users = [path for path in INDEPENDENT if "player_paths" in imported_modules(read(path))]
-        self.assertFalse(users, f"{users} import player_paths, but installed exes start or import them by path from "
-                                f"a folder an older update may have left without it (ADR-0010, rule 1). Keep a copy "
-                                f"there and list it in COPIES.")
+        modules = tracked_modules()
+        chains = []
+        for path in INDEPENDENT:
+            chain = reaches(path, MODULE, modules, lambda name: read(name))
+            if chain:
+                chains.append(" -> ".join(chain))
+        self.assertFalse(chains, f"These files load player_paths while they load ({chains}), but installed exes "
+                                 f"start or import them by path from a folder an older update may have left without "
+                                 f"it (ADR-0010, rule 1). Keep a copy there and list it in COPIES.")
+
+    def test_no_production_module_computes_the_folder_from_its_own_file(self):
+        found = []
+        for path in tracked():
+            if path.endswith(".py") and not path.startswith(NOT_PRODUCTION) and path not in OWN_FOLDER:
+                found += own_folder_lines(path, read(path))
+        self.assertFalse(found, "These lines compute the player folder or the database path themselves; take "
+                                "player_paths.ROOT, HERE or DB instead (a file that must run without it goes into "
+                                "OWN_FOLDER in tests/repo/test_player_paths.py with the reason):\n" + "\n".join(found))
 
     def test_no_other_production_file_writes_the_port_or_the_lock_name(self):
         sources = {path: read(path) for path in tracked()
