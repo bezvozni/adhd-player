@@ -220,6 +220,25 @@ class TokenUpdates(unittest.TestCase):
         s = updates.check(self.root)
         self.assertEqual((s["behind"], s["restart"]), (1, True))
 
+    def test_a_compare_cut_at_its_limit_needs_a_restart(self):
+        # GitHub's compare lists at most 300 files; a worker file may be among those it left out (#393).
+        updates.save_settings({"auto_web": False})
+        self.push(B, "many docs", {"docs/a.md": "x"})
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if path.startswith("compare/"):
+                out["files"] = [{"filename": f"docs/n{i}.md"} for i in range(updates.COMPARE_MAX)]
+            return out
+        updates.api.side_effect = github
+        self.assertEqual(updates.check(self.root)["restart"], True)
+        updates._state.update(behind=0, files=[])
+        out_files = [{"filename": f"docs/n{i}.md"} for i in range(updates.COMPARE_MAX - 1)]
+        updates.api.side_effect = lambda path, token, raw=False: (dict(real(path, token, raw), files=out_files)
+                                                                 if path.startswith("compare/") else real(path, token, raw))
+        self.assertEqual(updates.check(self.root)["restart"], False)
+
     def test_the_button_writes_the_commit_the_check_saw(self):
         updates.save_settings({"auto_web": False})
         self.push(B, "new look", {"player.html": "B"})

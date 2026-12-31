@@ -997,8 +997,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   release of its own; `*.md`, `docs/`, `dev/`, `tests/`, `.github/`, `experiments/`, `test_*`, `.gitignore`,
   `.gitattributes`), page for what the open page swaps in place (`player.html`, `ui/`, `app/`), and worker for
   everything else, an unknown kind of file included. A moved file counts with both its paths (`git diff --no-renames`;
-  GitHub's `previous_filename`), so worker code moved into `tests/` still restarts. So an exe-only or docs-only commit
-  neither restarts the worker nor holds a page change back (`test_updates.py::Classify`). A token folder without a token reports it
+  GitHub's `previous_filename`), so worker code moved into `tests/` still restarts, and a compare that lists GitHub's
+  most of 300 files may hide some, so it counts as unknown. So an exe-only or docs-only commit neither restarts the
+  worker nor holds a page change back (`test_updates.py::Classify`). A token folder without a token reports it
   (`token_mode_needs_a_token_file`).
 - A restart starts a detached helper, `updates.py restart <pid>`, and the worker exits. The helper runs while no worker
   does, so it never leaves the player without one (#374): it waits up to 180 s for the old worker's process to end and
