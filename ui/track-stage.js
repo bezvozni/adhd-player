@@ -61,9 +61,12 @@ export function mount(host, saved){
   }
   function trackKey(track){ return String(track?.videoId??track?.queue_id??'') }
   function colorFor(track){ return covers.get(trackKey(track))??nameColor(track) }
+  // The card and, in the docked playlist, the stage under the cards that holds its screens and cover (#382).
   function setAccent(color){
-    const row=$('track-current');
-    if(row.style.setProperty) row.style.setProperty('--track-accent',color); else row.style['--track-accent']=color;
+    for(const node of [$('track-current'),$('list-stage')]){
+      if(!node) continue;
+      if(node.style.setProperty) node.style.setProperty('--track-accent',color); else node.style['--track-accent']=color;
+    }
   }
   // Read the cover: its colour, and a small darkened copy to show instead of it (the blur hides how small it is). Only a
   // cover served with CORS can be read; otherwise the picture itself is shown, as dark as a white one needs.

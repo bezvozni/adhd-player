@@ -137,7 +137,7 @@ def _open_view():
 # What this thread's latest next_tracks spent its time on, for the worker log's line about a slow or failed /api/next
 # (server.note_slow, issue #288): seconds per step while it runs, then the total, the tracks offered, the Drive sign-in.
 _timing = threading.local()
-_TIMED_STEPS = ('view', 'selection lock', 'music lock', 'policy')
+_TIMED_STEPS = ('view', 'remembered', 'selection lock', 'music lock', 'policy')
 
 
 def _spent(step, seconds):
@@ -375,6 +375,76 @@ def _eligible_committed(con, committed, current, unavailable):
             yield track
 
 
+# The options the worker offered last, kept for a page's first ask (#396). In single-track mode nothing is committed,
+# so the quick view below has nothing to serve, and the first /api/next of a page ran a full selection: on a worker
+# that had just started that took 13-99 s of silence. The page's next ask runs a fresh selection as before.
+def _options_file():
+    return Path(music.DB).with_name('last-options.json')   # beside its database: cache/ in the player
+
+
+def _remember_options(answer):
+    offered = [t for t in answer.get('tracks', []) + answer.get('exploration', []) if t.get('audio_url')]
+    try:
+        path = _options_file()
+        if not offered:   # an answer without audio leaves nothing to start from: the next first ask selects
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        draft = path.with_name(path.name + '.tmp')
+        draft.write_text(json.dumps({'at': time.time(), 'answer': answer}), encoding='utf-8')
+        os.replace(draft, path)
+    except (OSError, TypeError, ValueError):
+        pass   # only the next page's first track waits for a selection, as before
+
+
+def _remembered_options():
+    """The options offered last, without what was served or played since, what started meanwhile and what has no
+    audio any more; None when nothing is left."""
+    try:
+        saved = json.loads(_options_file().read_text(encoding='utf-8'))
+        answer = saved['answer']
+        planned, options = list(answer['tracks']), list(answer['exploration'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
+            con.execute('begin')
+            unavailable = _blocked(con)
+            rejected = {r[0] for r in con.execute('select videoId from disliked union select videoId from unplayable')}
+            committed = {t['queue_id'] for t in play_queue.read_snapshot(con)}
+            files = {vid: p for vid, p in con.execute("select videoId,path from local_audio where state='ready'")}
+            cloud = drive_audio.recordings(con)
+            cloud_primary = drive_audio.primary(con)
+
+            def playable(t):
+                vid = t.get('videoId')
+                if not isinstance(vid, str) or vid in unavailable or vid in rejected or not t.get('audio_url'):
+                    return False
+                if not isinstance(t.get('queue_id', 0), int) or music.disliked(con, t):   # Alt+X'ed since
+                    return False
+                if vid in cloud:
+                    return drive_audio.available(cloud[vid])
+                return not cloud_primary and vid in files and local_audio.complete_path(files[vid]) is not None
+
+            planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
+                                for part in (planned, options))
+    except (sqlite3.Error, TypeError, AttributeError, KeyError, ValueError):
+        return None   # a damaged file: the selection runs, and its answer replaces the file
+    # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered
+    # as an option. Options get fresh ids, as a selection gives them. Nothing of a skip burst carries over: no start
+    # part way in, the usual reserve.
+    options = [t for t in planned if t.get('queue_id') not in committed] + options
+    planned = [t for t in planned if t.get('queue_id') in committed]
+    fresh = lambda t, **more: dict(t, start_fraction=0, **more)
+    planned = [fresh(t) for t in planned]
+    options = [fresh(t, queue_id=-(secrets.randbits(52) or 1)) for t in options]
+    if not planned and not options:
+        return None
+    return {**answer, 'tracks': planned, 'exploration': options, 'single_next': True, 'skip_burst': 0,
+            'discovery_reserve': play_queue.DISCOVERY_RESERVE}
+
+
 def _ready_queue_view(current, settled):
     """Serve verified commitments from one WAL snapshot while recommendation work runs."""
     uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
@@ -464,6 +534,8 @@ def _next_tracks(n, current, view, explore, settled):
     if view and explore and n != 0 and (not current or _selection_lock.locked()):
         with _open_view():
             ready = _timed('view', _ready_queue_view, current, settled)
+            if not ready and not current:
+                ready = _timed('remembered', _remembered_options)
         if ready:
             return ready
     music.lock_waits.seconds = 0.0   # from here each wait of this thread for music._lock counts (music._Lock)
@@ -515,9 +587,11 @@ def _next_tracks(n, current, view, explore, settled):
                         options = (accepted[1:] + play_queue.alternating_stakes(options,
                                    low_first=plan['next_low'], primary_since_soundcloud=plan['primary_since_soundcloud']))[:reserve]
                 # A track that started while this selection ran is not offered again.
-                return {**profile, 'tracks': _not_started(planned), 'exploration': _not_started(options),
-                        'selection_depth': 1, 'single_next': True,
-                        'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
+                answer = {**profile, 'tracks': _not_started(planned), 'exploration': _not_started(options),
+                          'selection_depth': 1, 'single_next': True,
+                          'skip_burst': plan['skip_burst'], 'discovery_reserve': reserve}
+                _remember_options(answer)
+                return answer
             with music._lock:
                 extra = (dict(videoId=current, title=anchor[0], artists=anchor[1],
                               source=_pool_sources(con, [current]).get(current) or ''),

@@ -50,13 +50,11 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
 const WAITING = 'waiting for the first track';
 const KNOWN = [
-  { claim: 'the window has no large empty area', issue: 382, when: ({ layout }) => layout === 'list',
-    fixed: (name) => /^(400|560|340)×/.test(name) },
   { claim: 'the window has no large empty area', issue: 403,
     when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.cards && empty.box.bottom <= regions.cards.bottom,
     fixed: (name, state) => name === '2560×1400' && /long title/.test(state) },
-  { claim: 'the window has no large empty area', issue: 385, when: ({ layout }, state) => layout === 'timeline' && state === WAITING,
-    fixed: (name, state) => state === WAITING && !/^(400|560|340)×/.test(name) },
+  { claim: 'the window has no large empty area', issue: 385, when: (facts, state) => state === WAITING,
+    fixed: (name, state) => state === WAITING },
   // In a short window the panel under the timeline hides its columns and leaves its room empty (seen at drawn sizes only).
   { claim: 'the window has no large empty area', issue: 384,
     when: ({ layout, empty, regions, size }, state) => layout === 'timeline' && state !== WAITING && size.height < 640 && !!regions.algo && empty.box.top >= regions.algo.top - LIMITS.margin,
@@ -144,3 +142,42 @@ for (const size of SIZES) {
     }
   });
 }
+
+// #382: the current track's cover and media screens stand under the cards in the docked playlist and go back into its
+// card on the timeline, in their place, with the track's colour, and stay put while the layout stays.
+test.describe('the current track\'s media follows the layout', () => {
+  test.use({ viewport: { width: 400, height: 1040 }, contextOptions: { screen: { width: 1920, height: 1080 } } });
+  test('docked, timeline, docked again', async ({ player, standin, page }) => {
+    standin.findMedia('amber', MEDIA);
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    const where = () => page.evaluate(() => ({
+      layout: document.getElementById('player-shell').dataset.layout ?? 'timeline',
+      cover: document.getElementById('track-current-artwork').parentElement.id || document.getElementById('track-current-artwork').parentElement.className,
+      screens: document.getElementById('track-screens').parentElement.id || document.getElementById('track-screens').parentElement.className,
+      order: [...document.querySelector('#track-current .track-info').children].map((el) => el.id || el.className),
+    }));
+    const docked = { layout: 'list', cover: 'list-stage', screens: 'list-stage' };
+    await expect.poll(where).toMatchObject(docked);
+    await expect(page.locator('#list-stage .track-screen')).toHaveCount(4);
+    const accent = await page.evaluate(() => [getComputedStyle(document.getElementById('list-stage')).getPropertyValue('--track-accent'),
+      getComputedStyle(document.getElementById('track-current')).getPropertyValue('--track-accent')]);
+    expect(accent[0], 'the screens under the cards have the track\'s colour').not.toBe('');
+    expect(accent[0]).toBe(accent[1]);
+    // Nothing moves while the layout stays: a moved video would load again.
+    await page.evaluate(() => { for (const frame of document.querySelectorAll('#list-stage iframe')) frame.dataset.kept = 'yes' });
+    await page.waitForTimeout(1500);
+    await expect(page.locator('#list-stage iframe[data-kept="yes"]').first()).toBeAttached();
+    // Playwright's setViewportSize makes the screen as large as the window: keep the screen the page reads.
+    await page.evaluate(() => {
+      for (const [key, value] of Object.entries({ width: 1920, height: 1080, availWidth: 1920, availHeight: 1080 })) Object.defineProperty(screen, key, { configurable: true, get: () => value });
+    });
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await expect.poll(where).toMatchObject({ layout: 'timeline', cover: 'track-info', screens: 'track-info',
+      order: ['track-identity', 'track-current-artwork', 'track-screens', 'track-secondary'] });
+    await expect(page.locator('#track-current .track-screen')).toHaveCount(4);
+    await page.setViewportSize({ width: 400, height: 1040 });
+    await expect.poll(where).toMatchObject(docked);
+  });
+});
