@@ -411,6 +411,12 @@ database starts with two tracks (README "Постоянная очередь"; `
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
   file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's
   request waited in the browser. A 1 MiB answer is read to its end (`test_audio_ranges.py`, #290).
+- The window's own reads take turns on one connection, in the order asked: the blocks' `host.api` reads (stats,
+  jev-usage, resources, track-media), the blocks check (`/api/ui-blocks`) and the dev panel. Chromium opens six
+  connections to the worker, two are held by the long polls (`/api/cmd`, `/api/volume/state`), and with a slow worker
+  these reads wanted four more, so `/api/next`, the event chain and the audio waited in the browser. A read that
+  hangs gives up its turn after 20 s; a request with a body (a click) and the playback requests do not wait
+  (`test_player.cjs` `testWindowReadsTakeTurns`, #364).
 - Idle preparation expands new audio without changing the committed queue. The library does not count toward the
   new-audio target. A full idle reserve starts no more downloads (`test_play_queue.py::idle_*`, `library_does_not_satisfy_battle_new_audio_target`).
 - If no new files are ready, a previously saved, never-disliked library track plays (`retained_fallback_keeps_soundcloud_supplemental_and_excludes_playing_track`).

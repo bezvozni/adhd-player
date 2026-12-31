@@ -2943,6 +2943,38 @@ async function testOneBlocksCheckAtATime(){
     'The mounted blocks stay as they are');
 }
 
+// Issue #364: the window's reads (the blocks' refreshes, the blocks check, the dev panel) take turns on one of the
+// browser's six connections to the worker, so the long polls, /api/next, the event chain and the audio keep theirs.
+async function testWindowReadsTakeTurns(){
+  const page=gestureHarness('?dev');
+  page.run(`
+    for(const name of Object.keys(BLOCK_HOSTS)) blockVersions[name]='v1';
+    var asks=[];
+    const ask=(url,body,wrap)=>new Promise((resolve,reject)=>{ const a={url,body,done:false};
+      a.answer=v=>{ a.done=true; resolve(wrap(v)) }; a.fail=()=>{ a.done=true; reject(new Error('HTTP 503')) }; asks.push(a) });
+    api=(url,body)=>ask(url,body,v=>v);
+    fetch=(url,options)=>ask(url,options?.body,v=>({ok:true,json:async()=>v}));
+  `);
+  const open=()=>JSON.parse(page.run('JSON.stringify(asks.filter(a=>!a.done).map(a=>a.url))'));
+  const settleAll=async()=>{ for(let i=0;i<4;i++) await settle() };
+  const answer=async(url,how='answer({...blockVersions})')=>{ page.run(`asks.find(a=>!a.done&&a.url.startsWith(${JSON.stringify(url)})).${how}`); await settleAll() };
+  page.run(`BLOCK_HOSTS['algo-panel']().api('/api/stats'); BLOCK_HOSTS['usage-rows']().api('/api/jev-usage').catch(()=>{});
+    BLOCK_HOSTS['track-screens']().api('/api/track-media?v=a'); checkBlocks(); cur=tracks[0]; W=null; savedRefresh()`); await settleAll();
+  assert.deepEqual(open(),['/api/stats'],'The window\'s reads go one at a time');
+  await answer('/api/stats');
+  assert.deepEqual(open(),['/api/jev-usage'],'in the order asked');
+  page.run("BLOCK_HOSTS['usage-rows']().api('/api/ffmpeg',{action:'install'}); q=[]; exploration=null; refill()"); await settleAll();
+  assert(open().includes('/api/ffmpeg'),'A click does not wait for its turn');
+  assert(open().some(u=>u.startsWith('/api/next')),'nor does the queue: /api/next goes at once');
+  await answer('/api/jev-usage','fail()');
+  assert(open().includes('/api/track-media?v=a'),'A failed read gives the turn on');
+  page.tick(20000); await settleAll();
+  assert(open().includes('/api/ui-blocks'),'A read that hangs gives up its turn after 20 s');
+  assert(!open().some(u=>u.startsWith('/api/track?')),'and only one more read goes then');
+  await answer('/api/ui-blocks');
+  assert(open().some(u=>u.startsWith('/api/track?')),'The dev panel\'s read comes last, in its turn');
+}
+
 // Issue #101: the worker writes one "first sound N ms after the page opened" line per page (POST /api/startup). A page
 // whose code is replaced in place is still the same page: the newer generation takes the flag over, and its next track
 // start sends no second line, which would carry the whole age of the page.
@@ -3663,6 +3695,7 @@ return vm.runInContext('pendingRefill',context);
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
   await testOneBlocksCheckAtATime();
+  await testWindowReadsTakeTurns();
   await testReplacedPageLogsFirstSoundOnce();
   await testSilenceBeforeEveryStart();
   await testQuickSkipUsesTheAnswerOnItsWay();
