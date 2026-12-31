@@ -3,28 +3,36 @@
 The worker (server.py) answers HTTP on 127.0.0.1:8791. The programs that call it do not change together with it: an
 installed exe keeps its copy of the shell until it updates itself (auto_exe is off by default, AGENTS.md section 4),
 keys.py and the open page pick up a worker change only after it is applied, and the Windows build smoke test calls the
-worker in CI. Stage 2 of the plan moves each route's handler out of server.py into its module; this test makes sure
-such a move cannot silently drop or rename what one of them uses.
+worker in CI. Stages 2 to 7 of the plan move each route's handler out of server.py into its module; this test makes
+sure such a move cannot silently drop or rename what one of them uses.
 
   ROUTES           every route the worker answers, with the function that answers it. It is a snapshot: a new route,
                    a dropped one or a handler moved to another module changes it, on purpose.
   EXE_CALLS        the requests the exe sends and the page it opens in its window
-  EXE_READS        the keys the exe reads from the worker's answers (and EXE_SETTINGS, the update settings)
+  EXE_READS        the keys the exe reads from the worker's answers (and EXE_SETTINGS, the update settings); the
+                   worker must send each on every successful answer
   EXE_SENDS        the "action" values the exe puts into request bodies, and EXE_BODY_KEYS, the keys of those bodies
-  COMMANDS         the commands the page accepts from GET /api/cmd, and COMMAND_SENDERS, who sends them
+  UPDATE_REPLIES   the updates functions whose answer the exe keeps as its update state: each answers with status()
+  COMMANDS         the commands the page accepts from GET /api/cmd, COMMAND_SENDERS, who sends them, and COMMAND_KEY,
+                   the key that carries a command to the page and from keys.py
   FOREIGN_API_PATHS  production Python files whose "/api/..." strings name another service's API
 
-The test also checks that every worker path named by the page, the UI blocks, the production Python, the exe sources
-and the CI workflows is a route the worker answers.
+EXE_READERS, SETTINGS_READERS and SEND_READERS are the patterns that find the exe's reads and bodies in its C#: a new
+way of reading or sending there needs its pattern. The test also checks that every worker path named by the page, the
+UI blocks, app/*.html, the Electron shell (desktop/*.js), the production Python, the exe sources and the CI workflows
+is a route the worker answers.
 
-Not yet here: the /api/volume* routes, the volume key commands (volup, voldown, volcancel) and the answers of
-POST /api/cmd that keys.py reads. They come with #348; tests/volume/test_keys_contract.py already pins the keys' side
-of them. Nor are the keys the page reads from the worker's answers here: the page tests and the visual tests run the
-page against a stand-in worker.
+Not yet here: the /api/volume* routes in ROUTES and what they answer, the volume key commands (volup, voldown,
+volcancel) and the answers of POST /api/cmd that keys.py reads. They come with #348; the path check above already sees
+that the volume paths the page names are served, and tests/volume/test_keys_contract.py pins the keys' side. Nor are
+these here: the keys the page reads from the worker's answers (the page tests and the visual tests run the page against
+a stand-in worker), the values the exe compares answers with, the /app/ files (tests/desktop/test_app_window.py), and
+that the worker accepts the exe's posts without an Origin header (tests/desktop/test_foreign_pages.py for /api/update,
+tests/desktop/test_ffmpeg_tool.py for /api/ffmpeg; the two sign-in routes are #355).
 
 Every reader here is static (the syntax tree of the Python sources, the text of the C#, HTML and JavaScript ones),
 except two: the /api/update answer comes from calling updates.status() with no settings file, and what the exe posts to
-/api/update is sent to the function that answers it, with updates' own work replaced by mocks.
+/api/update is sent to the route's own entry, with updates' work replaced by mocks.
 """
 import ast
 import importlib
@@ -123,11 +131,13 @@ EXE_READS = {
 # POST /api/update {"settings": {...}}; the worker keeps only the keys it knows (updates.save_settings).
 EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe"}
 
-# Where the exe sources read each answer: (one file or None for every exe file, the pattern of a key read).
+# Where the exe sources read each answer: (one file or None for every exe file, the pattern of a key read). Any
+# method of Accounts or of the update feed called with one string literal counts as a read, except the ones that send
+# or read a setting; a read through another variable or a new class is not seen: add its pattern here.
 EXE_READERS = {
     "/api/ping": [(EXE + "Shell.cs", r'\bdata\s*\.\s*TryGetValue\(\s*"(\w+)"')],
-    "/api/accounts": [(None, r'\bAccounts\s*\.\s*Text\(\s*"(\w+)"\s*\)')],
-    "/api/update": [(None, r'\b[Ff]eed\s*\.\s*(?:Text|Number|List)\(\s*"(\w+)"\s*\)'),
+    "/api/accounts": [(None, r'\bAccounts\s*\.\s*(?!Post\b)\w+\(\s*"(\w+)"\s*\)')],
+    "/api/update": [(None, r'\b[Ff]eed\s*\.\s*(?!Send\b|Setting\b)\w+\(\s*"(\w+)"\s*\)'),
                     (EXE + "Frame.cs", r'\bState\s*\.\s*TryGetValue\(\s*"(\w+)"')],
 }
 SETTINGS_READERS = [r'\b[Ff]eed\s*\.\s*Setting\(\s*"(\w+)"\s*\)', r'\bAddSetting\([^;]*?,\s*"(\w+)"\s*\)\s*;']
@@ -143,12 +153,13 @@ EXE_BODY_KEYS = {
     "POST /api/ffmpeg": {"action"},
     "POST /api/update": {"action", "settings"},
 }
-# Where the exe sources send each body: the pattern of a call whose argument starts with the body's literal. A body
-# put together from parts ("{\"settings\":{\"" + key + ...) is read up to its first part.
-SEND_READERS = {
-    "POST /api/ffmpeg": r'\bPost\(\s*"api/ffmpeg"\s*,\s*("(?:[^"\\\n]|\\.)*")',
-    "POST /api/update": r'\b[Ff]eed\s*\.\s*Send\(\s*("(?:[^"\\\n]|\\.)*")',
-}
+# Where the exe sources send a body: (the pattern of a call whose last group is the body's first literal, and its
+# route, or None when the pattern's first group is the path). A body put together from parts
+# ("{\"settings\":{\"" + key + ...) is read up to its first part.
+SEND_READERS = [
+    (r'\bPost\(\s*"(/?api/[\w\-/]+)"\s*,\s*("(?:[^"\\\n]|\\.)*")', None),     # Accounts.Post("api/...", "{...}")
+    (r'\b[Ff]eed\s*\.\s*Send\(\s*("(?:[^"\\\n]|\\.)*")', "POST /api/update"),   # the update feed
+]
 
 # The commands the page accepts from GET /api/cmd (player.html, function command), as {command: who sends it}. Five
 # have no sender in the player today; tests send four of them, and the page keeps them until an issue removes them.
@@ -263,7 +274,7 @@ def answering_function(value, module, imported, defined):
     if isinstance(value, (ast.Name, ast.Attribute)):
         return _named(value, module, imported, defined)
     if isinstance(value, ast.Call):
-        for arg in value.args:
+        for arg in [*value.args, *(keyword.value for keyword in value.keywords)]:
             if isinstance(arg, (ast.Name, ast.Attribute)):
                 found = _named(arg, module, imported, defined)
                 if found:
@@ -296,7 +307,7 @@ def served_routes(source, module="server"):
     dict (METHOD one of HTTP_METHODS) and its <METHOD>_ROUTES["/path"] = ... assignments, and the paths a request
     method (do_GET, do_POST) of a handler class compares the request's path with: == "/video" as "GET /video",
     .startswith("/app/") and a compiled pattern's .match as "GET /app/*" and "GET /ui/*", answered by that method.
-    Raises UnreadableRoutes for a table it cannot read whole: a ** entry, a non-string key, an .update() or a
+    Raises UnreadableRoutes for a table it cannot read whole: a ** entry, a non-string key, an .update(), a |= or a
     <METHOD>_ROUTES that is not a dict literal."""
     tree = ast.parse(source)
     imported = imported_names(tree)
@@ -318,6 +329,10 @@ def served_routes(source, module="server"):
         if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
                 and isinstance(node.value.func, ast.Attribute) and method_of(node.value.func.value)):
             unreadable(node, f"changes {node.value.func.value.id} with .{node.value.func.attr}()")
+        if isinstance(node, ast.AugAssign) and method_of(node.target):
+            unreadable(node, f"changes {node.target.id} with an augmented assignment")
+        if isinstance(node, ast.AnnAssign) and node.value is not None:
+            node = ast.Assign(targets=[node.target], value=node.value, lineno=node.lineno)
         if not isinstance(node, ast.Assign):
             continue
         for target in node.targets:
@@ -378,14 +393,19 @@ def is_volume(route):
 def route_problems(found, pinned):
     """found: served_routes() without the volume routes; pinned: ROUTES."""
     problems = []
+    for route in sorted(found):
+        if found[route] is None:
+            problems.append(f"The worker serves {route}, but {unresolved(route, None, None)}.")
+    unresolvable = {route for route, answer in found.items() if answer is None}
+    found = {route: answer for route, answer in found.items() if answer is not None}
     for route in sorted(set(found) - set(pinned)):
         problems.append(f"The worker serves {route}, answered by {found[route]}, which ROUTES in {THIS} does not list: "
-                        f"add '{route}': '{found[route]}' (the test reads the answering function from "
-                        f"{SERVER}; if it says None, name the function in the route table or call it from the lambda).")
-    for route in sorted(set(pinned) - set(found)):
+                        f"add '{route}': '{found[route]}'.")
+    for route in sorted(set(pinned) - set(found) - unresolvable):
         problems.append(f"ROUTES in {THIS} lists {route}, but the worker no longer serves it. If a handler move "
                         f"dropped it, put it back: the exe, keys.py, the page or CI may call it (the other tests here "
-                        f"say which). If it was retired on purpose and nothing calls it, delete its entry.")
+                        f"check the callers they can read). If it was retired on purpose and nothing calls it, delete "
+                        f"its entry.")
     for route in sorted(set(found) & set(pinned)):
         if found[route] != pinned[route]:
             problems.append(f"{route} is answered by {found[route]}, but ROUTES in {THIS} says {pinned[route]}. If you "
@@ -435,22 +455,37 @@ def _own_nodes(function):
         pending.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, nested))
 
 
+def _is_error_answer(value):
+    """True for h._send(...) and for h._json(..., code) with a constant code other than 200: an error answer, which a
+    caller tells by its status, not by its keys."""
+    if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)):
+        return False
+    if value.func.attr == "_send":
+        return True
+    code = value.args[1] if len(value.args) > 1 else next((k.value for k in value.keywords if k.arg == "code"), None)
+    return value.func.attr == "_json" and isinstance(code, ast.Constant) and code.value != 200
+
+
 def literal_answer_keys(function):
-    """(keys, [lines]) of what a function answers with: the keys of each dict literal it returns, directly or through
-    h._json({...}); lines are the returns that answer with something else, whose keys this reader cannot see."""
-    keys, unread = set(), []
+    """(keys, [lines]) of what a function answers with: the keys that every dict literal it returns has, directly or
+    through h._json({...}), so a key missing on one path is missing; error answers (_is_error_answer) are passed
+    over. lines are the returns that answer with something else, whose keys this reader cannot see."""
+    keys, unread = None, []
     for node in _own_nodes(function):
-        if not isinstance(node, ast.Return) or node.value is None:
+        if not isinstance(node, ast.Return):
             continue
         value = node.value
+        if _is_error_answer(value):
+            continue
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "_json":
             value = value.args[0] if value.args else None
         if isinstance(value, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str)
                                                for k in value.keys):
-            keys.update(k.value for k in value.keys)
+            found = {k.value for k in value.keys}
+            keys = found if keys is None else keys & found
         else:
             unread.append(node.lineno)
-    return keys, sorted(unread)
+    return keys or set(), sorted(unread)
 
 
 def update_answer():
@@ -598,19 +633,29 @@ def exe_settings(codes):
     return {key for code in codes.values() for pattern in SETTINGS_READERS for key in re.findall(pattern, code)}
 
 
-def exe_sends(codes):
-    """{route: {action}} of the "action" values of the JSON bodies the exe code sends (SEND_READERS)."""
-    sends = {}
-    for route, pattern in SEND_READERS.items():
-        actions = sends.setdefault(route, set())
+def exe_bodies(codes):
+    """{route: [body]} of the JSON bodies, or their first literal part, the exe code sends (SEND_READERS)."""
+    bodies = {}
+    for pattern, route in SEND_READERS:
         for code in codes.values():
-            for token in re.findall(pattern, code):
-                try:
-                    body = json.loads(csharp_literal(token))
-                except ValueError:
-                    continue
-                if isinstance(body, dict) and isinstance(body.get("action"), str):
-                    actions.add(body["action"])
+            for match in re.finditer(pattern, code):
+                where = route or "POST /" + match.group(1).lstrip("/")
+                bodies.setdefault(where, []).append(csharp_literal(match.groups()[-1]))
+    return bodies
+
+
+def exe_sends(codes):
+    """{route: {action}} of the "action" values of the whole JSON bodies the exe code sends."""
+    sends = {}
+    for route, bodies in exe_bodies(codes).items():
+        actions = sends.setdefault(route, set())
+        for text in bodies:
+            try:
+                body = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(body, dict) and isinstance(body.get("action"), str):
+                actions.add(body["action"])
     return sends
 
 
@@ -619,8 +664,11 @@ def call_problems(found, pinned, routes):
     problems = []
     pinned_paths = {route.split(" ", 1)[1] for route in pinned}
     for path, places in sorted(found.items()):
-        if path not in pinned_paths:
-            at = ", ".join(f"{name}:{line}" for name, line in places)
+        at = ", ".join(f"{name}:{line}" for name, line in places)
+        if path == "/api":
+            problems.append(f"{at} names only the prefix \"api/\": the exe builds a worker path from parts there, "
+                            f"which exe_paths() in {THIS} cannot read. Name each path as one string literal.")
+        elif path not in pinned_paths:
             problems.append(f"{at} names the worker path {path}, which EXE_CALLS in {THIS} does not list: add it with "
                             f"its method and what the exe does with it, so moving its handler cannot drop it.")
     for route in sorted(pinned):
@@ -677,7 +725,9 @@ def send_problems(found, pinned, accepted):
         for action in sorted(pinned.get(route, set()) - (accepted.get(route) or set())):
             problems.append(f"The worker no longer accepts action '{action}' in {route}, which the exe sends "
                             f"(EXE_SENDS in {THIS}). Installed exes keep sending it until they update themselves "
-                            f"({SECTION}): accept it again.")
+                            f"({SECTION}): accept it again. If it still does, accepted_actions() in {THIS} cannot "
+                            f"follow the new code (a body passed on to another function, an alias, a set built at run "
+                            f"time): teach it.")
     return problems
 
 
@@ -700,10 +750,9 @@ def json_prefix_keys(text):
 
 
 def exe_body_keys(codes):
-    """{route: {key}} of the top-level keys of the bodies the exe code sends (SEND_READERS)."""
-    return {route: {key for code in codes.values() for token in re.findall(pattern, code)
-                    for key in json_prefix_keys(csharp_literal(token))}
-            for route, pattern in SEND_READERS.items()}
+    """{route: {key}} of the top-level keys of the bodies the exe code sends."""
+    return {route: {key for text in bodies for key in json_prefix_keys(text)}
+            for route, bodies in exe_bodies(codes).items()}
 
 
 def body_keys_read(answer):
@@ -747,7 +796,8 @@ def body_problems(found, pinned, read_keys):
         for key in sorted(pinned.get(route, set()) - (read_keys.get(route) or set())):
             problems.append(f"The function that answers {route} no longer reads '{key}' from the request body, which "
                             f"the exe sends (EXE_BODY_KEYS in {THIS}). Installed exes keep sending it until they "
-                            f"update themselves ({SECTION}): read it again.")
+                            f"update themselves ({SECTION}): read it again. If it still does, body_keys_of() in {THIS} "
+                            f"cannot follow the new code (a body passed on to another function, an alias): teach it.")
     return problems
 
 
@@ -777,10 +827,12 @@ def non_status_returns(answer, status="updates.status", seen=None):
 
 # ---- the page's commands ----------------------------------------------------------------------------------------
 
-def js_code(source):
-    """JavaScript source with the contents of its strings and template literals and its comments blanked out, at the
-    same offsets (newlines kept), so braces inside them are not counted as code."""
+def js_code(source, strings=True):
+    """JavaScript source with its comments, regular expression literals and (when strings is true) the contents of its
+    strings and template literals blanked out, at the same offsets (newlines kept): braces inside them are not code,
+    and a command commented out is not a command. A / starts a regular expression where an operand is expected."""
     out, i, n = list(source), 0, len(source)
+    last = ""                          # the last character of code before i that is not a space
 
     def blank(start, end):
         for k in range(start, min(end, n)):
@@ -788,6 +840,7 @@ def js_code(source):
                 out[k] = " "
 
     while i < n:
+        char = source[i]
         if source.startswith("//", i):
             end = source.find("\n", i)
             end = n if end < 0 else end
@@ -798,20 +851,35 @@ def js_code(source):
             end = n if end < 0 else end + 2
             blank(i, end)
             i = end
-        elif source[i] in "'\"`":
-            quote, j = source[i], i + 1
-            while j < n and source[j] != quote and (quote == "`" or source[j] != "\n"):
+        elif char == "/" and (not last or last in "(,=:[!&|?{};+-*%~^"):   # not < or >: </tag> in the HTML
+            j, in_class = i + 1, False
+            while j < n and source[j] != "\n" and (in_class or source[j] != "/"):
+                if source[j] == "\\":
+                    j += 1
+                elif source[j] == "[":
+                    in_class = True
+                elif source[j] == "]":
+                    in_class = False
+                j += 1
+            blank(i, j + 1)
+            i, last = j + 1, "x"
+        elif char in "'\"`":
+            j = i + 1
+            while j < n and source[j] != char and (char == "`" or source[j] != "\n"):
                 j += 2 if source[j] == "\\" else 1
-            blank(i + 1, j)
-            i = j + 1
+            if strings:
+                blank(i + 1, j)
+            i, last = j + 1, char
         else:
+            if not char.isspace():
+                last = char
             i += 1
     return "".join(out)
 
 
 def page_commands(source):
     """(commands, found): the strings the page's command dispatcher (function command(c) in player.html) compares
-    c.cmd with, and whether the dispatcher was found at all."""
+    c.cmd with, outside comments, and whether the dispatcher was found at all."""
     code = js_code(source)
     start = re.search(r"function\s+command\s*\(\s*(\w+)\s*\)\s*\{", code)
     if not start:
@@ -820,15 +888,15 @@ def page_commands(source):
     while i < len(code) and depth:
         depth += {"{": 1, "}": -1}.get(code[i], 0)
         i += 1
-    body = source[start.end():i]
+    body = js_code(source, strings=False)[start.end():i]
     name = re.escape(start.group(1))
     return {m.group(2) for m in re.finditer(name + r"\." + COMMAND_KEY + r"\s*===?\s*(['\"])(\w+)\1", body)}, True
 
 
 def python_commands(path, source):
     """The page commands one production Python file sends: the constant "cmd" of a dict literal (a request body for
-    POST /api/cmd, as keys.py sends), a constant passed to page_bus.send() or <...>.bus.send(), and in page_bus.py a
-    constant put into a command queue."""
+    POST /api/cmd, as keys.py sends), a constant passed to page_bus.send() or <...>.bus.send(), and a constant put into
+    a command queue (in page_bus.py, or into page_bus.commands_for(...) anywhere)."""
     found = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Dict):
@@ -841,7 +909,9 @@ def python_commands(path, source):
             receiver = (_dotted(node.func.value) or "").split(".")[-1]
             if node.func.attr == "send" and receiver in ("page_bus", "bus"):
                 found.add(node.args[0].value)
-            elif node.func.attr == "put" and path == "page_bus.py":
+            elif node.func.attr == "put" and (path == "page_bus.py" or (
+                    isinstance(node.func.value, ast.Call)
+                    and (_dotted(node.func.value.func) or "").split(".")[-1] == "commands_for")):
                 found.add(node.args[0].value)
     return found
 
@@ -856,7 +926,8 @@ def command_problems(handled, senders, pinned, pinned_senders):
     for command in sorted(set(pinned) - set(handled)):
         problems.append(f"{PAGE} no longer accepts the command '{command}' (COMMANDS in {THIS}: {pinned[command]}). If "
                         f"a sender still sends it, the page now ignores it silently: handle it again. If nothing sends "
-                        f"it any more, delete its entry.")
+                        f"it any more, delete its entry. If the page still handles it, page_commands() in {THIS} "
+                        f"cannot read the new dispatcher: teach it.")
     for name in sorted(set(senders) | set(pinned_senders)):
         sent, listed = senders.get(name, set()), pinned_senders.get(name, set())
         for command in sorted(sent - listed):
@@ -864,7 +935,8 @@ def command_problems(handled, senders, pinned, pinned_senders):
                             f"does not list: add it, and to COMMANDS if it is new.")
         for command in sorted(listed - sent):
             problems.append(f"COMMAND_SENDERS['{name}'] in {THIS} lists '{command}', but {name} no longer sends it: "
-                            f"delete it there, and say in COMMANDS who sends it now.")
+                            f"delete it there, and say in COMMANDS who sends it now. If {name} still sends it (through "
+                            f"a helper, say), python_commands() in {THIS} cannot read the new form: teach it instead.")
         for command in sorted(sent - set(handled)):
             problems.append(f"{name} sends the page command '{command}', which {PAGE} does not accept: the page "
                             f"ignores it silently. Handle it in function command(c), or stop sending it.")
@@ -873,7 +945,6 @@ def command_problems(handled, senders, pinned, pinned_senders):
 
 # ---- every worker path the player names -------------------------------------------------------------------------
 
-_API_PATH = re.compile(r"(/api(?:/[\w\-./]*)?)")
 _WORKFLOW_URL = re.compile(r"(?:127\.0\.0\.1|localhost):8791(/[\w\-./]*)")
 
 
@@ -906,8 +977,11 @@ def path_problems(named, routes):
     problems = []
     for name, paths in sorted(named.items()):
         for path, lines in sorted(paths.items()):
-            if not served_path(path, routes):
-                at = ", ".join(f"{name}:{line}" for line in lines)
+            at = ", ".join(f"{name}:{line}" for line in lines)
+            if path == "/api":
+                problems.append(f"{at} names only the prefix \"api/\": a worker path built from parts there cannot be "
+                                f"checked. Name each path as one string literal.")
+            elif not served_path(path, routes):
                 problems.append(f"{at} names the worker path {path}, which the worker does not serve: a handler move "
                                 f"dropped or renamed its route, or the path is mistyped.")
     return problems
@@ -995,15 +1069,23 @@ class Handler:
         self.assertTrue(any("lists GET /c" in p and "no longer serves it" in p for p in problems), problems)
         self.assertTrue(any("GET /b is answered by x.b" in p and "says server.b" in p for p in problems), problems)
         self.assertEqual(route_problems({"GET /a": "m.f"}, {"GET /a": "m.f"}), [])
+        unresolved_route = route_problems({"GET /a": None}, {"GET /a": "m.f"})
+        self.assertEqual(len(unresolved_route), 1, unresolved_route)
+        self.assertIn("cannot tell which function answers GET /a", unresolved_route[0])
 
     def test_only_method_tables_are_read_and_added_entries_count(self):
         source = ('import player\nAUDIO_ROUTES = {"/api/x": player.x}\nGET_ROUTES = {"/api/y": player.y}\n'
                   'GET_ROUTES["/api/z"] = player.z\n')
         self.assertEqual(served_routes(source), {"GET /api/y": "player.y", "GET /api/z": "player.z"})
 
+    def test_an_annotated_table_and_a_keyword_wrapper_are_read(self):
+        source = 'import player\nPOST_ROUTES: dict = {"/api/rate": in_background(target=player.on_rate)}\n'
+        self.assertEqual(served_routes(source), {"POST /api/rate": "player.on_rate"})
+
     def test_a_table_it_cannot_read_whole_is_reported(self):
         for source, said in (('A = {}\nGET_ROUTES = {**A, "/api/y": f}\n', "spreads another table"),
                              ('GET_ROUTES = {}\nGET_ROUTES.update(A)\n', ".update()"),
+                             ('GET_ROUTES = {}\nGET_ROUTES |= A\n', "augmented assignment"),
                              ('GET_ROUTES = dict(A)\n', "other than a dict literal"),
                              ('K = "/api/k"\nGET_ROUTES = {K: f}\n', "not a string literal")):
             with self.assertRaises(UnreadableRoutes) as caught:
@@ -1033,8 +1115,15 @@ class TestAnswersOnMadeUpFunctions(unittest.TestCase):
         return ast.parse(source).body[0]
 
     def test_dict_literals_returned_directly_or_through_json_are_read(self):
-        f = self.function('def f(h):\n    if h:\n        return h._json({"a": 1, "b": 2})\n    return {"c": 3}\n')
-        self.assertEqual(literal_answer_keys(f), ({"a", "b", "c"}, []))
+        f = self.function('def f(h):\n    if h:\n        return h._json({"a": 1, "b": 2})\n    return {"a": 3}\n')
+        self.assertEqual(literal_answer_keys(f), ({"a"}, []))
+
+    def test_a_key_missing_on_one_path_is_missing_but_error_answers_do_not_count(self):
+        f = self.function('def f(h, x):\n    if x == 1:\n        return h._send(400, "{}")\n    if x == 2:\n'
+                          '        return h._json({"error": "no"}, 409)\n    if x == 3:\n'
+                          '        return {"drive": "reconnecting"}\n'
+                          '    return h._json({"drive": "ok", "cpu": 1}, 200)\n')
+        self.assertEqual(literal_answer_keys(f), ({"drive"}, []))
 
     def test_a_return_inside_a_nested_function_is_not_the_answer(self):
         f = self.function('def f():\n    def whole(v):\n        return round(v)\n    return {"cpu": whole(1)}\n')
@@ -1078,6 +1167,7 @@ class TestExeOnMadeUpSources(unittest.TestCase):
     var other = "https://api.github.com/repos/x";
     var slash = web.DownloadString(Program.PlayerUrl.TrimEnd('/') + "/api/slash");
     var query = web.DownloadString(Program.PlayerUrl + "api/query?x=1");
+    Accounts.Post("/api/youtube-login", "{\"browser\":\"firefox\"}"); int gpu = Accounts.Number("gpu");
 '''
 
     def setUp(self):
@@ -1091,13 +1181,13 @@ class TestExeOnMadeUpSources(unittest.TestCase):
     def test_the_paths_the_exe_names(self):
         paths = exe_paths(self.code)
         self.assertEqual(set(paths), {"/", "/api/accounts", "/api/ffmpeg", "/api/drive-login", "/api/slash",
-                                      "/api/query"})
+                                      "/api/query", "/api/youtube-login"})
         self.assertEqual(paths["/api/accounts"], [5])
         self.assertEqual(exe_paths('a = "apis"; b = "api.github.com"; c = "/apix/y";'), {})
 
     def test_the_keys_the_exe_reads(self):
         reads = exe_reads({EXE + "Shell.cs": self.code, EXE + "Frame.cs": 'State.TryGetValue("settings", out all)'})
-        self.assertEqual(reads["/api/accounts"], {"drive"})
+        self.assertEqual(reads["/api/accounts"], {"drive", "gpu"})
         self.assertEqual(reads["/api/ping"], {"root"})
         self.assertEqual(reads["/api/update"], {"behind", "mode", "subjects", "settings"})
 
@@ -1107,11 +1197,13 @@ class TestExeOnMadeUpSources(unittest.TestCase):
     def test_the_settings_and_actions_the_exe_sends(self):
         codes = {EXE + "Frame.cs": self.code}
         self.assertEqual(exe_settings(codes), {"auto_exe", "auto_web"})
-        self.assertEqual(exe_sends(codes), {"POST /api/ffmpeg": {"keep"}, "POST /api/update": {"check"}})
+        self.assertEqual(exe_sends(codes), {"POST /api/ffmpeg": {"keep"}, "POST /api/update": {"check"},
+                                            "POST /api/youtube-login": set()})
 
     def test_the_body_keys_the_exe_sends(self):
         self.assertEqual(exe_body_keys({EXE + "Frame.cs": self.code}),
-                         {"POST /api/ffmpeg": {"action"}, "POST /api/update": {"action", "settings"}})
+                         {"POST /api/ffmpeg": {"action"}, "POST /api/update": {"action", "settings"},
+                          "POST /api/youtube-login": {"browser"}})
         self.assertEqual(json_prefix_keys('{"a": 1, "b": {"c": [2, {"d": 3}]}, "e": "x:y"}'), {"a", "b", "e"})
         self.assertEqual(json_prefix_keys('{"settings":{"'), {"settings"})
 
@@ -1137,6 +1229,9 @@ class TestExeOnMadeUpSources(unittest.TestCase):
         self.assertTrue(any("Shell.cs:2 names the worker path /api/new" in p for p in problems), problems)
         self.assertTrue(any("calls POST /api/gone" in p and "serve it again" in p for p in problems), problems)
         self.assertEqual(len(problems), 2)
+        built = call_problems({"/api": [("Accounts.cs", 9)]}, {}, routes)
+        self.assertEqual(len(built), 1)
+        self.assertIn("names only the prefix", built[0])
 
     def test_send_problems(self):
         problems = send_problems({"POST /r": {"a", "b"}}, {"POST /r": {"a", "c"}}, {"POST /r": {"a"}})
@@ -1150,9 +1245,10 @@ class TestExeOnMadeUpSources(unittest.TestCase):
 class TestCommandsOnMadeUpSources(unittest.TestCase):
     PAGE = '''
 function other(c){ if(c.cmd==='notmine')x() }
+const noTicks = s => String(s).replace(/`/g, '');
 function command(c){
   if(c.cmd==='pause')emergencyPause(); else if(c.cmd === "next"){ nextTrack('}') }   // a } in a comment
-  /* and { here */ show(`${'}'} done`)
+  /* and { here */ show(`${'}'} done`)  /* else if(c.cmd==='altx') altx(); */
   if(c.cmd==='reload'&&!emergencyPaused)location.reload()
 }
 function after(c){ if(c.cmd==='later')y() }
@@ -1177,6 +1273,8 @@ function after(c){ if(c.cmd==='later')y() }
         bus = 'def f(q):\n    q.put("yield")\n'
         self.assertEqual(python_commands("page_bus.py", bus), {"yield"})
         self.assertEqual(python_commands("other.py", bus), set())
+        self.assertEqual(python_commands("other.py", 'def f():\n    page_bus.commands_for("x").put("reload")\n'),
+                         {"reload"})
         owner = 'def f(self):\n    self.bus.send("volup")\n    page_bus.send("next")\n    sock.send("data")\n'
         self.assertEqual(python_commands("volume/owner.py", owner), {"volup", "next"})
 
@@ -1269,58 +1367,82 @@ class TestWorkerContracts(unittest.TestCase):
 
     def test_the_worker_accepts_the_actions_the_exe_sends(self):
         found = exe_sends(self.exe)
-        for route in SEND_READERS:
-            self.assertTrue(found.get(route), f"SEND_READERS['{route}'] in {THIS} finds no body the exe sends")
+        for route in EXE_SENDS:
+            self.assertTrue(found.get(route), f"SEND_READERS in {THIS} finds no action the exe sends to {route}: has "
+                                              f"the way the exe sends a body changed?")
         accepted = {route: accepted_actions(self.routes[route]) for route in EXE_SENDS if route in self.routes}
         problems = send_problems(found, EXE_SENDS, accepted)
         self.assertFalse(problems, "\n".join(problems))
 
     def test_the_worker_reads_the_body_keys_the_exe_sends(self):
         found = exe_body_keys(self.exe)
-        for route in SEND_READERS:
-            self.assertTrue(found.get(route), f"SEND_READERS['{route}'] in {THIS} finds no body the exe sends")
+        for route in EXE_SENDS:
+            self.assertTrue(found.get(route), f"SEND_READERS in {THIS} finds no body the exe sends to {route}: has "
+                                              f"the way the exe sends a body changed?")
         read_keys = {route: body_keys_read(self.routes.get(route)) for route in EXE_BODY_KEYS}
         problems = body_problems(found, EXE_BODY_KEYS, read_keys)
         self.assertFalse(problems, "\n".join(problems))
 
     def test_what_the_exe_posts_to_update_reaches_updates(self):
         # The exe's three menu checks post {"settings": {key: bool}}, its menu items {"action": ...}, with no Origin
-        # header (WebClient). updates' own work is replaced by mocks, so nothing is checked, applied or saved.
+        # header (WebClient). The route table's own entry is called, as do_POST calls it. The settings go to a file in a
+        # temporary folder, and updates' work (git, the GitHub API, writing files, restarting) is replaced by mocks that
+        # fail the test, so nothing is checked, applied or restarted even when a refactor calls updates by name.
         import updates
-        answer = self.routes.get("POST /api/update")
-        module, _, name = (answer or "").rpartition(".")
-        self.assertTrue(module, f"the test cannot tell which function answers POST /api/update ({answer})")
-        handle = getattr(importlib.import_module(module), name)
+        table = getattr(importlib.import_module(SERVER[:-len(".py")]), "POST_ROUTES", {})
+        route = table.get("/api/update")
+        self.assertTrue(callable(route), f"{SERVER} POST_ROUTES has no entry for /api/update that this test can call")
 
         class Exe:
             headers = {}
 
-            def _json(self, value):
-                self.answer = value
+            def _json(self, value, code=200, *rest, **options):
+                self.answer = (code, value)
 
-            def _send(self, code, text):
-                self.answer = (code, text)
+            def _send(self, code, body, *rest, **options):
+                self.answer = (code, body)
+
+        def post(body):
+            exe = Exe()
+            if route(exe, body) is None and not hasattr(exe, "answer"):
+                return 200, {"ok": True}           # what do_POST answers for a handler that answers nothing
+            return exe.answer
+
+        def real_work(name):
+            def refuse(*args, **kwargs):
+                raise AssertionError(f"POST /api/update reached updates.{name}, updates' real work: the function that "
+                                     f"answers it calls updates by a name this test cannot replace (such as from "
+                                     f"updates import check). Call it as updates.<function>(), or teach {THIS}.")
+            return refuse
 
         replies = {action: {"from": function} for action, function in UPDATE_REPLIES.items()}
-        with mock.patch.object(updates, "save_settings") as save, mock.patch.object(updates, "auto"), \
+        by_name = (f"If it does, it calls updates by a name this test cannot replace (such as from updates import "
+                   f"status at the top of a module): call updates.<function>(), or teach {THIS}.")
+        leaves = [name for name in ("git", "api", "check_git", "apply_git", "check_token", "apply_token", "write_tree",
+                                    "apply_now", "restart_worker", "sync_packages") if hasattr(updates, name)]
+        with tempfile.TemporaryDirectory(dir=CACHE) as folder, \
+                mock.patch.object(updates, "SETTINGS", Path(folder) / "update-settings.json"), \
+                mock.patch.multiple(updates, **{name: real_work(name) for name in leaves}), \
+                mock.patch.object(updates, "auto"), \
                 mock.patch.object(updates, "check", return_value=replies["check"]), \
                 mock.patch.object(updates, "apply", return_value=replies["apply"]), \
                 mock.patch.object(updates, "status", return_value=replies[None]):
             for key in sorted(EXE_SETTINGS):
-                save.reset_mock()
-                exe = Exe()
-                handle(exe, {"settings": {key: True}})
-                self.assertEqual(save.call_args_list, [mock.call({key: True})],
-                                 f"POST /api/update {{settings: {{{key}: true}}}}, which the exe's auto-update menu "
-                                 f"check sends, no longer reaches updates.save_settings: the check would do nothing.")
-                self.assertEqual(exe.answer, replies[None], f"POST /api/update {{settings: {key}}}")
+                wanted = not updates.DEFAULTS.get(key, False)
+                answer = post({"settings": {key: wanted}})
+                self.assertEqual(updates.settings().get(key), wanted,
+                                 f"POST /api/update {{settings: {{{key}: {str(wanted).lower()}}}}}, which the exe's "
+                                 f"auto-update menu check sends, no longer changes the setting: the check would do "
+                                 f"nothing.")
+                self.assertEqual(answer, (200, replies[None]),
+                                 f"POST /api/update {{settings: ...}} must answer with updates.status(): the exe keeps "
+                                 f"the answer as its update state, and its menu reads the settings from it. {by_name}")
             self.assertEqual(set(UPDATE_REPLIES) - {None}, EXE_SENDS["POST /api/update"],
                              f"UPDATE_REPLIES in {THIS} names an action EXE_SENDS does not, or misses one")
             for action in sorted(EXE_SENDS["POST /api/update"]):
-                exe = Exe()
-                handle(exe, {"action": action})
-                self.assertEqual(exe.answer, replies[action],
-                                 f"POST /api/update {{action: {action}}} must answer with {UPDATE_REPLIES[action]}()")
+                self.assertEqual(post({"action": action}), (200, replies[action]),
+                                 f"POST /api/update {{action: {action}}}, which the exe's menu sends, must answer with "
+                                 f"{UPDATE_REPLIES[action]}(). {by_name}")
 
     def test_the_exe_gets_its_update_state_back_from_post_update(self):
         problems = []
@@ -1334,11 +1456,17 @@ class TestWorkerContracts(unittest.TestCase):
     def test_the_page_accepts_every_command_the_player_sends(self):
         handled, ok = page_commands(read(PAGE))
         self.assertTrue(ok, f"{PAGE} has no function command(c): page_commands() in {THIS} cannot find the dispatcher")
+        self.assertTrue(handled, f"{PAGE} has function command(c), but page_commands() in {THIS} finds no command in "
+                                 f"it: teach it the dispatcher's new form.")
         keys, problem = answer_keys("/api/cmd", self.routes)
         self.assertIsNone(problem, problem)
         self.assertIn(COMMAND_KEY, keys, f"The worker's answer to GET /api/cmd no longer carries the command under "
                                          f"'{COMMAND_KEY}', which the page reads as c.{COMMAND_KEY}: every key "
                                          f"command would be dropped silently.")
+        read_keys = body_keys_read(self.routes.get("POST /api/cmd"))
+        self.assertIn(COMMAND_KEY, read_keys or set(),
+                      f"The function that answers POST /api/cmd no longer reads '{COMMAND_KEY}' from the body keys.py "
+                      f"posts ({{\"{COMMAND_KEY}\": ...}}), or body_keys_of() in {THIS} cannot follow it.")
         senders = {}
         for name in self.production:
             sent = python_commands(name, read(name)) - VOLUME_COMMANDS
@@ -1352,7 +1480,8 @@ class TestWorkerContracts(unittest.TestCase):
         named = {}
         pages = [PAGE] + [name for name in self.tracked
                           if (name.startswith("ui/") and name.endswith(".js")) or
-                          (name.startswith("app/") and name.endswith(".html"))]
+                          (name.startswith("app/") and name.endswith(".html")) or
+                          (re.fullmatch(r"desktop/[\w-]+\.js", name) and "/test-" not in name)]
         for name in pages:
             named[name] = worker_paths(read(name), routes_by_path)
         for name in self.production:
