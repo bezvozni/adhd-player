@@ -11,7 +11,7 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | `test_keys_live.py` | `keys.py` from the exe's folder, real key presses, a stand-in worker that records the commands |
 | `test_keys_admin_live.py` | the keys over a window of a program started as administrator, without and with the helper of [ADR-0008](../../docs/adr/0008-keys-over-administrator-windows.md); the keys run without administrator rights there |
 | `front_window.py` | the window those tests put in front |
-| `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw; the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
+| `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw: the old functions, and the `Endpoint` (its thread's apartment, own and foreign change events, compare-and-set, the sound card's range and increment); the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
 | `test_volume_e2e_live.py` | the volume rules end to end (#283): the exe's worker and keys at the listener's integrity level, the real page playing tones in the runner's Edge, real key presses, the mouse wheel and hand-made Windows changes, and what is heard read from Windows and the browser, not from the player. Each case, and the whole of it, is checked at every change of Windows and of the gain. Cases that today's code fails are marked `live.known` with #285 or #286 |
 | `e2e.py` | the end-to-end test's harness and why it is built so: Edge over the DevTools protocol, the tones it answers for the worker, the readers of Windows and the page (every change of an audio element's volume, on the page's clock, linked to the test's at every read), the listener's level read as often as the page, what was heard at every change, and how late Windows calls the observer; writes the player's `cache/e2e.log` (each case's readings), `cache/e2e-windows.log` and `cache/e2e-sessions.log` |
 | `volume_observer.py` | Windows' own volume change events as JSON lines, with whether the change came without an event context, and the changes its 0.2 s re-read saw (each reading taken twice and kept only when both agree, so a set between its calls never pairs the old dB with the new scalar); and, in a second process so that it never delays the events, the audio sessions on the endpoint. Runs on the bundled Python for the end-to-end test. Its `clock()` is the precise wall clock that the harness uses too |
@@ -25,8 +25,8 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 ## Where they run
 
 `.github/workflows/exe-live.yml` (check **Exe**): on a pull request that touches `desktop/`, the worker's volume
-and key paths or this folder, on a push to `main`, and four times a day. It builds the exe, installs a virtual sound
-card, unpacks the exe and runs
+and key paths (`volume/` among them), `player.html` or this folder, on a push to `main`, and four times a day. It
+builds the exe, installs a virtual sound card, unpacks the exe and runs
 
     python -B -m tests.exe.run --report exe-report.json [names ...]
 
