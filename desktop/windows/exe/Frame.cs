@@ -327,8 +327,11 @@ namespace AdhdPlayer
         static System.Threading.Timer exeCheck;
         static double seenBoundary;           // the worker's last track boundary already seen
         static string cancelledTag = "";      // the release whose download the listener cancelled: not again by itself
-        static DateTime exeCheckedAt = DateTime.MinValue;   // the last ask of GitHub Releases (UTC)
-        static volatile bool exeChecking;
+        static long exeCheckedAt;             // the last ask of GitHub Releases, DateTime.UtcNow.Ticks (Interlocked)
+        static int exeChecking;               // 1 while one asks (Interlocked): the timer and the feed never ask twice
+        static string failedTag = "";         // the release whose last automatic swap failed, and when (UI thread)
+        static DateTime failedAt;
+        static readonly TimeSpan FailedWait = TimeSpan.FromMinutes(10);
 
         // The cancelled release is kept across restarts: the autostart at the next login must not download it again.
         static string CancelledFile { get { return Path.Combine(Path.Combine(Program.Root, "state"), "exe-cancelled.txt"); } }
@@ -355,18 +358,20 @@ namespace AdhdPlayer
 
         static void CheckExe()
         {
-            if (exeChecking) return;
-            exeChecking = true;
-            exeCheckedAt = DateTime.UtcNow;
+            // Not while an exe downloads: a new answer would change the size and digest the download is checked against.
+            if (SelfUpdate.Busy || Interlocked.CompareExchange(ref exeChecking, 1, 0) != 0) return;
+            Interlocked.Exchange(ref exeCheckedAt, DateTime.UtcNow.Ticks);
             try { SelfUpdate.Check(); }
-            finally { exeChecking = false; }
+            finally { Interlocked.Exchange(ref exeChecking, 0); }
             Later(delegate { AutoExe(); Raise(); });
         }
 
         // «Агрессивные обновления» (#444): the worker's answer comes every 10 s; ask GitHub Releases once a minute.
         static void CheckExeOften()
         {
-            if (Feed.Setting("aggressive") && !exeChecking && DateTime.UtcNow - exeCheckedAt > TimeSpan.FromSeconds(60))
+            long last = Interlocked.Read(ref exeCheckedAt);
+            if (Feed.Setting("aggressive") && !SelfUpdate.Busy && Interlocked.CompareExchange(ref exeChecking, 0, 0) == 0 &&
+                DateTime.UtcNow.Ticks - last > TimeSpan.FromSeconds(60).Ticks)
                 ThreadPool.QueueUserWorkItem(delegate { CheckExe(); });
         }
 
@@ -380,7 +385,10 @@ namespace AdhdPlayer
             bool fresh = boundary > seenBoundary && seenBoundary > 0;
             if (boundary > 0) seenBoundary = Math.Max(seenBoundary, boundary);
             bool now = Feed.Setting("aggressive") || (fresh && Feed.Setting("auto_exe"));
-            if (now && SelfUpdate.Available && !SelfUpdate.Busy &&
+            // A swap of this release that failed is not tried again by itself for FailedWait (a download that does not
+            // match, a locked old exe): an automatic retry every 10 s would download it again and again.
+            bool failedLately = SelfUpdate.LatestTag == failedTag && DateTime.UtcNow - failedAt < FailedWait;
+            if (now && !failedLately && SelfUpdate.Available && !SelfUpdate.Busy &&
                 SelfUpdate.LatestTag != cancelledTag) ApplyExe();
         }
 
@@ -393,7 +401,8 @@ namespace AdhdPlayer
             string text = Convert.ToString(v, CultureInfo.InvariantCulture);
             double at;
             if (one.TryGetValue("at", out v) && v != null &&
-                double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out at) && at > 0)
+                double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out at) &&
+                at > 0 && at < 253402300799)   // seconds up to the year 9999: AddSeconds throws past it
             {
                 DateTime when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(at).ToLocalTime();
                 text += "  ·  с " + when.ToString(when.Date == DateTime.Today ? "HH:mm" : "dd.MM HH:mm", CultureInfo.InvariantCulture);
@@ -406,11 +415,18 @@ namespace AdhdPlayer
             Raise();
             // While it downloads, the pill and the menu show the megabytes: repaint them once a second.
             var ticks = new System.Threading.Timer(delegate { Later(Raise); }, null, 1000, 1000);
+            string tag = SelfUpdate.LatestTag;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { SelfUpdate.Apply(delegate { Later(delegate { if (quit != null) quit(); }); }); }
+                bool ok = false;
+                try { ok = SelfUpdate.Apply(delegate { Later(delegate { if (quit != null) quit(); }); }); }
                 finally { ticks.Dispose(); }
-                Later(Raise);
+                bool failed = !ok && !Download.Cancelled && SelfUpdate.Error != "";   // a cancel is no failure
+                Later(delegate
+                {
+                    if (failed) { failedTag = tag; failedAt = DateTime.UtcNow; }
+                    Raise();
+                });
             });
         }
 

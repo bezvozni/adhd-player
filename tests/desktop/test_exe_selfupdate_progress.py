@@ -260,10 +260,11 @@ class ShellSource(unittest.TestCase):
         cancel = method(self.frame, "static void CancelExe(")
         self.assertLess(cancel.index("cancelledTag = SelfUpdate.LatestTag;"), cancel.index("File.WriteAllText(CancelledFile, cancelledTag);"))
         auto = method(self.frame, "static void AutoExe(")
-        condition = auto[auto.index("bool now ="):auto.index("ApplyExe();", auto.index("bool now ="))]
+        condition = code(auto[auto.index("bool now ="):auto.index("ApplyExe();", auto.index("bool now ="))])
         self.assertEqual(" ".join(condition.split()),
                          'bool now = Feed.Setting("aggressive") || (fresh && Feed.Setting("auto_exe")); '
-                         "if (now && SelfUpdate.Available && !SelfUpdate.Busy && "
+                         "bool failedLately = SelfUpdate.LatestTag == failedTag && DateTime.UtcNow - failedAt < FailedWait; "
+                         "if (now && !failedLately && SelfUpdate.Available && !SelfUpdate.Busy && "
                          "SelfUpdate.LatestTag != cancelledTag)")
         # Also after a restart (the autostart at the next login): Start reads the tag back.
         self.assertIn("cancelledTag = File.ReadAllText(CancelledFile).Trim();", method(self.frame, "public static void Start("))
@@ -282,6 +283,19 @@ class ShellSource(unittest.TestCase):
         self.assertIn("CheckExeOften();", method(self.frame, "public static void Start("))
         check = method(self.frame, "static void CheckExe(")
         self.assertLess(check.index("SelfUpdate.Check();"), check.index("AutoExe();"))   # a release found swaps at once
+        # One ask at a time, and none while a download runs (it is checked against the answer's size and digest).
+        self.assertIn("if (SelfUpdate.Busy || Interlocked.CompareExchange(ref exeChecking, 1, 0) != 0) return;", check)
+        self.assertIn("Interlocked.Exchange(ref exeChecking, 0);", check)
+
+    def test_a_failed_automatic_swap_waits_before_it_is_tried_again(self):
+        """#444: with aggressive updates a failed swap (a download that does not match, a locked old exe) is not
+        downloaded again every 10 s; a cancel is no failure, and the menu's button still tries at once."""
+        self.assertIn("static readonly TimeSpan FailedWait = TimeSpan.FromMinutes(10);", self.frame)
+        apply = method(self.frame, "public static void ApplyExe(")
+        self.assertIn("string tag = SelfUpdate.LatestTag;", apply)
+        self.assertIn('bool failed = !ok && !Download.Cancelled && SelfUpdate.Error != "";', apply)
+        self.assertIn("if (failed) { failedTag = tag; failedAt = DateTime.UtcNow; }", apply)
+        self.assertNotIn("failedLately", method(self.frame, "public static void Fill("))
         self.assertIn('State.TryGetValue("versions", out v)', method(self.frame, "public Dictionary<string, object> Versions("))
 
     def test_quitting_cancels_the_download_and_waits_a_moment(self):
