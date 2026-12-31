@@ -10,6 +10,7 @@ import ctypes
 import importlib.util
 import inspect
 import io
+import itertools
 import json
 import math
 import os
@@ -906,7 +907,7 @@ SILENCE_CASE = "test_e_a_windows_raise_while_paused_does_not_come_back_louder"
 
 
 def run_silence_case(case):
-    """Case e's body on `case`, offline, without live.known around it: the page pauses at the first hold and plays
+    """Case e's body on `case`, offline, without any live.known around it: the page pauses at the first hold and plays
     again at the second. Returns (when it went down, when it came up) of each hold."""
     playing, holds, hold = iter([None] + [{"volume": 0.25}] * 50), [], case.hold
     case.keyboard = PressLog()
@@ -919,7 +920,7 @@ def run_silence_case(case):
     case.hold = timed
     with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
         method = getattr(cases.VolumeRules, SILENCE_CASE)
-        getattr(method, "__wrapped__", method)(case)
+        getattr(method, "__wrapped__", method)(case)    # the body, without a live.known mark around it
     return holds
 
 
@@ -1031,36 +1032,99 @@ def no_volume_owner():
 
 
 class KnownMarks(unittest.TestCase):
-    """Every case marked as known names its issue and the words of a rule that its own assertion carries, and keeps
-    its mark exactly while the change it waits for is not in the tree. A mark left after that change would pass on the
-    runner and fail the run as a MarkedButPassed finding on main (the review of the merge burst: main with #283 and
-    #286 but not #285 kept the marks of b, c, h1 and h2, which the new keys pass)."""
+    """No case is marked as known: since #285 the volume owner keeps the rules that the page's flow broke (a2, d2, e),
+    and since #286 the volume key only sends commands and a hold starts at 500 ms, which fixes what the old keys broke
+    (b, c, h1, h2). Each rule's words stay in its case's own assertion, so a mark that comes back can name them."""
 
-    def test_every_mark_names_a_rule_its_case_asserts(self):
-        rules = {value: name for name, value in vars(cases).items() if name.endswith("_RULE")}
-        marked = {name: method for name, method in vars(cases.VolumeRules).items() if getattr(method, "known", None)}
-        expected = {}
-        if no_volume_owner():
-            expected.update(a2=285, d2=285, e=285)
-        if old_keys():
-            expected.update(b=286, c=286, h1=286, h2=286)
-        self.assertEqual({name.split("_")[1]: method.known[0] for name, method in marked.items()}, expected,
-                         "a case is marked live.known for an issue exactly while that issue's change is not in the "
-                         "tree: #285 while volume/owner.py does not exist, #286 while keys.py presses Windows' Volume "
-                         "keys or starts a hold before 500 ms")
-        for name, method in marked.items():
+    CASES = {"a2": "A2_RULE", "b": "B_RULE", "c": "C_RULE", "d2": "D2_RULE", "e": "E_RULE", "h1": "H1_RULE",
+             "h2": "H2_RULE"}
+
+    def test_no_case_carries_a_mark(self):
+        # The tree has what every mark waited for: the volume owner (#285) and the keys that only send commands (#286).
+        self.assertEqual((no_volume_owner(), old_keys()), (False, False),
+                         "(no_volume_owner(), old_keys()): the tree must have volume/owner.py (#285), and keys.py "
+                         "without keybd_event and with LOWER_AFTER_MS of 500 or more (#286), or a case would need its "
+                         "live.known mark back")
+        cases_ = {name: method for name, method in vars(cases.VolumeRules).items() if name.startswith("test_")}
+        self.assertTrue(cases_)
+        for name, method in cases_.items():
             with self.subTest(case=name):
-                issue, rule = method.known
-                self.assertIn(issue, (285, 286))
-                self.assertIn(rule, rules)
-                body = inspect.getsource(method.__wrapped__).split("def ", 1)[1]
-                self.assertIn(rules[rule], body)
-                self.assertTrue(method.__unittest_expecting_failure__)
-                self.assertTrue(hasattr(method, "start"))     # the mark keeps the case's starting state
+                self.assertIsNone(getattr(method, "known", None))
+                self.assertFalse(hasattr(method, "__wrapped__"))
+                self.assertFalse(getattr(method, "__unittest_expecting_failure__", False))
+
+    def test_every_rule_is_asserted_by_its_own_case(self):
+        rules = {name for name in vars(cases) if name.endswith("_RULE")}
+        self.assertEqual(rules, set(self.CASES.values()))
+        for short, rule in self.CASES.items():
+            with self.subTest(case=short):
+                (name,) = [n for n in vars(cases.VolumeRules) if n.startswith(f"test_{short}_")]
+                method = getattr(cases.VolumeRules, name)
+                self.assertIn(rule, inspect.getsource(method).split("def ", 1)[1])
+                self.assertTrue(hasattr(method, "start"))     # the case's starting state
 
     def test_no_case_uses_unittests_own_mark(self):
         source = (ROOT / "tests" / "exe" / "test_volume_e2e_live.py").read_text(encoding="utf-8")
         self.assertNotIn("unittest.expectedFailure", source)
+
+
+class PageSwap(unittest.TestCase):
+    """e2e.swap_page: the page's code changes as an update from main changes it, and the live host's own script, a
+    change to which reloads the page, stays as it was."""
+
+    HTML = ('<!doctype html><script id="live-host">\n/* host */ setTimeout(check, 1000);\n</script>\n<body>\n'
+            '<script src="/ui/x.js"></script>\n<script>\nconst APP_NAME = 1;\nstartVolume();\n</script>\n'
+            '</body>\n</html>\n')
+
+    def test_the_comment_goes_at_the_end_of_the_last_script_only(self):
+        swapped = e2e.swap_text(self.HTML, 7)
+        self.assertEqual(swapped, self.HTML.replace("startVolume();\n</script>",
+                                                    "startVolume();\n\n// e2e swap 7\n</script>"))
+        self.assertNotEqual(e2e.swap_text(self.HTML, 8), swapped)     # every swap is a new version
+
+    def test_a_page_without_its_own_script_after_the_host_is_refused(self):
+        with self.assertRaises(AssertionError):
+            e2e.swap_text("<html><body>no script</body></html>", 1)
+        only_host = '<script id="live-host">\n/* host */\n</script>\n<body></body>'
+        with self.assertRaises(AssertionError) as caught:
+            e2e.swap_text(only_host, 1)
+        self.assertIn("live host", str(caught.exception))
+
+    def test_the_real_page_keeps_its_live_host(self):
+        html = (ROOT / "player.html").read_text(encoding="utf-8")
+        swapped = e2e.swap_text(html, 1)
+        host = re.compile(r'<script id="live-host">.*?</script>', re.S)
+        self.assertEqual(host.search(swapped).group(0), host.search(html).group(0))
+        self.assertTrue(swapped.rstrip().endswith("// e2e swap 1\n</script>\n</body>\n</html>"))
+
+    def swap(self, generations, error=None):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "player.html"
+            path.write_bytes(self.HTML.encode("utf-8"))
+            answers = iter(generations)
+            page = types.SimpleNamespace(evaluate=lambda expression: error if "lastError" in expression
+                                         else next(answers))
+            timeline = e2e.Timeline("swap")
+            with mock.patch.object(e2e, "PAGE_FILE", path), mock.patch.object(time, "sleep"):
+                try:
+                    before = e2e.swap_page(page, timeline, timeout=0.5)
+                except AssertionError as failed:
+                    return None, path.read_bytes(), str(failed), timeline
+            return before, path.read_bytes(), None, timeline
+
+    def test_the_swap_waits_for_a_new_generation_and_returns_the_old_file(self):
+        before, now, failed, timeline = self.swap([1, 1, 1, 2, 2])
+        self.assertIsNone(failed)
+        self.assertEqual(before, self.HTML.encode("utf-8"))
+        self.assertIn(b"// e2e swap ", now)
+        self.assertEqual([item["what"] for item in timeline.items[-2:]], ["swap", "swapped"])
+
+    def test_a_page_that_never_swaps_fails_and_the_file_is_put_back(self):
+        before, now, failed, _ = self.swap(itertools.chain([1], itertools.repeat(1)), error="SyntaxError")
+        self.assertIsNone(before)
+        self.assertEqual(now, self.HTML.encode("utf-8"))
+        self.assertIn("did not run the changed player.html", failed)
+        self.assertIn("SyntaxError", failed)
 
 
 class PageScript(unittest.TestCase):

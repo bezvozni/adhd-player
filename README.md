@@ -40,7 +40,7 @@ lowers and Ctrl+click still raises, unless Windows lets the keys read the mouse 
 | Key | Tap | Hold |
 |---|---|---|
 | Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: pause / resume |
-| Left Ctrl | louder by a third of what is left up to your level; counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points about every 90 ms) until you let go |
+| Left Ctrl | louder by a third of what is left up to your level; a tap that raises counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points about every 90 ms) until you let go |
 | Both together | show the player window; keep holding to assign new keys | |
 
 Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so
@@ -107,7 +107,7 @@ The `Visual` workflow runs them on every pull request and every three hours.
 | `local_audio.py`, `drive_audio.py`, `voice_audio.py`, `audio_features.py` | audio files, the Drive archive and listening models |
 | `retention.py`, `diversity.py`, `feedback.py`, `misskip.py` | learning from listening |
 | `desktop/` | everything OS-specific: keys, volume, window, autostart, the Windows exe |
-| `volume/` | the volume module, the one owner of the Windows volume ([ADR-0009](docs/adr/0009-one-owner-of-the-windows-volume.md)); so far its rules, `volume/flow.py`, not wired yet |
+| `volume/` | the volume module, the one owner of the Windows volume ([ADR-0009](docs/adr/0009-one-owner-of-the-windows-volume.md)): its rules `volume/flow.py` and its owner thread `volume/owner.py` |
 | `dev/`, `docs/`, `experiments/` | specs, optional checks, decisions and experiments |
 
 [docs/notes-2026.md](docs/notes-2026.md) keeps the dated working notes (in Russian) that explain earlier decisions.

@@ -79,6 +79,29 @@ class ForeignPages(LocalApi):
         self.rate.assert_not_called()
         volume_events.set_volume.assert_not_called()
 
+    def test_a_foreign_page_cannot_read_or_drive_the_volume_owner(self):
+        import tempfile
+        import time
+        from tests.volume.owner_fakes import FakeBus, FakeEndpoint, Recorder
+        from volume import owner as volume_owner
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        owner = volume_owner.start(folder.name, endpoint_factory=FakeEndpoint, bus=FakeBus("p1"), record=Recorder(),
+                                   legacy=None)
+        self.addCleanup(owner.stop)
+        evil = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors",
+                "Content-Type": "text/plain"}
+        report = {"pid": "p1", "gen": "g1", "protocol": 2, "sounding": True, "appliedGainDb": 0.0}
+        self.assertRefused("GET", "/api/volume/state?token=", {"Sec-Fetch-Site": "cross-site",
+                                                               "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"})
+        self.assertRefused("POST", "/api/volume/page", evil, json.dumps(report))
+        self.assertRefused("POST", "/api/cmd", evil, json.dumps({"cmd": "voldown", "hold": 1}))
+        self.assertRefused("POST", "/api/volume", evil, json.dumps({"db": 0}))
+        time.sleep(0.3)
+        self.assertEqual(owner._reports, {})
+        self.assertIsNone(owner._hold_id)
+        self.assertFalse(owner.snapshot()["lead"])
+
     def test_the_foreign_origin_alone_is_enough_to_refuse(self):
         # An older browser sends no Sec-Fetch-* headers; the Origin still tells another page from the player.
         for origin in ("https://evil.example", f"http://evil.example:{self.port}", "http://127.0.0.1:5173"):
