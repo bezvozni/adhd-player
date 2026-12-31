@@ -116,8 +116,9 @@ An answer slower than 1 s, or one that fails, leaves one line in `cache/worker.l
 its query string (`/app/*`, `/ui/*` for the page's files, `(no route)` for any other path), the time and counts: never
 a track id, a title or the exception's message (the traceback stays in `cache/worker.err`). One line per method, path
 and outcome (slow, or failed with that error) every 10 s at most; the next one ends with `(+N more)`. The page's long
-polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
-not in these lines (for a track start the `player: start` line below has it, as `served=`). A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
+polls (`GET /api/cmd`, `GET /api/volume/state`, and an older page's `GET /api/volume-wait`) and `GET /api/audio` write
+none, so the time to the audio's headers is not in these lines (for a track start the `player: start` line below has it,
+as `served=`). A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
 queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
 `retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
 that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
