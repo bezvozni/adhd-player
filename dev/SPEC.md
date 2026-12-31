@@ -773,7 +773,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   both files as they were leaves the running keys alone; keys that wrote no such stamp (older copies) go by the file
   times (#339, `test_desktop.py` `KeysRestartOnlyForNewCode`).
 - The worker checks that the keys run at most every 30 s, also while an open page keeps the style model waiting,
-  and at once when their code's files changed: each check lists every process on the PC (`test_worker_keys.py`).
+  and at once when their code's files changed: each check lists every process on the PC (`test_worker_keys.py`), and
+  skips one it cannot read, such as one that is exiting (#359, `test_desktop.py` `KeysScanSkipsUnreadableProcesses`).
 - `cache/keys.log` tells a key that "does nothing" apart (#340): every tap of the volume key (`tap volume: said
   raised, 140 ms`), of the skip key (`tap skip: ok, 35 ms`) and every pause (`pause: ...`) leaves one line with the
   worker's answer (`no worker`, `no answer`, `error ...`, and `no volume module` when an older worker or no volume
