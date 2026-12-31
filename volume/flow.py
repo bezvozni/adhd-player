@@ -77,9 +77,9 @@ R5  Key tap (the owner 2026-12-08 and 2026-12-31, #354): the level is the most t
     comes, so it is the next tap that says so; a tap whose own set went unseen says no_room only when its gain took
     nothing). While a gesture is open the level is the one it will set (R3), and while a tap's raise waits for its
     read-back Windows is where that raise put it.
-R6  Hold (the key held longer than 500 ms, the owner 2026-12-30; keys.py decides when): Windows down HOLD_STEP_PCT
-    points at most every HOLD_EVERY_MS while the keys keep repeating; it is the listener's lowering and settles like
-    one (R3).
+R6  Hold, from keys older than #443 only (the key held longer than 500 ms, the owner 2026-12-30; the keys of #443
+    send no hold, since the key only adds): Windows down HOLD_STEP_PCT points at most every HOLD_EVERY_MS while the
+    keys keep repeating; it is the listener's lowering and settles like one (R3).
 R7  Silence clamp: while the music does not sound (at every tick, and at the reading of a Windows raise made in
     silence), at the moment it starts sounding, at lead entry, on a device change and at the first known reading after
     Windows was unknown, gain = max(floor, min(gain, level - Windows)). While a

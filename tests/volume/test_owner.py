@@ -866,8 +866,8 @@ class Modes(unittest.TestCase):
         self.assertEqual(rig.calls[0][:2], ('device', (None, None, None, False, 0.0, rig.clock())))
         state = rig.owner.snapshot()
         self.assertEqual((state['system'], state['windowsPct'], state['volume']), (True, None, 'owner'))
-        # With no Endpoint the owner cannot lower Windows: the answer leaves "volume": "owner" out, so the keys
-        # lower it themselves (keys.lowers_here; tests/volume/test_keys_contract.py), and the flow gets no hold.
+        # With no Endpoint the owner cannot lower Windows: the answer leaves "volume": "owner" out, so keys older
+        # than #443 lower it themselves (the keys of #443 send no hold), and the flow gets no hold.
         rig.mark()
         self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 2, 'n': 0}), (200, {'ok': True,
                                                                                   'said': 'no_system_volume'}))

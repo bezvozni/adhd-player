@@ -33,14 +33,14 @@ the global keys and system volume. Selection is still being tuned.
 
 The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
 alone: Ctrl+C never touches the player. A mouse button or the wheel used while left Ctrl is down, or a key or a mouse
-button already held when it goes down (Ctrl during a drag), cancels its tap and stops a hold; what the hold lowered
-until then stays. Over administrator windows the helper hands over keys only, so there Ctrl+wheel past 0.5 s still
-lowers and Ctrl+click still raises, unless Windows lets the keys read the mouse buttons over that window.
+button already held when it goes down (Ctrl during a drag), cancels its tap. Over administrator windows the helper
+hands over keys only, so there Ctrl+click still raises, unless Windows lets the keys read the mouse buttons over that
+window.
 
 | Key | Tap | Hold |
 |---|---|---|
 | Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: pause / resume |
-| Left Ctrl | louder by a third of what is left up to your level, never past it; at your level it raises the level by a third of what is left up to Windows 100%; a tap that raises counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points about every 90 ms) until you let go |
+| Left Ctrl | louder by a third of what is left up to your level, never past it; at your level it raises the level by a third of what is left up to Windows 100%; a tap that raises counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | nothing: the key only adds, and you lower with the Windows volume |
 | Both together | show the player window; keep holding to assign new keys | |
 
 Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so

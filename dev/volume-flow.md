@@ -30,11 +30,11 @@ the gain moves the sound finely enough. So the player now leaves Windows where t
 - A tap of the volume key adds a third of what is left up to the level and never goes past it (2026-12-08); a third
   under 1 dB goes all the way. At the level it raises the level itself, a third of what is left up to Windows 100%
   at full gain, and what it made heard is the new level (2026-12-31, #354).
-- Holding the volume key lowers Windows; the hold starts after 500 ms (2026-12-30, #286). The owner wants the key to
-  only raise (2026-12-31): #443 takes the hold out.
+- The volume key only adds (2026-12-31, #443): a press of 500 ms or longer does nothing, and the listener lowers with
+  the Windows volume. Until #443 a hold from 500 ms on lowered Windows (2026-12-30, #286).
 - The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013). Only the listener moves it: by
-  hand, with a tap that needs Windows for its raise (the gain is at 0 dB, or the music is at the level), and with a
-  held key. Until #442 Windows returned to 50% unheard (2026-12-08).
+  hand, and with a tap that needs Windows for its raise (the gain is at 0 dB, or the music is at the level); the owner
+  also still serves a hold from keys older than #443. Until #442 Windows returned to 50% unheard (2026-12-08).
 - No volume slider in the window; the scale only shows (dev/SPEC.md H6, #266).
 
 ## Who does what (ADR-0009, #285)
@@ -44,7 +44,7 @@ the gain moves the sound finely enough. So the player now leaves Windows where t
 | `volume/flow.py` | Every rule, pure: no I/O, no clock, no threads. The rules are R1-R10 in its docstring; each has a pinned test in `tests/volume/test_flow.py`, and `tests/volume/test_mutations.py` checks that breaking any one fails a test. A new volume rule goes here and nowhere else. |
 | `volume/owner.py` | One thread in the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It feeds the flow (Windows' change events, a sanity read every 5 s, the page's reports, the key commands, a tick every 250 ms) and carries out what the flow asks with the `Endpoint` of `desktop/windows/volume.py`, built on this thread. |
 | `player.html` | Applies the gain it is given to every prepared file, reports what sounds, writes the store while it is led, and draws the scale. It keeps no copy of the rules (`tests/volume/test_one_writer.py`). |
-| `keys.py` | Only sends commands: `volup` for a tap; for a hold, from 500 ms on, `voldown {hold, n}` about every 90 ms (75 ms, rounded up to its 30 ms timer) and `volcancel {hold}` at its end. It presses no Windows Volume key, so Windows shows no flyout, and its corner label says what the owner answered (dev/SPEC.md section 10). It lowers Windows itself only for a hold that no owner takes: an older worker, no worker, or an owner without an `Endpoint` (below). |
+| `keys.py` | Only sends `volup` for a tap; a press of 500 ms or longer sends nothing (#443). It presses no Windows Volume key and never sets the Windows volume, so Windows shows no flyout, and its corner label says what the owner answered (dev/SPEC.md section 10). Until #443 a hold sent `voldown {hold, n}` about every 90 ms and `volcancel {hold}` at its end, and lowered Windows itself when no owner took it; the owner still answers those commands for keys that were not restarted yet. |
 
 ## Lead and follow
 
@@ -62,8 +62,8 @@ Windows dB is, or none when the owner no longer holds that reading, for example 
 older page's `POST /api/volume` whose request gave up (3 s) is never set later: that page has already moved its gain for
 it.
 
-`volup`, `voldown` and `volcancel` on `/api/cmd` go to the owner whenever it runs, and its answers carry `"volume":
-"owner"`. It handles a hold itself in both modes: a `voldown {hold, n}` answers `said: "lowering"`, or `"ended"` for a
+`volup` on `/api/cmd` goes to the owner whenever it runs, and so do `voldown` and `volcancel`, which only keys older
+than #443 send; its answers carry `"volume": "owner"`. It handles such a hold itself in both modes: a `voldown {hold, n}` answers `said: "lowering"`, or `"ended"` for a
 hold it has already cancelled, ended at a tap or replaced by a newer one (it keeps the last 16 ids and compares them
 for equality only, since the keys take them from the wall clock); `volcancel {hold}` ends that hold and answers
 `steps`, how many of its hold sets moved Windows (also when a tap ended it first), for the keys' log line (#340); a
@@ -237,7 +237,8 @@ audio element), the key raised the system volume only up to a ceiling the system
 gain lost half to the system lowering. Until #285 every open page ran these rules itself and wrote the Windows volume
 through `POST /api/volume`, guessing which changes were its own; the audit of 2026-12-29 traced the breaks of the
 volume to that (ADR-0009). Until #286 the keys pressed Volume Up and Volume Down after every tap for Windows' flyout,
-which moved Windows twice, and lowered Windows themselves during a hold, from 300 ms on. Until #442 the player brought
+which moved Windows twice, and lowered Windows themselves during a hold, from 300 ms on. Until #443 a hold of the
+volume key lowered Windows 2 points about every 90 ms. Until #442 the player brought
 Windows back to 50% by itself, in steps the gain made up for (ADR-0013 says why that went).
 
 ## Known ideas, not planned

@@ -194,7 +194,7 @@ COMMANDS = {
 # The production files that send page commands, and which. keys.py posts {"cmd": ...} to /api/cmd, which the worker
 # hands to the active page (server.post_cmd); page_bus puts "yield" into the other pages' queues itself.
 COMMAND_SENDERS = {
-    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup", "voldown", "volcancel"},
+    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup"},
     "page_bus.py": {"yield"},
     "volume/owner.py": {"volup"},
 }
@@ -203,11 +203,12 @@ COMMAND_KEY = "cmd"
 
 # The volume key's commands. server.post_cmd hands each command in volume/owner.py's COMMANDS to the worker's volume
 # owner while one runs; the rest go to the page. Only volup is also the page's (COMMANDS): with no owner (an older
-# worker) the page raises, and the keys lower Windows themselves for a hold (dev/SPEC.md section 10).
+# worker) the page raises (dev/SPEC.md section 10). Since #443 the keys send no voldown or volcancel; the owner still
+# takes them, from a keys.py of an older install that still lowers on a hold.
 OWNER_COMMANDS = {
     "volup": "a tap of the volume key: louder",
-    "voldown": "a hold of the volume key, about every 90 ms: quieter",
-    "volcancel": "the end of a hold",
+    "voldown": "a hold of the volume key, about every 90 ms: quieter (an older keys.py only, #443)",
+    "volcancel": "the end of a hold (an older keys.py only, #443)",
 }
 OWNER_MODULE = "volume.owner"
 # The keys of the POST /api/cmd answer that keys.py reads, found by KEYS_READER: the worker or its volume owner must
@@ -220,7 +221,7 @@ KEYS_READS = {
     "error": "what went wrong: no page open (409), a bad command (400), a busy owner (503)",
     "volume": '"owner": the volume owner answered, so a hold is the owner\'s to lower',
     "said": "what the owner did with a volume command; the keys' corner label comes from it",
-    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel",
+    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel (read by an older keys.py, #443)",
 }
 KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*(?:\.\s*get\(\s*|\[\s*)["\'](\w+)["\']'
 KEYS = "desktop/windows/hotkeys/keys.py"

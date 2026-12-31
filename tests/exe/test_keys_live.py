@@ -14,6 +14,7 @@ import unittest
 from tests.exe import live
 
 NEW = {"ok": True, "volume": "owner", "said": "raised"}    # a worker whose volume module leads (#285)
+OLD = {}                                                    # an older worker, before the volume module
 
 
 @live.ONLY_ON_CI
@@ -72,7 +73,7 @@ class PlayerKeys(unittest.TestCase):
                 self.assertEqual(self.worker.commands, ["volup"])
 
     def test_a_press_of_0_4_s_on_left_ctrl_is_a_tap(self):
-        """The owner 2026-12-30: a hold starts after 0.5 s, so a slow tap still raises."""
+        """The owner 2026-12-30: a tap lasts up to 0.5 s, so a slow tap still raises."""
         live.set_volume(60)
         self.keyboard.tap("LCTRL", hold=0.4)
         self.assertEqual(self.worker.wait_for(1), ["volup"])
@@ -96,77 +97,21 @@ class PlayerKeys(unittest.TestCase):
         self.assertEqual(self.worker.wait_for(1), ["pausetoggle"])
         self.assertNothingMore(["pausetoggle"], 0.5)
 
-    def test_holding_left_ctrl_tells_the_volume_module_and_leaves_windows_alone(self):
-        self.worker.answer = NEW
-        live.set_volume(60)
-        pressed = time.monotonic()
-        self.keyboard.down("LCTRL")
-        time.sleep(1.2)                             # after 500 ms: voldown about every 90 ms
-        self.keyboard.up("LCTRL")
-        time.sleep(0.5)
-        bodies = list(self.worker.bodies)
-        downs = [body for _, body in bodies if body.get("cmd") == "voldown"]
-        self.assertTrue(downs, "holding the volume key sent no voldown")
-        hold = downs[0].get("hold")
-        numbers = [body.get("n") for body in downs]
-        # n counts the voldowns the keys made; one still waiting when a newer one comes is dropped. Nothing else is
-        # waiting to go here, so the first goes out at once.
-        self.assertEqual((numbers[0], numbers), (1, sorted(set(numbers))), numbers)
-        self.assertEqual({body.get("hold") for body in downs}, {hold})
-        self.assertTrue(5 <= numbers[-1] <= 11, f"{numbers[-1]} voldowns in 0.7 s, not one about every 90 ms")
-        cancels = [body for _, body in bodies if body.get("cmd") == "volcancel"]
-        self.assertEqual(cancels, [{"cmd": "volcancel", "hold": hold}])
-        # A hold's commands go out in order from one thread: no voldown reaches the worker after its volcancel.
-        self.assertEqual(bodies[-1][1], {"cmd": "volcancel", "hold": hold}, "a voldown came after the volcancel")
-        first = bodies[0][0] - pressed
-        self.assertTrue(0.45 <= first <= 0.75, f"the hold started {first:.3f} s after the press, not after 0.5 s")
-        self.assertEqual(live.volume(), 60, "the keys moved Windows while the worker's volume module leads")
-
-    def test_holding_left_ctrl_with_an_older_worker_lowers_the_windows_volume(self):
-        live.set_volume(60)
-        self.keyboard.down("LCTRL")
-        time.sleep(1.2)                             # after 500 ms: 2 points about every 90 ms
-        self.keyboard.up("LCTRL")
-        level = live.volume()
-        self.assertLessEqual(level, 52, "holding the volume key did not lower the Windows volume")
-        self.assertGreater(level, 0)
-        time.sleep(0.3)
-        commands = list(self.worker.commands)
-        self.assertEqual((commands[:1], commands[-1:]), (["voldown"], ["volcancel"]), commands)
-        self.assertEqual(set(commands), {"voldown", "volcancel"})
-
-    def test_the_mouse_wheel_during_a_hold_stops_it(self):
-        """Ctrl+wheel is a shortcut: Raw Input hears the mouse while the volume key is down (#261)."""
-        self.worker.answer = NEW
-        self.keyboard.down("LCTRL")
-        time.sleep(0.9)
-        turned = time.monotonic()
-        self.keyboard.wheel()
-        time.sleep(0.8)
-        self.keyboard.up("LCTRL")
-        time.sleep(0.3)
-        bodies = list(self.worker.bodies)
-        cancels = [at for at, body in bodies if body.get("cmd") == "volcancel"]
-        self.assertTrue(any(body.get("cmd") == "voldown" for _, body in bodies), "the hold did not start")
-        self.assertEqual(len(cancels), 1, bodies)
-        self.assertLess(cancels[0] - turned, 0.2, "the hold did not stop at the wheel")
-        self.assertEqual(bodies[-1][1].get("cmd"), "volcancel", "the keys went on after the wheel")
-
-        self.worker.clear()
-        self.worker.answer = {}                     # an older worker: the keys lower Windows themselves
-        live.set_volume(60)
-        self.keyboard.down("LCTRL")
-        time.sleep(0.9)                             # about five steps of 2 points
-        self.keyboard.wheel()
-        time.sleep(0.8)                             # about eight more, had it gone on
-        self.keyboard.up("LCTRL")
-        level = live.volume()
-        self.assertLess(level, 60, "the hold did not start")
-        self.assertGreaterEqual(level, 44, "the hold went on after the wheel")
+    def test_holding_left_ctrl_does_nothing(self):
+        """The owner 2026-12-31 (#443): the volume key only adds. Held 0.5 s or longer, it sends nothing and moves no
+        volume, whether the worker's volume module leads or the worker is an older one."""
+        for answer in (NEW, OLD):
+            self.worker.clear()
+            self.worker.answer = answer
+            live.set_volume(60)
+            self.keyboard.down("LCTRL")
+            time.sleep(1.2)
+            self.keyboard.up("LCTRL")
+            self.assertNothingMore(wait=0.8)
+            self.assertEqual(live.volume(), 60, f"holding the volume key moved Windows (answer {answer})")
 
     def test_left_ctrl_pressed_while_a_mouse_button_is_held_is_a_shortcut(self):
-        """A drag, then Ctrl to copy: neither a tap nor a hold, also when the drop comes while Ctrl is down. The
-        stand-in answers as an older worker, so a hold would also lower Windows itself."""
+        """A drag, then Ctrl to copy: no tap, also when the drop comes while Ctrl is down."""
         live.set_volume(60)
         self.keyboard.button_down()
         time.sleep(0.1)
@@ -177,7 +122,7 @@ class PlayerKeys(unittest.TestCase):
         self.keyboard.button_down()
         time.sleep(0.1)
         self.keyboard.down("LCTRL")
-        time.sleep(1.0)                             # past the 0.5 s at which a hold would start
+        time.sleep(1.0)                             # past a tap's 0.5 s
         self.keyboard.button_up()                   # the drop, while Ctrl is still down
         time.sleep(0.1)
         self.keyboard.up("LCTRL")

@@ -895,7 +895,7 @@ class SlowPage:
 
 
 class TimedPresses(unittest.TestCase):
-    """The keys tell a tap from a hold by how long the key stays down (a hold from 0.5 s on, keys.py LOWER_AFTER_MS),
+    """The keys tell a tap from a long press by how long the key stays down (no tap from 0.5 s on, keys.py TAP_MAX_MS),
     so no read of the page goes inside a short timed key press, where one slow read would stretch it."""
 
     def test_a_short_hold_lasts_what_it_says_although_a_read_is_slow(self):
@@ -1012,15 +1012,15 @@ class OwnerLead(unittest.TestCase):
 def old_keys(keys=None):
     """Whether desktop/windows/hotkeys/keys.py (or the module `keys`) is still the keys from before #286: they press
     Windows' Volume keys for the flyout after a tap (keybd_event) and start a hold at 300 ms. Cases b, c, h1 and h2
-    fail only with them. The hold's start is the module's own LOWER_AFTER_MS, imported as tests/desktop/test_keys.py
-    imports it, so a harmless rewrite of keys.py's constants keeps the answer (the review of #283: a regex on the source
+    fail only with them. The end of a tap is the module's own TAP_MAX_MS (LOWER_AFTER_MS, the hold's start, before
+    #443), imported as tests/desktop/test_keys.py imports it, so a harmless rewrite of keys.py's constants keeps the answer (the review of #283: a regex on the source
     took the first number after the first '=' on that line, and a reordered or parenthesised tuple, a named constant
     or 1_000 read as the old keys)."""
     if keys is None:
         from desktop.windows.hotkeys import keys
-    lower_after = getattr(keys, "LOWER_AFTER_MS", None)
+    tap_max = getattr(keys, "TAP_MAX_MS", getattr(keys, "LOWER_AFTER_MS", None))
     return ("keybd_event" in Path(keys.__file__).read_text(encoding="utf-8")
-            or not isinstance(lower_after, int) or lower_after < 500)
+            or not isinstance(tap_max, int) or tap_max < 500)
 
 
 class OldKeys(unittest.TestCase):
@@ -1039,6 +1039,7 @@ class OldKeys(unittest.TestCase):
 
     def test_a_harmless_rewrite_of_the_constants_keeps_the_keys_new(self):
         for name, text in {
+                "as #443 writes it": "TAP_MAX_MS = 500\n",
                 "as #286 writes them": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 500, 75, 2\n",
                 "reordered": "LOWER_EVERY_MS, LOWER_AFTER_MS, LOWER_STEP = 75, 500, 2\n",
                 "parenthesised": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = (500, 75, 2)\n",
@@ -1053,7 +1054,8 @@ class OldKeys(unittest.TestCase):
                 "a hold from 300 ms": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 300, 75, 2\n",
                 "the flyout's presses": "LOWER_AFTER_MS = 500\n\n\ndef flyout(user32):\n"
                                         "    user32.keybd_event(0xAF, 0, 0, 0)\n",
-                "no hold start": "LOWER_EVERY_MS, LOWER_STEP = 75, 2\n"}.items():
+                "no hold start": "LOWER_EVERY_MS, LOWER_STEP = 75, 2\n",
+                "a tap of 300 ms at most": "TAP_MAX_MS = 300\n"}.items():
             with self.subTest(name):
                 self.assertTrue(old_keys(self.keys(text)))
 
@@ -1069,13 +1071,13 @@ class KnownMarks(unittest.TestCase):
     (b, c, h1, h2). Each rule's words stay in its case's own assertion, so a mark that comes back can name them."""
 
     CASES = {"a2": "A2_RULE", "b": "B_RULE", "c": "C_RULE", "d2": "D2_RULE", "e": "E_RULE", "f1": "F_RULE",
-             "h1": "H1_RULE", "h2": "H2_RULE"}
+             "g": "G_RULE", "h1": "H1_RULE", "h2": "H2_RULE"}
 
     def test_no_case_carries_a_mark(self):
         # The tree has what every mark waited for: the volume owner (#285) and the keys that only send commands (#286).
         self.assertEqual((no_volume_owner(), old_keys()), (False, False),
                          "(no_volume_owner(), old_keys()): the tree must have volume/owner.py (#285), and keys.py "
-                         "without keybd_event and with LOWER_AFTER_MS of 500 or more (#286), or a case would need its "
+                         "without keybd_event and with TAP_MAX_MS of 500 or more (#286, #443), or a case would need its "
                          "live.known mark back")
         cases_ = {name: method for name, method in vars(cases.VolumeRules).items() if name.startswith("test_")}
         self.assertTrue(cases_)
