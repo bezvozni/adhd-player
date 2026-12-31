@@ -14,6 +14,10 @@ export const LIMITS = {
   overlap: 2,
   // A playing video may leave at most this share of its screen uncovered (#376, fixed by #380).
   bars: 0.02,
+  // A picture may be painted at most this many screen pixels per pixel of its own (#407): above it, it looks
+  // blurred or blocky. Pictures smaller than `icon` px are icons and are left out.
+  zoom: 1.15,
+  icon: 24,
 };
 
 // Runs in the page. `limits` is LIMITS (a function sent to the page cannot see this module).
@@ -55,15 +59,20 @@ export function readLayout(limits) {
       if (seen) { ink.push(seen); texts.push({ el, rect, seen, text: node.textContent.trim() }) }
     }
   }
-  const painted = (img) => {
+  // How large a picture is painted (object-fit), and how many CSS px each of its own pixels takes.
+  const paint = (img) => {
     const box = img.getBoundingClientRect(), fit = getComputedStyle(img).objectFit;
-    if (!img.naturalWidth || !img.naturalHeight || fit === 'fill' || fit === 'cover') return box;
-    let scale = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh) return { rect: box, scale: 0 };
+    if (fit === 'fill') return { rect: box, scale: Math.max(box.width / nw, box.height / nh) };
+    if (fit === 'cover') return { rect: box, scale: Math.max(box.width / nw, box.height / nh) };
+    let scale = Math.min(box.width / nw, box.height / nh);
     if (fit === 'none') scale = 1; else if (fit === 'scale-down') scale = Math.min(scale, 1);
-    const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+    const w = nw * scale, h = nh * scale;
     const left = box.left + (box.width - w) / 2, top = box.top + (box.height - h) / 2;
-    return { left, top, right: left + w, bottom: top + h };
+    return { rect: { left, top, right: left + w, bottom: top + h }, scale };
   };
+  const painted = (img) => paint(img).rect;
   for (const el of document.querySelectorAll('img, video, iframe, canvas')) {
     if (!shown(el)) continue;
     const seen = visible(el.tagName === 'IMG' ? painted(el) : el.getBoundingClientRect(), el);
@@ -165,6 +174,25 @@ export function readLayout(limits) {
     const share = 1 - area(frameSeen && cut(frameSeen, screenSeen)) / area(screenSeen);
     bars.push({ screen: room.dataset.screen ?? 'video', focus: room.dataset.focus === 'true', share, box: plain(screenSeen) });
   }
+  // 6. Pictures shown larger than their detail (#407): the screen pixels each pixel of a picture takes, at this
+  // screen's density. The cover under the current card (DECOR) and a still under a playing video are blurred on
+  // purpose. A video's own quality cannot be read from outside its frame (and the stand-in's videos have none).
+  const blurred = [];
+  const density = devicePixelRatio || 1;
+  for (const img of document.querySelectorAll('img')) {
+    if (!shown(img) || !img.complete || !img.naturalWidth) continue;
+    const { rect, scale } = paint(img), seen = visible(rect, img);
+    if (!seen || seen.right - seen.left < limits.icon || seen.bottom - seen.top < limits.icon) continue;
+    // A picture blurred on purpose (a screen's still under its playing video) shows no detail to lose.
+    if (/blur\(/.test(getComputedStyle(img).filter)) continue;
+    const zoom = scale * density;
+    if (zoom > limits.zoom) {
+      const where = img.closest('[id]');
+      blurred.push({ picture: (where ? '#' + where.id : 'a picture'), natural: `${img.naturalWidth}×${img.naturalHeight}`,
+        zoom: Math.round(zoom * 100) / 100, box: plain(seen) });
+    }
+  }
+
   // Where the parts of the window are, so that a known weak spot can be told from a new one (layout.spec.mjs KNOWN).
   const regionOf = (id) => { const el = document.getElementById(id); return el && shown(el) ? plain(el.getBoundingClientRect()) : null };
   const regions = { algo: regionOf('algo-panel'), chart: regionOf('bet-chart') };   // #track-list has no height: its cards are placed absolutely
@@ -173,7 +201,7 @@ export function readLayout(limits) {
     size: { width: W, height: H, screen: { width: screen.width, height: screen.height } },
     layout: document.getElementById('player-shell')?.dataset.layout ?? 'timeline',
     empty: { ...empty, box: empty.box && plain(empty.box) },
-    overlaps, cut: cuts, bars, regions,
+    overlaps, cut: cuts, bars, blurred, regions, density,
     overflow: { x: document.documentElement.scrollWidth - W, y: document.documentElement.scrollHeight - H },
   };
 }
@@ -198,6 +226,9 @@ export const LAYOUT_CLAIMS = {
     const worst = bars.filter((b) => b.share > LIMITS.bars);
     if (worst.length) return worst.map((b) => `the ${b.screen} video leaves ${pct(b.share)} of its ${at(b.box)} screen to bars`).join('; ');
   },
+  'no picture is shown larger than its detail': ({ blurred }) => {
+    if (blurred?.length) return blurred.slice(0, 3).map((b) => `${b.picture} paints its ${b.natural} picture at ${b.zoom} screen px per px (${at(b.box)}), more than ${LIMITS.zoom}`).join('; ');
+  },
 };
 
 export function judgeLayout(facts) {
@@ -209,4 +240,5 @@ export function judgeLayout(facts) {
 
 // One line for the run's summary, so the score can be followed from run to run.
 export const score = (facts) => `${facts.layout} · empty ${pct(facts.empty.share)} (all empty ${pct(facts.empty.total)}) · ` +
-  `overlaps ${facts.overlaps.length} · cut ${facts.cut.length}` + (facts.bars.length ? ` · bars ${facts.bars.map((b) => pct(b.share)).join('/')}` : '');
+  `overlaps ${facts.overlaps.length} · cut ${facts.cut.length}` + (facts.bars.length ? ` · bars ${facts.bars.map((b) => pct(b.share)).join('/')}` : '') +
+  (facts.blurred?.length ? ` · blurred ${facts.blurred.length}` : '');

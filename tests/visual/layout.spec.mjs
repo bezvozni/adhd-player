@@ -23,6 +23,10 @@ const FIXED = [
   { width: 400, height: 1040, screen: [1920, 1080] },     // docked: the visual tests' docked window
   { width: 560, height: 1040, screen: [1920, 1080] },     // docked, wider
   { width: 340, height: 728, screen: [1366, 768] },       // docked on a laptop
+  // Dense screens (#407): a 4K screen at 200 % and a laptop at 150 % show every picture with more pixels.
+  { width: 1920, height: 1040, screen: [1920, 1080], scale: 2 },
+  { width: 400, height: 1040, screen: [1920, 1080], scale: 2 },
+  { width: 1280, height: 720, screen: [1280, 800], scale: 1.5 },
 ];
 
 // New sizes for a scheduled run: a free window, a docked one or a maximised one on one of the usual screens.
@@ -36,11 +40,11 @@ export function drawSizes(seed, count) {
     if (kind === 'full') return { width: sw, height: sh - 40, screen: [sw, sh] };
     const height = between(480, sh - 80);
     return { width: between(Math.max(height + 1, 640), sw - 60), height, screen: [sw, sh] };   // wider than tall: a timeline
-  });
+  }).map((size) => ({ ...size, scale: pick([1, 1, 1.25, 1.5, 2]) }));   // the screen's density, drawn after the size
 }
 
 const seed = Number(process.env.LAYOUT_SEED) || 0;
-const keyOf = (size) => `${size.width}×${size.height}@${size.screen.join('×')}`;
+const keyOf = (size) => `${size.width}×${size.height}@${size.screen.join('×')}@${size.scale ?? 1}`;
 const count = Number(process.env.LAYOUT_SIZES) || 4;
 const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...size, drawn: `LAYOUT_SEED=${seed} LAYOUT_SIZES=${count}` })) : [])]
   .filter((size, i, all) => all.findIndex((other) => keyOf(other) === keyOf(size)) === i);   // a size drawn twice is judged once
@@ -113,10 +117,11 @@ const STATES = {
 };
 
 for (const size of SIZES) {
-  const where = `${size.width}×${size.height} on ${size.screen.join('×')}`;
+  const where = `${size.width}×${size.height} on ${size.screen.join('×')}` + ((size.scale ?? 1) !== 1 ? ` at ${size.scale}×` : '');
   const name = where + (size.drawn ? ` (drawn: ${size.drawn})` : '');
   test.describe(name, () => {
-    test.use({ viewport: { width: size.width, height: size.height }, contextOptions: { screen: { width: size.screen[0], height: size.screen[1] } } });
+    test.use({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.scale ?? 1,
+      contextOptions: { screen: { width: size.screen[0], height: size.screen[1] } } });
     for (const [state, reach] of Object.entries(STATES)) {
       test(state, async ({ player, standin, page }, info) => {
         await reach({ player, standin, page });

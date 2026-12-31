@@ -105,12 +105,18 @@ stands early in its track, before the current track's card starts to slide out, 
 - **the page fits the window**;
 - **a video shows no black bars**: a playing video's frame leaves at most 2% of its screen uncovered (#376). Bars
   inside a video's own picture the page pushes out of the screen itself (#380); from outside the frame they cannot
-  be seen.
+  be seen;
+- **no picture is shown larger than its detail** (#407): no cover, artwork or still is painted at more than
+  `LIMITS.zoom` (1.15) screen pixels per pixel of its own, at the screen's density, so nothing looks blurred or
+  blocky. Three fixed sizes stand on dense screens (2× and 1.5×), and drawn sizes draw a density too. Pictures blurred
+  on purpose (the cover under the current card, a still under its playing video) and icons are left out. A video's
+  own stream quality cannot be read from outside its frame, and the stand-in's videos have none.
 
 ```
 npx playwright test layout                                      # the fixed sizes
 LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout         # and four sizes drawn from a seed
 npx playwright test layout -g "1100×620 on 1920×1080"           # one size
+npx playwright test layout -g "at 2×"                           # the dense screens
 ```
 
 Every test leaves its measures as `layout.json` and a one-line score in the run's summary, and a failing one leaves
