@@ -3062,6 +3062,47 @@ async function testReplacedPageLogsFirstSoundOnce(){
 
 // Issue #287: every track start, not only the first one, sends one record of the silence before it: a beacon to
 // /api/start-timing, never an api() call or a link of the event chain. It says where the time went.
+// Issue #371: a track that had sounded and then stood still waiting for its audio leaves one stall record, sent the
+// way start records go (the worker writes it as one "player: stall" line next to them). Seeks and short waits do not.
+async function testStallAfterStartIsRecorded(){
+  const p=gestureHarness();
+  p.run(`var stalls=[], beacon=navigator.sendBeacon;
+    navigator.sendBeacon=(url,body)=>{ const b=JSON.parse(body); if(url==='/api/start-timing'&&b.kind==='stall') stalls.push(b); return beacon(url,body) }`);
+  const stalls=()=>JSON.parse(p.run('JSON.stringify(stalls)'));
+  await p.run('play()'); await settle();
+  assert.equal(p.run('cur.videoId'),'a');   // the harness's file sounds inside play()
+
+  p.tick(2000);
+  p.run('X.audio.currentTime=7.25; X.audio.held=true; X.audio.listeners.waiting()');
+  p.tick(3000);
+  p.run('X.audio.listeners.playing()');
+  assert.equal(stalls().length,1,'One record when the track sounds again');
+  const {pid,...record}=stalls()[0];
+  assert.equal(pid,p.run('PID'));
+  assert.deepEqual(record,{kind:'stall',v:'a',ended:'playing',stall_ms:3000,at_ms:7250,after_ms:2000,held:true});
+
+  p.run('X.audio.listeners.waiting()'); p.tick(150); p.run('X.audio.listeners.playing()');
+  p.run('X.audio.seeking=true; X.audio.listeners.waiting()'); p.tick(4000);
+  p.run('X.audio.seeking=false; X.audio.listeners.playing()');
+  assert.equal(stalls().length,1,'A wait under 200 ms and the wait of a seek are not stalls');
+
+  p.run('X.audio.listeners.waiting()'); p.tick(1500);
+  p.run('X.audio.paused=true; X.audio.listeners.pause()');
+  assert.equal(stalls().length,2,'A stall the listener leaves is recorded when it is left');
+  assert.deepEqual([stalls()[1].ended,stalls()[1].stall_ms],['left',1500]);
+  p.run('X.audio.listeners.playing()');
+  assert.equal(stalls().length,2,'Each stall is recorded once');
+
+  // A track skipped while it stood sounds on until the next one does (#100): when it plays on, the listener had left it.
+  p.run("q=[tracks[1]]; primeQueue(); X.audio.paused=false; X.audio.listeners.waiting()");
+  p.tick(1000);
+  p.run("B.local.files.get('b').play=function(){ this.paused=false; return Promise.resolve() }");
+  await p.run("nextTrack('skip')"); await settle();
+  assert.equal(p.run("handoff?.audio===B.local.files.get('a')"),true,'The skipped track is left sounding');
+  p.run("B.local.files.get('a').listeners.playing()");
+  assert.deepEqual([stalls().at(-1).ended,stalls().at(-1).v],['left','a']);
+}
+
 async function testSilenceBeforeEveryStart(){
   function page(prev=null){
     const p=gestureHarness('',prev);
@@ -3952,6 +3993,7 @@ return vm.runInContext('pendingRefill',context);
   await testWindowReadsTakeTurns();
   await testReplacedPageLogsFirstSoundOnce();
   await testSilenceBeforeEveryStart();
+  await testStallAfterStartIsRecorded();
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();

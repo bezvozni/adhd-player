@@ -1129,6 +1129,22 @@ function closeSilence(ended){
     storage:loaded?s.storage:undefined,seek:loaded?s.seek:undefined,
     tries:s.tries,empty:s.empty,failed:s.failed,fail:s.fail||undefined,skips:s.skips}));
 }
+// A track that had sounded and then stood still waiting for its audio (#371): one record when it sounds again
+// ('playing') or is left first (a skip, a pause, its end or a failure), so the worker log shows the stall the listener
+// heard. A pause of a seek is not a stall, nor is a wait shorter than STALL_MIN_MS.
+const STALL_MIN_MS=200;
+function stallBegan(a){
+  if(GUEST||PREVIEW||!Number.isFinite(a.soundedAt)||a.seeking||Number.isFinite(a.stallFrom)) return;   // as start records
+  a.stallFrom=performance.now(); a.stallAt=a.currentTime;
+}
+function stallEnded(a,videoId,ended){
+  const from=a.stallFrom; if(!Number.isFinite(from)) return;
+  a.stallFrom=null;
+  const ms=performance.now()-from;
+  if(!LIVE.alive()||ms<STALL_MIN_MS) return;
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'stall',v:videoId,ended,stall_ms:Math.round(ms),
+    at_ms:Math.round((Number(a.stallAt)||0)*1000),after_ms:Math.round(from-a.soundedAt),held:!!a.held}));
+}
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
@@ -1267,23 +1283,25 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport() } else if(left()) updateTransport() });
       a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
       a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume(); volumeAudio(a,t.videoId,'seeked') });
-      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false } volumeAudio(a,t.videoId,'waiting') });
+      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false; stallBegan(a) } volumeAudio(a,t.videoId,'waiting') });
       for(const name of ['ratechange','volumechange']) a.addEventListener(name,()=>{
         if(active()){ audibleTime.stop(); audibleTime.resume() }
       });
       a.addEventListener('playing',()=>{
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
-        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun() }
+        stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
+        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now() }
       });
       a.addEventListener('pause',()=>{
+        stallEnded(a,t.videoId,'left');
         if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false'; showQueueLine() }
         else if(left()&&a.paused) leftStopped();
         volumeAudio(a,t.videoId,'paused');
       });
-      a.addEventListener('ended',()=>{ volumeAudio(a,t.videoId,'gone'); if(active()&&a.ended) ended(); else if(left()&&a.ended) leftStopped() });
-      a.addEventListener('emptied',()=>volumeAudio(a,t.videoId,'gone'));
-      a.addEventListener('error',()=>{ volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
+      a.addEventListener('ended',()=>{ stallEnded(a,t.videoId,'left'); volumeAudio(a,t.videoId,'gone'); if(active()&&a.ended) ended(); else if(left()&&a.ended) leftStopped() });
+      a.addEventListener('emptied',()=>{ stallEnded(a,t.videoId,'left'); a.soundedAt=undefined; volumeAudio(a,t.videoId,'gone') });
+      a.addEventListener('error',()=>{ stallEnded(a,t.videoId,'left'); volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
   },
   load(t){ if(!LIVE.alive()) return;
     const before=this.files.get(t.videoId);

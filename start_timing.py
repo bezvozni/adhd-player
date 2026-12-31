@@ -34,6 +34,11 @@ LINE = ("silence_ms", "cause", "ended", "named_ms", "worker_ms", "event_ms", "ne
         "storage", "seek", "served", "arrived_ms", "tries", "empty", "failed", "fail", "skips", "page_ms", "late_ms",
         "up_s", "v")
 
+# A track that had sounded and then stopped to wait for its audio (issue #371): the page sends one record per stall
+# with kind 'stall'. ended: 'playing' (it played on) or 'left' (a skip, a pause or its end came first).
+STALL_ENDINGS = ("playing", "left")
+STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
+
 _notes = collections.deque(maxlen=128)   # the worker's latest /api/next and /api/audio answers
 _notes_lock = threading.Lock()           # guards the deque only; never music._lock
 
@@ -134,3 +139,18 @@ def record(body, now=None, up_s=None):
         late_ms=max(0, int(round((now - heard) * 1000))) if known else None,
         up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None, v=video_id)
     return "player: start " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in LINE)
+
+
+def stall(body, up_s=None):
+    """The worker log line for one stall of a track that had already sounded (issue #371), or None when the body is
+    not a stall record. stall_ms: how long it stood still; at_ms: where in the track; after_ms: how long after its
+    first sound; held: whether its whole file was in the page's memory (#346)."""
+    if not isinstance(body, dict) or body.get("kind") != "stall":
+        return None
+    values = {key: _number(body.get(key)) for key in ("stall_ms", "at_ms", "after_ms")}
+    if values["stall_ms"] is None:
+        return None
+    values.update(ended=_choice(body.get("ended"), STALL_ENDINGS), held=_flag(body.get("held")),
+                  up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
+                  v=_token(body.get("v"), 40))
+    return "player: stall " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in STALL_LINE)
