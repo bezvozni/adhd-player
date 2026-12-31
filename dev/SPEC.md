@@ -949,8 +949,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
     server has listened `BOOT_GRACE` (8 s), so a page that kept playing across a worker restart has polled again
     (it retries every 3 s); it is looked at once more after the download and before the first write, and a page that
     began to sound meanwhile leaves it waiting with nothing written. A guest page never says that it sounds, here as
-    for the button. Known residual until the staged swap of #330: a first track that starts in the second or so
-    between that last look and the restart is cut at its start. A quiet moment (`updates.quiet`): no page has said its
+    for the button. Known residuals until the page reports its pauses and the staged swap of #330: a first track that
+    starts in the second or so between that last look and the restart is cut at its start; and a resume by the
+    page's «Resume music» button (no key command, no start event) reaches the worker only with the page's next poll,
+    up to 25 s later, so a quiet moment can still pass in that time (the button's own wait has the same gap). A quiet moment (`updates.quiet`): no page has said its
     music sounds for 60 s of awake time (a sleep, seen as a late look of the update loop, starts the clock again), the
     worker has watched for 60 s, no key command for 10 s, and every open page has said once to this worker that its
     music sounds and polled within 30 s; a page that never said so may play music it does not report, so it blocks

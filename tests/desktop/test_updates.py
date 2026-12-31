@@ -391,6 +391,7 @@ class PressWhileMusicPlays(TokenHarness):
             calls.append(round(self.now - self.start))
             updates._state["error"] = "OSError: offline" if self.now - self.start < 30 else ""
         self.start = self.now
+        updates._clock["started"] = None         # the database is still being prepared: the window has not begun
         with mock.patch.object(updates.time, "sleep", side_effect=sleep), \
              mock.patch.object(updates, "check", side_effect=check), \
              mock.patch.object(updates, "after_silence"):
@@ -400,6 +401,7 @@ class PressWhileMusicPlays(TokenHarness):
         updates._state["error"] = "OSError: offline"
         calls.clear()
         self.now = self.start = 5000.0
+        updates._clock["started"] = self.start   # the window counts from the server's start
         with mock.patch.object(updates.time, "sleep", side_effect=sleep), \
              mock.patch.object(updates, "check", side_effect=lambda root: calls.append(round(self.now - self.start))), \
              mock.patch.object(updates, "after_silence"):

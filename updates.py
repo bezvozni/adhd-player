@@ -458,14 +458,19 @@ def watch(root=HERE):
     """Worker thread: check at once (the player's start, #368) and every EVERY seconds; in between, every LOOK seconds,
     apply a waiting update when its moment has come (after_silence). A check that failed in the first BOOT_WINDOW
     (no network yet) runs again at the next look, so the start does not miss an update for a whole session."""
+    def starting():
+        started = _clock["started"]   # BOOT_WINDOW counts from the server's start, as booting() does
+        return started is None or time.time() - started < BOOT_WINDOW
+
     def loop():
-        began = time.time()
         while True:
             check(root)
             after_silence(root)
             for _ in range(EVERY // LOOK):
                 time.sleep(LOOK)
-                if _state["error"] and time.time() - began < BOOT_WINDOW:
+                with _lock:
+                    failed = bool(_state["error"])
+                if failed and starting():
                     check(root)
                 after_silence(root)
     threading.Thread(target=loop, daemon=True, name="updates").start()
