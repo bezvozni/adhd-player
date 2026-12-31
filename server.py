@@ -47,6 +47,7 @@ import local_audio
 import music
 import page_bus
 import player
+import recommendation_archive
 import resource_usage
 import start_timing
 import track_media
@@ -273,7 +274,8 @@ def get_jev_usage(h, qs):
             usage['drive_tracks'] = drive['tracks']
             usage['drive_archive'] = dict(drive, auth=drive_audio.auth_state(),
                                           reconnecting=bool(drive_audio.AUTH.get('reconnecting')),
-                                          needs_client=bool(drive_audio.AUTH.get('client_required')))
+                                          needs_client=bool(drive_audio.AUTH.get('client_required')),
+                                          stalled=recommendation_archive.stall(con))   # issue #430
             usage['ffmpeg'] = ffmpeg_tool.status()
     except sqlite3.Error:
         return h._send(503, '{"error":"usage unavailable"}')

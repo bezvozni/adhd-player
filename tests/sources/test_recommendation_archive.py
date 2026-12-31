@@ -69,6 +69,75 @@ class RecommendationArchiveTests(unittest.TestCase):
                                                   "where state<>'queued' or request_id is not null").fetchall(),
                                  [(wanted, 'retry')])
 
+    def _stall_state(self):
+        # Issue #430: the stall facts live in the module; each test starts from a worker that has seen nothing yet.
+        self.enterContext(patch.object(archive, '_last_failure', None))
+        self.enterContext(patch.object(archive, '_stall_memo', None))
+        self.enterContext(patch.object(archive, '_stall_logged', 0.0))
+        archive.drive_audio.table(self.con)
+
+    def test_stall_is_said_only_when_recordings_wait_and_none_arrived_for_a_day(self):
+        self._stall_state()
+        now = 1_800_000_000.0
+        self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,?)", ('0' * 64, now - 3600))
+        self.assertIsNone(archive.stall(self.con, now=now), 'nothing waits')
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.assertIsNone(archive.stall(self.con, now=now), 'a recording arrived an hour ago')
+        later = now - 3600 + archive.STALL_AFTER_S * 24.5
+        self.assertEqual(archive.stall(self.con, now=later), dict(days=24, since=now - 3600, error=None))
+        archive._note_failure(archive.route_gateway.RouteAcquisitionUnknown('1' * 13 + '-' + 'a' * 32))
+        self.assertEqual(archive.stall(self.con, now=later)['error'], 'RouteAcquisitionUnknown')
+        self.con.execute("update recommendation_audio set state='archived'")
+        self.assertIsNone(archive.stall(self.con, now=later), 'the backlog is done: nothing is missing')
+
+    def test_stall_needs_both_tables_and_one_recording(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        bare = sqlite3.connect(':memory:')
+        self.addCleanup(bare.close)
+        self.assertIsNone(archive.stall(bare, now=1e10))
+        self.assertIsNone(archive.stall(self.con, now=1e10), 'a new library has no recording yet: no stall to say')
+
+    def test_stall_is_read_once_a_minute_on_usage_polls(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,0)", ('0' * 64,))
+        first = archive.stall(self.con)
+        self.assertEqual(first['days'], int(time.time() // 86400))
+        self.con.execute('update drive_audio set verified_at=?', (time.time(),))
+        self.assertEqual(archive.stall(self.con), first, 'kept for STALL_KEEP_S')
+        with patch.object(archive.time, 'monotonic', return_value=time.monotonic() + archive.STALL_KEEP_S + 1):
+            self.assertIsNone(archive.stall(self.con))
+
+    def test_a_stall_is_logged_once_an_hour(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,0)", ('0' * 64,))
+        archive._note_failure(archive.route_gateway.RouteAcquisitionUnknown('1' * 13 + '-' + 'a' * 32))
+        now = 30 * 86400.0
+        with patch.object(archive.music, 'log') as log:
+            archive.note_stall(self.con, now=now)
+            archive.note_stall(self.con, now=now + archive.STALL_LOG_EVERY_S - 1)
+            archive.note_stall(self.con, now=now + archive.STALL_LOG_EVERY_S)
+        self.assertEqual([c.args for c in log.call_args_list], [
+            ('recommendations: no new recording for 30 d while recordings wait (last error RouteAcquisitionUnknown)',),
+        ] * 2)
+
+    def test_a_failed_archive_attempt_is_remembered_for_the_stall(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('AbCdEf123_-',0)")
+        self.con.commit()
+
+        @contextmanager
+        def session(**kwargs):
+            raise archive.route_gateway.RouteAcquisitionUnknown(kwargs['request_id'])
+            yield
+        hub = Mock(new_request_id=lambda: '1' * 13 + '-' + 'b' * 32, session=session)
+        with patch.object(archive, 'client', return_value=hub), \
+             patch.object(archive, '_resolve_download', return_value=('https://www.youtube.com/watch?v=x', ())):
+            self.assertIsNone(archive.archive_one(self.con))
+        self.assertEqual(archive._last_failure[1], 'RouteAcquisitionUnknown')
+
     def test_http_client_needs_no_provider_source_tree(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory):
             self.assertEqual(archive.client().api_url, 'http://127.0.0.1:18889')

@@ -435,6 +435,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   `sources/` without a schedule until the owner decides (#171).
 - **Selection and recommendations.** `player.py` `selection_mode()`, `retention.py` `pick_by_source`, `play_queue.py`,
   [experiments/2026-12-recommendations/README.md](experiments/2026-12-recommendations/README.md), `selection/bench.py`.
+  Playback must never break, and right after it recommendations must never break, whoever edits the code later
+  (2026-12-31): a change here comes with a test that fails when the picks regress. New recordings reach the picks only
+  through the archive (`recommendation_archive.py`); when none arrived for a day while recordings wait, the window's
+  Drive row and `worker.log` say so (`stall()`, #430), because a silent three-week stall once made the picks stale.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
