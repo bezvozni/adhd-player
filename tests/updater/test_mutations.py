@@ -72,8 +72,9 @@ MUTANTS = [
     ('U7 player.html is not last', '            return 2\n        return 1', '            return 0\n        return 1'),
     # U8, U24 writes
     ('U24 runtime/ is written', '"browser/", "runtime/", ', '"browser/", '),
-    ('U24 a path with .. is written', 'any(part in ("", ".", "..") for part in parts)',
-     'any(part in ("", ".") for part in parts)'),
+    ('U24 an empty part is written', 'any(part in ("", ".", "..") for part in parts)', 'False'),
+    ('U24 a part ending in a dot (.. included) is written', '    if any(part.endswith((".", " ")) for part in parts):\n        return False\n', ''),
+    ('U24 a non-ASCII path is written', ' or not path.isascii()', ''),
     ('U24 KEEP in other case is written', 'return not path.lower().startswith(KEEP)', 'return not path.startswith(KEEP)'),
     ('U8 equal bytes are written again', 'if current.get(p) != h and writable(p)', 'if writable(p)'),
     ('U8 a file the update never brought is deleted', 'for p in previous_manifest if p not in new_files',
@@ -109,6 +110,8 @@ MUTANTS = [
      'return "undo"'),
     # U14, U15
     ('U14 a check stays busy longer', '"check": 120', '"check": 121'),
+    ('U14 a write stays busy longer', '"write": 300', '"write": 301'),
+    ('U14 a download stays busy longer', '"download": 1800', '"download": 1801'),
     ('U14 an unknown busy state never times out', 'BUSY_MAX.get(busy, max(BUSY_MAX.values()))',
      'BUSY_MAX.get(busy, float("inf"))'),
     ('U15 back-off without a cap', 'return BACKOFF[min(failures, len(BACKOFF)) - 1]',

@@ -67,5 +67,7 @@ more rules, and spread over three places they would break the way the volume rul
   of the history: quiet never follows recent sound, keys, an open hold or a sleep and comes once they are gone;
   `boundary_at` never decreases and moves only in a pause; a slow worker is never rolled back and only a crash
   quarantines; a waiting exe is never starved; an update never writes or deletes what it did not bring.
-- `tests/updater/test_mutations.py` — more than 80 single-rule mutations of `updater/rules.py`, each of which must
+- `tests/updater/test_mutations.py` — more than 90 single-rule mutations of `updater/rules.py`, each of which must
   fail an assertion in one of the two suites above, while the unmutated module passes them all.
+- `tests/updater/test_rules_match_updates.py` — until the switch, `updates.py` and the rules share their limits and
+  classes, and no production file imports `updater`.

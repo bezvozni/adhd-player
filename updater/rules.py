@@ -216,10 +216,13 @@ def write_order(paths):
 
 def writable(path):
     """U24: an update never writes KEEP or runtime/ (package installs go through their own install lock). A path must
-    be plain: relative, forward slashes, no empty, "." or ".." part, no drive; KEEP is compared without case, since
-    Windows folds it."""
+    be plain: relative, forward slashes, no empty, "." or ".." part, no drive, no part ending in a dot or a space and
+    nothing but ASCII (Windows strips those ends and folds case, so "state./x" or "STATE/x" would land in state/); KEEP is
+    compared without case."""
     parts = path.split("/")
-    if "\\" in path or ":" in path or any(part in ("", ".", "..") for part in parts):
+    if "\\" in path or ":" in path or not path.isascii() or any(part in ("", ".", "..") for part in parts):
+        return False
+    if any(part.endswith((".", " ")) for part in parts):
         return False
     return not path.lower().startswith(KEEP)
 

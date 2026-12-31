@@ -161,7 +161,7 @@ class U8U24Writes(unittest.TestCase):
     def test_keep_and_runtime_are_never_written(self):
         for path in ("cache/x", "auth/t.json", "state/update-settings.json", "library/a", "browser/b", "runtime/py",
                      "webview/c", "models/m", ".git/HEAD", "/etc/passwd", "ui/../state/x", "Cache/x", "./state/x",
-                     "STATE/y", "ui//a.js", "ui\\a.js", "C:/x.py", "ui/"):
+                     "STATE/y", "ui//a.js", "ui\\a.js", "C:/x.py", "ui/", "state./x", "state /x", "\u017ftate/x"):
             self.assertFalse(r.writable(path), path)
         self.assertTrue(r.writable("music.py"))
         self.assertTrue(r.writable("ui/cache/x.js"))
@@ -241,6 +241,7 @@ class U12Quarantine(unittest.TestCase):
     def test_only_that_commit(self):
         self.assertFalse(r.quarantined(T, r.quarantine(T, "bad"), "newer"))
         self.assertFalse(r.quarantined(T, None, "bad"))
+        self.assertFalse(r.quarantined(T, {"sha": "bad"}, "bad"))   # no end: lifted, never held for good
 
     def test_update_now_clears_it(self):
         self.assertFalse(r.quarantined(T, r.quarantine(T, "bad"), "bad", update_now=True))
@@ -251,6 +252,7 @@ class U13Recovery(unittest.TestCase):
         self.assertEqual(r.recover_action(None, "R", None), "none")
         self.assertEqual(r.recover_action({"root": "other", "phase": "begun"}, "R", None), "none")
         self.assertEqual(r.recover_action({"root": "R", "phase": "done"}, "R", None), "none")
+        self.assertEqual(r.recover_action({"phase": "begun"}, "R", None), "none")   # no root: not provably ours
 
     def test_it_waits_while_a_helper_heartbeat_is_live(self):
         self.assertEqual(r.recover_action({"root": "R", "phase": "begun"}, "R", 14.9), "wait")
@@ -266,6 +268,10 @@ class U14Busy(unittest.TestCase):
     def test_every_busy_state_times_out(self):
         self.assertFalse(r.busy_expired(T, "check", T - 119))
         self.assertTrue(r.busy_expired(T, "check", T - 120))
+        self.assertFalse(r.busy_expired(T, "download", T - 1799))
+        self.assertTrue(r.busy_expired(T, "download", T - 1800))
+        self.assertFalse(r.busy_expired(T, "write", T - 299))
+        self.assertTrue(r.busy_expired(T, "write", T - 300))
         self.assertFalse(r.busy_expired(T, "restart", T - 899))
         self.assertTrue(r.busy_expired(T, "restart", T - 900))
         self.assertFalse(r.busy_expired(T, "odd", T - 1799))
@@ -354,6 +360,7 @@ class U19StartPaused(unittest.TestCase):
         self.assertFalse(r.start_paused(T, {"kind": "lease", "at": T - 1, "moment": "no_page"}))
         self.assertFalse(r.start_paused(T, None))
         self.assertFalse(r.start_paused(T, {"kind": "lease", "moment": "pause"}))
+        self.assertFalse(r.start_paused(T, {"kind": "lease", "at": T - 1}))   # no moment: not a pause
 
 
 class U20U21Spacing(unittest.TestCase):
