@@ -697,6 +697,8 @@ class NeverStops(TokenHarness):
         s = updates.status()
         self.assertEqual((s["busy"], s["restart_due"], s["behind"]), ("", True, 0))
         self.assertIn("restart: OSError: no python", s["error"])
+        updates.check(self.root)           # the next check finds nothing newer, and still shows the restart to retry
+        self.assertIn("restart: OSError: no python", updates.status()["error"])
         self.poll()                        # music starts: no restart in the middle of it
         for _ in range(3):
             self.poll()
@@ -707,7 +709,34 @@ class NeverStops(TokenHarness):
             self.look()
         self.assertEqual(self.done, ["download", "write", "restart"], "nothing is downloaded or written again")
         s = updates.status()
-        self.assertEqual((s["busy"], s["restart_due"]), ("restart", False))
+        self.assertEqual((s["busy"], s["restart_due"], s["error"]), ("restart", False, ""))
+
+    def test_a_helper_that_fails_at_the_start_is_tried_again_while_the_start_lasts(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            if len(starts) == 1:
+                raise OSError("no python")
+            self.done.append("restart")
+        updates.restart_worker.side_effect = restart_worker
+        self.look()
+        self.poll(playing=False)           # the window is open and its first track has not started yet
+        self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_no_thread_for_the_helper_does_not_leave_it_busy(self):
+        real = updates.threading.Thread.side_effect
+
+        def thread(*args, **kwargs):
+            if kwargs.get("target") is updates._restart:
+                raise RuntimeError("can't start new thread")
+            return real(*args, **kwargs)
+        updates.threading.Thread.side_effect = thread
+        self.look()
+        s = updates.status()
+        self.assertEqual((s["busy"], s["restart_due"]), ("", True))
+        self.assertIn("RuntimeError", s["error"])
 
     def test_a_failed_check_keeps_an_automatic_update_waiting(self):
         self.poll()
@@ -737,6 +766,20 @@ class NeverStops(TokenHarness):
         self.assertEqual(replies[0]["busy"], "check", "the press is answered at once")
         self.assertEqual(self.done, ["download", "write", "restart"], "and served on what the check found")
         self.assertEqual(updates.status()["busy"], "restart")
+
+    def test_a_press_during_a_check_that_finds_nothing_does_nothing(self):
+        updates.save_settings({"auto_core": False})
+        updates._state.update(waiting=False, current=B[:7], latest=B[:7], behind=0, restart=False, files=[])
+        (self.root / ".source-sha").write_text(B, encoding="utf-8")   # the folder already holds main
+        real = self.github
+
+        def github(path, token, raw=False):
+            if path == "commits/main":
+                updates._state["queued"] = True   # a press arrived while this check ran
+            return real(path, token, raw)
+        updates.api.side_effect = github
+        updates.check(self.root)
+        self.assertEqual(self.done, [], "nothing is downloaded or written again")
 
 
 class Classify(unittest.TestCase):

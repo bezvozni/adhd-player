@@ -242,10 +242,14 @@ def check(root=HERE):
         found, error = {}, f"{type(e).__name__}: {e}"[:200]
         _log("check " + error)
     with _lock:
+        if not error and _state["restart_due"]:
+            error = _state["error"]   # the restart still to retry stays shown: the new files are not running yet
         _state.update(found, error=error, checked=int(time.time()), busy="")
         _state["restart"] = needs_restart(_state.get("files") or []) or "?" in (_state.get("files") or [])
         queued, _state["queued"] = _state["queued"], False
     auto(root)
+    with _lock:
+        queued = queued and bool(_state["behind"])   # what auto() applied, or nothing found, leaves nothing to press
     if queued:   # the listener pressed while this check ran: serve the press now, on what it found
         return apply(root)
     return status()
@@ -328,8 +332,8 @@ def after_silence(root=HERE):
     _look(now)
     with _lock:
         due = _state["restart_due"] and not _state["busy"]
-        if due and quiet(now):
-            _state.update(restart_due=False, busy="restart")
+        if due and (boot_ready(now) or quiet(now)):
+            _state.update(restart_due=False, busy="restart", error="")
         else:
             due = False
     if due:
@@ -425,18 +429,28 @@ def apply_now(root=HERE, restart=None, still=None):
         _state.update(behind=0, subjects=[], files=[], error="", waiting=False, pressed=False,
                       busy="restart" if restart else "", current=_state["latest"] or _state["current"], restart=False)
     if restart:
-        threading.Thread(target=_restart, daemon=True).start()
+        try:
+            threading.Thread(target=_restart, daemon=True).start()
+        except Exception as e:   # no thread to start: busy must not stay "restart" for ever
+            _restart_failed(e)
     return status()
 
 
 def _restart():
     """restart_worker, and when its helper does not start, an updater that goes on: busy is cleared, the error shown,
-    and the restart tried again at the next quiet moment (after_silence), since the new files are written (#386)."""
+    and the restart tried again at the player's start or the next quiet moment (after_silence), since the new files
+    are written (#386). Until then a check keeps that error shown: the new files are not running yet."""
     try:
         restart_worker()
     except Exception as e:
-        with _lock:
-            _state.update(busy="", restart_due=True, error=f"restart: {type(e).__name__}: {e}"[:200])
+        _restart_failed(e)
+
+
+def _restart_failed(e):
+    error = f"restart: {type(e).__name__}: {e}"[:200]
+    with _lock:
+        _state.update(busy="", restart_due=True, error=error)
+    _log(error)
 
 
 def _retire_volume_owner():

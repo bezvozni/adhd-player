@@ -1000,11 +1000,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   going for the whole 180 s.
 - One error never stops the updater for good (#386). Each step of the update loop's round is guarded: an exception
   is logged and the next look runs. A token file that cannot be read clears the check's busy state like a network
-  error. When the restart helper cannot be started after the new files are written, busy clears, the error shows in
-  the update menu, and the restart is tried again at the next quiet moment without downloading or writing again. A
+  error. When the restart helper cannot be started after the new files are written (no thread for it, or its start
+  fails), busy clears, the error shows in the update menu and stays shown through later checks, and the restart is
+  tried again while the player's start lasts or at the next quiet moment, without downloading or writing again. A
   failed check keeps an update that was waiting, automatic or pressed, since the commit the last check saw is still
   known. A press of the button while a check runs is answered at once and served when the check ends, on what it
-  found (`test_updates.py::NeverStops`).
+  found; when it found nothing newer, the press does nothing (`test_updates.py::NeverStops`).
 
 ---
 
