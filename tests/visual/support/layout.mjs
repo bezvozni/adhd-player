@@ -167,7 +167,7 @@ export function readLayout(limits) {
   }
   // Where the parts of the window are, so that a known weak spot can be told from a new one (layout.spec.mjs KNOWN).
   const regionOf = (id) => { const el = document.getElementById(id); return el && shown(el) ? plain(el.getBoundingClientRect()) : null };
-  const regions = { algo: regionOf('algo-panel'), cards: regionOf('track-list') };
+  const regions = { algo: regionOf('algo-panel'), chart: regionOf('bet-chart') };   // #track-list has no height: its cards are placed absolutely
 
   return {
     size: { width: W, height: H, screen: { width: screen.width, height: screen.height } },
