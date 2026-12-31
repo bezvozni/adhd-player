@@ -85,13 +85,15 @@ def members(archive, sha):
         seen[key] = path
         parts = key.split("/")
         folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
-        for end in range(1, len(parts)):
-            folder = path.rsplit("/", len(parts) - end)[0]
-            if spelled.setdefault(folder.casefold(), folder) != folder:
-                raise StageError(f"one folder spelled two ways: {spelled[folder.casefold()]!r} and {folder!r}")
     clash = sorted(set(seen) & folders)
     if clash:
         raise StageError(f"a name that is a file and a folder: {seen[clash[0]]!r}")
+    for path in sorted(found):
+        parts = path.split("/")
+        for end in range(1, len(parts)):
+            folder = "/".join(parts[:end])
+            if spelled.setdefault(folder.casefold(), folder) != folder:
+                raise StageError(f"one folder spelled two ways: {spelled[folder.casefold()]!r} and {folder!r}")
     return found
 
 

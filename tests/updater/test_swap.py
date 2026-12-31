@@ -363,7 +363,7 @@ class OnDisk(Swap):
         self.assertEqual(stage.recased(self.root, ["ui/x.js", "ok.py", "up.py", "missing.py"]), ["ui/x.js", "up.py"])
 
     def test_one_folder_spelled_two_ways_is_not_staged(self):
-        with self.assertRaises(stage.StageError):
+        with self.assertRaisesRegex(stage.StageError, "spelled two ways"):
             self.staged(dict(BASE, **{"UI/other.js": "o()\n"}))
 
 
