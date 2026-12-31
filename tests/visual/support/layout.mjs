@@ -2,6 +2,7 @@
 // every size: less empty space, nothing laid over anything else, nothing cut off. readLayout() runs in the page and
 // measures only what can be seen; LAYOUT_CLAIMS judge those measures against the limits below. layout.spec.mjs
 // judges them in several states at a sweep of window sizes.
+import { SHARP_CLAIM, stretched } from './sharp.mjs';
 
 // The limits in one place. A fix that makes the window better tightens its limit in the same change, so the
 // window can only get better.
@@ -199,6 +200,8 @@ export const LAYOUT_CLAIMS = {
     if (worst.length) return worst.map((b) => `the ${b.screen} video leaves ${pct(b.share)} of its ${at(b.box)} screen to bars`).join('; ');
   },
 };
+
+LAYOUT_CLAIMS[SHARP_CLAIM] = ({ drawn }) => stretched(drawn);
 
 export function judgeLayout(facts) {
   return Object.entries(LAYOUT_CLAIMS).map(([claim, check]) => {

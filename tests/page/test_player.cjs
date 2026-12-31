@@ -2414,6 +2414,24 @@ async function testDurationTimelineAndNaturalHandoff(){
     window.devicePixelRatio=originalDensity;
     return JSON.stringify(caps);
   })()`)),[['48px','32px'],['24px','16px']]);
+  // The large file of a cover first; YouTube's grey 120 px answer and a missing file bring back the stored one.
+  assert.deepEqual(JSON.parse(time.run(`(() => {
+    const gallery=document.createElement('div'), src=()=>gallery.children[0].getAttribute('src'), seen=[];
+    const url='https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg';
+    showTrackArtwork(gallery,[url],360,240); seen.push(src());
+    Object.assign(gallery.children[0],{naturalWidth:120,naturalHeight:90}); gallery.children[0].onload(); seen.push(src());
+    gallery.children[0].onload(); seen.push(gallery.children[0].style.maxInlineSize);
+    showTrackArtwork(gallery,['https://i1.sndcdn.com/artworks-1-large.jpg'],360,240); seen.push(src());
+    gallery.children[0].onerror(); seen.push(src(),gallery.children[0].hidden===true);
+    gallery.children[0].onerror(); seen.push(gallery.children[0].hidden);
+    return JSON.stringify(seen);
+  })()`)),['https://i.ytimg.com/vi/abcdefghijk/maxresdefault.jpg','https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg','120px',
+    'https://i1.sndcdn.com/artworks-1-t500x500.jpg','https://i1.sndcdn.com/artworks-1-large.jpg',false,true]);
+  const sharper=url=>time.run(`callBlock('queue-view','sharperArtwork',${JSON.stringify(url)})`);
+  assert.equal(sharper('https://lh3.googleusercontent.com/aB-c=w60-h60-l90-rj'),'https://lh3.googleusercontent.com/aB-c=w544-h544-l90-rj');
+  assert.equal(sharper('https://yt3.googleusercontent.com/aB-c=w120-h120'),'https://yt3.googleusercontent.com/aB-c=w544-h544');
+  for(const url of ['https://lh3.googleusercontent.com/a=w544-h544-l90-rj','https://lh3.googleusercontent.com/a=w400-h225-l90-rj','https://i.scdn.co/image/ab','https://i.ytimg.com/vi/abcdefghijk/maxresdefault.jpg','https://i1.sndcdn.com/artworks-1-original.jpg'])
+    assert.equal(sharper(url),null,url);
   assert.deepEqual(JSON.parse(time.run(`
     JSON.stringify([600,400,200,100].map(width=>{
       const gallery=document.createElement('div');
@@ -2629,6 +2647,8 @@ async function testTrackCardMediaScreens(){
   stage.getBoundingClientRect=()=>size;
   const host={$:find,cur:()=>at.cur,next:()=>at.next,now:()=>at.now,position:()=>at.t,playing:()=>at.playing,
     reducedMotion:()=>at.still,api:async path=>{ asked.push(path); return reply(path) }};
+  const images=[], doc=page.run('document'), create=doc.createElement;
+  doc.createElement=function(tag,...rest){ const made=create.call(this,tag,...rest); if(tag==='img') images.push(made); return made };
   const block=window.playerBlocks['track-screens'].mount(host,null);
   const plain=value=>JSON.parse(JSON.stringify(value));
   const node=name=>stage.children.find(each=>each.dataset.screen===name);
@@ -2724,6 +2744,27 @@ async function testTrackCardMediaScreens(){
     assert(Math.min(box.w*(1-2*bars.x)-w,box.h*(1-2*bars.y)-h)<=6,'no larger than needed');
   }
 
+  // Nothing is drawn larger than its source (the owner 2026-12-31): how large a screen a picture can fill, at any density.
+  for(const [bars,pixels,shape] of [[{x:0,y:.125},1280,4/3],[{x:.14,y:0},480,4/3],[{x:0,y:0},1280,16/9],[{x:.3,y:0},640,9/16]]) for(const density of [1,1.25,2]){
+    const most=plain(block.largest(bars,pixels,shape,density));
+    assert(block.coverBox(bars,most.w,most.h,shape).w*density<=pixels,JSON.stringify([bars,pixels,shape,density,most]));
+    assert(most.w>pixels/density*(1-2*bars.x)-5,'and no smaller than needed');
+  }
+  const wide=(lines,bars,shape)=>Math.round(block.streamWidth(lines,bars,shape));
+  assert.equal(wide(720,{x:0,y:.125}),1280); assert.equal(wide(720,{x:0,y:0},4/3),960); assert.equal(wide(480,{x:0,y:0}),640,'A 4:3 video of 480 lines');
+  assert.equal(wide(1080,{x:0,y:.22},2.4),1920); assert.equal(wide(720,{x:.289,y:0},9/16),1707,'an upright one is fitted by its height');
+  // A screen whose picture is too small gets smaller in its corner, and the others take the room.
+  const four=['clip','live','lyrics','genius'], small={clip:{w:320,h:180},live:{w:300,h:200}};
+  const less=plain(block.layout(four,'clip',1200,500,small)), only=(name,...rest)=>plain(block.layout([name],name,...rest,small))[name];
+  assert.deepEqual([less.clip,less.live],[{x:0,y:0,w:320,h:180},{x:900,y:0,w:300,h:200}]);
+  assert.equal(less.lyrics.y,206); assert.equal(less.lyrics.y+less.lyrics.h,500,'the text takes the height that is left');
+  const one=plain(block.layout(four,'live',1200,500,{clip:{w:200,h:900}}));
+  assert.equal(one.live.w,1200-6-200,'and the other video the width'); assert.equal(one.live.x,206);
+  assert.deepEqual(only('live',1200,400),{x:900,y:0,w:300,h:200}); assert.deepEqual(only('clip',300,150),{x:0,y:0,w:300,h:150});
+  const stack=Object.values(plain(block.layout(four,'clip',376,780,{clip:{w:200,h:112}})));
+  assert.deepEqual([stack[0].w,stack[0].h],[200,112]); stack.reduce((y,r)=>{ assert(r.y>=y); return r.y+r.h },0);
+  assert(stack.at(-1).y+stack.at(-1).h<=780&&stack.at(-1).y+stack.at(-1).h>770);
+
   // Videos: a frame from localhost, told to play only while the song is heard, shown once it plays, dropped on error.
   const frame=inside(node('clip'),'screen-frame')[0];
   assert.match(frame.getAttribute('src'),/^http:\/\/localhost(:\d+)?\/video\?v=clipclip001&start=\d+$/);
@@ -2733,12 +2774,21 @@ async function testTrackCardMediaScreens(){
   say('ready'); block.tick(); at.playing=false; block.tick(); block.tick();
   assert.deepEqual(sent,[['play',origin],['pause',origin]],'The video follows the song');
   say('playing','https://evil.example'); say('playing',origin,{}); assert.equal(node('clip').dataset.playing,undefined,'Only our own frame is heard');
-  say('playing'); block.tick(); assert.equal(node('clip').dataset.playing,undefined,'It waits until its bars are measured');
+  const sharp=(quality,source=frame.contentWindow)=>block.heard({origin,source,data:{video:'quality',quality}});
+  say('playing'); sharp('hd1080'); sharp('toString'); block.tick(); assert.equal(node('clip').dataset.playing,undefined,'It waits until its bars are measured');
   at.now+=5001; block.tick(); assert.equal(node('clip').dataset.playing,undefined,'nor is it shown during a glide');
   for(const glide of glides) glide.onfinish(); block.tick(); assert.equal(node('clip').dataset.playing,'','but not for stills that never come');
   say('error'); at.t=90; block.tick();
-  assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
-  assert.equal(inside(node('clip'),'screen-poster').length,1);
+  assert.equal(inside(node('clip'),'screen-frame').length,0);
+  // The sharpest still there is: YouTube answers with a grey 120 px picture for one that does not exist.
+  assert.equal(inside(node('clip'),'screen-poster').length,0,'No still before one has come');
+  const stills=images.filter(each=>/clipclip001\/(maxres|sd|hq)default/.test(each.getAttribute('src')));
+  assert.deepEqual(stills.map(each=>each.getAttribute('src')),['https://i.ytimg.com/vi/clipclip001/maxresdefault.jpg']);
+  const arrive=(image,w,h)=>{ image.naturalWidth=w; image.naturalHeight=h; image.onload() };
+  arrive(stills[0],120,90); arrive(images.at(-1),120,90);
+  assert.match(images.at(-1).getAttribute('src'),/sddefault/,'maxresdefault, then the frame oar1, then sddefault');
+  arrive(images.at(-1),640,480);
+  assert.equal(inside(node('clip'),'screen-poster')[0],images.at(-1),'A video that cannot play leaves its still picture');
 
   // The worker finds the parts one by one: a video already on show plays on, the other screens join it.
   at.next=null; at.t=26; at.cur={videoId:'parts',title:'S'}; reply=()=>({pending:['genius'],clip,live:null,lyrics,genius:null});
@@ -2758,6 +2808,11 @@ async function testTrackCardMediaScreens(){
   alone.dataset.playing=''; at.t=3; block.tick();
   assert.deepEqual(stage.children.map(each=>each.dataset.screen),['lyrics']);
   assert.equal(inside(alone,'screen-frame').length,0); assert.equal(alone.dataset.playing,undefined);
+  // A picture that would leave most of that one room empty gives it to a text.
+  size={width:1200,height:150}; at.t=26; at.now+=3000; at.cur={videoId:'poor',title:'S'}; reply=()=>({...all,clip:{id:'clipclip009',title:'Old'},live:null}); await block.refresh();
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['clip']);
+  arrive(images.findLast(each=>/clipclip009\/maxres/.test(each.getAttribute('src'))),320,240);
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['lyrics']);
   size={width:1200,height:400};
 
   // A hidden window loads no video and pauses the ones it has.

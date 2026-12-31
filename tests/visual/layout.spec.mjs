@@ -1,6 +1,6 @@
 // How well the window uses its room at many sizes (issue #378, support/layout.mjs). Every state below is opened in a
 // sweep of window sizes, each on a screen of its own, so the timeline and the playlist are both judged: the largest
-// empty area, texts over texts, texts cut off, the page wider than the window, black bars of a video. A pull request
+// empty area, texts over texts, texts cut off, the page wider than the window, black bars of a video, pictures and videos drawn larger than their source. A pull request
 // repeats the fixed sizes; a scheduled run adds LAYOUT_SIZES new ones drawn from LAYOUT_SEED.
 //   npx playwright test layout                                     # the fixed sizes
 //   LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout        # and four new ones
@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { test, expect, TRACKS } from './support/player.mjs';
 import { MEDIA } from './support/standin.mjs';
 import { dice } from './support/walk.mjs';
+import { measureDrawn } from './support/sharp.mjs';
 import { LIMITS, readLayout, judgeLayout, score } from './support/layout.mjs';
 
 // Window sizes, each with the screen it stands on. A window as tall as its screen and narrower than it is docked at
@@ -120,7 +121,7 @@ for (const size of SIZES) {
         await reach({ player, standin, page });
         await player.settle();
         await page.waitForTimeout(300);
-        const facts = await page.evaluate(readLayout, LIMITS);
+        const facts = { ...await page.evaluate(readLayout, LIMITS), drawn: await measureDrawn(page, standin) };
         const verdicts = judgeLayout(facts);
         info.annotations.push({ type: 'layout', description: score(facts) });
         const measured = info.outputPath('layout.json');
