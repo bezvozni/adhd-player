@@ -44,6 +44,12 @@ jobs:
       # Issue #294. Compiled only here as well: the Tests workflow on Linux skips the compiled half of this test.
       - name: Worker wait check (the window keeps waiting for a worker that is still starting)
         run: python -B -m unittest tests.desktop.test_exe_worker_start -v
+      # Issue #425. The volume strip the exe draws: marks on the Windows slider's axis, the pixels where each belongs.
+      # The pictures go into the log as FILE lines (a cloud session cannot download artifacts).
+      - name: Volume strip check (the exe draws the volume strip, not the page)
+        env:
+          ADHD_STRIP_PICTURES: "1"
+        run: python -B -m unittest tests.desktop.test_exe_volume_strip -v
       - uses: actions/upload-artifact@v4
         with:
           name: ADHDPlayer-exe

@@ -416,8 +416,11 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
   PC (2026-12-07). The shell is C# 5, built by Windows' `csc.exe`. CI fails an exe over 5 MB. Packages change through
   `desktop/windows/exe/runtime-requirements.txt` and `python desktop/windows/exe/build.py --lock`. Every non-page
-  control lives in the tray menu (2026-12-08). One module owns every update (2026-12-31, #330, ADR-0011, Proposed):
-  its rules are pure functions in `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and
+  control lives in the tray menu (2026-12-08). The exe draws the volume strip itself (`VolumeStrip.cs`, 2026-12-31,
+  #425: no volume drawn by the web, and the window shows where the web part ends): the shell tells the page before
+  its scripts run, and only then does the page hide its own strip, so an older exe and a browser keep the page's.
+  One module owns every update (2026-12-31, #330, ADR-0011, Proposed): its rules are pure functions in
+  `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and
   a mutation gate. Put a new update rule there; until the switch (step 19 of #330) nothing imports `updater` and
   `updates.py` decides, so a change to a moment goes into both.
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
