@@ -97,7 +97,7 @@ namespace AdhdPlayer.Native
     // The values on screen glide to the state's: an exponential approach, the same for every frame rate.
     sealed class Glide
     {
-        public double Windows, Heard = double.NaN, Level = double.NaN;
+        public double Windows = double.NaN, Heard = double.NaN, Level = double.NaN;
         public bool Motion = true, PageFormula;
         const double TauMs = 90;
 
@@ -107,7 +107,9 @@ namespace AdhdPlayer.Native
             bool moving = false;
             double windows, heard, level;
             s.Marks(PageFormula, out windows, out heard, out level);
-            Windows = Toward(Windows, windows, k, ref moving);
+            // An unknown value is not drawn; the first known one after it is shown at once, not glided from nothing.
+            if (double.IsNaN(windows)) Windows = double.NaN;
+            else Windows = double.IsNaN(Windows) ? windows : Toward(Windows, windows, k, ref moving);
             if (double.IsNaN(heard)) Heard = double.NaN;
             else Heard = double.IsNaN(Heard) ? heard : Toward(Heard, heard, k, ref moving);
             if (double.IsNaN(level)) Level = double.NaN;
@@ -236,15 +238,20 @@ namespace AdhdPlayer.Native
                 FrameworkElement root;
                 using (var file = File.Open(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     root = (FrameworkElement)XamlReader.Load(file);
-                Root = root;
-                track = (FrameworkElement)root.FindName("Track");
-                windows = (FrameworkElement)root.FindName("Windows");
-                heard = (FrameworkElement)root.FindName("Heard");
-                level = (FrameworkElement)root.FindName("Level");
-                home = (FrameworkElement)root.FindName("Home");
-                said = root.FindName("Said") as TextBlock;
-                if (track == null || windows == null || heard == null)
+                // Look the parts up first and take the new look only when it has them: a file that parses but lacks a
+                // part keeps the look that was there, as a file that does not parse does.
+                var newTrack = root.FindName("Track") as FrameworkElement;
+                var newWindows = root.FindName("Windows") as FrameworkElement;
+                var newHeard = root.FindName("Heard") as FrameworkElement;
+                if (newTrack == null || newWindows == null || newHeard == null)
                     throw new InvalidDataException(Path + ": the parts Track, Windows and Heard are required");
+                Root = root;
+                track = newTrack;
+                windows = newWindows;
+                heard = newHeard;
+                level = root.FindName("Level") as FrameworkElement;
+                home = root.FindName("Home") as FrameworkElement;
+                said = root.FindName("Said") as TextBlock;
                 Error = null;
                 return true;
             }
@@ -259,7 +266,8 @@ namespace AdhdPlayer.Native
         {
             double width = track.ActualWidth;
             if (width <= 0) { track.UpdateLayout(); width = track.ActualWidth; }
-            windows.Width = Math.Round(g.Windows * width, 2);
+            windows.Visibility = double.IsNaN(g.Windows) ? Visibility.Collapsed : Visibility.Visible;
+            if (!double.IsNaN(g.Windows)) windows.Width = Math.Round(g.Windows * width, 2);
             heard.Visibility = double.IsNaN(g.Heard) ? Visibility.Collapsed : Visibility.Visible;
             if (!double.IsNaN(g.Heard)) heard.Width = Math.Round(g.Heard * width, 2);
             if (home != null) Canvas.SetLeft(home, 0.5 * width - home.Width / 2);
@@ -422,7 +430,7 @@ namespace AdhdPlayer.Native
         public const string Url = "http://127.0.0.1:8791/api/volume/state";
         readonly Action<VolumeState, string> changed;   // the state, and a word for the display when a key did something
         Thread thread;
-        int raises = -1;
+        double lastRaise = double.NaN;   // the newest raise time seen (raiseTimes is pruned and replaced, so its length says little)
         double lastPct = double.NaN;
 
         public LiveSource(Action<VolumeState, string> changed) { this.changed = changed; }
@@ -478,22 +486,34 @@ namespace AdhdPlayer.Native
             s.Muted = Bool(d, "muted");
             s.Sounding = Bool(d, "sounding");
             s.Holding = Bool(d, "gesture");
-            int now = Count(d, "raiseTimes");
+            double newest = Newest(d, "raiseTimes");
             // The state tells only part of what the keys did (the plan's first worker step publishes the keys' answer):
             // a raise adds to raiseTimes; a hold or a hand change shows as Windows moving while a gesture is open.
             // «Громче некуда», «Музыка не играет» and a tap that changed nothing come back only to keys.py today.
             string word = null;
-            if (raises >= 0 && now > raises) word = "Громче";
+            if (!double.IsNaN(lastRaise) && !double.IsNaN(newest) && newest > lastRaise) word = "Громче";
             else if (s.Holding && !double.IsNaN(lastPct) && !double.IsNaN(s.WindowsPct) && Math.Abs(s.WindowsPct - lastPct) > 0.01)
                 word = s.WindowsPct < lastPct ? "Тише" : "";
-            raises = now;
+            if (!double.IsNaN(newest)) lastRaise = newest;
             lastPct = s.WindowsPct;
             changed(s, word);
         }
 
         static string Str(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) && v != null ? v.ToString() : ""; }
         static bool Bool(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) && v is bool && (bool)v; }
-        static int Count(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) && v is ArrayList ? ((ArrayList)v).Count : 0; }
+        static double Newest(Dictionary<string, object> d, string k)
+        {
+            object v;
+            double newest = double.NaN;
+            if (!d.TryGetValue(k, out v) || !(v is ArrayList)) return newest;
+            foreach (var item in (ArrayList)v)
+            {
+                double t;
+                if (item != null && double.TryParse(Convert.ToString(item, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out t)
+                    && (double.IsNaN(newest) || t > newest)) newest = t;
+            }
+            return newest;
+        }
         static double Num(Dictionary<string, object> d, string k)
         {
             object v;

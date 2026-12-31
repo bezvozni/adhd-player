@@ -57,8 +57,17 @@ namespace AdhdPlayer.Native
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Note(".NET " + Environment.Version + ", Windows " + Environment.OSVersion.Version + ", render tier " + (RenderCapability.Tier >> 16));
             bool follows;
-            AppContext.TryGetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", out follows);
-            Check("WPF is told to follow DPI changes, with no .config file", !follows, "DoNotScaleForDpiChanges=" + follows);
+            bool set = AppContext.TryGetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", out follows);
+            Check("WPF is told to follow DPI changes, with no .config file", set && !follows,
+                  set ? "DoNotScaleForDpiChanges=" + follows : "the switch is not set");
+
+            // An unknown state (no worker yet, or it went away) draws nothing; the next known one draws at once.
+            var probe = new Glide();
+            probe.Step(new VolumeState(), 16);
+            bool hidden = double.IsNaN(probe.Windows);
+            probe.Step(new VolumeState { WindowsPct = 50, WindowsDb = VolumeState.Taper * Math.Log10(0.5), GainDb = -3 }, 16);
+            Check("an unknown state draws nothing and the next known one draws at once", hidden && Math.Abs(probe.Windows - 0.5) < 1e-9 && !double.IsNaN(probe.Heard),
+                  "windows " + F(probe.Windows) + ", heard " + F(probe.Heard));
 
             // The window under the display: a normal window that has the focus, as a browser or an editor would.
             var below = new Window
@@ -113,7 +122,7 @@ namespace AdhdPlayer.Native
                       "foreground " + Win.GetForegroundWindow() + ", below " + belowHandle() + ", display " + osdHandle());
                 int ex = Win.GetWindowLong(osdHandle(), Win.GWL_EXSTYLE);
                 Check("the display passes clicks through", (ex & Win.WS_EX_TRANSPARENT) != 0, "exstyle 0x" + ex.ToString("x"));
-                Check("the display never activates", (ex & Win.WS_EX_NOACTIVATE) != 0, "");
+                Check("the display has the no-activate style", (ex & Win.WS_EX_NOACTIVATE) != 0, "");
                 Check("the display has no taskbar button or Alt+Tab entry", (ex & Win.WS_EX_TOOLWINDOW) != 0, "");
                 Check("the display is topmost", (ex & Win.WS_EX_TOPMOST) != 0, "");
                 Check("the display is per-pixel transparent", (ex & Win.WS_EX_LAYERED) != 0, "");
@@ -181,11 +190,23 @@ namespace AdhdPlayer.Native
                 File.WriteAllText(Path.Combine(edit, "osd.xaml"), "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Broken", new UTF8Encoding(false));
             });
             Perf perf = null;
+            FrameworkElement kept = null;
             then(1200, delegate
             {
                 Check("a broken XAML edit keeps the look that was there", osd.Content == look.Root && look.Error != null,
                       look.Error == null ? "no error recorded" : look.Error.GetType().Name);
                 focus("after a broken edit");
+                // A file that parses but lacks the named parts keeps the look that was there too.
+                kept = look.Root;
+                File.WriteAllText(Path.Combine(edit, "osd.xaml"),
+                    "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><TextBlock Text=\"no parts\"/></Border>", new UTF8Encoding(false));
+            });
+            then(1200, delegate
+            {
+                Check("a XAML edit without the named parts keeps the look that was there",
+                      look.Root == kept && osd.Content == kept && look.Error is InvalidDataException,
+                      look.Error == null ? "no error recorded" : look.Error.GetType().Name);
+                look.Show(glide, "Громче");   // the kept look still draws
                 perf = new Perf(look, state);   // five seconds of the scale moving all the time
             });
             then(5200, delegate

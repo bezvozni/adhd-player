@@ -74,7 +74,7 @@ jobs:
           name: native-ui-prototype
           path: experiments/2026-12-native-desktop-ui/wpf-volume-scale/out
 
-      - name: The self-test passed
+      - name: Fail the job if the self-test failed
         if: steps.selftest.outcome != 'success'
         run: |
           Get-Content out\selftest\selftest.txt -ErrorAction SilentlyContinue
