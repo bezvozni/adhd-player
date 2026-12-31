@@ -55,10 +55,12 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
 const WAITING = 'waiting for the first track';
 const KNOWN = [
-  // A very tall docked window: the panel or the media under the cards run out of content and leave the bottom empty.
+  // A very tall docked window: the panel or the media under the cards run out of content and leave the bottom empty
+  // (an empty area low in the window, or one that reaches down to the playback line).
   // Seen at drawn sizes only, so no fixed size fails once it is fixed: the fix of #413 removes this mark by hand.
   { claim: 'the window has no large empty area', issue: 413,
-    when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 && empty.box.top >= size.height * 0.6,
+    when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 &&
+      empty.share < 0.2 && (empty.box.top >= size.height * 0.6 || empty.box.bottom >= size.height - 2 * LIMITS.margin - 16 && empty.box.top >= size.height * 0.5),
     fixed: () => false },
   // The block above a lower current card: it starts at the chart's top, ends inside the chart, and is not most of it.
   { claim: 'the window has no large empty area', issue: 403,

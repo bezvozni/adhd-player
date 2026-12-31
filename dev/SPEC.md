@@ -37,7 +37,7 @@ These rules come from the owner and override convenience in any rewrite:
 | H2 | **Only fully downloaded, verified local or RAM audio plays.** No live stream fallback, no other remix or version as a substitute. | README "Файлы и отсутствие сетевых обрывов"; `local_audio.py`; `test_local_audio.py::no_partial_download_in_play_queue`, `cloud_failure_is_unavailable_and_never_plays_local_substitute` |
 | H3 | **Every automatic volume change is inaudible, and nothing is ever louder than the listener wants.** | `dev/volume-flow.md`; `volume/flow.py`; `tests/volume/` |
 | H4 | **Listening data is exact.** Only audio that actually played counts. Seeks, buffering, pauses, mute and preview time are excluded. | README "Complete listening"; `player.html` `AudibleTime`; `test_intro.py`, `test_unheard.py` |
-| H5 | **The Windows volume bar mirrors the real volume at once.** | the volume owner's state long poll (`GET /api/volume/state`), and `/api/volume-wait` for an older page; `test_volume_routes.py` |
+| H5 | **The Windows volume bar mirrors the real volume at once.** | the volume owner's state long poll (`GET /api/volume/state`), read by the exe's own strip (`VolumeStrip.cs`, #425) or, in a browser or an older exe, by the page; `/api/volume-wait` for an older page; `test_volume_routes.py`, `test_exe_volume_strip.py` |
 | H6 | **No scrolling anywhere in the player window.** What does not fit is hidden. | No-scroll layout; `player.html` timeline/list layout; `test_player.cjs` "The timeline never overflows the plot" |
 | H7 | **Personal accounts, listening history and media stay local.** Nothing personal goes to GitHub. | AGENTS.md; `data_scopes.py`; `dev/fork_check.py`; `test_fork_check.py`, `test_data_scopes.py` |
 | H8 | **Keys never swallow input.** Global keys only listen, so they still type in other apps. | `desktop/windows/hotkeys/keys.py`; `test_keys.py` |
@@ -65,6 +65,13 @@ Behaviour:
 - The local API starts after the database preparation: schema upgrades, the source backfill of 7.4 and small
   clean-ups. The log line `worker: database prepared in N s before the server started` gives its length
   (#89; `test_source_worker.py::worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting`).
+- The worker hands the interpreter between its threads every 1 ms (`worker.SWITCH_INTERVAL_S`, Python's default is
+  5 ms), so the HTTP thread, which waits for it after every system call, answers a key press or a page request
+  quickly while a selection and the background jobs compute: with eight busy threads the median answer was about
+  60 ms instead of about 300 ms on Linux (#429; `tests/desktop/test_answers_while_busy.py`, which CI also runs on
+  Windows). On Windows the worker asks for a 1 ms timer (`desktop.fine_timer`), or every wait would end on the
+  15.6 ms system tick. Moving that work into its own
+  process is #370.
 - A failing source step closes its connection and waits instead of spinning
   (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
 - **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound
@@ -360,7 +367,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   reserve), options get fresh ids, and a named track whose queue entry is gone becomes an option. What the listener
   rejected since (Alt+X) or what cannot play is left out as the committed view leaves it out. In single-track mode
   nothing is committed, so the quick view had nothing to serve, and the first track after the player opened waited
-  13-99 s for a full selection. With nothing left, or no file, the selection runs
+  13-99 s for a full selection. It reads only the rows of the tracks it offers: on a busy worker
+  every row fetched waits for the interpreter, and reading every Drive recording took 11 s (#428,
+  `test_keyed_reads.py`). With nothing left, or no file, the selection runs
   as before; the page's next ask runs a fresh one (#396; `test_first_ask_remembered.py`).
 - A busy selector serves existing commitments without writing (`busy_selector_serves_existing_playable_commitments_without_writes`,
   `startup_uses_committed_audio_while_a_writer_is_active`).

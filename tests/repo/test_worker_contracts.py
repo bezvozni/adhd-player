@@ -125,6 +125,7 @@ EXE_CALLS = {
     "POST /api/drive-login": "the tray's Google Drive sign-in (Shell.cs)",
     "POST /api/youtube-login": "the tray's YouTube Music sign-in through Firefox (Shell.cs)",
     "POST /api/ffmpeg": "the tray's ffmpeg choice (Shell.cs)",
+    "GET /api/volume/state": "the volume strip at the bottom of the window, a long poll (VolumeStrip.cs, #425)",
 }
 
 # The keys the exe reads from the answer of each GET route; like EXE_CALLS, an entry outlives its last reader in this
@@ -135,6 +136,7 @@ EXE_READS = {
                       "ram_mib"},
     "/api/update": {"mode", "current", "latest", "behind", "subjects", "restart", "waiting", "error", "busy",
                     "boundary_at", "settings"},
+    "/api/volume/state": {"token", "windowsPct", "windowsDb", "gainDb", "levelDb", "muted"},
 }
 # The keys of "settings" in the /api/update answer that the exe shows as menu checks and sends back in
 # POST /api/update {"settings": {...}}; the worker keeps only the keys it knows (updates.save_settings).
@@ -151,6 +153,8 @@ EXE_READERS = {
     "/api/update": [(None, r'\b[Ff]eed\s*\.\s*(?!Send\b|Setting\b)\w+\(\s*"(\w+)"\s*\)'),
                     (EXE + "Frame.cs", r'\bState\s*\.\s*TryGetValue\(\s*"(\w+)"'),
                     (EXE + "Frame.cs", r'\bState\s*\[\s*"(\w+)"\s*\]')],
+    "/api/volume/state": [(EXE + "VolumeStrip.cs", r'\b(?:Num|Flag)\(\s*state\s*,\s*"(\w+)"\s*\)'),
+                          (EXE + "VolumeStrip.cs", r'\bstate\s*\.\s*TryGetValue\(\s*"(\w+)"')],
 }
 SETTINGS_READERS = [r'\b[Ff]eed\s*\.\s*Setting\(\s*"(\w+)"\s*\)', r'\bAddSetting\([^;]*?,\s*"(\w+)"\s*\)\s*;']
 
@@ -646,6 +650,24 @@ def update_answer():
     return {key: last[key] for key in shared}
 
 
+def volume_state_answer():
+    """The keys of every GET /api/volume/state answer: the volume owner's snapshot (volume/owner.py
+    VolumeOwner._publish), its dict literal `snap` and the keys it sets on it afterwards (snap['token'])."""
+    import ast
+    tree = ast.parse((ROOT / "volume" / "owner.py").read_text(encoding="utf-8"))
+    publish = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_publish")
+    keys = set()
+    for node in ast.walk(publish):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "snap" for t in node.targets) \
+                and isinstance(node.value, ast.Dict):
+            keys |= {k.value for k in node.value.keys if isinstance(k, ast.Constant)}
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
+                                                and t.value.id == "snap" and isinstance(t.slice, ast.Constant)
+                                                for t in node.targets):
+            keys |= {t.slice.value for t in node.targets if isinstance(t, ast.Subscript)}
+    return keys
+
+
 def answer_keys(route, routes, lambdas=None, seen=None, followed=()):
     """(keys, problem or None) of the answer of a GET route, read from the function that answers it (routes:
     served_routes()), followed through a handler that only forwards another function's answer. lambdas
@@ -666,6 +688,8 @@ def answer_keys(route, routes, lambdas=None, seen=None, followed=()):
     answer = seen or routes[f"GET {route}"]
     if answer == "updates.status":
         return set(update_answer()), None
+    if answer == "server.get_volume_state":     # forwards the volume owner's snapshot (owner.wait_state)
+        return volume_state_answer(), None
     path, function = function_node(answer)
     if function is None:
         return set(), unresolved(f"GET {route}", answer, path)

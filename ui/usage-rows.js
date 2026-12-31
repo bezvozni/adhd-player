@@ -84,7 +84,18 @@ export function mount(host, saved){
     const mbps=archive&&Number.isFinite(archive.mbps)&&archive.mbps>=0?archive.mbps:null;
     const tps=archive&&Number.isFinite(archive.tracks_per_second)&&archive.tracks_per_second>=0?archive.tracks_per_second:null;
     const speed=mbps!==null&&tps!==null?' · '+mbps.toFixed(1)+' Mbps · '+tps.toFixed(2)+' tr/s':'';
-    row.textContent='Drive · '+total.toLocaleString('en-US')+(total===1?' track':' tracks')+speed;
+    const counted='Drive · '+total.toLocaleString('en-US')+(total===1?' track':' tracks');
+    // Issue #430: for three weeks no new recording reached Drive and the row went on showing its count. Say so.
+    const stalled=archive?.stalled;
+    if(stalled&&Number.isSafeInteger(stalled.days)&&stalled.days>=1){
+      row.dataset.state='stalled';
+      row.textContent=counted+' · новых нет '+stalled.days+' дн.';
+      const since=Number.isFinite(stalled.since)?new Date(stalled.since*1000).toLocaleDateString('ru-RU'):'?';
+      row.title='No new recording reached Google Drive since '+since+', while recordings wait to be archived'+
+        (stalled.error?' · last error: '+stalled.error:'')+'. The picks come only from what is already on Drive.';
+      return;
+    }
+    row.textContent=counted+speed;
     row.title='Verified audio tracks archived on Google Drive'+
       (archive?.window_seconds?' (rolling '+archive.window_seconds+'s upload speed)':'');
   }

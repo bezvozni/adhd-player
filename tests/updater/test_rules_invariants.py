@@ -163,33 +163,46 @@ class ClassWalk(unittest.TestCase):
 
 
 class WriteWalk(unittest.TestCase):
-    FILES = ["music.py", "ui/a.js", "ui/b.js", "player.html", "cache/x", "state/y", "runtime/z", "old.py", "mine.py"]
+    FILES = ["music.py", "ui/a.js", "ui/b.js", "player.html", "cache/x", "state/y", "runtime/z", "old.py", "mine.py",
+             "UI/A.js", "OLD.py", "State/y"]   # the last three: other spellings, the same files on Windows
     KEPT = {"cache/x", "state/y", "runtime/z"}   # the listener's data and the runtime: never written (U24)
 
     def test_an_update_writes_only_what_it_brings(self):
+        """Modelled as Windows sees it: the disk holds one file per name folded to one case."""
         rnd = random.Random(5)
-        for _ in range(3000):
-            current = {f: rnd.choice("12") for f in self.FILES if rnd.random() < 0.6}
+        fold = str.casefold
+        kept = {fold(f) for f in self.KEPT}
+        for _ in range(4000):
+            disk = {fold(f): rnd.choice("12") for f in self.FILES if rnd.random() < 0.6}
             previous = {f for f in self.FILES if rnd.random() < 0.5}
-            new = {f: rnd.choice("12") for f in self.FILES if rnd.random() < 0.6}
+            spelling = {}
+            for f in rnd.sample(self.FILES, len(self.FILES)):
+                spelling.setdefault(fold(f), f)            # a commit spells each file once
+            new = {f: rnd.choice("12") for f in spelling.values() if rnd.random() < 0.6}
+            current = {f: disk[fold(f)] for f in set(new) | previous if fold(f) in disk}
             writes, deletes = r.exact_writes(previous, new, current)
+            folded_new = {fold(f) for f in new}
             for f in writes:
-                self.assertTrue(f not in self.KEPT and current.get(f) != new[f], f)
+                respelled = any(q != f and fold(q) == fold(f) for q in previous)
+                self.assertTrue(fold(f) not in kept and (current.get(f) != new[f] or respelled), f)
             for f in deletes:
-                self.assertTrue(f not in self.KEPT and f in previous and f not in new and f in current, f)
-            after = dict(current)
-            after.update({f: new[f] for f in writes})
+                self.assertTrue(fold(f) not in kept and f in previous and fold(f) not in folded_new and f in current, f)
+            for f in new:   # a name the previous update spelled otherwise is written, so the disk takes the new one
+                if fold(f) not in kept and any(q != f and fold(q) == fold(f) for q in previous):
+                    self.assertIn(f, writes)
+            after = dict(disk)
+            after.update({fold(f): new[f] for f in writes})
             for f in deletes:
-                del after[f]
-            for f in self.FILES:
-                if f in self.KEPT:
-                    self.assertEqual(after.get(f), current.get(f), f)
-                elif f in new:
-                    self.assertEqual(after.get(f), new[f], f)
-                elif f in previous:
-                    self.assertNotIn(f, after)
+                after.pop(fold(f), None)
+            for key in {fold(f) for f in self.FILES}:
+                if key in kept:
+                    self.assertEqual(after.get(key), disk.get(key), key)
+                elif key in folded_new:
+                    self.assertEqual(after.get(key), new[next(f for f in new if fold(f) == key)], key)
+                elif any(fold(q) == key and q in current for q in previous):
+                    self.assertNotIn(key, after)
                 else:
-                    self.assertEqual(after.get(f), current.get(f), f)
+                    self.assertEqual(after.get(key), disk.get(key), key)
 
     def test_the_page_order_puts_blocks_before_the_page(self):
         rnd = random.Random(6)
