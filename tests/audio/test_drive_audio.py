@@ -4,11 +4,13 @@ import http.client
 import json
 import hashlib
 import io
+import queue
 import sqlite3
 from pathlib import Path
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -678,6 +680,154 @@ class SignIn(unittest.TestCase):
         source = Path(drive_audio.__file__).read_text(encoding='utf-8')
         self.assertNotIn('subprocess', source)
         self.assertFalse(hasattr(drive_audio, 'RCLONE'))
+
+
+class FakeDrive:
+    """Google's token endpoint, which refuses every renewal (the login expired), and Drive's file API, behind
+    drive_audio.urlopen, offline. Every request is noted."""
+
+    def __init__(self, files, tokens):
+        self.files = files            # file_id -> bytes
+        self.tokens = tokens          # access tokens Drive accepts
+        self.rate_limited = 0         # this many Drive reads are answered with 429
+        self.requests = []
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url
+        if url == drive_audio.OAUTH_TOKEN:
+            self.requests.append('token')
+            raise HTTPError(url, 400, 'Bad Request', {}, io.BytesIO(b'{"error":"invalid_grant"}'))
+        address = urlparse(url)
+        file_id = address.path.rsplit('/', 1)[-1]
+        self.requests.append(('media' if address.query == 'alt=media' else 'facts', file_id))
+        if self.rate_limited:
+            self.rate_limited -= 1
+            raise HTTPError(url, 429, 'Too Many Requests', {}, io.BytesIO(b'{}'))
+        if request.get_header('Authorization') not in {'Bearer ' + token for token in self.tokens}:
+            raise HTTPError(url, 401, 'Unauthorized', {}, io.BytesIO(b'{}'))
+        data = self.files[file_id]
+        if address.query == 'alt=media':
+            return Answer(data)
+        return Answer(dict(id=file_id, size=str(len(data)), parents=['synthetic-folder'],
+                           capabilities=dict(canDownload=True)))
+
+
+class PrefetchBar(unittest.TestCase):
+    """Issue 291: a failed download bars its recording for a minute only when the error is about that recording.
+    A refused sign-in or Drive's rate limit is not, so the recording is asked for again the moment Drive can answer."""
+
+    EXPIRED = dict(access_token='old', refresh_token='old-refresh', expiry='2000-01-01T00:00:00Z')
+    WORKING = dict(access_token='new', token_type='Bearer', refresh_token='new-refresh',
+                   expiry='2099-01-01T00:00:00+00:00')
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.private = Path(directory.name) / 'drive'
+        self.private.mkdir()
+        (self.private / 'settings.json').write_text(json.dumps(dict(folder_id='synthetic-folder')), encoding='utf-8')
+        self.clock = [1000.0]    # drive_audio's monotonic clock; only the test moves it
+        clock = SimpleNamespace(monotonic=lambda: self.clock[0], time=time.time, sleep=time.sleep)
+        state = dict(PRIVATE=self.private, CONFIG=self.private / 'rclone.conf', STATUS=self.private / 'connection.json',
+                     SETTINGS=self.private / 'settings.json', CLIENT_FILE=self.private / 'oauth-client.json',
+                     DISK=Path(directory.name) / 'audio', RAM=drive_audio.AudioRAM(), _jobs=queue.Queue(maxsize=8),
+                     _pending=set(), _failed_until={}, _last_failure_log={}, _worker=None, _retry_after=0,
+                     _rate_limit_streak=0, AUTH=dict(expired_at=0.0, client_required=False), time=clock)
+        for name, value in state.items():
+            patcher = patch.object(drive_audio, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.recordings, files = {}, {}
+        for letter in 'abc':
+            files['file-' + letter] = data = ('synthetic recording ' + letter).encode()
+            self.recordings[letter] = dict(name=letter + '.m4a', file_id='file-' + letter, size=len(data),
+                                           sha256=hashlib.sha256(data).hexdigest())
+        self.drive = FakeDrive(files, tokens={'new'})
+        patcher = patch.object(drive_audio, 'urlopen', self.drive)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.end_worker)    # runs first, while the worker still reads this test's queue
+
+    def end_worker(self):
+        """No prefetch worker outlives its test: one left waiting would take jobs from the next queue it reads."""
+        class End(dict):
+            def __getitem__(self, key):
+                raise SystemExit    # ends the worker's thread quietly
+        if drive_audio._worker is not None:
+            drive_audio._jobs.put(End())
+            drive_audio._worker.join(5)
+            self.assertFalse(drive_audio._worker.is_alive())
+
+    def ask(self, letters):
+        """The selection asks Drive for these recordings; returns once the prefetch worker has finished them."""
+        for letter in letters:
+            drive_audio.prefetch(self.recordings[letter])
+        deadline = time.monotonic() + 10
+        while drive_audio._pending:
+            if time.monotonic() > deadline:
+                self.fail('the prefetch worker did not finish')
+            time.sleep(0.01)
+
+    def on_disk(self):
+        return ''.join(letter for letter, facts in self.recordings.items() if drive_audio.on_disk(facts))
+
+    def test_after_the_listener_signs_in_again_a_recording_that_failed_a_moment_before_is_asked_at_once(self):
+        login_file(self.private, self.EXPIRED)
+        self.ask('a')
+        self.assertEqual(self.drive.requests, ['token'])
+        self.assertEqual(drive_audio.auth_state(), 'expired')
+        self.clock[0] += 5
+        with patch.object(drive_audio, 'authorize', return_value=self.WORKING), \
+             patch.object(drive_audio.webbrowser, 'open'):
+            self.assertTrue(drive_audio.reconnect())
+        self.ask('a')
+        self.assertEqual(self.drive.requests, ['token', ('facts', 'file-a'), ('media', 'file-a')])
+        self.assertEqual(self.on_disk(), 'a')
+        self.assertEqual(drive_audio.auth_state(), 'ok')
+
+    def test_a_refused_sign_in_bars_no_recording_and_google_is_asked_once_a_minute_not_once_per_recording(self):
+        login_file(self.private, self.EXPIRED)
+        self.ask('abc')
+        self.assertEqual(self.drive.requests, ['token'])    # one refused renewal, not one per recording
+        self.clock[0] += 5
+        self.ask('abc')                                      # asked again within the minute: Google is not
+        self.assertEqual(self.drive.requests, ['token'])
+        self.clock[0] += 56
+        self.ask('a')        # a minute later the sign-in is tried again, so a stale "expired" never stops downloads
+        self.assertEqual(self.drive.requests, ['token', 'token'])
+        self.clock[0] += 1
+        login_file(self.private, self.WORKING)               # the login renewed, here by another process
+        self.ask('abc')
+        self.assertEqual(self.on_disk(), 'abc')
+        self.assertEqual(self.drive.requests[2:], [(kind, 'file-' + letter) for letter in 'abc'
+                                                   for kind in ('facts', 'media')])
+
+    def test_when_drives_rate_limit_window_ends_every_recording_that_failed_in_it_is_asked_at_once(self):
+        login_file(self.private, self.WORKING)
+        self.drive.rate_limited = 1
+        self.ask('a')                     # Drive answers 429: no Drive read for 10 s
+        self.assertEqual(self.drive.requests, [('facts', 'file-a')])
+        self.clock[0] += 5
+        self.ask('ab')                    # inside the window: refused here, without a request
+        self.assertEqual(self.drive.requests, [('facts', 'file-a')])
+        self.assertEqual(self.on_disk(), '')
+        self.clock[0] += 6                # the window has ended, well before a minute
+        self.ask('ab')
+        self.assertEqual(self.on_disk(), 'ab')
+        self.assertEqual(self.drive.requests[1:], [(kind, 'file-' + letter) for letter in 'ab'
+                                                   for kind in ('facts', 'media')])
+
+    def test_after_a_new_sign_in_the_log_shows_a_failure_again_at_once(self):
+        login_file(self.private, self.EXPIRED)
+        refused = drive_audio.DriveError('authorization_required')
+        with patch('music.log') as log:
+            drive_audio._log_failure(refused)
+            drive_audio._log_failure(refused)          # once a minute
+            with patch.object(drive_audio, 'authorize', return_value=self.WORKING), \
+                 patch.object(drive_audio.webbrowser, 'open'):
+                self.assertTrue(drive_audio.reconnect())
+            drive_audio._log_failure(refused)
+        self.assertEqual(log.call_count, 2)
 
 
 if __name__ == '__main__':
