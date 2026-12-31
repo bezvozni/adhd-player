@@ -272,7 +272,9 @@ command is refused, because the repository is public; they write M-numbered card
 - On 2026-12-15 the owner allowed cloud sessions to merge their own PRs once a fresh review has passed and every check
   is green, without asking each time (recorded in #234 `## Отклонения`). A PC agent merges only on the owner's yes for
   that PR. Ask first anyway before a merge that changes the exe shell or the worker in a big way.
-- `main` has no branch protection, so GitHub enforces neither review nor green checks: the merging agent checks both.
+- `main` requires the checks `Playback guard`, `Python unittests`, `Player page contracts (node)` and Visual `Report`
+  to pass (the owner's choice of 2026-12-31, #434); GitHub enforces no review, so the merging agent checks the review
+  and the other checks.
 
 ### A merge to `main` reaches the owner's live player
 
@@ -338,6 +340,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
 | Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
+| Playback guard (#434: start, skips and stalls in real Chromium against a worker as slow as the live one) | `playback.yml` | every PR, push to `main`, manual |
 | States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
@@ -368,6 +371,12 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 
 Read the listed files before you change an area. A rule with a date is the owner's decision.
 
+- **Playback never breaks** (2026-12-31, the owner's foundation rule, #434). Whoever changes the code, and however
+  often, the music starts at once, a skip sounds at once and a playing track never stalls; the next thing that must
+  never break is the recommendations. Every change that can touch playback keeps the playback guard green
+  (`tests/visual/playback/guard.mjs`, check `Playback guard`), with the page contracts, the Python suite and Visual.
+  Never weaken a limit of the guard, skip it or mark it known to get a change in: fix the change instead, and ask
+  the owner if the limit itself seems wrong. dev/SPEC.md H10.
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the
   database path live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`,

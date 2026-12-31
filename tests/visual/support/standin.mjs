@@ -201,10 +201,11 @@ export class StandIn {
   setGain(db) { this.owner.gainDb = db; this.publish(); return this }
   lead(on) { this.owner.follows = !on; this.owner.lead = on && this.owner.leadPid != null; this.publish(); return this }
   oldWorker(on = true) { this.owner.old = on; return this }
-  // A hotkey: the worker hands the command to the page that waits on /api/cmd.
-  async press(cmd) {
-    const waiting = this.held.cmd.shift();
-    if (waiting) await this.json(waiting, { cmd }); else this.commands.push(cmd);
+  // A hotkey: the worker hands the command to the page that waits on /api/cmd. stamps: the key's press time `at` and
+  // the worker's receipt time `got`, as a current keys.py and worker send them (#445); without them, an older pair.
+  async press(cmd, stamps) {
+    const waiting = this.held.cmd.shift(), body = stamps ? { cmd, ...stamps } : { cmd };
+    if (waiting) await this.json(waiting, body); else this.commands.push(body);
   }
   // A new version of the page arrives (an update, or a local edit): the page swaps it in without a reload.
   editPage(change) { this.pageEdits.push(change); this.pageVersion++; return this }
@@ -353,8 +354,8 @@ export class StandIn {
     }
     if (path === '/api/cmd') {
       if (request.method() === 'POST') return this.json(route, {});
-      const cmd = this.commands.shift();
-      if (cmd) return this.json(route, { cmd });
+      const body = this.commands.shift();
+      if (body) return this.json(route, body);
       this.held.cmd.push(route); return;
     }
     if (path === '/api/volume/state') {
