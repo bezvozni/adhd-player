@@ -2909,6 +2909,22 @@ async function testGiveUpOnAudioThatNeverStarts(){
   assert.equal(refused.dom.get('startbtn').hidden,false);
   assert.equal(refused.kinds().some(k=>k.startsWith('stalled')),false);
 
+  // (7) The listener skips the stuck track and takes the skip back at once: the restored track is watched again.
+  const undone=page(); await undone.start();
+  undone.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  undone.tick(3000);
+  undone.run('altx()'); await settle();
+  assert.equal(undone.run('cur.videoId'),'c','The skip plays the buffered track');
+  undone.tick(100);
+  undone.run('altx()'); await settle();
+  assert.equal(undone.run('cur.videoId'),'b','A second tap within 200 ms brings the stuck track back');
+  undone.tick(7900); await settle();
+  assert.equal(undone.run('cur.videoId'),'b');
+  undone.tick(100); await settle(); await undone.run('eventDelivery');
+  assert.equal(undone.run('cur.videoId'),'c','8 s after the undo the restored track is given up, as any stuck track');
+  assert.equal(undone.run('X.audio.paused'),false);
+  assert.equal(undone.kinds().filter(k=>k.startsWith('stalled')).length,1);
+
   // A buffered option wins a tie in the choice of the next track; the options offered stay the same.
   const tie=page();
   tie.run(`cur=tracks[0]; q=[]; exploration=[{...tracks[1],queue_id:-2},{...tracks[2],queue_id:-3}]; primeQueue()`);
