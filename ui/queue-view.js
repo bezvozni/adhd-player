@@ -443,7 +443,8 @@ export function mount(host){
     let lastLabel=Infinity;
     for(const item of items){
       const {n,seconds,stake,phase}=item;
-      n.value.textContent=percent?(item.keep===null?'—':item.keep+'%'):item.betText;
+      const label=percent?(item.keep===null?'—':item.keep+'%'):item.betText;
+      if(n.value.textContent!==label) n.value.textContent=label;   // this runs on every progress tick
       const width=phase==='current'?currentWidth:seconds*queuedScale;
       const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
       const remaining=finished&&phase==='current'?0:Math.max(0,visibleRight-visibleLeft), x=visibleLeft+remaining/2;
