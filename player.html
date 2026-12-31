@@ -1306,7 +1306,12 @@ async function play(){
   openSilence('retry');   // every caller has opened one: this is the fallback
   if(!q.length&&!exploratoryChoice(cur)){
     beginTrackWait(version); waitSilence();
-    try{ await refill() }catch(error){
+    // An answer already on its way counts: ask again only if it brought nothing. refill() would otherwise chain a
+    // second /api/next behind a pending one whose request differs, as the 3 s timer's settled=1 does during a skip (#289).
+    try{
+      if(refillPending) await refillPending.catch(()=>{});
+      if(version===playVersion&&!q.length&&!exploratoryChoice(cur)) await refill();
+    }catch(error){
       if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
       if(!trackWait?.shown) status('Could not load the queue · Retrying…');

@@ -195,6 +195,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
   that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
   `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
+- When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
+  from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
+  listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
 - A pause or another window that takes over such a wait keeps the track that was left out of the window and out of
   the speakers: the title stays "Picking the next track…", and **Resume music**, **Play music** or the media Play
   button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
