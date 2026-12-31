@@ -77,6 +77,33 @@ class GitUpdates(unittest.TestCase):
         self.assertIn("not main", updates.status()["error"])
         self.assertFalse(updates.page_held())
 
+    def test_a_held_page_keeps_its_first_snapshot_through_a_second_worker_update(self):
+        self.push("music.py", "v2", "faster start")
+        self.push("player.html", "v2", "a page that needs it")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        updates._restart_failed(OSError("the helper did not start"), self.root)   # the old worker keeps running
+        self.push("music.py", "v3", "faster still")
+        self.push("player.html", "v3", "a page that needs that")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        self.assertEqual((self.root / "player.html").read_text(), "v3")
+        self.assertEqual(updates.page_snapshot()["page"][1], b"v1", "v2 does not fit the old worker either")
+
+    def test_a_refused_fast_forward_keeps_an_earlier_hold(self):
+        self.push("music.py", "v2", "faster start")
+        self.push("player.html", "v2", "a page that needs it")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        updates._restart_failed(OSError("the helper did not start"), self.root)
+        self.push("music.py", "v3", "faster still")
+        updates.check(self.root)
+        sh(self.root, "checkout", "-q", "-b", "elsewhere")   # this fast-forward refuses, the first one's files stay
+        updates.apply_now(self.root)
+        self.assertIn("not main", updates.status()["error"])
+        self.assertTrue(updates.page_held())
+        self.assertEqual(updates.page_snapshot()["page"][1], b"v1")
+
     def test_worker_change_waits_for_the_button_by_default(self):
         self.push("music.py", "v2", "faster start")
         s = updates.check(self.root)
@@ -303,6 +330,26 @@ class TokenUpdates(unittest.TestCase):
         held = updates.page_snapshot()
         self.assertEqual((held["page"][1], held["blocks"]["one"][1]), (b"A", b"A"))
         self.assertNotEqual(held["page"][0], updates.file_version(self.root / "player.html"))   # the new file moved on
+
+    def test_a_failed_write_releases_the_hold_only_while_the_page_files_are_untouched(self):
+        updates.save_settings({"auto_web": False})
+        self.push(B, "faster start", {"music.py": "B", "player.html": "B"})
+        updates.check(self.root)
+
+        def fails_first(archive, root):
+            raise PermissionError("music.py is locked")
+        with mock.patch.object(updates, "write_tree", fails_first):
+            updates.apply(self.root)
+        self.assertIn("locked", updates.status()["error"])
+        self.assertFalse(updates.page_held(), "nothing the page loads was written")
+
+        def fails_after_the_page(archive, root):
+            (Path(root) / "player.html").write_text("B", encoding="utf-8")
+            raise PermissionError("music.py is locked")
+        with mock.patch.object(updates, "write_tree", fails_after_the_page):
+            updates.apply(self.root)
+        self.assertTrue(updates.page_held(), "the new page is on disk, the old worker still runs")
+        self.assertEqual(updates.page_snapshot()["page"][1], b"A")
 
     def test_a_page_only_update_holds_nothing(self):
         self.push(B, "new look", {"player.html": "B"})

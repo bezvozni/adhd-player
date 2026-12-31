@@ -97,6 +97,17 @@ def ui_blocks():
     return found
 
 
+def app_file(name):
+    """The bytes of app/<name> the page gets: while a worker update holds the page, the old ones (#455)."""
+    held = updates.page_snapshot()
+    if held:
+        return held["app"].get(name)
+    try:
+        return (APP_DIR / name).read_bytes()
+    except OSError:
+        return None
+
+
 def ui_block(name):
     """The bytes of ui/<name>.js the page gets, or None: while a worker update holds the page, the old ones."""
     held = updates.page_snapshot()
@@ -258,7 +269,7 @@ def get_audio(h, qs):
 def get_page(h, qs):
     held = updates.page_snapshot()   # while a worker update holds the page, the page the old worker fits (#455)
     if held and held["page"][1] is not None:
-        return h._send(200, held["page"][1].decode("utf-8"), "text/html")
+        return h._send(200, held["page"][1], "text/html")
     return h._send(200, PAGE_FILE.read_text(encoding="utf-8"), "text/html")
 
 
@@ -688,12 +699,17 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         with timed("GET", answer_path(u.path, GET_ROUTES), started):
             if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
-                return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+                data = app_file(u.path[5:])
+                if data is None:
+                    return self._send(404, '{"error":"not found"}')
+                return self._send(200, data, APP_FILES[u.path[5:]])
             if u.path == "/video":
                 port = self.server.server_address[1]
                 mine = " ".join(f"http://{name}:{port}" for name in ("127.0.0.1", "localhost"))
-                return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
-                                  [("Content-Security-Policy", f"frame-ancestors {mine}")])
+                data = app_file(VIDEO_PAGE.name)
+                if data is None:
+                    return self._send(404, '{"error":"not found"}')
+                return self._send(200, data, "text/html", [("Content-Security-Policy", f"frame-ancestors {mine}")])
             block = UI_BLOCK.match(u.path)
             data = ui_block(block.group(1)) if block else None
             if data is not None:

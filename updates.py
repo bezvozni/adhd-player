@@ -89,25 +89,50 @@ def file_version(path):
 
 
 def _snapshot(root):
-    """player.html and ui/*.js as they are now: {"page": (version, bytes or None), "blocks": {name: (version, bytes)}}."""
+    """Everything the page loads from the player folder, as it is now: {"page": (version, bytes or None), "blocks":
+    {name: (version, bytes)}, "app": {name: bytes}} for player.html, ui/*.js and app/* (the manifest, the icons and
+    the card's video frame)."""
     def read(path):
         try:
             return file_version(path), Path(path).read_bytes()
         except OSError:
             return "", None
-    blocks = {}
+    blocks, app = {}, {}
     for path in sorted((Path(root) / "ui").glob("*.js")):
         version, data = read(path)
         if data is not None:
             blocks[path.stem] = (version, data)
-    return {"page": read(Path(root) / "player.html"), "blocks": blocks}
+    for path in sorted((Path(root) / "app").glob("*")):
+        data = read(path)[1] if path.is_file() else None
+        if data is not None:
+            app[path.name] = data
+    return {"page": read(Path(root) / "player.html"), "blocks": blocks, "app": app}
+
+
+def _versions(snap):
+    return snap["page"][0], {name: version for name, (version, _data) in snap["blocks"].items()}, \
+        {name: len(data) for name, data in snap["app"].items()}
 
 
 def hold_page(root=HERE):
-    """Right before the first write of an update that needs a restart: keep the page on the files it has (#455)."""
+    """Right before the first write of an update that needs a restart: keep the page on the files it has (#455). A
+    page already held keeps its first snapshot: the files on disk may already be a newer update's."""
+    if page_held():
+        return
+    snap = _snapshot(root)   # read outside the lock: status() and the page's requests do not wait for it
     with _lock:
         if not _page["held"]:
-            _page.update(snap=_snapshot(root), held=True)
+            _page.update(snap=snap, held=True)
+
+
+def _release_if_untouched(root, held_before):
+    """After an apply that failed: drop a hold this apply took when no file the page loads was written after all."""
+    with _lock:
+        snap = _page["snap"]
+    if held_before or snap is None or _versions(_snapshot(root)) != _versions(snap):
+        return
+    with _lock:
+        _page.update(held=False, snap=None)
 
 
 def page_held():
@@ -645,6 +670,7 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
         sha = _state["latest_sha"]
         was, files = _state["current"], list(_state["files"] or [])
         will_restart = restart if restart is not None else _state["restart"]
+        held_before = _page["held"]
     if busy:
         return status()
     began = time.time()
@@ -653,16 +679,9 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
         if m == "git":
             if still is not None and not still():
                 raise Deferred
-            held = page_held()
             if will_restart:
                 hold_page(root)
-            try:
-                apply_git(root)
-            except Exception:   # a fast-forward is all or nothing: nothing was written
-                if not held:
-                    with _lock:
-                        _page.update(held=False, snap=None)
-                raise
+            apply_git(root)
         elif m == "token":
             apply_token(root, sha, still, before=(lambda: hold_page(root)) if will_restart else None)
         else:
@@ -675,6 +694,7 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
         record("deferred", root, trigger=why, to=_state["latest"])
         return status()
     except Exception as e:
+        _release_if_untouched(root, held_before)
         with _lock:
             _state.update(error=f"{type(e).__name__}: {e}"[:200], busy="")
         _log("apply " + _state["error"])
