@@ -311,6 +311,21 @@ def _since(began):
 _tail = {"key": None, "lines": []}
 
 
+def _plain(entry):
+    """A line as record() writes it: a flat object with an event and a numeric time, whose values are text, numbers,
+    true/false or null, and that goes out as UTF-8 again. Anything else came from a hand edit, and could make the
+    answer fail (a lone surrogate) or the exe reject it (nesting past its limit of 100)."""
+    if not isinstance(entry, dict) or "event" not in entry or type(entry.get("at")) not in (int, float):
+        return False
+    if any(not isinstance(k, str) or not (v is None or type(v) in (str, int, float, bool)) for k, v in entry.items()):
+        return False
+    try:
+        json.dumps(entry, ensure_ascii=False).encode("utf-8")
+    except Exception:
+        return False
+    return True
+
+
 def _no_constant(name):
     raise ValueError(f"{name} is no JSON number")
 
@@ -347,7 +362,7 @@ def history(root=HERE):
                                        parse_int=lambda text: _finite(text, int))
                 except Exception:
                     continue
-                if isinstance(entry, dict) and "event" in entry and type(entry.get("at")) in (int, float):
+                if _plain(entry):
                     lines.append(entry)
             _tail.update(key=key, lines=lines)
         return list(_tail["lines"])

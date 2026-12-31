@@ -1105,7 +1105,8 @@ class History(TokenHarness):
                         + '[' * 5000 + '\n{"event": "no time"}\n{"at": 1e400, "event": "too big"}\n{"at": 2, "event": "x", "took": -1e999}\n'
                         + '{"at": true, "event": "a flag"}\n{"at": 1' + '0' * 400 + ', "event": "huge int"}\n'
                         + '{"at": 3, "event": "exit", "pid": 1' + '0' * 16 + '}\n'
-                        + '{"at": -1.7e308, "event": "exit"}\n', encoding="utf-8")
+                        + '{"at": -1.7e308, "event": "exit"}\n{"at": 4, "event": "x\\ud800"}\n'
+                        + '{"at": 5, "event": "deep", "n": ' + '[' * 150 + ']' * 150 + '}\n', encoding="utf-8")
         self.assertEqual(self.events(), ["applied"])
         with mock.patch.object(updates, "HISTORY_MAX", 10):
             updates.record("serving", self.root)
