@@ -153,7 +153,8 @@ def check_git(root):
     latest = git(root, "rev-parse", "--short=7", f"origin/{BRANCH}")
     behind = int(git(root, "rev-list", "--count", f"HEAD..origin/{BRANCH}") or 0)
     subjects = git(root, "log", "--format=%s", "-8", f"HEAD..origin/{BRANCH}").splitlines() if behind else []
-    files = git(root, "diff", "--name-only", f"HEAD...origin/{BRANCH}").splitlines() if behind else []
+    # --no-renames: a moved file lists both its paths, so worker code moved into tests/ still counts as worker code
+    files = git(root, "diff", "--name-only", "--no-renames", f"HEAD...origin/{BRANCH}").splitlines() if behind else []
     return {"current": current, "latest": latest, "behind": behind, "subjects": subjects, "files": files}
 
 
@@ -194,7 +195,7 @@ def check_token(root):
         return {"current": current[:7], "latest": latest[:7], "latest_sha": latest, "behind": 0, "subjects": [], "files": []}
     cmp = api(f"compare/{current}...{latest}", token)
     subjects = [c["commit"]["message"].splitlines()[0] for c in reversed(cmp.get("commits", []))][:8]
-    files = [f["filename"] for f in cmp.get("files", [])] or ["?"]
+    files = [name for f in cmp.get("files", []) for name in (f.get("previous_filename"), f["filename"]) if name] or ["?"]
     return {"current": current[:7], "latest": latest[:7], "latest_sha": latest, "behind": int(cmp.get("ahead_by") or 0),
             "subjects": subjects, "files": files}
 

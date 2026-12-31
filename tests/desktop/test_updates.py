@@ -92,6 +92,17 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual((s["behind"], s["restart"], s["busy"]), (0, False, ""))
         self.assertEqual((self.root / "player.html").read_text(), "v2")
 
+    def test_worker_code_moved_into_tests_still_needs_a_restart(self):
+        # The diff lists both paths of a move, so the old worker path still counts (#393).
+        (self.dev / "helper_mod.py").write_text("x = 1\n" * 20)
+        sh(self.dev, "add", "."); sh(self.dev, "commit", "-q", "-m", "add"); sh(self.dev, "push", "-q", "origin", "main")
+        sh(self.root, "pull", "-q", "--ff-only")
+        (self.dev / "tests").mkdir()
+        sh(self.dev, "mv", "helper_mod.py", "tests/helper_mod.py")
+        sh(self.dev, "commit", "-q", "-m", "move"); sh(self.dev, "push", "-q", "origin", "main")
+        s = updates.check(self.root)
+        self.assertEqual((s["behind"], s["restart"]), (1, True))
+
     def test_a_moment_that_passed_merges_nothing(self):
         # In a checkout the moment is looked at once more right before the merge, as before a token folder's write.
         self.push("music.py", "v2", "faster start")
@@ -192,6 +203,22 @@ class TokenUpdates(unittest.TestCase):
 
     def read(self, name):
         return (self.root / name).read_text(encoding="utf-8")
+
+    def test_a_moved_worker_file_still_needs_a_restart(self):
+        # GitHub's compare gives a moved file's old path as previous_filename; it counts as well (#393).
+        updates.save_settings({"auto_web": False})
+        self.push(B, "move a helper into tests", {"tests/helper_mod.py": "x"})
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if path.startswith("compare/"):
+                out["files"] = [{"filename": "tests/helper_mod.py", "previous_filename": "helper_mod.py",
+                                 "status": "renamed"}]
+            return out
+        updates.api.side_effect = github
+        s = updates.check(self.root)
+        self.assertEqual((s["behind"], s["restart"]), (1, True))
 
     def test_the_button_writes_the_commit_the_check_saw(self):
         updates.save_settings({"auto_web": False})
@@ -891,12 +918,14 @@ class Classify(unittest.TestCase):
     def test_every_tracked_file_has_a_class_that_fits_it(self):
         # Worker code is never taken for docs: every tracked .py outside tests, dev, experiments and the exe's build
         # script, and every file of the worker's data folders, needs a restart.
-        tracked = subprocess.run(["git", "ls-files"], cwd=Path(updates.__file__).resolve().parent, capture_output=True, text=True,
-                                 check=True).stdout.split()
+        tracked = subprocess.run(["git", "ls-files"], cwd=Path(updates.__file__).resolve().parent, capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
         self.assertGreater(len(tracked), 100)
+        # Written out here, not read from updates: what a developer or CI runs, and the exe's build script.
+        not_loaded = ("tests/", "dev/", "experiments/", ".github/", "desktop/windows/exe/build.py")
         for path in tracked:
             kind = updates.classify(path)
-            loaded = (path.endswith(".py") and not path.startswith(updates.NONE_FOLDERS)
+            loaded = (path.endswith(".py") and not path.startswith(not_loaded)
                       and not path.rsplit("/", 1)[-1].startswith("test_")) \
                 or path.startswith(("rules/", "sources/", "platforms/", "volume/", "selection/", "track_media/"))
             if loaded and not path.endswith(".md"):
