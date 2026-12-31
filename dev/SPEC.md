@@ -680,11 +680,12 @@ whose owner routes answer 404, the page plays its stored gain, draws the scale f
 raises the gain alone and reports `/api/volume-event` as before; it never sets Windows (`testVolumeCompatMode`,
 `tests/volume/test_one_writer.py`). Every decision of the owner thread is a line in `cache/volume.log`.
 
-The scale (bottom edge, 36 px, no labels): a ruler with a tick every 5 %, longer every 10 %, the 50 % tick in
-blue. Two rounded bars on one axis: lower blue bar = Windows 0–100 %; upper bar = the player's gain stretched over
-the Windows width (dim amber = room, bright amber = heard). A white pointer = the listener's level. It is drawn from
-the owner's state (`testVolumeScaleFromState`). Not draggable, no in-page slider. No CSS gradients (a test forbids
-them).
+The scale (bottom edge, no labels; since 2026-12-31, #329): one light 4 px line in a 16 px strip, the mirror of the
+playback line at the top, on one axis, the Windows volume 0–100 %. Bright amber = heard; muted blue on to the
+Windows volume = what the player's gain holds back; a faint track to 100 %. A short light tick standing on the line =
+the listener's level; a light-blue dot under the line = the 50 % Windows returns to. It is drawn from the owner's
+state (`testVolumeScaleFromState`). Not draggable, no in-page slider. No CSS gradients (a test forbids them). The
+visual claim "the volume scale is a light line along the bottom edge" keeps it at most 16 px tall.
 
 `desktop/windows/volume.py`: master endpoint volume through pycaw, as 0–100 and dB, clamped to the device range,
 COM initialised once per thread (`test_windows_volume.py`). Its `Endpoint` class (compare-and-set, own changes told
