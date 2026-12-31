@@ -1,0 +1,19 @@
+<!-- The volume scale as a 16 px strip along the bottom edge of the player window's native frame (issue #352): the
+     same picture as today's web strip (player.html #volume-meter, PR #338), drawn by the window's own frame instead
+     of the page. VolumeScale.cs moves only the named parts: Track (its width is 100 %), Windows and Heard (their
+     widths), Level and Home (their Canvas.Left). No gradients, no shadows. -->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Height="16" Background="#090909" SnapsToDevicePixels="True" UseLayoutRounding="True">
+  <Grid x:Name="Track" Margin="12,0,12,0">
+    <Border Height="4" Margin="0,5,0,0" VerticalAlignment="Top" CornerRadius="2" Background="#262626"/>
+    <Border x:Name="Windows" Height="4" Margin="0,5,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+            CornerRadius="0,2,2,0" Background="#2F6A8A"/>
+    <Border x:Name="Heard" Height="4" Margin="0,5,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+            CornerRadius="0,2,2,0" Background="#FFAD74"/>
+    <Canvas>
+      <Border x:Name="Level" Width="2" Height="9" Canvas.Top="0" CornerRadius="1" Background="#ECECEC"/>
+      <Ellipse x:Name="Home" Width="4" Height="4" Canvas.Top="11" Fill="#8CBED2"/>
+    </Canvas>
+  </Grid>
+</Grid>
