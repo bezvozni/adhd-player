@@ -69,10 +69,8 @@ class DesktopAdapterTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from desktop import windows
-        ahk = SimpleNamespace(info={"name": "AutoHotkey64.exe", "cmdline": ["ahk.exe", "D:/x/hotkeys/two-keys.ahk"]},
-                              terminate=Mock())
-        keys = SimpleNamespace(info={"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)]},
-                               terminate=Mock())
+        ahk = fake_process({"name": "AutoHotkey64.exe", "cmdline": ["ahk.exe", "D:/x/hotkeys/two-keys.ahk"]})
+        keys = fake_process({"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)]})
         import psutil
         no_stamp = patch.object(windows, "KEYS_STAMP", Path(tempfile.gettempdir()) / "no-such-dir-339" / "keys-code.json")
         with no_stamp, patch.object(psutil, "process_iter", return_value=[ahk]), \
@@ -92,9 +90,9 @@ class DesktopAdapterTests(unittest.TestCase):
         from unittest.mock import Mock, patch
         from desktop import windows
         code_at = windows.keys_code_time()
-        old = SimpleNamespace(info={"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)],
-                                    "create_time": code_at - 600}, terminate=Mock(), wait=Mock())
-        fresh = SimpleNamespace(info=dict(old.info, create_time=code_at + 5), terminate=Mock(), wait=Mock())
+        old = fake_process({"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)],
+                            "create_time": code_at - 600})
+        fresh = fake_process(dict(old.info, create_time=code_at + 5))
         import psutil
         with patch.object(windows, "KEYS_STAMP", Path(tempfile.gettempdir()) / "no-such-dir-339" / "keys-code.json"), \
                 patch.object(psutil, "process_iter", return_value=[old]), patch.object(windows.subprocess, "Popen") as run:
@@ -110,6 +108,71 @@ class DesktopAdapterTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "portable backend")
     def test_portable_backend_has_no_global_hotkeys(self):
         self.assertFalse(desktop.ensure_hotkeys(lambda *_: None))
+
+
+def fake_process(info, pid=None, unreadable=None):
+    """A process as psutil gives it: as_dict(attrs) returns its details, or raises `unreadable`."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    def as_dict(attrs=None, ad_value=None):
+        if unreadable is not None:
+            raise unreadable
+        return dict(info)
+    return SimpleNamespace(pid=pid, info=dict(info), as_dict=as_dict, terminate=Mock(), wait=Mock())
+
+
+class KeysScanSkipsUnreadableProcesses(unittest.TestCase):
+    """#359: one process whose details cannot be read (WinError 87 from ReadProcessMemory on the listener's PC) used
+    to end the whole scan, so the keys were never started again."""
+
+    def ensure(self, *processes, log=lambda *_: None):
+        import psutil
+        from unittest.mock import patch
+        from desktop import windows
+        with patch.object(windows, "KEYS_STAMP", Path(tempfile.gettempdir()) / "no-such-dir-359" / "keys-code.json"), \
+                patch.object(psutil, "process_iter", return_value=list(processes)), \
+                patch.object(windows.subprocess, "Popen") as run:
+            return windows.ensure_hotkeys(log), run
+
+    def test_an_unreadable_process_is_skipped_and_the_keys_still_start(self):
+        import psutil
+        from desktop import windows
+        broken = fake_process({}, unreadable=OSError(22, "The parameter is incorrect", None, 87))
+        gone = fake_process({}, unreadable=psutil.NoSuchProcess(4))
+        notes = []
+        started, run = self.ensure(broken, gone, log=notes.append)
+        self.assertTrue(started)
+        self.assertEqual(run.call_args.args[0][-1], str(windows.KEYS_SCRIPT))
+        self.assertEqual(notes, ["worker: player keys were not running — started"])
+
+    def test_an_unreadable_process_does_not_hide_the_running_keys(self):
+        from desktop import windows
+        broken = fake_process({}, unreadable=OSError(22, "The parameter is incorrect", None, 87))
+        keys = fake_process({"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)],
+                             "create_time": windows.keys_code_time() + 5})
+        started, run = self.ensure(broken, keys)
+        self.assertFalse(started)
+        run.assert_not_called()
+        keys.terminate.assert_not_called()
+
+    def test_a_keys_process_that_exits_while_it_is_replaced_does_not_stop_the_scan(self):
+        import psutil
+        from desktop import windows
+        old = fake_process({"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)],
+                            "create_time": windows.keys_code_time() - 600})
+        old.terminate.side_effect = psutil.NoSuchProcess(7)
+        started, run = self.ensure(old)
+        self.assertTrue(started)
+        run.assert_called_once()
+
+    def test_the_scan_reads_each_process_on_its_own(self):
+        # process_iter(attrs) reads inside the iterator, where one error ends it; the scan asks each process itself.
+        import inspect
+        from desktop import windows
+        source = inspect.getsource(windows.ensure_hotkeys)
+        self.assertIn("psutil.process_iter()", source)
+        self.assertIn("as_dict(", source)
 
 
 class KeysRestartOnlyForNewCode(unittest.TestCase):
@@ -133,9 +196,8 @@ class KeysRestartOnlyForNewCode(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         line = ["pythonw.exe", "-X", "utf8", "-B", str(self.windows.KEYS_SCRIPT)]
-        return SimpleNamespace(pid=pid, info={"name": "pythonw.exe", "cmdline": line,
-                                              "create_time": self.started if started is None else started},
-                               terminate=Mock(), wait=Mock())
+        return fake_process({"name": "pythonw.exe", "cmdline": line,
+                             "create_time": self.started if started is None else started}, pid=pid)
 
     def ensure(self, *processes):
         """ensure_hotkeys over these processes, with the code files and the stamp in the test's folder. Returns
