@@ -286,12 +286,12 @@ command is refused, because the repository is public; they write M-numbered card
   page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a quiet
   minute, never at a track change (#368). With the tray's «Агрессивные обновления» on (`aggressive`, #444, rule U25),
   main is checked every minute and every page and worker update applies at once, a worker restart mid-track included
-  (the exe's own swap comes with the tray checkbox). From the first write of an update that needs a restart, the old
-  worker serves the page, its blocks, the `app/` files (the video frame included) and their versions as they were before
-  it (`updates.page_snapshot`, #455), so neither the open page nor a reload or a new window gets the new interface
-  before the new worker serves it; a page-only update written meanwhile waits for that restart too. `auto_core` and
-  `auto_exe` are off by default; the owner turned all three on (2026-12-31), and the owner's own settings live on the
-  PC.
+  (the exe's own swap waits for its shell to read the setting, #444); a restart that failed keeps its back-off. From the
+  first write of an update that needs a restart, the old worker serves the page, its blocks, the `app/` files (the video
+  frame included) and their versions as they were before it (`updates.page_snapshot`, #455), so neither the open page
+  nor a reload or a new window gets the new interface before the new worker serves it; a page-only update written
+  meanwhile waits for that restart too. `auto_core` and `auto_exe` are off by default; the owner turned all three on
+  (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
   comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Running exes swap to it
   only from the tray's manual exe update until the exe batch of #330: the automatic swap waited for track boundaries,
