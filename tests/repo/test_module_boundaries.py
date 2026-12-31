@@ -6,8 +6,8 @@ The map is tests/repo/module_map.py (the plan in #14 that the owner approved on 
 - an import from a file of one module into a file of another is allowed by ALLOWED or listed in KNOWN_CROSSINGS,
   compared module by module, so a new import between two modules that already talk is fine; a listed crossing that
   no longer occurs must be deleted from the list (it only shrinks);
-- the UI blocks (ui/*.js) reference no worker path (/api/...) beyond the ones UI_KNOWN_CALLS lists today, which also
-  only shrinks;
+- the UI blocks (ui/*.js) reference no worker path (an /api/... path, or a page server.py serves, such as /video)
+  beyond the ones UI_KNOWN_WORKER_PATHS lists today, which also only shrinks;
 - the keys reach the exe only through the named events in KEYS_TO_SHELL_EVENTS, and the exe waits on those names.
 
 Each check is a pure function tested here on small made-up inputs, plus one test that runs it on the repository.
@@ -24,6 +24,7 @@ from tests.repo import module_map
 MAP = "tests/repo/module_map.py"
 NOT_PRODUCTION = ("tests/", "dev/", "experiments/", ".github/")
 KEYS = "desktop/windows/hotkeys/keys.py"
+SERVER = "server.py"
 EXE = "desktop/windows/exe/"
 
 
@@ -144,6 +145,13 @@ def boundary_problems(found, allowed, known):
             continue
         lines = "\n".join(f"    {importer}:{line} imports {imported} (module {b})"
                           for importer, line, imported in where)
+        if b == "tools":
+            problems.append(
+                f"Module {a} imports a developer tool (module tools), and nothing in the player may:\n{lines}\n"
+                f"  The developer tools are not part of the player. Move the code both need into a player module (a "
+                f"new file goes into HOME in {MAP}) and import it from there in both. ALLOWED in {MAP} cannot allow "
+                f"'tools' (#335).")
+            continue
         may = ", ".join(sorted(allowed.get(a, ()))) or "nothing"
         problems.append(
             f"Module {a} imports module {b}, which ALLOWED['{a}'] in {MAP} does not allow:\n{lines}\n"
@@ -162,16 +170,32 @@ def boundary_problems(found, allowed, known):
     return problems
 
 
+def folder_module(path, home):
+    """The one module of every mapped file in path's folder, or None: the root, a folder whose files are in several
+    modules, or a folder with no mapped file. A guess for a new file, never a rule."""
+    folder = path.rpartition("/")[0]
+    if not folder:
+        return None
+    near = {module for other, module in home.items() if other.rpartition("/")[0] == folder}
+    return near.pop() if len(near) == 1 else None
+
+
 def map_problems(production, modules, home, mixed, allowed, known):
     """What is wrong with the map itself: a production file without a module, an entry for a file that is gone, a
     name that is not a module, a module without an ALLOWED row, and a module allowed to import the developer tools."""
     problems = []
     for path in production:
         if path not in home:
+            guess = folder_module(path, home)
+            where = path.rpartition("/")[0]
+            hint = (f"(the other files in {where}/ are in module {guess}; MODULES there says what each module does)"
+                    if guess else f"(the modules: {', '.join(m for m in modules)}; MODULES there says what each does)")
             problems.append(
-                f"{path} is a production Python file without a module. Every new file gets a module: add it to HOME "
-                f"in {MAP} (MODULES there lists the modules; a file that holds parts of several goes to the module of "
-                f"its main job, and MIXED lists the others).")
+                f"{path} is a production Python file without a module. Every new file gets a module: add it to "
+                f"HOME in {MAP}, one line under the comment of its module:\n"
+                f"    \"{path}\": \"{guess or '<module>'}\",\n"
+                f"  {hint}. A file that holds parts of several modules goes to the module of its main job, and MIXED "
+                f"there lists the others. The import check then compares the file's imports with ALLOWED (#335).")
     for path in sorted(set(home) - set(production)):
         problems.append(f"HOME in {MAP} lists {path}, which is not a tracked production Python file any more: delete "
                         f"its entry (and its MIXED entry, if any).")
@@ -211,6 +235,12 @@ _BEFORE_REGEX = set("(,=:[!&|?{};+-*%<>~^")
 _REGEX_WORDS = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield",
                 "await", "instanceof"}
 _API = re.compile(r"/api(?:/[A-Za-z0-9_\-./]*)?(?![A-Za-z0-9_])")
+# The start of a URL that reaches the worker: its address on this machine, or a path relative to the page. The page is
+# served at /, and fetch, an iframe's src and the like resolve a relative URL against the page, not against the
+# block's own /ui/<name>.js, so 'api/x', './api/x' and '../api/x' all reach /api/x.
+_LOOPBACK = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?=/)")
+_DOTS = re.compile(r"(?:\.\.?/)+")
+_PATH = re.compile(r"/?[A-Za-z0-9_\-./]*")
 
 
 def js_strings(source):
@@ -289,6 +319,9 @@ def js_strings(source):
             if word:
                 last, i = word.group(), word.end()
                 continue
+            if source.startswith(("++", "--"), i):   # i++ / 2 divides: no regular expression follows ++ or --
+                last, i = "++", i + 2
+                continue
             if open_expressions and c == "{":
                 open_expressions[-1] += 1
             elif open_expressions and c == "}":
@@ -297,19 +330,57 @@ def js_strings(source):
     return found
 
 
-def api_paths(source):
-    """{worker path: [lines]} for each /api/... path in a string of JavaScript source (query strings dropped)."""
+def worker_routes(server_source):
+    """The paths the worker answers by name, from server.py: the string keys of every *_ROUTES dict and every string
+    compared with == (as in `u.path == "/video"`) that starts with "/", without "/" itself, the page that holds the
+    blocks. The prefixes the worker serves files under (/ui/ for the blocks, /app/ for the page's files) are the
+    interface's own files, not routes."""
+    routes = set()
+    for node in ast.walk(ast.parse(server_source)):
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id.endswith("_ROUTES") for t in node.targets)):
+            routes.update(k.value for k in node.value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str))
+        elif isinstance(node, ast.Compare) and any(isinstance(op, ast.Eq) for op in node.ops):
+            routes.update(c.value for c in [node.left, *node.comparators]
+                          if isinstance(c, ast.Constant) and isinstance(c.value, str) and c.value.startswith("/"))
+    return {route for route in routes if route.startswith("/") and route != "/"}
+
+
+def string_worker_paths(text, routes):
+    """The worker paths one JavaScript string (or one literal part of a template) reaches, query strings dropped:
+    an /api path anywhere in it; and at its start, after the worker's own address or ./ and ../, an /api path or a
+    route of the worker (routes: worker_routes()), with or without its leading "/". A relative path without a "/" or
+    a "?" ('video', 'api') is a word, not a URL."""
+    found = {match.group() for match in _API.finditer(text)}
+    rest = text
+    for lead in (_LOOPBACK, _DOTS):
+        match = lead.match(rest)
+        if match:
+            rest = rest[match.end():]
+    prefixed = len(rest) < len(text)
+    path = _PATH.match(rest).group()
+    if not path.startswith("/"):
+        if not (prefixed or re.match(r"[A-Za-z0-9_\-.]+[/?#]", rest)):
+            return found
+        path = "/" + path
+    if path == "/api" or path.startswith("/api/") or path in routes:
+        found.add(path)
+    return found
+
+
+def worker_paths(source, routes):
+    """{worker path: [lines]} for each worker path the strings of JavaScript source reach (string_worker_paths)."""
     paths = {}
     for line, text in js_strings(source):
-        for match in _API.finditer(text):
-            paths.setdefault(match.group(), [])
-            if line not in paths[match.group()]:
-                paths[match.group()].append(line)
+        for path in sorted(string_worker_paths(text, routes)):
+            paths.setdefault(path, [])
+            if line not in paths[path]:
+                paths[path].append(line)
     return paths
 
 
 def ui_problems(found, known):
-    """found: {ui file: {path: [lines]}} for every tracked ui/*.js file; known: UI_KNOWN_CALLS."""
+    """found: {ui file: {path: [lines]}} for every tracked ui/*.js file; known: UI_KNOWN_WORKER_PATHS."""
     problems = []
     for name, paths in sorted(found.items()):
         listed = known.get(name, set())
@@ -319,17 +390,19 @@ def ui_problems(found, known):
                 problems.append(
                     f"{at} references the worker path {path}. UI blocks only show state and send nothing to the "
                     f"worker (#335; ui/README.md): give the block what it needs from the page through BLOCK_HOSTS in "
-                    f"player.html, or, if the owner agreed, add '{path}' to UI_KNOWN_CALLS['{name}'] in {MAP}.")
+                    f"player.html, or, if the owner agreed, add '{path}' to UI_KNOWN_WORKER_PATHS['{name}'] in "
+                    f"{MAP}.")
         for path in sorted(listed - set(paths)):
-            problems.append(f"UI_KNOWN_CALLS['{name}'] in {MAP} lists {path}, but {name} no longer references it: the "
-                            f"call is gone: delete it from UI_KNOWN_CALLS, so it cannot come back unnoticed.")
+            problems.append(
+                f"UI_KNOWN_WORKER_PATHS['{name}'] in {MAP} lists {path}, but {name} no longer references it: the "
+                f"reference is gone: delete it from UI_KNOWN_WORKER_PATHS, so it cannot come back unnoticed.")
     for name, listed in sorted(known.items()):
         if name not in found:
-            problems.append(f"UI_KNOWN_CALLS in {MAP} has an entry for {name}, which is not a tracked ui/*.js file: "
-                            f"delete the entry.")
+            problems.append(f"UI_KNOWN_WORKER_PATHS in {MAP} has an entry for {name}, which is not a tracked ui/*.js "
+                            f"file: delete the entry.")
         elif not listed:
-            problems.append(f"UI_KNOWN_CALLS['{name}'] in {MAP} is empty: delete the entry (a block has one only while "
-                            f"it references worker paths).")
+            problems.append(f"UI_KNOWN_WORKER_PATHS['{name}'] in {MAP} is empty: delete the entry (a block has one "
+                            f"only while it references worker paths).")
     return problems
 
 
@@ -462,6 +535,14 @@ class TestBoundariesOnMadeUpMaps(unittest.TestCase):
         found = crossings([("keys.py", 9, "volume.py")], self.HOME)
         self.assertEqual(boundary_problems(found, self.ALLOWED, {("keys", "volume")}), [])
 
+    def test_an_import_of_a_developer_tool_asks_to_move_the_code_not_to_allow_it(self):
+        home = dict(self.HOME, **{"bench.py": "tools"})
+        [problem] = boundary_problems(crossings([("volume.py", 4, "bench.py")], home), self.ALLOWED, set())
+        self.assertIn("Module volume imports a developer tool", problem)
+        self.assertIn("volume.py:4 imports bench.py", problem)
+        self.assertIn("Move the code both need into a player module", problem)
+        self.assertNotIn("add 'tools' to ALLOWED", problem)
+
     def test_a_known_crossing_that_is_gone_must_be_deleted(self):
         [problem] = boundary_problems({}, self.ALLOWED, {("keys", "volume")})
         self.assertIn("the crossing is gone", problem)
@@ -492,6 +573,21 @@ class TestBoundariesOnMadeUpMaps(unittest.TestCase):
         self.assertIn("('keys', 'sound'): 'sound' is not a key of MODULES", text)
         self.assertEqual(len(map_problems([], modules, {}, {}, {"keys": set()}, set())), 3)   # no rows for 3 modules
 
+    def test_a_new_file_gets_the_line_to_add(self):
+        # A new file in a folder whose files share one module: the message gives the whole line to paste.
+        modules = {"keys": "", "volume": "", "core": "", "tools": ""}
+        home = {"volume/__init__.py": "volume", "volume/flow.py": "volume", "core.py": "core", "keys.py": "keys"}
+        allowed = {"keys": set(), "volume": set(), "core": set(), "tools": set()}
+        [problem] = map_problems(sorted(home) + ["volume/owner.py"], modules, home, {}, allowed, set())
+        self.assertIn('    "volume/owner.py": "volume",\n', problem)
+        self.assertIn("the other files in volume/ are in module volume", problem)
+        # In the root, or a folder with files of several modules, there is no guess: the message lists the modules.
+        [problem] = map_problems(sorted(home) + ["foo_new.py"], modules, home, {}, allowed, set())
+        self.assertIn('    "foo_new.py": "<module>",\n', problem)
+        self.assertIn("the modules: keys, volume, core, tools", problem)
+        self.assertIsNone(folder_module("desktop/new.py", {"desktop/a.py": "shell", "desktop/b.py": "keys"}))
+        self.assertIsNone(folder_module("new/x.py", home))
+
     def test_production_files_leave_out_tests_dev_experiments_and_ci(self):
         names = ["music.py", "tests/repo/x.py", "dev/fork_check.py", "experiments/a/b.py", ".github/scripts/c.py",
                  "player.html", "sources/feeds.py"]
@@ -499,21 +595,50 @@ class TestBoundariesOnMadeUpMaps(unittest.TestCase):
 
 
 class TestUiOnMadeUpBlocks(unittest.TestCase):
+    ROUTES = {"/api/stats", "/api/next", "/video"}
+
+    def paths(self, source):
+        return worker_paths(source, self.ROUTES)
+
     def test_worker_paths_in_strings_count_and_comments_do_not(self):
         source = ("// reads /api/next\n/* and /api/old */\nconst a=await host.api('/api/stats?fresh=1');\n"
                   "fetch(\"/api/drive-login\",{method:'POST'});\nconst u=`/api/media?q=${q}`;\n"
                   "new EventSource('/api/events'); navigator.sendBeacon('/api/bye');\n")
-        self.assertEqual(api_paths(source), {"/api/stats": [3], "/api/drive-login": [4], "/api/media": [5],
-                                             "/api/events": [6], "/api/bye": [6]})
+        self.assertEqual(self.paths(source), {"/api/stats": [3], "/api/drive-login": [4], "/api/media": [5],
+                                              "/api/events": [6], "/api/bye": [6]})
 
     def test_regular_expressions_and_division_do_not_confuse_the_reader(self):
         source = ("const id=/^[A-Za-z0-9_'\"-]{11}$/;\nconst half=a/2/b;\nconst w=s.split(/\\s+/)[0];\n"
                   "const x=`a${b?'`':\"}\"}c${'/api/one'}`;\nreturn /'/.test(y)?'/api/two':'';\n")
-        self.assertEqual(api_paths(source), {"/api/one": [4], "/api/two": [5]})
+        self.assertEqual(self.paths(source), {"/api/one": [4], "/api/two": [5]})
+
+    def test_a_slash_after_plus_plus_or_minus_minus_divides(self):
+        # Read as the start of a regular expression, the slash after n++ would swallow the string up to the next
+        # slash, and '/api/one' with it.
+        source = "n++/2;const a='/api/one';\nm-- /3;const b='/api/two';\nk=+/x'/.source;c='/api/three';\n"
+        self.assertEqual(self.paths(source), {"/api/one": [1], "/api/two": [2], "/api/three": [3]})
 
     def test_a_url_with_the_path_inside_counts_and_a_lookalike_does_not(self):
-        self.assertEqual(api_paths("x('http://127.0.0.1:8791/api/x');y('/apikey');z('/api')\n"),
+        self.assertEqual(self.paths("x('http://127.0.0.1:8791/api/x');y('/apikey');z('/api')\n"),
                          {"/api/x": [1], "/api": [1]})
+
+    def test_a_path_relative_to_the_page_counts(self):
+        # The page is served at /, so 'api/x' reaches /api/x; a lone word is not a URL.
+        source = ("fetch('api/x');fetch('./api/y?z=1');\nfetch(`../api/w/${id}`);navigator.sendBeacon('api?a=1');\n"
+                  "const words=['api','video','apis/x','api-key'];\n")
+        self.assertEqual(self.paths(source), {"/api/x": [1], "/api/y": [1], "/api/w/": [2], "/api": [2]})
+
+    def test_a_worker_page_counts_only_as_a_route_of_this_worker(self):
+        source = ("const u=origin()+'/video?v='+id;\nframe.src='http://localhost:8791/video';\n"
+                  "const a='https://www.youtube.com/video', b='/videos', c='video', d='../video#t', e='video?v=1';\n"
+                  "const f='https://i.ytimg.com/vi/'+id+'/hqdefault.jpg', g='/', h='/ui/queue-view.js';\n")
+        self.assertEqual(self.paths(source), {"/video": [1, 2, 3]})
+
+    def test_the_worker_s_routes_come_from_its_route_tables_and_path_comparisons(self):
+        server = ('GET_ROUTES = {"/": page, "/api/a": a}\nPOST_ROUTES = {"/api/b": b}\nOTHER = {"/x": 1}\n'
+                  'def do_GET(u):\n    if u.path == "/video": pass\n    if u.path.startswith("/app/"): pass\n'
+                  '    if "/" == u.path: pass\n    if kind == "name": pass\n')
+        self.assertEqual(worker_routes(server), {"/api/a", "/api/b", "/video"})
 
     def test_a_new_path_fails_and_a_gone_one_must_be_deleted(self):
         found = {"ui/a.js": {"/api/stats": [3], "/api/new-thing": [7, 9]}, "ui/b.js": {}}
@@ -522,14 +647,14 @@ class TestUiOnMadeUpBlocks(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("ui/a.js:7, ui/a.js:9 references the worker path /api/new-thing", problems[0])
         self.assertIn("BLOCK_HOSTS", problems[0])
-        self.assertIn("UI_KNOWN_CALLS['ui/a.js']", problems[0])
+        self.assertIn("UI_KNOWN_WORKER_PATHS['ui/a.js']", problems[0])
         self.assertIn("lists /api/old", problems[1])
-        self.assertIn("the call is gone", problems[1])
+        self.assertIn("the reference is gone", problems[1])
 
     def test_a_new_block_needs_an_entry_only_when_it_calls_the_worker(self):
         self.assertEqual(ui_problems({"ui/new.js": {}}, {}), [])
         [problem] = ui_problems({"ui/new.js": {"/api/x": [1]}}, {})
-        self.assertIn("UI_KNOWN_CALLS['ui/new.js']", problem)
+        self.assertIn("UI_KNOWN_WORKER_PATHS['ui/new.js']", problem)
         problems = ui_problems({"ui/a.js": {}}, {"ui/a.js": set(), "ui/gone.js": {"/api/x"}})
         self.assertTrue(any("is empty: delete the entry" in p for p in problems), problems)
         self.assertTrue(any("ui/gone.js, which is not a tracked ui/*.js file" in p for p in problems), problems)
@@ -583,10 +708,15 @@ class TestModuleBoundaries(unittest.TestCase):
         found = crossings(edges, module_map.HOME)
         self.fail_with(boundary_problems(found, module_map.ALLOWED, module_map.KNOWN_CROSSINGS))
 
-    def test_ui_blocks_call_no_new_worker_paths(self):
+    def test_ui_blocks_reach_no_new_worker_paths(self):
         blocks = [name for name in self.tracked if name.startswith("ui/") and name.endswith(".js")]
         self.assertTrue(blocks, "no ui/*.js file found: has the folder moved?")
-        self.fail_with(ui_problems({name: api_paths(read(name)) for name in blocks}, module_map.UI_KNOWN_CALLS))
+        routes = worker_routes(read(SERVER))
+        self.assertTrue(any(route.startswith("/api/") for route in routes),
+                        f"worker_routes() found no /api route in {SERVER} (GET_ROUTES, POST_ROUTES): has the routing "
+                        f"moved? Point worker_routes() in tests/repo/test_module_boundaries.py at it.")
+        self.fail_with(ui_problems({name: worker_paths(read(name), routes) for name in blocks},
+                                   module_map.UI_KNOWN_WORKER_PATHS))
 
     def test_the_keys_reach_the_exe_only_through_the_named_events(self):
         sources = [name for name in self.tracked if name.startswith(EXE) and name.endswith(".cs")]

@@ -9,7 +9,8 @@ tests/repo/test_module_boundaries.py checks the repository against it:
   MIXED            files that also hold parts of other modules, and which: where the split will cut
   ALLOWED          which modules each module may import: the design of the plan's "how the modules talk"
   KNOWN_CROSSINGS  imports between modules that exist today although ALLOWED forbids them: this list only shrinks
-  UI_KNOWN_CALLS   worker paths (/api/...) the UI blocks in ui/*.js reference today: this list only shrinks
+  UI_KNOWN_WORKER_PATHS  worker paths (/api/... and the worker's own pages, such as /video) that the UI blocks in
+                   ui/*.js reference today: this list only shrinks
   KEYS_TO_SHELL_EVENTS  the named events the keys signal and the exe waits on: the one link that bypasses core
 
 Imports are compared module by module, not file by file: a new import between two files of modules that may already
@@ -133,6 +134,10 @@ HOME = {
     "updates.py": "shell",
     # diagnostics
     "resource_usage.py": "diagnostics",
+    # start_timing.py (#287, #311) measures the silence before each track start and the worker's own answer times,
+    # and turns the page's record into one log line that server.py writes. It decides, stores and owns nothing, and
+    # no other module reads it: diagnostics, not playback, whose start it only watches.
+    "start_timing.py": "diagnostics",
     # tools: the plan's appendix puts build.py under the shell; it builds the exe in CI and on a developer's PC and
     # never runs inside the player, so it is a tool here.
     "desktop/windows/exe/build.py": "tools",
@@ -184,16 +189,18 @@ ALLOWED = {
     # for the scale through core's routes.
     "volume": EVERYONE,
     # Playback reports what was heard (start, listened, end, skip) to core, which records the play and the
-    # algorithms' learning as one record. Not a named link of the plan: the bytes it serves are recordings that
-    # audio_files keep.
+    # algorithms' learning as one record. audio_files: an inference, not a named link of the plan, to be confirmed in
+    # the module map's ADR (#332): the bytes playback serves are recordings that audio_files keep.
     "playback": EVERYONE | {"audio_files"},
     # The queue asks the algorithms rank(candidates) and passes them observe(event); it tells audio_files what to
     # prepare, and audio_files answer when it is ready.
     "queue": EVERYONE | {"algorithms", "audio_files"},
-    # The algorithms rank and learn; they start nothing. Not a named link of the plan: the measures audio_analysis owns
-    # (its tables intro_*, audio_features) are the evidence the ranking and the verdict read.
+    # The algorithms rank and learn; they start nothing. audio_analysis: an inference, not a named link of the plan, to
+    # be confirmed in the module map's ADR (#332): the measures audio_analysis owns (its tables intro_*,
+    # audio_features) are the evidence the ranking and the verdict read.
     "algorithms": EVERYONE | {"audio_analysis"},
-    # Not a named link of the plan: audio_analysis decodes the recordings that audio_files keep, with their ffmpeg.
+    # audio_files: an inference, not a named link of the plan, to be confirmed in the module map's ADR (#332):
+    # audio_analysis decodes the recordings that audio_files keep, with their ffmpeg.
     "audio_analysis": EVERYONE | {"audio_files"},
     # Integrations talk to the outside services; the other modules call them, not the other way round.
     "integrations": EVERYONE,
@@ -219,8 +226,9 @@ ALLOWED = {
 # either routed through an allowed module or, if the owner agrees, made allowed in ALLOWED. The file-level imports
 # behind each pair are in the failure message of tests/repo/test_module_boundaries.py when one changes.
 KNOWN_CROSSINGS = {
-    # The keys set the Windows volume themselves while the volume key is held (keys.py -> desktop/windows/volume.py);
-    # the volume module work moves this to the volume module (#280, ADR-0009).
+    # Since #326 the volume key only asks the worker, but when the answer does not say the volume module owns the
+    # Windows volume (an older worker, or none listening), a hold still lowers Windows itself (keys.py run() ->
+    # desktop/windows/volume.py). The volume module work removes this fallback (#280, ADR-0009).
     ("keys", "volume"),
     # volume_events.py reads and sets the Windows volume through the OS adapter (desktop/__init__.py), which holds
     # volume's part of desktop/windows/__init__.py.
@@ -270,13 +278,15 @@ KNOWN_CROSSINGS = {
     ("integrations", "shell"),
 }
 
-# Worker paths that the UI blocks reference today. UI blocks only show state and send nothing; they get their data
-# from the page through BLOCK_HOSTS in player.html (ui/README.md). Each entry below is a block that reads the worker
-# itself (host.api) or sends to it (the Drive sign-in and the ffmpeg choice, which the plan takes out of the window).
-# This list only shrinks.
-UI_KNOWN_CALLS = {
+# Worker paths that the UI blocks reference today: /api/... paths, and the worker's own pages (the routes server.py
+# serves, other than the page itself at /). UI blocks only show state and send nothing; they get their data from the
+# page through BLOCK_HOSTS in player.html (ui/README.md). Each entry below is a block that reads the worker itself
+# (host.api), sends to it (the Drive sign-in and the ffmpeg choice, which the plan takes out of the window) or loads a
+# worker page itself (track-screens.js frames /video, the worker's page that holds YouTube's player). This list only
+# shrinks.
+UI_KNOWN_WORKER_PATHS = {
     "ui/algo-panel.js": {"/api/stats"},
-    "ui/track-screens.js": {"/api/track-media"},
+    "ui/track-screens.js": {"/api/track-media", "/video"},
     "ui/usage-rows.js": {"/api/drive-login", "/api/ffmpeg", "/api/jev-usage", "/api/resources"},
 }
 
