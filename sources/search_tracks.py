@@ -3,7 +3,8 @@
 Search ranks official songs by relevance and popularity, so a good query returns real releases, not farms.
 
 Queries live in table st_q and evolve:
-  - start: genre / style + year ("techno 2026", "darksynth 2025", "drum and bass instrumental"…)
+  - start: genre / style + this year or the year before ("techno {year}", "darksynth {last_year}",
+    "drum and bass instrumental"…); last year's start queries retire on January 1
   - from what he listens through and 👍: the artist name ("<artist>") and "<artist> type" style queries
   - names of user playlists people made (any wording)
   - from what passes: a query is repeated more often the more of its results pass the filters (yield)
@@ -12,25 +13,33 @@ Search itself goes through ytsearch.py (the single search module)."""
 import music
 import ytsearch
 from rules.titles import FARM
-from .common import to_pool
+from .common import retire_seeds, seed_queries, to_pool
 
 NAME = "search_tracks"
 QUERIES_PER_STEP, SONGS_PER_QUERY = 3, 40
-START = [
-    "techno 2026", "techno 2025", "hard techno 2026", "melodic techno 2026", "dark techno", "industrial techno 2025",
-    "drum and bass 2026", "drum and bass instrumental", "neurofunk 2025", "liquid drum and bass 2026",
-    "synthwave 2026", "darksynth 2025", "cyberpunk instrumental", "retrowave 2025", "midtempo bass 2025",
-    "phonk instrumental 2025", "drift phonk 2026", "dubstep 2026", "electro house 2026", "progressive house 2025",
-    "breakbeat 2025", "trance 2026", "afro house instrumental", "game soundtrack 2025", "doom metal soundtrack",
-    "electronic instrumental 2026", "cinematic electronic 2025", "hybrid trailer music 2025",
-]
+# {year} is this year and {last_year} the year before, on the day of the search (sources/common.seed_queries, #247).
+START_TEMPLATES = (
+    "techno {year}", "techno {last_year}", "hard techno {year}", "melodic techno {year}", "dark techno",
+    "industrial techno {last_year}", "drum and bass {year}", "drum and bass instrumental", "neurofunk {last_year}",
+    "liquid drum and bass {year}", "synthwave {year}", "darksynth {last_year}", "cyberpunk instrumental",
+    "retrowave {last_year}", "midtempo bass {last_year}", "phonk instrumental {last_year}", "drift phonk {year}",
+    "dubstep {year}", "electro house {year}", "progressive house {last_year}", "breakbeat {last_year}", "trance {year}",
+    "afro house instrumental", "game soundtrack {last_year}", "doom metal soundtrack", "electronic instrumental {year}",
+    "cinematic electronic {last_year}", "hybrid trailer music {last_year}",
+)
+
+
+def start_queries(day=None):
+    """Today's start queries: "techno {year}" asks for "techno 2027" from 2027-01-01 on."""
+    return seed_queries(START_TEMPLATES, day)
 
 
 def _tables(con):
     with music._lock:
         con.execute("create table if not exists st_q(query text primary key, origin text, runs integer default 0, "
                     "found integer default 0, passed integer default 0, last_run text)")
-        con.executemany("insert or ignore into st_q(query, origin) values(?, 'start')", [(q,) for q in START])
+        con.executemany("insert or ignore into st_q(query, origin) values(?, 'start')", [(q,) for q in start_queries()])
+        retire_seeds(con, "st_q", START_TEMPLATES, origin="start")
         con.commit()
 
 

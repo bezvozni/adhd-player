@@ -2527,6 +2527,51 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
   assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  // Issue #113: late in a track (8 px of card left) the status keeps its row: the card stops sliding out at two rows
+  // (57 px where nothing can be measured) as soon as the status is set, and goes on when it is cleared. A notice
+  // holds no room, so an old one does not stop the card on later tracks.
+  const card=code=>vm.runInContext(code+"; $('track-current').style.height",context);
+  vm.runInContext(`document.documentElement.clientWidth=600; listMode=true; $('notice').textContent='';
+    X={pos:()=>90,dur:()=>100,seek(){},play(){},pause(){}}; cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a',duration:100}`,context);
+  assert.equal(card("status(''); fit()"),'8px');
+  assert.equal(card("status('Emergency pause · Resume when ready')"),'57px','the status keeps its row at once');
+  assert.equal(card("status('')"),'8px','and the card goes on when it is cleared');
+  assert.equal(card("$('notice').textContent='Could not play “t” · 2 · Skipping'; fit()"),'8px','a notice holds no room');
+  // A card that has slid out to nothing is hidden, and a hidden row measures nothing. clockRowRoom() shows the card
+  // for the reading, so the floor is the measured row (here it ends at 73 px under a title on two lines: 80 px), not
+  // the 57 px of two rows.
+  vm.runInContext(`(()=>{ const row=$('track-current'), none={top:0,bottom:0,height:0,left:0,right:0,width:0};
+    globalThis.lateClock={classList:{contains:c=>c==='position'},dataset:{},parentElement:null,
+      getBoundingClientRect:()=>row.hidden?none:{top:57,bottom:73,height:16,left:11,right:360,width:349}};
+    row.getBoundingClientRect=()=>row.hidden?none:{top:0,bottom:8,height:8,left:0,right:376,width:376};
+    row.querySelectorAll=()=>[lateClock];
+    $('notice').textContent=''; X={pos:()=>100,dur:()=>100,seek(){},play(){},pause(){}}; status(''); fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').hidden",context),true,'the card has slid out');
+  assert.equal(card("status('Emergency pause · Resume when ready')"),'80px','a hidden card is measured, not guessed');
+  assert.equal(vm.runInContext("$('track-current').hidden",context),false,'and shows again with the status');
+  vm.runInContext("status(''); delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.lateClock",context);
+  vm.runInContext("$('notice').textContent=''; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
+  // Issue #112: with no track the card that says so is fitted too. The card had slid out at the end of the last track
+  // and hidden every row; "No track ready" shows again (here its row ends at 27 px of the 64 px card).
+  vm.runInContext(`(()=>{ document.documentElement.clientWidth=600; listMode=true;
+    const card=$('track-current'), title=$('title');
+    card.getBoundingClientRect=()=>({top:0,bottom:64,height:64,left:0,right:376,width:376});
+    card.querySelectorAll=()=>[title]; title.dataset.room='none';
+    title.getBoundingClientRect=()=>({top:9,bottom:27,height:18,left:11,right:120,width:109});
+    cur=null; fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'64px');
+  assert.equal(vm.runInContext("$('title').dataset.room",context),undefined,'the card that says there is no track shows its rows');
+  // When the status and a notice share the clock's row and it wraps onto a second line (here it ends at 65 px), the
+  // card grows to hold it whole (7 px below the row, as above the title), and shrinks back once it fits again.
+  vm.runInContext(`(()=>{ const card=$('track-current'), title=$('title');
+    globalThis.clockRow={classList:{contains:c=>c==='position'},dataset:{},parentElement:null,
+      getBoundingClientRect:()=>({top:33,bottom:65,height:32,left:11,right:360,width:349})};
+    card.querySelectorAll=()=>[title,clockRow]; fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'72px','a clock row on two lines makes the no-track card taller');
+  assert.equal(vm.runInContext("clockRow.dataset.room",context),undefined,'and the status and the notice show');
+  vm.runInContext("clockRow.getBoundingClientRect=()=>({top:33,bottom:49,height:16,left:11,right:360,width:349}); fit()",context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'64px','one line again: the card is 64 px again');
+  vm.runInContext("delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.clockRow; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});

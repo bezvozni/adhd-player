@@ -7,12 +7,25 @@ const NOT_PLAYING = /waiting|downloading|retrying|pause|could not|permission|ano
 const near = (a, b, slack) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= slack;
 const readable = (said) => said.text && said.seen === 'yes';
 // The card of the current track leaves as the track plays: the timeline column gets narrower and the playlist card
-// lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in
-// the card has to be readable only while the card still has the room for it, and whenever there is no clock: the
-// title in the first half of a track, the status line and the notice in its first 30% (the playlist card drops them
-// when a third of the track has played).
+// lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in the
+// card has to be readable only while the card still has the room for it, and whenever there is no clock. On the
+// timeline: the title in the first half of a track, the status line and the notice in its first 30%. In the playlist
+// a row of a card goes as a whole when the card is lower than the row's end (#112): the title has to be readable
+// while the card is at least as tall as the title's row, and the notice while it holds the clock's row, measured in
+// the window. A title on one line goes at about 65% of a track (61% from 445 px), one on two lines earlier, and none
+// in the first quarter: the title and the artist share two lines at most (a longer name ends with an ellipsis),
+// which end at about 53 px in a 400 px window and at most at about 59 px in a wider one (the title's font grows to
+// 18 px), and the card is taller than that until about 37% or, wider, 30% of a track. The status has to be readable
+// to the end of a track: the playlist card stops sliding out while the status has text (#113). The notice holds no
+// room: it goes with the clock's row. No text of the playlist is ever shown cut off: the claim 'nothing in the
+// playlist is cut off' reads every card.
 const KEPT_UNTIL = { title: 0.5, status: 0.3, notice: 0.3 };
-const slidingOut = (shows, name) => shows.duration > 0 && shows.elapsed / shows.duration >= KEPT_UNTIL[name];
+const ROW = { title: 'title', status: null, notice: 'clock' };
+const LIST_TITLE_FIRST = 0.25;
+const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
+  ? !!shows.room && !!ROW[name] && shows.room.height < shows.room[ROW[name]] + 1 &&
+    (name !== 'title' || shows.elapsed / shows.duration >= LIST_TITLE_FIRST)
+  : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
 
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {
@@ -65,10 +78,15 @@ export const CLAIMS = {
   },
   'what the window says can be read': ({ shows }) => {
     for (const name of ['title', 'status', 'notice', 'buffer']) {
-      if (name !== 'buffer' && slidingOut(shows, name)) continue;
       const said = shows[name];
-      if (said.text && said.seen !== 'yes') return `the ${name} "${said.text}" ${said.seen === 'cut' ? 'is cut off' : 'is not visible'}`;
+      if (!said.text || said.seen === 'yes') continue;
+      if (shows.layout === 'list' && said.seen === 'cut') return `the ${name} "${said.text}" is cut off`;
+      if (name !== 'buffer' && slidingOut(shows, name)) continue;
+      return `the ${name} "${said.text}" ${said.seen === 'cut' ? 'is cut off' : 'is not visible'}`;
     }
+  },
+  'nothing in the playlist is cut off': ({ shows }) => {
+    if (shows.cut?.length) return 'in the playlist ' + shows.cut.map((text) => `"${text}"`).join(', ') + (shows.cut.length > 1 ? ' are' : ' is') + ' cut off';
   },
   'the page fits the window': ({ shows }) => {
     if (shows.overflow.x > 1 || shows.overflow.y > 1) return `the page is ${Math.max(0, shows.overflow.x)} px wider and ${Math.max(0, shows.overflow.y)} px taller than the window`;
