@@ -51,8 +51,9 @@ _lock = threading.Lock()
 # pressed: because the listener pressed the button.
 _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
           "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0}
-# started: when the update loop began (about the worker's start); awake: since when it has looked every LOOK seconds
-# with no gap (a sleep starts it again); looked: its last look.
+# started: when the worker's server began to listen (serving()), so pages could reach it; until then no automatic
+# worker update applies. awake: since when the update loop has looked every LOOK seconds with no gap (a sleep starts it
+# again); looked: its last look.
 _clock = {"started": None, "awake": None, "looked": None}
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
@@ -302,7 +303,7 @@ def quiet(now=None):
     page open it is quiet; any open page that has never reported sound blocks it."""
     now = time.time() if now is None else now
     started, awake = _clock["started"], _clock["awake"]
-    if started is None or awake is None or now - started < QUIET_FOR or now - awake < QUIET_FOR:
+    if started is None or awake is None or now - awake < QUIET_FOR:   # awake never begins before started
         return False
     if page_bus.playing() or now - page_bus.last_key() < KEY_QUIET:
         return False
@@ -445,16 +446,27 @@ def restart_worker(root=HERE):
     os._exit(0)
 
 
+def serving():
+    """The worker's server listens: pages can poll it from now on, so the player's start (BOOT_GRACE) and the quiet
+    minute count from here. Before this the database preparation can take long, and a page that keeps playing gets no
+    answer, so no automatic worker update applies (worker.run calls this after the server opened, #368)."""
+    now = time.time()
+    _clock.update(started=now, awake=now, looked=now)
+
+
 def watch(root=HERE):
     """Worker thread: check at once (the player's start, #368) and every EVERY seconds; in between, every LOOK seconds,
-    apply a waiting update when its moment has come (after_silence)."""
+    apply a waiting update when its moment has come (after_silence). A check that failed in the first BOOT_WINDOW
+    (no network yet) runs again at the next look, so the start does not miss an update for a whole session."""
     def loop():
-        _clock.update(started=time.time(), awake=None, looked=None)
+        began = time.time()
         while True:
             check(root)
             after_silence(root)
             for _ in range(EVERY // LOOK):
                 time.sleep(LOOK)
+                if _state["error"] and time.time() - began < BOOT_WINDOW:
+                    check(root)
                 after_silence(root)
     threading.Thread(target=loop, daemon=True, name="updates").start()
 

@@ -80,6 +80,14 @@ class GitUpdates(unittest.TestCase):
             updates.after_silence(self.root)
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 
+    def test_a_moment_that_passed_merges_nothing(self):
+        # In a checkout the moment is looked at once more right before the merge, as before a token folder's write.
+        self.push("music.py", "v2", "faster start")
+        updates.check(self.root)
+        s = updates.apply_now(self.root, still=lambda: False)
+        self.assertEqual((self.root / "music.py").read_text(), "v1")
+        self.assertEqual((s["waiting"], s["busy"], s["behind"]), (True, "", 1))
+
     def test_a_track_boundary_is_no_longer_stamped_for_the_exe_swap(self):
         # The exe swapped itself at each new boundary_at; a boundary is not a safe moment any more (#368), so the
         # automatic exe swap waits for reported pauses (stage 4 of #330).
@@ -367,6 +375,38 @@ class PressWhileMusicPlays(TokenHarness):
         self.assertEqual(sleeps, [updates.LOOK] * (looks + 3))
         self.assertLessEqual(updates.LOOK, 15, "a stopped player gets its pressed update within about a minute")
 
+    def test_a_failed_first_check_runs_again_while_the_player_starts(self):
+        # No network yet at the start: the check runs again at each look during BOOT_WINDOW, not EVERY seconds later.
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            self.now += seconds
+            if self.now - self.start > updates.BOOT_WINDOW + 2 * updates.LOOK:
+                raise Stop
+
+        def check(root):
+            calls.append(round(self.now - self.start))
+            updates._state["error"] = "OSError: offline" if self.now - self.start < 30 else ""
+        self.start = self.now
+        with mock.patch.object(updates.time, "sleep", side_effect=sleep), \
+             mock.patch.object(updates, "check", side_effect=check), \
+             mock.patch.object(updates, "after_silence"):
+            with self.assertRaises(Stop):
+                updates.watch(self.root)
+        self.assertEqual(calls, [0, 10, 20, 30], "it stops retrying once a check went through")
+        updates._state["error"] = "OSError: offline"
+        calls.clear()
+        self.now = self.start = 5000.0
+        with mock.patch.object(updates.time, "sleep", side_effect=sleep), \
+             mock.patch.object(updates, "check", side_effect=lambda root: calls.append(round(self.now - self.start))), \
+             mock.patch.object(updates, "after_silence"):
+            with self.assertRaises(Stop):
+                updates.watch(self.root)
+        self.assertEqual(calls, list(range(0, updates.BOOT_WINDOW, updates.LOOK)), "and after BOOT_WINDOW it waits")
+
 
 class AutoCoreMoments(TokenHarness):
     """#368: an automatic worker update (auto_core) applies at the player's start, before any page has reported sound,
@@ -393,7 +433,7 @@ class AutoCoreMoments(TokenHarness):
 
     def test_a_track_end_never_applies_it(self):
         self.poll()
-        for kind in ("end", "early", "alt_x"):
+        for _ in range(3):                 # an end, a skip, a skip and undo
             updates.track_boundary(self.root)
         self.assertEqual(self.done, [])
         self.assertTrue(updates.status()["waiting"])
@@ -527,6 +567,54 @@ class AutoCoreMoments(TokenHarness):
         self.assertEqual(self.done, [], "a minute of awake time has not passed yet")
         self.poll(playing=False)
         self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_nothing_applies_before_the_server_listens(self):
+        # The database preparation runs before the server opens (#89): a page that keeps playing across a worker
+        # restart gets no answer yet, so it cannot say that it plays.
+        updates._clock.update(started=None, awake=None, looked=None)
+        for _ in range(2 * updates.QUIET_FOR // updates.LOOK):
+            self.look()
+        self.assertEqual(self.done, [])
+        updates.serving()
+        self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_page_that_starts_to_sound_during_a_quiet_download_stops_the_write(self):
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if raw:
+                self.poll()                # the listener resumes while the zip downloads
+            return out
+        updates.api.side_effect = github
+        self.quiet_minute()
+        self.assertEqual(self.done, ["download"], "nothing is written or restarted")
+        self.assertEqual((updates.status()["waiting"], updates.status()["busy"]), (True, ""))
+
+    def test_a_press_that_arrives_while_the_moment_is_decided_is_not_taken_over(self):
+        # The listener presses the button while the update loop decides a quiet moment: the press keeps its own rule
+        # (the next boundary while music plays), so the automatic path leaves it alone.
+        self.poll()
+        self.look()
+        real_quiet = updates.quiet
+
+        decided = []
+
+        def quiet(now=None):
+            out = real_quiet(now)
+            if out:
+                updates._state.update(pressed=True)
+                decided.append(now)
+            return out
+        with mock.patch.object(updates, "quiet", side_effect=quiet):
+            while not decided:
+                self.poll(playing=False)
+                self.look()
+        self.assertEqual(self.done, [])
+        self.assertEqual((updates.status()["waiting"], updates.status()["pressed"]), (True, True))
+        self.look()                        # the press's own rule: no music for a minute, so it applies now
         self.assertEqual(self.done, ["download", "write", "restart"])
 
     def test_every_key_command_is_noted_volume_commands_too(self):
