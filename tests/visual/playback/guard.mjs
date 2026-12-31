@@ -113,6 +113,7 @@ async function run(media, seed) {
     window.Audio = function (...a) { const el = new Real(...a); made.push(el); return el };
     window.Audio.prototype = Real.prototype;
     const log = window.__guard = [];
+    window.__cmds = [];   // skip commands since the last look, the kept presses the page takes included (#479)
     let last = new Map(), silentSince = null, firstSound = null, skip = null, stallOn = null, heard = [];
     const idOf = (el) => { try { for (const [id, a] of B.local.files) if (a === el) return id } catch {} return el.__id ?? null };
     const current = () => { try { return B.local.audio } catch { return undefined } };
@@ -144,18 +145,20 @@ async function run(media, seed) {
       // A skip is measured from its first press: presses during a pending skip join it rather than restart the clock.
       // It has sounded once the page's current element advances and is none of the tracks heard or named at that
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
-      const c = window.__cmd; window.__cmd = null;
-      // The page takes a kept press only once the track it waited for has sounded (its 'playing'), within a few ms and
-      // so often between two looks: that moment closes the skip before it, on that track, and the kept skip opens.
-      if (c?.kept && skip) {
-        log.push({ k: 'skip', t: c.t, ms: Math.round(c.t - skip.t), id: c.from, held: skip.held.has(c.from), presses: skip.presses, early: skip.early });
-        skip = null;
-      }
-      if (c && skip) skip.presses += c.n;
-      else if (c) {
-        let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
-        skip = { t: c.t, presses: c.n, early: firstSound == null, held: new Set(held),
-          from: new Set([c.from, ...heard.map((el) => el.__id)].filter(Boolean)) };
+      // The commands since the last look, in order (several can come within one look).
+      for (const c of window.__cmds.splice(0)) {
+        // The page takes a kept press only once the track it waited for has sounded (its 'playing'), within a few ms
+        // and so often between two looks: that moment closes the skip before it, on that track, and the kept skip opens.
+        if (c.kept && skip) {
+          log.push({ k: 'skip', t: c.t, ms: Math.round(c.t - skip.t), id: c.from, held: skip.held.has(c.from), presses: skip.presses, early: skip.early });
+          skip = null;
+        }
+        if (skip) skip.presses += c.n;
+        else {
+          let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
+          skip = { t: c.t, presses: c.n, early: firstSound == null, held: new Set(held),
+            from: new Set([c.from, ...heard.map((el) => el.__id)].filter(Boolean)) };
+        }
       }
       heard = sounding;
       const next = skip && (a === undefined ? sounding : [a]).find((el) => el && sounding.includes(el) && el.__id && !skip.from.has(el.__id));
@@ -174,7 +177,7 @@ async function run(media, seed) {
     // Two presses can reach the page within one 50 ms look: the skip counts from the first, and the second joins it.
     command = function (c) {
       if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
-      if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = window.__cmd ? { ...window.__cmd, n: window.__cmd.n + 1 } : { t: performance.now(), from: cur?.videoId, n: 1 };
+      if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
       window.__inCommand = true;
       try { return real.apply(this, arguments) } finally { window.__inCommand = false }
     };
@@ -183,7 +186,7 @@ async function run(media, seed) {
     // A kept press skips later, outside any command: that skip is timed from when it is taken, as a skip of its own.
     keyRecord = function (c, did) {
       window.__guard.push({ k: 'key', did, t: performance.now() });
-      if (did === 'skip' && !window.__inCommand) window.__cmd ??= { t: performance.now(), from: cur?.videoId, n: 1, kept: true };
+      if (did === 'skip' && !window.__inCommand) window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1, kept: true });
       return record.apply(this, arguments);
     };
     // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
