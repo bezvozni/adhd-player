@@ -1,9 +1,10 @@
-"""Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, zipball
-writing."""
-import io, json, subprocess, tempfile, threading, unittest, zipfile
+"""Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, the
+button while music plays, zipball writing."""
+import io, json, subprocess, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 
+import page_bus
 import updates
 
 
@@ -25,7 +26,8 @@ class GitUpdates(unittest.TestCase):
         sh(self.dev, "add", "."); sh(self.dev, "commit", "-q", "-m", "first"); sh(self.dev, "push", "-q", "origin", "main")
         sh(base, "clone", "-q", str(self.origin), str(self.root))
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
-                   mock.patch.object(updates, "restart_worker", lambda *a, **k: None)]
+                   mock.patch.object(updates, "restart_worker", lambda *a, **k: None),
+                   mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
@@ -65,8 +67,8 @@ class GitUpdates(unittest.TestCase):
         def run_apply_inline(*args, **kwargs):
             # Only the update thread runs inline. Every other thread stays real: on Windows,
             # subprocess.run reads git's output with threads of its own.
-            if kwargs.get("target") is updates.apply:
-                return mock.Mock(start=lambda: updates.apply(*kwargs.get("args", ())))
+            if kwargs.get("target") is updates.apply_now:
+                return mock.Mock(start=lambda: updates.apply_now(*kwargs.get("args", ())))
             return real_thread(*args, **kwargs)
         with mock.patch.object(updates.threading, "Thread", side_effect=run_apply_inline):
             updates.track_boundary(self.root)
@@ -120,7 +122,8 @@ class TokenUpdates(unittest.TestCase):
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
                    mock.patch.object(updates, "restart_worker", self.restarted.set),
                    mock.patch.object(updates, "_log"),
-                   mock.patch.object(updates, "api", side_effect=self.github)]
+                   mock.patch.object(updates, "api", side_effect=self.github),
+                   mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
@@ -197,6 +200,154 @@ class TokenUpdates(unittest.TestCase):
         s = updates.apply(self.root)
         self.assertEqual((self.read("music.py"), self.read(".source-sha"), s["busy"]), ("B", B, "restart"))
         self.assertTrue(self.restarted.wait(5))
+
+
+class PressWhileMusicPlays(unittest.TestCase):
+    """Issue #108: "Обновить сейчас" for an update that restarts the worker never cuts a track short (dev/SPEC.md H9).
+    While a page plays, nothing is downloaded, written or restarted until the track ends, and then all of it, as
+    auto_core does: writing first would serve the new page from the old worker for the rest of the track (#109).
+    api() stands in for GitHub and write_tree() for the disk; page_bus runs on a clock of its own."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.root = base / "player"
+        self.root.mkdir()
+        (base / "github-token.txt").write_text("github_pat_test", encoding="utf-8")
+        self.done = []          # what the update did, in order
+        self.now = 1000.0       # page_bus's clock
+        self.offline = False
+        real_thread = threading.Thread
+
+        def inline(*args, **kwargs):
+            # The update's own threads run inline; every other thread stays real.
+            if kwargs.get("target") in (updates.apply_now, updates.restart_worker) or kwargs.get("name") == "updates":
+                return mock.Mock(start=lambda: kwargs["target"](*kwargs.get("args", ())))
+            return real_thread(*args, **kwargs)
+        patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
+                   mock.patch.object(updates, "_log"),
+                   mock.patch.object(updates, "api", side_effect=self.github),
+                   mock.patch.object(updates, "write_tree", side_effect=lambda archive, root: self.done.append("write")),
+                   mock.patch.object(updates, "restart_worker", side_effect=lambda *a: self.done.append("restart")),
+                   mock.patch.object(updates.threading, "Thread", side_effect=inline),
+                   mock.patch.object(page_bus, "time", mock.Mock(time=lambda: self.now)),
+                   mock.patch.dict(page_bus._heard, {}, clear=True)]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+        # The last check found a commit that changes the worker's Python: the button restarts the worker.
+        self.fresh = dict(mode="token", current=A[:7], latest=B[:7], latest_sha=B, behind=1, subjects=["faster start"],
+                          files=["music.py"], restart=True, error="", busy="", waiting=False, pressed=False)
+        updates._state.update(self.fresh)
+        self.addCleanup(updates._state.update, dict(self.fresh, latest="", latest_sha="", behind=0, subjects=[],
+                                                    files=[], restart=False))
+
+    def github(self, path, token, raw=False):
+        if self.offline:
+            raise OSError("offline")
+        if path == "commits/main":
+            return {"sha": B, "commit": {"message": "faster start"}}
+        if path == f"compare/{A[:7]}...{B}":
+            return {"ahead_by": 1, "commits": [{"commit": {"message": "faster start"}}],
+                    "files": [{"filename": "music.py"}]}
+        if path == f"zipball/{B}" and raw:
+            self.done.append("download")
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr(f"bezvozni-adhd-player-{B[:7]}/music.py", "B")
+            return buf.getvalue()
+        raise AssertionError("unexpected GitHub request " + path)
+
+    def playing(self, seconds_ago=0):
+        """The page's poll for keys says its music sounds (GET /api/cmd?pid=page&playing=1)."""
+        self.now -= seconds_ago
+        page_bus.sounding("page")
+        self.now += seconds_ago
+
+    def written(self):
+        return (self.root / ".source-sha").is_file()
+
+    def test_a_press_while_a_page_plays_waits_for_the_end_of_the_track(self):
+        self.assertFalse(updates.settings()["auto_core"])   # the default: the button is the only way in
+        self.playing()
+        s = updates.apply(self.root)            # "Обновить сейчас" in the update menu
+        self.assertEqual(self.done, [], "nothing is downloaded, written or restarted in the middle of a track")
+        self.assertFalse(self.written())
+        # The update menu reads "применится после текущего трека" while waiting is true.
+        self.assertEqual((s["waiting"], s["behind"], s["busy"]), (True, 1, ""))
+        self.now += 50
+        self.playing()                          # the track goes on
+        updates.after_silence(self.root)        # the update loop's look: the music still sounds
+        self.assertEqual(self.done, [])
+        updates.track_boundary(self.root)       # the track ends or is skipped
+        self.assertEqual(self.done, ["download", "write", "restart"])
+        self.assertEqual((self.root / ".source-sha").read_text(encoding="utf-8"), B)
+        s = updates.status()
+        self.assertEqual((s["waiting"], s["behind"], s["busy"]), (False, 0, "restart"))
+
+    def test_a_press_with_no_music_applies_at_once(self):
+        for case in ("no page", "paused over a minute ago", "window closed"):
+            with self.subTest(case):
+                self.done.clear()
+                page_bus._heard.clear()
+                updates._state.update(self.fresh)
+                if case == "paused over a minute ago":
+                    self.playing(seconds_ago=page_bus.PLAYED_FOR + 1)
+                elif case == "window closed":
+                    self.playing()
+                    page_bus.forget("page")
+                s = updates.apply(self.root)
+                self.assertEqual(self.done, ["download", "write", "restart"])
+                self.assertEqual((s["waiting"], s["behind"], s["busy"]), (False, 0, "restart"))
+
+    def test_a_page_only_update_applies_at_once_while_music_plays(self):
+        updates._state.update(files=["player.html"], restart=False)   # the open page swaps itself: nothing stops
+        self.playing()
+        s = updates.apply(self.root)
+        self.assertEqual(self.done, ["download", "write"])
+        self.assertEqual((s["waiting"], s["busy"]), (False, ""))
+
+    def test_a_waiting_press_applies_once_the_music_has_stopped_for_a_minute(self):
+        self.playing()
+        updates.apply(self.root)
+        self.now += page_bus.PLAYED_FOR - 1     # the listener paused: no poll says the music sounds any more
+        updates.after_silence(self.root)
+        self.assertEqual(self.done, [])
+        self.now += 2
+        updates.after_silence(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+        updates.track_boundary(self.root)       # a later track end finds nothing left to do
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_failed_check_does_not_drop_a_press(self):
+        self.playing()
+        updates.apply(self.root)
+        self.offline = True
+        s = updates.check(self.root)            # the update loop's check while the press waits
+        self.assertEqual((s["error"], s["waiting"]), ("OSError: offline", True))
+        self.offline = False
+        updates.track_boundary(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_the_update_loop_looks_for_silence_between_checks(self):
+        sleeps, calls = [], []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) > updates.EVERY // updates.LOOK + 2:
+                raise Stop
+        with mock.patch.object(updates, "time", mock.Mock(sleep=sleep, time=time.time)), \
+             mock.patch.object(updates, "check", side_effect=lambda root: calls.append("check")), \
+             mock.patch.object(updates, "after_silence", side_effect=lambda root: calls.append("look")):
+            with self.assertRaises(Stop):
+                updates.watch(self.root)
+        looks = updates.EVERY // updates.LOOK
+        self.assertEqual(calls, ["check"] + ["look"] * looks + ["check"] + ["look"])
+        self.assertEqual(sleeps, [20] + [updates.LOOK] * (looks + 2))
+        self.assertLessEqual(updates.LOOK, 15, "a stopped player gets its pressed update within about a minute")
 
 
 class Classify(unittest.TestCase):

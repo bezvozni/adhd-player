@@ -6,6 +6,8 @@ Windows volume, so they run only on a CI Windows runner (`ONLY_ON_CI`), never on
 
 Everything Windows-only is imported inside functions: on Linux this module imports, and the tests are skipped.
 """
+import contextlib
+import functools
 import json
 import os
 import subprocess
@@ -23,6 +25,61 @@ ON_CI_WINDOWS = (sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") ==
 ONLY_ON_CI = unittest.skipUnless(
     ON_CI_WINDOWS, "presses global keys and moves the Windows volume: only on a CI Windows runner with "
                    "ADHD_EXE_LIVE=1 (tests/exe/README.md, ADR-0007)")
+
+
+# ---- known findings ---------------------------------------------------------------------------------------------
+
+class NotTheKnownFailure(Exception):
+    """A case marked `known` failed in some other way than its rule: a precondition, the harness or the runner. An
+    error, never a known finding."""
+
+
+class MarkedButPassed(AssertionError):
+    """A case marked `known` passed: the change of its issue has landed, or the case can pass by chance. Either way
+    the mark has to go."""
+
+
+def known(issue, rule):
+    """Marks a case whose rule today's code is known to break, until the change of `issue` fixes it (tests/exe/
+    README.md, "Findings"). Only an AssertionError whose message contains `rule` is the known failure: unittest
+    counts it as an expected failure, and tests/exe/run.py as a known finding. Anything else the case raises (a
+    precondition, a timeout, the harness) is an error, and a pass is a failure that says to remove the mark.
+
+    unittest's own expectedFailure swallows whatever the case raises, so the case body runs here: the rule failure is
+    raised on for unittest to count, while any other outcome is raised from a cleanup, which runs outside the
+    expected-failure scope (after tearDown)."""
+    def mark(method):
+        @functools.wraps(method)
+        def case(self, *args, **kwargs):
+            try:
+                method(self, *args, **kwargs)
+            except unittest.SkipTest:
+                raise
+            except AssertionError as error:
+                if rule in str(error):
+                    raise
+                broken = error
+            except Exception as error:
+                broken = error
+            else:
+                broken = None
+            name = self.id().rsplit(".", 1)[-1]
+            if broken is None:
+                def report():
+                    raise MarkedButPassed(f"{name} passed although it is marked as known for #{issue} ({rule!r}): "
+                                          "remove the mark if that change has landed; otherwise the case can pass by "
+                                          "chance and needs a fix")
+            else:
+                def report():
+                    raise NotTheKnownFailure(f"{name} is marked as known for #{issue} ({rule!r}) but failed otherwise: "
+                                             f"{type(broken).__name__}: {str(broken).splitlines()[0] if str(broken) else ''}"
+                                             ) from broken
+            self.addCleanup(report)
+        case.__unittest_expecting_failure__ = True
+        case.known = (issue, rule)
+        return case
+    return mark
+
 
 EXE_DIR = Path(os.environ.get("ADHD_EXE_DIR") or ".").resolve()
 EXE = EXE_DIR / "ADHDPlayer.exe"
@@ -62,10 +119,14 @@ KEYS = {
     "F13": (0x7C, 0x64, False),   # keys that type nothing and that no program on the runner uses
     "F14": (0x7D, 0x65, False),
 }
+# Mouse buttons: MOUSEEVENTF_ flags for down and up, and mouseData. The fourth button ("back" in a browser) does
+# nothing much wherever the pointer is on the runner's desktop.
+BUTTONS = {"X1": (0x0080, 0x0100, 0x0001)}
 
 
 class Keyboard:
-    """Presses keys system-wide with SendInput, as a keyboard would: Raw Input sees them in every process."""
+    """Presses keys system-wide with SendInput, as a keyboard would: Raw Input sees them in every process. Turns the
+    mouse wheel and presses mouse buttons the same way."""
 
     def __init__(self):
         import ctypes
@@ -86,17 +147,38 @@ class Keyboard:
             _fields_ = [("type", wintypes.DWORD), ("u", UNION)]
 
         self._ctypes, self._INPUT, self._KEYBDINPUT, self._UNION = ctypes, INPUT, KEYBDINPUT, UNION
+        self._MOUSEINPUT = MOUSEINPUT
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
         self._user32.SendInput.restype = wintypes.UINT
-        self.held = set()
+        self.held, self.buttons = set(), set()
 
     def _send(self, name, up):
         vk, scan, extended = KEYS[name]
         flags = (0x0001 if extended else 0) | (0x0002 if up else 0)     # KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP
-        event = self._INPUT(type=1, u=self._UNION(ki=self._KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags)))
+        self._input(name, self._INPUT(type=1, u=self._UNION(ki=self._KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags))))
+
+    def _input(self, name, event):
         if self._user32.SendInput(1, self._ctypes.byref(event), self._ctypes.sizeof(self._INPUT)) != 1:
             raise OSError(f"SendInput refused {name} (error {self._ctypes.get_last_error()})")
+
+    def wheel(self):
+        """One notch of the mouse wheel (MOUSEEVENTF_WHEEL, WHEEL_DELTA away from the listener)."""
+        self._input("the wheel", self._INPUT(type=0, u=self._UNION(mi=self._MOUSEINPUT(mouseData=120, dwFlags=0x0800))))
+
+    def _button(self, name, up):
+        down_flag, up_flag, data = BUTTONS[name]
+        self._input(f"mouse button {name}", self._INPUT(type=0, u=self._UNION(
+            mi=self._MOUSEINPUT(mouseData=data, dwFlags=up_flag if up else down_flag))))
+
+    def button_down(self, name="X1"):
+        """A mouse button goes down and stays down until button_up() or release_all()."""
+        self._button(name, up=False)
+        self.buttons.add(name)
+
+    def button_up(self, name="X1"):
+        self._button(name, up=True)
+        self.buttons.discard(name)
 
     def down(self, *names):
         for name in names:
@@ -113,9 +195,20 @@ class Keyboard:
         time.sleep(hold)
         self.up(name)
 
+    def repeat(self, name, seconds, delay=0.5, every=0.033):
+        """Keep a held key repeating as a real keyboard does, for `seconds`: SendInput keys do not repeat by
+        themselves. The first repeat comes after `delay`, then one every `every` s."""
+        end = time.monotonic() + seconds
+        time.sleep(min(delay, seconds))
+        while time.monotonic() < end:
+            self._send(name, up=False)
+            time.sleep(every)
+
     def release_all(self):
         for name in list(self.held):
             self.up(name)
+        for name in list(self.buttons):
+            self.button_up(name)
 
 
 def keys_log_lines():
@@ -123,6 +216,34 @@ def keys_log_lines():
         return KEYS_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return []
+
+
+def window_texts(pid):
+    """The texts of the visible top-level windows of a process: for the keys, the corner label while it shows."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    found = []
+    PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = (PROC, wintypes.LPARAM)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                           wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+
+    def each(window, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(window):
+            text, result = ctypes.create_unicode_buffer(200), ctypes.c_size_t()
+            # WM_GETTEXT, which Windows carries across processes; SMTO_ABORTIFHUNG, at most 500 ms
+            user32.SendMessageTimeoutW(window, 0x000D, 200, ctypes.cast(text, ctypes.c_void_p).value, 0x0002, 500,
+                                       ctypes.byref(result))
+            found.append(text.value)
+        return True
+
+    user32.EnumWindows(PROC(each), 0)
+    return found
 
 
 def start_keys(timeout=15, ordinary=False):
@@ -288,25 +409,29 @@ def stop(process):
 # ---- a stand-in for the worker --------------------------------------------------------------------------------
 
 class StandInWorker:
-    """Answers on 127.0.0.1:8791 where the worker would, and records every command the keys send to /api/cmd."""
+    """Answers on 127.0.0.1:8791 where the worker would, and records every command the keys send to /api/cmd: its
+    name in `commands`, and (time.monotonic(), body) in `bodies`. It answers `answer`: {} as a worker without the
+    volume module does (every worker before #285), or with "volume": "owner" and a 'said' as one with it."""
 
     def __init__(self):
-        self.commands, self.status = [], 200
+        self.commands, self.bodies, self.status, self.answer = [], [], 200, {}
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 try:
-                    command = json.loads(self.rfile.read(length) or b"{}").get("cmd")
-                except ValueError:
-                    command = "<not json>"
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    command = body.get("cmd")
+                except (ValueError, AttributeError):
+                    body, command = None, "<not json>"
                 if self.path == "/api/cmd":
+                    recorder.bodies.append((time.monotonic(), body))
                     recorder.commands.append(command)
                 self.send_response(recorder.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(json.dumps(recorder.answer).encode())
 
             def do_GET(self):
                 self.send_response(200)
@@ -325,6 +450,10 @@ class StandInWorker:
         """The commands once at least `count` have arrived (or after `timeout` s, whatever arrived)."""
         wait_until(lambda: len(self.commands) >= count, timeout)
         return list(self.commands)
+
+    def clear(self):
+        self.commands.clear()
+        self.bodies.clear()
 
     def close(self):
         self.server.shutdown()
@@ -368,6 +497,23 @@ def api(path, body=None, timeout=10):
         return error.code, None
     except (OSError, ValueError):
         return None, None
+
+
+@contextlib.contextmanager
+def no_install():
+    """MUSIC_NO_INSTALL=1 in this process's environment while the exe starts from it, as for the CI smoke test's
+    worker (windows-exe.yml): the exe hands its environment to the worker, which then installs nothing on the runner
+    (ffmpeg_tool.py). Without it, a worker that finds no ffmpeg starts a system installation that outlives the worker
+    and changes the runner under every later test and retry."""
+    was = os.environ.get("MUSIC_NO_INSTALL")
+    os.environ["MUSIC_NO_INSTALL"] = "1"
+    try:
+        yield
+    finally:
+        if was is None:
+            del os.environ["MUSIC_NO_INSTALL"]
+        else:
+            os.environ["MUSIC_NO_INSTALL"] = was
 
 
 def stop_player():

@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { toneWav } from './sound.mjs';
 
 export const ORIGIN = 'http://127.0.0.1:18791';   // never the live player's port (8791)
+const VIDEO_ORIGIN = ORIGIN.replace('127.0.0.1', 'localhost');
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const COVER_HOST = 'i.ytimg.com';                 // the page shows covers only from the platforms' own hosts
+const EMBED_HOST = 'www.youtube-nocookie.com';    // the embedded video player of the track card's screens
 
 // Synthetic tracks. Each one sounds as a pure tone of its own pitch (see sound.mjs).
 export const TRACKS = [
@@ -21,6 +23,20 @@ export const TRACKS = [
   ['fjord', 'Fjord Lights', 'Sable North', 'youtube', 192, 880, 0.27, 'bright'],
   ['gale', 'Gale Warning', 'Kite Assembly', 'spotify', 168, 990, -0.2, 'intense'],
   ['harbor', 'Harbor Glass', 'Nine Lanterns', 'youtube', 210, 1100, 0.12, 'sad'],
+  // A title and an artist too long for one line of a playlist card (issue #112). The long names go last: they play only
+  // in a test that asks for them, or after many skips.
+  ['ivory', 'Ivory Tower Lights (Extended Night Drive Version)', 'Northern Relay feat. Mira Holt Trio', 'spotify', 196, 1210, 0.22, 'calm'],
+  // A title too long for the two lines a playlist card gives the title and the artist: it ends with an ellipsis (#112).
+  ['jasper', 'Jasper Coast Suite No. 3 in D Minor, Op. 41: IV. Finale – Allegro assai (Live at the Old Exchange Hall, 2019 Remaster, Extended Night Edit)',
+    'Okta Vale', 'youtube', 205, 1320, 0.09, 'calm'],
+  // A short title and an artist that wraps past the two lines: the artist's row goes before the title's (#112).
+  ['kestrel', 'Kestrel', 'The Northern Relay Ensemble with the Mira Holt Trio, Okta Vale, Sable North, the Quiet Fuses and the Old Exchange Hall Choir',
+    'soundcloud', 200, 1430, 0.14, 'bright'],
+  // A title on two lines whose second line the same long artist shares: the ellipsis ends the title's own line (#112).
+  ['linden', 'Linden Hall Lights (Extended Night Drive Version) Two Three', 'The Northern Relay Ensemble with the Mira Holt Trio, Okta Vale, Sable North, the Quiet Fuses and the Old Exchange Hall Choir',
+    'youtube', 200, 1540, 0.11, 'calm'],
+  // Tails below the letters (g, j, p, y) and marks under them (ș, ţ, ç): a card edge at the text's box would cut them (#112).
+  ['mistral', 'Gypsy Jig, Șoaptă', 'Ştefan Çağlar', 'spotify', 200, 1650, 0.08, 'calm'],
 ].map(([videoId, title, artists, platform, duration_s, hz, bet_score, bet_mood], index) => ({
   videoId, queue_id: index + 1, title, artists, platform, duration_s, hz, bet_score, bet_mood,
   audio_url: '/api/audio?v=' + videoId,
@@ -44,9 +60,45 @@ const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_reque
   drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
   codex: null, ffmpeg: { state: 'ok', version: '7.1' } };
 
-const cover = (track) => `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+const cover = (track, fill) => fill ? `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="${fill === 'spots' ? '#101010' : fill}"/>${fill === 'spots' ? '<path fill="#fff" d="M20 20h80v80h-80zM60 250h300v40h-300zM380 60h40v40h-40z"/>' : ''}</svg>` : `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
 <rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
 <rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`;
+
+// What the worker found about a track (/api/track-media): synthetic videos, lyrics written for this test, and notes.
+const SUNG = [
+  [2, 6, 'Amber lines across the winter glass', 'Янтарные линии на зимнем стекле'],
+  [6, 10, 'Every window hums a different town', 'Каждое окно гудит своим городом'],
+  [10, 14, 'I count the lamps until they pass', 'Я считаю фонари, пока они не пройдут'],
+  [14, 19, 'And let the quiet turn me round', 'И даю тишине развернуть меня'],
+  [24, 29, 'Hold the signal, hold it low', 'Держи сигнал, держи его тихо'],
+  [29, 34, 'North is only where we slow', 'Север там, где мы замедляемся'],
+  [40, 45, 'Amber lines, carry me through', 'Янтарные линии, проведите меня'],
+  [45, 50, 'Every signal leads to you', 'Каждый сигнал ведёт к тебе'],
+  [50, 56, 'Leave a light on in the snow', 'Оставь свет гореть в снегу'],
+  [62, 68, 'North is only where we slow', 'Север там, где мы замедляемся'],
+];
+export const MEDIA = {
+  clip: { id: 'amberClip01', title: 'Amber Lines (Official Video)', channel: 'Northern Relay' },
+  live: { id: 'amberLive01', title: 'Amber Lines (Live at the Lighthouse)', channel: 'Northern Relay' },
+  lyrics: { source: 'LRCLIB', credit: 'LRCLIB', timed: true, language: 'other', words_estimated: true,
+    lines: SUNG.map(([start, end, text, ru]) => ({ start, end, text, ru,
+      words: text.split(' ').map((word, i, all) => ({ text: word, start: start + (end - start) * i / all.length, end: start + (end - start) * (i + 1) / all.length })) })) },
+  genius: { url: 'https://genius.com/fixture', about: 'A song about a night train.', about_ru: 'Песня о ночном поезде.',
+    notes: [{ fragment: 'Amber lines across the winter glass', line: 0, text: 'Station lamps seen from a moving train.', ru: 'Огни станций из окна идущего поезда: они сливаются в линии.' },
+      { fragment: 'North is only where we slow', line: 9, text: 'Home is wherever the train finally slows down.', ru: 'Север здесь не сторона света, а дом: место, где поезд наконец замедляет ход.' }] },
+};
+// A still scene in place of a video, and a player page that keeps the commands it is sent.
+const scene = (id) => id.includes('Live')
+  ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><rect width="480" height="270" fill="#1b1030"/>
+<path d="M90 0L10 270H190Z" fill="#7a4dd8" opacity=".5"/><path d="M390 0L290 270H470Z" fill="#d84d8e" opacity=".5"/><circle cx="240" cy="120" r="16" fill="#0a0612"/><rect x="224" y="136" width="32" height="70" fill="#0a0612"/>
+<path d="M0 270V225Q30 200 60 225T120 225T180 225T240 225T300 225T360 225T420 225T480 225V270Z" fill="#05030a"/></svg>`
+  : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><rect width="480" height="270" fill="#12283a"/><circle cx="350" cy="80" r="34" fill="#f0b45a"/>
+<path d="M0 200L120 110L210 180L320 90L480 200V270H0Z" fill="#0b1a26"/><path d="M0 235H480M0 250H480" stroke="#f0b45a" stroke-width="4"/></svg>`;
+// It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to.
+const embedPage = (id) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(id)}
+<script>window.commands=[];onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
+const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
+if(m.event==='listening')say('onReady',null);if(m.func==='playVideo')say('onStateChange',1);if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
 
 const wavs = new Map();
 function wav(track) {
@@ -61,6 +113,8 @@ export class StandIn {
     this.started = new Set();          // tracks the page reported as started: the worker does not offer them again
     this.mode = { next: 'answer', event: 'answer', volumeSet: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
+    this.media = new Map();            // videoId -> what the worker found about the track; nothing by default
+    this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     this.events = [];                  // what the page reported to /api/event
     this.timings = [];                 // the page's records of the silence before each track start (/api/start-timing)
@@ -87,6 +141,7 @@ export class StandIn {
   async releaseNext() { this.mode.next = 'answer'; await this.flush('next', (route) => this.json(route, this.next(route))) }
   holdAudio(videoId) { this.audio.set(videoId, 'hold'); return this }
   async releaseAudio(videoId) { this.audio.delete(videoId); await this.flush('audio', (route) => this.sendAudio(route)) }
+  findMedia(videoId, media = MEDIA) { this.media.set(videoId, media); return this }   // clip, live, lyrics, Genius notes
   loseAudio(videoId) { this.audio.set(videoId, 'missing'); return this }
   holdVolumeSet() { this.mode.volumeSet = 'hold'; return this }   // the worker takes its time over a volume step
   async releaseVolumeSet() { this.mode.volumeSet = 'answer'; await this.flush('volumeSet', (route) => this.json(route, this.volume())) }
@@ -137,9 +192,17 @@ export class StandIn {
 
   async answer(route) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    if (url.host === EMBED_HOST && path.startsWith('/embed/')) {
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: embedPage(path.slice(7)) });
+    }
     if (url.host === COVER_HOST) {
+      const video = [...this.media.values()].flatMap((m) => [m.clip, m.live]).find((v) => v && path.includes('/' + v.id + '/'));
+      if (video) return route.fulfill({ contentType: 'image/svg+xml', body: scene(video.id) });
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
-      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track) }) : route.fulfill({ status: 404, body: '' });
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
+    }
+    if (url.origin === VIDEO_ORIGIN && path === '/video') {   // the worker's own page, under its other name
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync(ROOT + 'app/video.html', 'utf8') });
     }
     if (url.origin !== ORIGIN) { this.unknown.push(request.url()); return route.abort() }
     this.asked.set(path, (this.asked.get(path) ?? 0) + 1);
@@ -187,6 +250,10 @@ export class StandIn {
     if (path === '/api/alive') return this.json(route, { pages: this.active ? 2 : 1, active: this.active });
     if (path === '/api/stats') return this.json(route, STATS);
     if (path === '/api/jev-usage') return this.json(route, USAGE);
+    if (path === '/api/track-media') {
+      const v = url.searchParams.get('v');
+      return this.json(route, { v, pending: [], clip: null, live: null, lyrics: null, genius: null, ...this.media.get(v) });
+    }
     if (path === '/api/track') return this.json(route, {});
     if (path === '/api/downloads') return this.json(route, { downloading: 0, download_progress: [] });
     if (path === '/api/resources') return this.json(route, { cpu_percent: 3, cpu_peak: 9, ram_mib: 412, manual_switches_per_minute: 0 });
