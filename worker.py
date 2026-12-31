@@ -10,6 +10,7 @@ tracks with rules/, release types, style fingerprints), each pass yielding while
 Started as `music.py worker` (Task Scheduler, the exe, updates.py) or `music.py ensure-worker`; `music.py player`
 starts it in the background when it is not running.
 """
+import json
 import os
 from contextlib import closing
 import sys
@@ -272,38 +273,50 @@ def reassess_pool(con, limit=60):
     return count
 
 
-# Issue #447: the picks count vocals against a track (retention.pick_by_source), from stored evidence only. This job
-# stores it: the lyrics length YouTube Music has for recently played tracks first (the penalty learns from them),
-# then for the recordings held locally (the tracks the picks choose from). It runs while the page is open too, gently:
-# one lookup (two light requests) every VOCAL_LABEL_PACE_S, and a failure pauses it.
+# Issue #447: the picks leave out tracks whose vocals are known (retention.pick_by_source), from stored evidence only.
+# This job stores it: the lyrics length YouTube Music has for recently played tracks first, then for the recordings
+# held locally (the tracks the picks choose from). Unlike the metadata upkeep it runs while the page is open (the page
+# is almost always open), gently: one lookup (two light requests) every VOCAL_LABEL_PACE_S. A track whose lookup
+# fails waits a day and the next one goes on; several failures in a row pause the job.
 VOCAL_LABEL_PACE_S = 3.0
 VOCAL_LABEL_ROUND = 20
 VOCAL_LABEL_IDLE_S = 300.0      # nothing left to label, or YouTube Music refused: look again this much later
 VOCAL_LABEL_PLAYS = 500
 VOCAL_LABEL_LOG_EVERY_S = 600.0
+VOCAL_LABEL_FAILS = 3           # failures in a row that pause the round
+VOCAL_RETRY_S = 24 * 3600
+_vocal_waiting = {}             # videoId -> time.monotonic() after which a failed lookup is tried again
 
 
-def vocal_label_ids(con):
-    """Tracks still without a stored lyrics length, recently played ones first, then the ones held locally."""
-    import drive_audio
+def vocal_label_ids(con, held, limit=VOCAL_LABEL_ROUND):
+    """Tracks still without a stored lyrics length, recently played ones first, then the held ones (`held`: ids read
+    beforehand, outside the lock), without those waiting after a failure. The caller holds music._lock."""
     from rules import vocal
-    played = [r[0] for r in con.execute("select videoId from plays order by id desc limit ?", (VOCAL_LABEL_PLAYS,))]
-    return vocal.unlabelled(con, played + list(drive_audio.cached_recordings(con)))
+    now = time.monotonic()
+    played = json.loads(con.execute("select json_group_array(videoId) from (select videoId from plays "
+                                    "order by id desc limit ?)", (VOCAL_LABEL_PLAYS,)).fetchone()[0] or "[]")
+    ids = [v for v in played + list(held) if _vocal_waiting.get(v, 0) <= now]
+    return vocal.unlabelled(con, ids, limit)
 
 
 def label_vocals(con, *, sleep=time.sleep, lyrics=None, limit=VOCAL_LABEL_ROUND):
-    """One round: (labelled, with lyrics, failed) for up to `limit` tracks."""
+    """One round: (labelled, with lyrics, paused) for up to `limit` tracks."""
+    import drive_audio
     from rules import vocal
+    held = list(drive_audio.cached_recordings(con, drive_audio.local_copies()))   # the folder listing, unlocked
     with music._lock:
-        todo = vocal_label_ids(con)[:limit]
-    done = sung = 0
+        todo = vocal_label_ids(con, held, limit)
+    done = sung = fails = 0
     for vid in todo:
         try:
             sung += vocal.label(con, vid, lyrics=lyrics) >= 300
+            done, fails = done + 1, 0
         except Exception as e:
-            music.log(f"worker: vocal labels paused: {type(e).__name__}")
-            return done, sung, True
-        done += 1
+            _vocal_waiting[vid] = time.monotonic() + VOCAL_RETRY_S
+            fails += 1
+            if fails >= VOCAL_LABEL_FAILS:
+                music.log(f"worker: vocal labels paused: {type(e).__name__}")
+                return done, sung, True
         sleep(VOCAL_LABEL_PACE_S)
     return done, sung, False
 
@@ -311,10 +324,10 @@ def label_vocals(con, *, sleep=time.sleep, lyrics=None, limit=VOCAL_LABEL_ROUND)
 def maintain_vocal_labels():  # pragma: no cover - a daemon thread in the worker
     totals, logged = [0, 0], time.monotonic()
     while True:
-        done, failed = 0, True
+        done, paused = 0, True
         try:
             with closing(music.db()) as con:
-                done, sung, failed = label_vocals(con)
+                done, sung, paused = label_vocals(con)
             totals[0] += done
             totals[1] += sung
         except Exception as e:
@@ -322,7 +335,7 @@ def maintain_vocal_labels():  # pragma: no cover - a daemon thread in the worker
         if totals[0] and time.monotonic() - logged >= VOCAL_LABEL_LOG_EVERY_S:
             music.log(f"worker: vocal labels: {totals[0]} tracks looked up, {totals[1]} with song lyrics")
             totals, logged = [0, 0], time.monotonic()
-        time.sleep(VOCAL_LABEL_IDLE_S if failed or not done else 1.0)
+        time.sleep(VOCAL_LABEL_IDLE_S if paused or not done else 1.0)
 
 
 def alive():

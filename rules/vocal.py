@@ -16,6 +16,7 @@ Distracting = score ≥ OUT.
 """
 import json
 import re
+import sqlite3
 
 import music
 import voice_audio
@@ -101,13 +102,9 @@ def from_facts(f):
 # The live selection (retention.pick_by_source) ranks the Drive archive, which assess() above rarely reaches (it
 # runs while no page is open and only after the modernity rule passes). These parts work from cheap evidence alone:
 # the title and the length of the lyrics YouTube Music has (tracks.lyrics_chars), filled slowly in the background by
-# the worker (label(); recently played tracks first, so the penalty learns from the listener's skips). The pick
-# itself never goes to the network: it reads what is stored (known()).
-PRIOR_GAP = 0.30      # the owner's word (2026-12-31): vocal tracks get skipped. Reward points a sure vocal track loses
-PRIOR_PLAYS = 20      # how many labelled plays of each kind it takes before the listener's own record counts as much
-MIN_GAP = 0.15        # however the record looks, a sure vocal track always loses at least this much
-MAX_GAP = 0.60
-VOCAL_FROM = 0.30     # a score at or below this costs nothing; a sure song (0.9) costs the whole gap
+# the worker (label(); recently played tracks first, then the recordings held locally). The pick itself never goes to
+# the network: it reads what is stored (known()).
+KEEP_ARTIST_MEAN = 0.5   # an artist the listener held this well (mean reward of his plays) keeps his vocal tracks
 
 
 def quick_score(title, lyrics_chars, verdict=None, vocal_score=None):
@@ -129,67 +126,53 @@ def quick_score(title, lyrics_chars, verdict=None, vocal_score=None):
 
 
 def known(con, ids):
-    """{videoId: score} for the ids whose vocals are known from stored evidence (one keyed read; the caller holds the
-    database lock when it needs one)."""
-    ids = [v for v in ids if v]
-    if not ids or not con.execute("select 1 from sqlite_master where name='tracks'").fetchone():
+    """{videoId: score} for the ids whose vocals are known from stored evidence. One keyed statement answered as one
+    row: Python's sqlite3 gives up the GIL for every row it fetches, so a row per track held music._lock long (#292)."""
+    ids = [v for v in dict.fromkeys(ids) if v]
+    if not ids:
         return {}
-    cols = {r[1] for r in con.execute("pragma table_info(tracks)")}
-    want = [c if c in cols else "null" for c in ("title", "lyrics_chars", "verdict", "vocal_score")]
+    found = con.execute("select json_group_array(json_array(videoId, title, lyrics_chars, verdict, vocal_score)) "
+                        "from tracks where videoId in (select value from json_each(?))", (json.dumps(ids),)).fetchone()[0]
     out = {}
-    for vid, *facts in con.execute(f"select videoId, {', '.join(want)} from tracks "
-                                   "where videoId in (select value from json_each(?))", (json.dumps(ids),)):
+    for vid, *facts in json.loads(found or "[]"):
         score = quick_score(*facts)
         if score is not None:
             out[vid] = score
     return out
 
 
-def penalty(score, gap):
-    """Reward points a track with this vocal score loses: 0 up to VOCAL_FROM, the whole gap for a sure song."""
-    if score is None:
-        return 0.0
-    return gap * clamp((score - VOCAL_FROM) / (0.9 - VOCAL_FROM))
+def sung(score):
+    """Distracting vocals by the module's long-standing threshold."""
+    return score is not None and score >= OUT
 
 
-def learned_gap(plays):
-    """The penalty for a sure vocal track from (reward, vocal score) pairs of the listener's own plays: the mean reward
-    of instrumental plays minus that of vocal plays, shrunk toward PRIOR_GAP and kept within MIN_GAP..MAX_GAP.
-    Returns (gap, vocal plays, instrumental plays)."""
-    vocal = [r for r, s in plays if s is not None and s >= 0.5]
-    instr = [r for r, s in plays if s is not None and s <= VOCAL_FROM]
-    n = min(len(vocal), len(instr))
-    measured = (sum(instr) / len(instr) - sum(vocal) / len(vocal)) if n else 0.0
-    gap = (n * measured + PRIOR_PLAYS * PRIOR_GAP) / (n + PRIOR_PLAYS)
-    return max(MIN_GAP, min(MAX_GAP, gap)), len(vocal), len(instr)
-
-
-def played_with_scores(con, limit=2000):
-    """(reward, vocal score or None) of the latest rated plays."""
-    if not con.execute("select 1 from sqlite_master where name='plays'").fetchone():
-        return []
-    rows = con.execute("select videoId, reward from plays where reward is not null order by id desc limit ?",
-                       (limit,)).fetchall()
-    scores = known(con, {vid for vid, _ in rows})
-    return [(float(r), scores.get(vid)) for vid, r in rows]
-
-
-def unlabelled(con, ids):
+def unlabelled(con, ids, limit=None):
     """The ids, in the order given, whose lyrics length is not stored yet (YouTube ids only; others have no lyrics
-    page there)."""
+    page there). One statement answered as one row."""
     ids = [v for v in dict.fromkeys(ids) if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", v)]
     if not ids:
         return []
-    done = {r[0] for r in con.execute("select videoId from tracks where lyrics_chars is not null "
-                                      "and videoId in (select value from json_each(?))", (json.dumps(ids),))}
-    return [v for v in ids if v not in done]
+    done = set(json.loads(con.execute(
+        "select json_group_array(videoId) from tracks where lyrics_chars is not null "
+        "and videoId in (select value from json_each(?))", (json.dumps(ids),)).fetchone()[0] or "[]"))
+    todo = [v for v in ids if v not in done]
+    return todo if limit is None else todo[:limit]
 
 
 def label(con, vid, lyrics=None):
-    """Ask YouTube Music for this track's lyrics length once and store it; returns the stored length."""
+    """Ask YouTube Music for this track's lyrics length once and store it; returns the stored length. A track the
+    database has no row for gets one with the title and artists the player knows, so later writers keep them."""
     n = int((lyrics or evidence.lyrics_chars)(vid))
     with music._lock:
-        con.execute("insert or ignore into tracks(videoId) values(?)", (vid,))
-        con.execute("update tracks set lyrics_chars=? where videoId=?", (n, vid))
+        if not con.execute("update tracks set lyrics_chars=? where videoId=?", (n, vid)).rowcount:
+            row = None
+            for table in ("local_audio", "plays"):
+                try:
+                    row = row or con.execute(f"select title, artists from {table} where videoId=? limit 1",
+                                             (vid,)).fetchone()
+                except sqlite3.OperationalError:   # a database without that table yet
+                    pass
+            con.execute("insert or ignore into tracks(videoId,title,artists,lyrics_chars) values(?,?,?,?)",
+                        (vid, *(row or (None, None)), n))
         con.commit()
     return n

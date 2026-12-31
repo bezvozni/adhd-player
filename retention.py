@@ -39,6 +39,7 @@ import source_graph
 import jev_mood
 import session_mood
 from rules import vocal
+import worklog
 
 _lock = threading.Lock()
 
@@ -461,22 +462,18 @@ def top_sources(con, limit=16):
     return proven[:limit]
 
 
-# Issue #447: the listener skips tracks with vocals. A track whose vocals are known (rules/vocal.known: stored lyrics
-# length, title signs, an earlier verdict) loses reward points in pick_by_source; how many is learned from the
-# listener's own plays (rules/vocal.learned_gap), read at most once a minute.
-VOCAL_GAP_KEEP_S = 60.0
-_vocal_gap_memo = None    # (time.monotonic(), (gap, vocal plays, instrumental plays))
+# Issue #447: the listener skips tracks with vocals. While enough other candidates are left, pick_by_source leaves
+# out the tracks whose vocals are known (rules/vocal.known, stored evidence only), unless the listener held their
+# artist well. A score penalty would not do: the queue alternates the highest and the LOWEST stake (play_queue.
+# alternating_stakes), so penalised songs would be admitted on every low turn.
+VOCAL_KEEP_LEFT = 4       # never narrow the candidates below this many; with fewer, vocal tracks go last
+_logged_once = set()
 
 
-def vocal_gap(con):
-    """(gap, vocal plays, instrumental plays) for the penalty of a sure vocal track. The caller holds the lock."""
-    global _vocal_gap_memo
-    now = time.monotonic()
-    if _vocal_gap_memo and now - _vocal_gap_memo[0] < VOCAL_GAP_KEEP_S:
-        return _vocal_gap_memo[1]
-    found = vocal.learned_gap(vocal.played_with_scores(con))
-    _vocal_gap_memo = (now, found)
-    return found
+def _log_once(key, text):
+    if key not in _logged_once:
+        _logged_once.add(key)
+        worklog.log(text)
 
 
 def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=False, **_):
@@ -498,9 +495,9 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         prior, by_source, by_kind, by_parent, by_artist, by_pool = source_history(con)
         try:   # an unreadable vocal record never stops a pick: the tracks are then ranked by source alone
             vocal_scores = vocal.known(con, ids)
-            gap = vocal_gap(con)[0]
-        except (sqlite3.Error, TypeError, ValueError):
-            vocal_scores, gap = {}, 0.0
+        except Exception as e:
+            vocal_scores = {}
+            _log_once('vocal', f"selection: vocal evidence unreadable, picks ignore it ({type(e).__name__})")
         cand_sources = {}
         parent_by_child = {}
         if ids:
@@ -603,11 +600,17 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             bonus = random.gauss(0.0, 0.25 * exploration / math.sqrt(obs_n + 1))
         elif obs_n == 0:
             bonus = 0.08 * exploration
-        sung = vocal.penalty(vocal_scores.get(vid), gap)
-        score = base + bonus - sung
+        artist_n, artist_total = by_artist.get(artist) or (0, 0.0)
+        sung = vocal.sung(vocal_scores.get(vid)) and not (artist_n and artist_total / artist_n >= vocal.KEEP_ARTIST_MEAN)
+        score = base + bonus
         scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label, sung))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
+    plain = [item for item in scored if not item[-1]]
+    if len(plain) >= min(VOCAL_KEEP_LEFT, len(scored)):
+        scored = plain   # the sung ones are left out of this pick
+    else:
+        scored = plain + [item for item in scored if item[-1]]   # too few without vocals: sung ones go last
     out = []
     for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label, sung in scored[:n]:
         c["bet_score"] = round(score, 6)
@@ -615,9 +618,7 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         if best_prior_reason:
             comps["source_prior"] = round(best_prior_reason[5], 6)
         c["bet_components"] = comps
-        c["bet_contributions"] = {"source": round(score + sung, 6)}
-        if sung:
-            comps["vocal"] = c["bet_contributions"]["vocal"] = round(-sung, 6)
+        c["bet_contributions"] = {"source": round(score, 6)}
         for disabled in ("session_mood", "bet_mood", "bet_intro", "start_moment"):
             c.pop(disabled, None)
         if best_reason:
@@ -631,7 +632,7 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         else:
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник"
         if sung:
-            c["why_pick"] += f" · вокал −{sung:.2f}"
+            c["why_pick"] += " · с вокалом: без вокала почти ничего нет"
         out.append(c)
     return out
 
