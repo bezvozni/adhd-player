@@ -288,7 +288,9 @@ class Keys:
     label), save(keys), peek() / unpeek() (show the player window for a moment / put it back as it was), held(vk)
     (whether the real keyboard holds a key now; None trusts the key events alone), log(line) and clock() (ms, for how
     long the worker took to answer; the same clock as the events' `now` in run()). Every tap and pause leaves one log
-    line with the worker's answer and how long it took; a hold leaves one when it starts and one when it ends (#340)."""
+    line with the worker's answer and how long it took; a hold leaves one when it starts and one when it ends (#340);
+    a press of the skip key that ends with none of these leaves one with why (`press skip: no tap, ...`, #440), so a
+    skip press that left no line at all never reached the keys."""
 
     def __init__(self, keys, *, send, volume, set_volume, show, hide, save, peek=lambda: None, unpeek=lambda: None,
                  held=None, hold_ids=None, log=lambda line: None, clock=None):
@@ -315,6 +317,9 @@ class Keys:
         self.replies = collections.deque()      # (what, outcome, ms) from the sending threads, taken on the next tick
         self.clock = clock or (lambda: time.monotonic() * 1000)
         self.said_until = 0                     # when the label with the answer to a tap goes
+        # player key -> why its press will end without a tap (#440). Only the skip key's reason is logged; the volume
+        # key's (a shortcut, the mouse) are kept the same way in case it logs one day.
+        self.dropped = {}
 
     def key_down(self, vk, now, handed=False):
         since = now - self.last_down.get(vk, -REPEAT_GAP_MS)
@@ -345,10 +350,13 @@ class Keys:
             return self._assign(vk)
         if vk not in (self.vol, self.skip):
             # Another key while a player key is down: a shortcut such as Ctrl+C, not a tap for the player.
-            return self._another()
+            return self._another(f"another key ({vk:#04x}) went down while it was held")
         self.down_at[vk] = now
+        self.dropped.pop(vk, None)
         other = self.skip if vk == self.vol else self.vol
         if other in self.down:
+            self._drop((other,), "both player keys were down")
+            self.dropped[vk] = "both player keys were down"
             self._stop_lowering()
             if not self.holding:
                 self.holding, self.hold_at = True, now
@@ -358,6 +366,7 @@ class Keys:
             self.tap.discard(other)
         elif vk == self.vol and self._held_before():
             # A shortcut begun before the volume key (Shift+Ctrl, Ctrl during a drag): no tap, and so no hold.
+            self.dropped[vk] = "another key or a mouse button was already held as it went down"
             return
         else:
             self.tap.add(vk)
@@ -374,6 +383,10 @@ class Keys:
     def _release(self, vk, now):
         self.down.discard(vk)
         self.misses.pop(vk, None)
+        why = self.dropped.pop(vk, None)
+        if why and vk == self.skip and not self.assigning:
+            # Only the skip key: the volume key is left Ctrl, and every Ctrl+C would leave a line.
+            self.log(f"press skip: no tap, {why}")
         if not self.down & {self.vol, self.skip}:
             self.handed.clear()
         if self.assigning or vk not in (self.vol, self.skip):
@@ -403,7 +416,7 @@ class Keys:
         Ctrl+click, Ctrl+wheel and the drop of a drag with Ctrl are shortcuts like Ctrl+C: the volume key's tap is
         off, and a hold stops (what it lowered stays). While a reassign is open there is neither a tap nor a hold."""
         if self.vol in self.down:
-            self._another()
+            self._another("a mouse button or the wheel was used while it was held")
 
     def _held_before(self):
         """Whether another key or a mouse button is already held as the volume key goes down. A key counts when the
@@ -436,7 +449,7 @@ class Keys:
                 and any(self.held(button) for button in MOUSE_BUTTONS)):
             # Ctrl+click as a key: this also catches a click that Raw Input did not report (its mouse registration
             # failed, or an administrator window is in front), wherever the keys can read the mouse buttons.
-            self._another()
+            self._another("a mouse button was held with it")
         if self.said_until and now >= self.said_until:
             self._hide()
         if self.assigning:
@@ -636,10 +649,18 @@ class Keys:
         # volume key presses that used to show Windows' flyout moved the volume themselves (#278).
         self.send({"cmd": "volup"}, reply=self._reply("volup"))
 
-    def _another(self):
+    def _another(self, why):
         """Another key, a mouse button or the wheel while a player key is down: no tap, and a hold stops."""
+        self._drop(self.tap, why)
         self.tap.clear()
         self._stop_lowering()
+
+    def _drop(self, keys, why):
+        """The presses of these player keys will end without a tap: their release logs why (#440), so a press that
+        did nothing is told from one that never reached the keys (no line at all)."""
+        for vk in keys:
+            if vk in (self.vol, self.skip) and vk in self.tap:
+                self.dropped.setdefault(vk, why)
 
     def _lower(self, now):
         if self.holding or self.vol not in self.down or self.skip in self.down:
