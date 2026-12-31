@@ -134,9 +134,9 @@ def tap_ups(heard, top):
 
 def tap_plans(heard, level, gain, W, inc, no_windows):
     """R5 from the contract (the owner 2026-12-31, #354): the tap's candidate plans, (gain part, Windows part, over).
-    Under the level a third toward it, the Windows part snapped down; with nothing raised that way (at the level, or
-    under one increment of it with the gain at 0 dB) a third toward the top, Windows at 100% with the gain at 0 dB,
-    the Windows part rounded up, never past 100% (over: the tap raises the level)."""
+    More than TAP_MIN_DB under the level a third toward it, the Windows part snapped down; with less than TAP_MIN_DB
+    raised that way (within TAP_MIN_DB of the level, or a plan the increments cut) a third toward the top, Windows at
+    100% with the gain at 0 dB, the Windows part rounded up, never past 100% (over: the tap raises the level)."""
     def split(up, over):
         to_gain = max(0.0, min(up, -gain))
         rest = up - to_gain
@@ -152,16 +152,18 @@ def tap_plans(heard, level, gain, W, inc, no_windows):
         return [(to_gain, o if o > EPS else 0.0) for o in opts]
 
     below = []
-    if heard < level - AT_LEVEL + 1e-6:
+    # Within TAP_MIN_DB of the level counts as at it (the owner 2026-12-31, #354).
+    if heard < level - TAP_MIN + 1e-6:
         for up in tap_ups(heard, level):
             below += split(up, False)
-    if heard >= level - AT_LEVEL - 1e-6:
+    if heard >= level - TAP_MIN - 1e-6:
         below.append((0.0, 0.0))
     plans = []
     for to_gain, to_windows in below:
-        if to_gain + to_windows > EPS + 1e-9:
+        # A plan under the level that the endpoint's increments cut below TAP_MIN_DB goes over instead.
+        if to_gain + to_windows > TAP_MIN - EPS - 1e-9:
             plans.append((to_gain, to_windows, False))
-        if to_gain + to_windows < EPS + 1e-6:
+        if to_gain + to_windows < TAP_MIN - EPS + 1e-6:
             if heard < TOP - AT_LEVEL + 1e-6:
                 plans += [(g, w, True) for up in tap_ups(heard, TOP) for g, w in split(up, True)]
             if heard >= TOP - AT_LEVEL - 1e-6:
@@ -515,6 +517,8 @@ class Rig:
         self.swap_at = now         # when follow() kept it: with no lead entry it holds 15 s
         self.last_report_at = now  # the last page report, for the swap's 15 s
         self.cur_gap = None        # the gap the current finite reading ends
+        self.gap_tap = None        # a tap at the level whose read-back failed: the gap's first reading shows it (#354)
+        self.cur_gap_tap = None
         self.late = False          # the current reading is an open gesture's next change after a failed read
         self.exempt = 0.0
         self.input_level = None
@@ -665,9 +669,14 @@ class Rig:
         self.cur_tap = self.tap_resolution(name, args)
         self.cur_readback = None
         self.cur_gap, self.late = None, False
+        self.cur_gap_tap = None
         if name == "reading":
             self.cur_readback, self.awaiting = self.awaiting, None
             if args[0] is None:
+                tap = self.tap_wait
+                if (pre.W is not None and tap is not None and tap["over"] and self.cur_readback is not None
+                        and tap["action"] == self.cur_readback):
+                    self.gap_tap = dict(tap)
                 if pre.W is not None:
                     # A failed read: the last Windows known, and whether the flow's own SetWindows (not a held key's
                     # step, which is the listener's) went through with nobody reading where it landed, and its target.
@@ -675,6 +684,7 @@ class Rig:
                     self.gap = (pre.W, own, self.cur_readback.target_db if own else None, False)
             else:
                 self.cur_gap, self.gap = self.gap, None
+                self.cur_gap_tap, self.gap_tap = self.gap_tap, None
                 # R3: a failed read inside an open gesture with no own set since: all that moved is the listener's,
                 # and the reading is that gesture's next change, judged against the last Windows known (the fifth
                 # review of #282).
@@ -686,6 +696,7 @@ class Rig:
             if name == "device":
                 # A new baseline: the last Windows known was another endpoint's, or this one's before a re-acquire.
                 self.gap = None
+                self.gap_tap = None
                 self.swap = None
             elif pre.lead:
                 # R7: the page may swap itself in place while the music plays on. What was heard just before, as the
@@ -711,6 +722,7 @@ class Rig:
                 # heard as the flow planned it while the music may sound (the tenth review of #282).
                 own = isinstance(waiting, flow.SetWindows)
                 self.gap = (pre.W, own, waiting.target_db if own else None, True)
+                self.gap_tap = None
         elif name == "tick" and self.swap is not None and (
                 self.now - self.last_report_at >= 15_000 or (not pre.lead and self.now - self.swap_at >= 15_000)):
             # No page has reported for 15 s: the music counts as silent, so the swap no longer holds, and a change made
@@ -882,7 +894,8 @@ class Rig:
         self.check_gain(post)
         # A tap at the level raises it by what really rose: at key_up by its gain's part, and at its set's result by
         # the Windows part that landed (R5, #354; check_key_up and check_tap_result judge those).
-        leveling = self.cur_tap[0] and self.tap_wait is not None and self.tap_wait["over"]
+        leveling = ((self.cur_tap[0] and self.tap_wait is not None and self.tap_wait["over"])
+                    or self.cur_gap_tap is not None)
         if (name not in ("tick", "adopt", "device", "follow", "key_up") and not leveling
                 and not same_levels(pre.levels, post.levels)):
             self.fail("I3", f"{name} changed the levels {pre.levels} -> {post.levels}")
@@ -893,6 +906,12 @@ class Rig:
             self.fail("I3", f"a gesture is open in follow mode after {name}")
         self.check_gesture_origin(name, args, pre, post)
         self.check_tap_result(name, pre, post, actions)
+        if self.cur_gap_tap is not None:
+            # R5 (#354): the first known reading after a tap at the level whose read-back failed raises the level by
+            # what it shows of the tap's Windows part.
+            tap = self.cur_gap_tap
+            part = max(0.0, min(tap["to_windows"], args[0] - tap["action"].basis_db)) if pre.lead else 0.0
+            self.check_tap_level(tap, part, pre, post)
         check = getattr(self, "check_" + name, None)
         if check is not None:
             check(args, pre, post, actions, said)
@@ -1351,7 +1370,8 @@ class Rig:
                                 "gesture's next change, yet it did not go on")
             return
         exp = g0["start_db"] + (db - gap[0])
-        if not close(g1["start_db"], exp, 1e-9) or any(g0[k] != g1[k] for k in g0 if k != "start_db"):
+        # tap_level: a tap at the level whose set went unseen raises it here (#354), judged in check_call.
+        if not close(g1["start_db"], exp, 1e-9) or any(g0[k] != g1[k] for k in g0 if k not in ("start_db", "tap_level")):
             self.fail("I3", f"after an own set went through unseen the gesture's start moves by all that moved, to "
                             f"{exp:.4f}, and nothing else changes: {g0} -> {g1}")
 

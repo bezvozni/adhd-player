@@ -99,13 +99,18 @@ MUTANTS = [
      "                # The listener comes first",
      "if False:\n                # The listener comes first"),
     ('R5 a half instead of a third', '(1 - r) / 3', '(1 - r) / 2'),
-    ('R5 the gain takes everything', 'to_gain = max(0.0, min(up, -gain))', 'to_gain = up'),
+    ('R5 the gain takes everything', 'to_gain = max(0.0, -gain if up >= -gain - 1e-9 else up)', 'to_gain = up'),
     ('R5 a tap near the level still raises', 'AT_LEVEL_DB = 0.05', 'AT_LEVEL_DB = 0.0'),
     ('R5 a tap at the level plans Windows past 100%', 'room = self._top_db() - windows', 'room = math.inf'),
     ('R5 a third under TAP_MIN_DB is taken as it is', 'return top - heard if third < TAP_MIN_DB else third',
      'return third'),
-    ('R5 at the level a tap does nothing', '        over = to_gain + to_windows <= EPS_DB\n',
+    ('R5 at the level a tap does nothing', '        over = to_gain + to_windows < TAP_MIN_DB - EPS_DB\n',
      '        over = False\n'),
+    ('R5 a plan the increments cut below TAP_MIN_DB stays under the level',
+     '        over = to_gain + to_windows < TAP_MIN_DB - EPS_DB\n', '        over = to_gain + to_windows <= EPS_DB\n'),
+    ('R5 a tap at the level whose set went unseen raises nothing at the next reading',
+     "            if landed > EPS_DB:\n                self._tap_level(tap, tap['windows'] + landed + tap['gain'], out)",
+     "            pass"),
     ('R5 a tap at the level raises the level by its plan, not by what landed',
      "        if tap['over'] and landed > EPS_DB:\n            self._tap_level(tap, windows + tap['gain'], out)",
      "        pass"),
@@ -742,7 +747,9 @@ class MutationGate(unittest.TestCase):
         for rule, old, new in MUTANTS:
             with self.subTest(rule):
                 self.assertEqual(source.count(old), 1, 'the mutant no longer applies to flow.py: update it')
-                first = sorted(killers, key=lambda key: times.get(key, 0.0))
+                # A slow killer (the random walks, which run all their seeds before they report) goes with the rest,
+                # by its time: first it would cost every later mutant its full run (#354, 750 s instead of 50).
+                first = sorted((key for key in killers if times.get(key, 0.0) < 1.0), key=lambda key: times.get(key, 0.0))
                 result = run_suites(source.replace(old, new), first=first, times=times)
                 self.assertTrue(result.failures, 'no test assertion fails when this rule is broken'
                                 + (f' (only errors: {result.errors[0][0].id()})' if result.errors else ''))

@@ -878,9 +878,9 @@ def heard_db(windows_db, volume):
 def after_tap(heard, level, top=0.0):
     """Where one volume-key tap takes what is heard (R5 of #280; the owner 2026-12-08 and 2026-12-31, #354): a third
     of what is left up to the listener's level, in linear terms, never above it, and all the way when that third is
-    under 1 dB (TAP_MIN_DB). At the level (within 0.05 dB) the tap raises the level itself the same way toward `top`,
-    Windows 100% with the gain at 0 dB."""
-    if heard >= level - 0.05:
+    under 1 dB (TAP_MIN_DB). At the level (within 1 dB of it, TAP_MIN_DB) the tap raises the level itself the same way
+    toward `top`, Windows 100% with the gain at 0 dB; within 0.05 dB of `top` (AT_LEVEL_DB) it raises nothing."""
+    if heard >= level - 1.0:
         level = top
         if heard >= top - 0.05:
             return heard
