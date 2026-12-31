@@ -1324,6 +1324,64 @@ class Tap(unittest.TestCase):
                 self.assertAlmostEqual(flow.level_db, max(-16.0, level), places=12)
                 self.assertLessEqual(flow.heard_db, flow.level_db + 1e-9)
 
+    def test_a_small_hand_change_after_a_tap_in_the_same_gesture_keeps_the_taps_level(self):
+        # The second review of #356 (finding 1): a tap at the level inside an open gesture, then a small hand change.
+        # Judged from the gesture's start, the change fell back to the level before the tap, 9 dB under what played.
+        # Judged from the tap's level: a change that leaves heard LOWER_DB or more under it is a lowering, and what
+        # was heard after it is the level; anything smaller keeps the tap's level.
+        for before, after in ((0.2, 0.2), (2.0, -1.9), (0.2, -0.04)):
+            with self.subTest(before=before, after=after):
+                flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+                flow.reading(-10.0 + before, pct_of(-10.0 + before), False, T0 + 1_000)
+                actions, said = flow.key_up(T0 + 1_500)
+                self.assertEqual(said, 'raised')
+                perform(flow, actions, T0 + 1_510)
+                tapped = flow.heard_db
+                self.assertGreater(tapped, -16.0 + 5.0)
+                db = flow.windows_db + after
+                flow.reading(db, pct_of(db), False, T0 + 2_000)
+                heard = flow.heard_db
+                flow.tick(T0 + 6_000)
+                self.assertIsNone(flow.gesture)
+                if after <= -F.LOWER_DB:
+                    self.assertAlmostEqual(flow.level_db, heard, places=12, msg='the lowering after the tap sets it')
+                else:
+                    self.assertAlmostEqual(flow.level_db, tapped, places=12, msg='the tap\'s level stays')
+
+    def test_a_third_the_increments_cut_below_a_db_takes_whole_increments_that_fit_under_the_level(self):
+        # The second review of #356 (finding 2): 3 dB under the level with the gain at 0 dB and a card with 0.75 dB
+        # steps. The third, 1.12 dB, snapped to 0.75 dB, under TAP_MIN_DB, so the tap counted as at the level and
+        # went 7.5 dB over it though 1.5 dB fitted under it. It takes the fewest whole steps that make TAP_MIN_DB.
+        flow = leading(gain=0.0, level=-13.0, db=-16.0, pct=pct_of(-16.0), inc=0.75)
+        actions, said = flow.key_up(T0 + 1_000)
+        self.assertEqual((said, of(F.SetWindows, actions)), ('raised', [F.SetWindows(-14.5, -16.0, 'tap')]))
+        perform(flow, actions, T0 + 1_010)
+        self.assertEqual((flow.level_db, flow.heard_db), (-13.0, -14.5))
+        # 1.2 dB under the level with 1.5 dB steps: the gain's 0.3 dB and no whole step fit under it, so the tap is at
+        # the level and raises it by a third toward the system's top (R5), never 1.8 dB to 0.6 dB past the level.
+        flow = leading(gain=-0.3, level=-15.1, db=-16.0, pct=pct_of(-16.0), inc=1.5)
+        actions, said = flow.key_up(T0 + 1_000)
+        perform(flow, actions, T0 + 1_010)
+        self.assertEqual((said, flow.gain_db), ('raised', 0.0))
+        self.assertGreater(flow.heard_db, -15.1 + 3.0, 'it raises the level instead')
+        self.assertAlmostEqual(flow.level_db, flow.heard_db, places=12)
+
+    def test_a_taps_set_whose_wait_ends_at_follow_raises_the_level_at_the_first_known_reading(self):
+        # The second review of #356 (finding 3): a tap at the level came back 'unknown', then the page swapped itself
+        # (follow()). The first known reading shows the tap's part landed: that raises the level, and the next lead
+        # entry keeps it while the new page's store still holds the level from before. Dropped, the level stayed
+        # 7 dB under what played and came off at the next pause.
+        db0 = db_of(40)
+        flow = leading(gain=0.0, level=db0, db=db0, pct=40.0)
+        tap = of(F.SetWindows, flow.key_up(T0 + 1_000)[0])[0]
+        flow.set_result(tap, 'unknown', None, None, T0 + 1_010)
+        flow.follow(T0 + 1_020)
+        done = flow.reading(tap.target_db, pct_of(tap.target_db), False, T0 + 1_200)
+        self.assertEqual(logs('level', done), [{'from_db': db0, 'to_db': tap.target_db, 'by': 'tap'}])
+        flow.page(True, dict(MOMENT), 0.0, True, T0 + 1_300)
+        flow.adopt({'appliedGainDb': 0.0, 'store': {'levels': {'spk': db0}}}, T0 + 1_300)
+        self.assertEqual((flow.level_db, flow.heard_db), (tap.target_db, tap.target_db))
+
     def test_a_tap_right_after_a_hand_raise(self):
         # A raise over the level: heard is at the level the raise will set, so the tap is at the level and raises it
         # from there (#354): the gain's 6 dB at once, Windows the rest once it lands.

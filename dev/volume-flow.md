@@ -194,11 +194,12 @@ the edge, with the 50% mark at the middle. The requirements of the scale are on 
   the gain's room to 0 dB allows. Up: the gain down first, Windows once the page plays it. A page that does not play a
   step in 2 s makes the return rest 30 s.
 - Tap: +1/3 of what is left up to the level (linear), never past it, all the way when that third is under 1 dB
-  (`TAP_MIN_DB`); the gain first, Windows for the rest, snapped down to whole steps of the sound card. At the level
-  (within 1 dB of it, `TAP_MIN_DB`, or when the sound card's steps cut the plan below 1 dB) the same toward the
+  (`TAP_MIN_DB`); the gain first, Windows for the rest, snapped down to whole steps of the sound card, or, when that
+  leaves under 1 dB, the fewest whole steps that make 1 dB if they still end at or under the level. At the level
+  (within 1 dB of it, `TAP_MIN_DB`, or when no whole step of the sound card fits that way) the same toward the
   system's top, Windows 100% at full gain (the endpoint's range top, `top_db`), the Windows part rounded up, never past
   100%; what it made heard becomes the level, the gain's part at once and the Windows part once its set landed (inside
-  an open gesture, the gesture's level, until the listener changes Windows again in it). Nothing at the top
+  an open gesture, the gesture's level; a later lowering of the listener's in it sets what they heard after it). Nothing at the top
   (`no_room`). Its like is what rose: the gain's part and the Windows part as far as its set landed;
   nothing to raise (0.01 dB or less) answers `no_room` with no like.
 
