@@ -1492,7 +1492,9 @@ function flipTrack(back=false){
   pageFlip?.finished?.then(()=>updateListProgress(),()=>{});
 }
 function nameTrack(){
-  $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
+  // #469: the chance to keep the track (fitted on the listener's plays) when the worker gives one, else the bet.
+  const keep=Number.isFinite(cur.keep_chance)?'Шанс дослушать '+Math.round(Math.max(0,Math.min(1,cur.keep_chance))*100)+'%':null;
+  $('pick').textContent=keep||Number.isFinite(cur.bet_score)?(keep||'Ставка '+stakeText(cur.bet_score)+' из 100')+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
   $('title').textContent=cur.title;
   $('artist').textContent=(cur.artists||'')+(cur.audio_platform==='tiktok'||cur.excerpt?' · Excerpt':'');
   document.title=APP_NAME+' · '+cur.title;

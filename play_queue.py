@@ -177,10 +177,10 @@ def reprice(con, tracks, key):
         if row:
             payload = json.loads(row[0])
             for name in ('bet_score', 'bet_components', 'bet_contributions', 'bet_intro', 'start_moment',
-                         'bet_prior', 'why_pick', 'bet_mood', 'session_mood', 'vocal_last'):
+                         'bet_prior', 'why_pick', 'bet_mood', 'session_mood', 'vocal_last', 'keep_chance'):
                 if name in track:
                     payload[name] = track[name]
-                elif name in ('bet_mood', 'session_mood', 'vocal_last'):
+                elif name in ('bet_mood', 'session_mood', 'vocal_last', 'keep_chance'):
                     payload.pop(name, None)
             con.execute('update play_queue set payload=? where seq=?',
                         (json.dumps(payload, ensure_ascii=False), track['queue_id']))

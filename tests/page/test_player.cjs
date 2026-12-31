@@ -2525,6 +2525,35 @@ async function testDurationTimelineAndNaturalHandoff(){
   assert(Math.abs(time.run("band('b','width')") - .75*aloneWidth)<.002);
 }
 
+async function testBarsShowTheChanceToKeepATrack(){
+  // #469 (the owner, 2026-12-31): with keep_chance from the worker a bar is the chance to keep the track on a fixed
+  // 0-100% scale, not the bet against the highest visible bet (which made every bar look full).
+  const graph=gestureHarness(); await graph.start();
+  graph.run(`
+    selection={selection_trust:70,selection_depth:3,selection_metrics:{}};
+    cur.bet_score=.7; cur.keep_chance=.62; q=[{...tracks[1],bet_score:.8,keep_chance:.48}]; render();
+  `);
+  const bars=graph.dom.get('bet-bars');
+  const heights=()=>bars.children.map(group=>Number(group.children[0].getAttribute('height')));
+  const labels=()=>['bet-max','bet-min'].map(id=>graph.dom.get(id).textContent);
+  const baseline=graph.run('chartTimeline.baseline');
+  const [current,next]=heights();
+  assert(Math.abs(current/baseline-.62)<1e-9&&Math.abs(next/baseline-.48)<1e-9,'Heights are the chances, not bets against the top bet');
+  assert.deepEqual(labels(),['100%','0']);
+  assert.equal(bars.children[1].children[1].textContent,'48%');
+  assert(graph.run("chartNodes.get('q:q-b').title.textContent").includes('Шанс дослушать 48%'));
+  assert.equal(graph.dom.get('track-current-stake').textContent,'Шанс дослушать 62%');
+  // A library track with neither a bet nor a chance keeps the percent scale and says nothing.
+  graph.run('appendQueue([...q,{...tracks[3]}]); render()');
+  assert.deepEqual(labels(),['100%','0']);
+  assert.equal(bars.children[2].children[1].textContent,'—');
+  graph.run('q=q.slice(0,1); render()');
+  // A track without a chance (an older worker) brings back the bet scale for the whole chart.
+  graph.run('appendQueue([...q,{...tracks[2],bet_score:.6}]); render()');
+  assert.deepEqual(labels(),['90','0']);
+  assert.equal(bars.children[2].children[1].textContent,'80');
+}
+
 async function testBetGraphRescalesOnQueueGrowth(){
   const graph=gestureHarness(); await graph.start();
   graph.run(`
@@ -4244,6 +4273,7 @@ return vm.runInContext('pendingRefill',context);
   await testTrustScaleAndImmediatePreparedResponse();
   await testUncommittedExplorationAndMillisecondListening();
   await testDurationTimelineAndNaturalHandoff();
+  await testBarsShowTheChanceToKeepATrack();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();

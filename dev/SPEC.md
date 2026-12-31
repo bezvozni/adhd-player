@@ -886,8 +886,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   at full width and its column shrinks as it plays; the next takes the freed room. What does not fit is hidden,
   never scrolled. Ctrl+wheel zooms (steps 1, 1.5, 2, 3, 4, 6, 8); a plain wheel does not change the zoom; zoom is
   unavailable with one waiting track (`test_player.cjs`; `dev/check_timeline.py`).
-- Bar height = stake; the top of the axis is the highest visible stake, the bottom the lowest; one or equal stakes
-  reach the top.
+- Bar height = the chance that the listener keeps the track (`keep_chance`: heard through or liked), on a fixed
+  0-100% axis (the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
+  (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
+  track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet:
+  0 at the bottom, the highest visible bet at the top, one or equal bets reach the top (`test_player.cjs`
+  `testBarsShowTheChanceToKeepATrack`, `testBetGraphRescalesOnQueueGrowth`).
 - Track colours from a fixed palette of 8 muted colours, unique among visible tracks.
 
 ### 11.3 Playlist
@@ -923,7 +927,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
   pixels at 1× and 2×. The largest file the picture's host offers is asked for (YouTube `maxresdefault`, YouTube Music
   544 px, SoundCloud 500 px), and the stored address when that one does not exist (`sharperArtwork`).
-- Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
+- The bar, the card and the line under the title say "Шанс дослушать N%" when the track has `keep_chance`. Without
+  one the stake is shown as 0–100 points: raw 0 → 50, raw 0.2 → 60, not a calibrated probability. Arrows show whether each
   factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
 - Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
   Untrusted URLs never become links (`platformLink`; `test_player.cjs` "Untrusted URL cannot become a clickable platform credit").
