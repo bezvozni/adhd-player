@@ -1796,7 +1796,8 @@ function volumeHandover(){
 }
 // liveAdopt, once the files are this generation's. A page from before the owner hands over its own flow's values:
 // they are newer than the store, so they go into it, and the first report brings them to the owner. Its sounding
-// track is the audio it plays.
+// track is the audio it plays, once that has started: a named track whose audio has not come yet is not paused
+// either (issue #98), and the older page's `started` tells them apart.
 function adoptVolume(s){
   gainDb=Number.isFinite(s.gainDb)?clampGain(s.gainDb):0;   // a page from before the volume flow played at full gain
   if('volumeState' in s){
@@ -1804,7 +1805,7 @@ function adoptVolume(s){
     soundingTrack=s.soundingTrack??null; volumeCompat=!!s.volumeCompat; compatWindows=s.compatWindows??null;
   }else{
     const a=s.audio, videoId=[...B.local.files].find(([,file])=>file===a)?.[0];
-    if(a&&videoId!=null&&!a.paused&&!a.ended) soundingTrack={videoId, queue_id:cur?.videoId===videoId?cur.queue_id:null, audio:a, waiting:false};
+    if(a&&videoId!=null&&!a.paused&&!a.ended&&s.started!==false) soundingTrack={videoId, queue_id:cur?.videoId===videoId?cur.queue_id:null, audio:a, waiting:false};
     if(!GUEST&&!PREVIEW) mergeOlderVolume(s);
   }
   applyGain(gainDb);

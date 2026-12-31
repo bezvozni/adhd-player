@@ -933,6 +933,16 @@ async function testV2AdoptsV1Handover(){
   assert.deepEqual([r.appliedGainDb,r.store.ceilingDb,r.store.raiseTimes,r.store.lastDrainAt],[-9,-20,[111000],99000],
     'the first report brings them to the owner');
   assert.deepEqual([r.sounding,r.moment?.videoId,r.moment?.queue_id],[true,'a','q-a'],'the track it plays sounds');
+  // A named track whose audio has not started is not paused either (issue #98): the older page's `started` says it has
+  // not sounded, so nothing sounds until its 'playing' comes.
+  const stuck=volumeHarness('',{store:{gainDb:-3}}); await stuck.start(); await drain();
+  adopt(stuck,{gainDb:-3,started:false}); await drain();
+  stuck.run('reportVolume()'); await drain();
+  assert.deepEqual([stuck.w.reports.at(-1).sounding,stuck.w.reports.at(-1).moment],[false,null],
+    'a track that has not started yet does not sound');
+  stuck.run("X.audio.listeners.playing()"); await drain();
+  const played=stuck.w.reports.at(-1);
+  assert.deepEqual([played.sounding,played.moment?.videoId],[true,'a'],'until it plays');
   const unchanged=volumeHarness('',{store:{gainDb:-3,ceilingDb:-30,levels:{dev:-30},deviceId:'dev'}});
   await unchanged.start(); await drain();
   adopt(unchanged,{gainDb:-3,lastDb:-10,ceilingDb:-30,raiseTimes:[],lastDrainAt:99000}); await drain();
@@ -3317,6 +3327,27 @@ async function testGiveUpOnAudioThatNeverStarts(){
 
 // Issue #100: a skip keeps the track playing until the next one sounds. With nothing to switch to, the track goes on
 // and the window says that the next one is not ready; it stops the moment the next track fires 'playing'.
+// A raise likes the track that sounds (#319). While a skip waits for the next track to sound (issue #100), that is the
+// track left, at its own position, even once the next one is named; the moment becomes the next track's when it sounds.
+async function testVolumeMomentFollowsTheSkippedTrackThatPlaysOn(){
+  const p=gestureHarness();
+  p.run("var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } }");
+  await p.start();
+  const moment=()=>JSON.parse(p.run('JSON.stringify(volumeMoment())'));
+  assert.deepEqual([moment().videoId,moment().queue_id,moment().playing],['a','q-a',true]);
+  p.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle();
+  assert.deepEqual([p.run('cur.videoId'),p.run('left.paused')],['b',false],
+    'The next track is named, and the track left plays on');
+  p.run('left.currentTime=95');
+  const during=moment();
+  assert.deepEqual([during.videoId,during.queue_id,during.pos,during.playing],['a','q-a',95,true],
+    'A raise now likes the track that is heard, at its own position, not the named one that has not sounded');
+  assert.equal(p.run('volumeSounding()'),true,'and the owner hears that music sounds');
+  p.run("B.local.files.get('b').listeners.playing()"); await settle();
+  const after=moment();
+  assert.deepEqual([after.videoId,after.queue_id,after.playing,p.run('left.paused')],['b','q-b',true,true],
+    'When the next track sounds, the moment is its own and the track left has stopped');
+}
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
     const p=gestureHarness();
@@ -3637,6 +3668,7 @@ return vm.runInContext('pendingRefill',context);
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();
+  await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;
