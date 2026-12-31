@@ -12,6 +12,7 @@ starts it in the background when it is not running.
 """
 import json
 import os
+import sqlite3
 from contextlib import closing
 import sys
 import threading
@@ -275,7 +276,8 @@ def reassess_pool(con, limit=60):
 
 # Issue #447: the picks leave out tracks whose vocals are known (retention.pick_by_source), from stored evidence only.
 # This job stores it: the lyrics length YouTube Music has for recently played tracks first, then for the recordings
-# held locally (the tracks the picks choose from). Unlike the metadata upkeep it runs while the page is open (the page
+# held locally, then the rest of the playable archive (#474), walked in local_audio row order a chunk at a time so no
+# read covers the whole table. Unlike the metadata upkeep it runs while the page is open (the page
 # is almost always open), gently: one lookup (two light requests) every VOCAL_LABEL_PACE_S. A track whose lookup
 # fails waits a day and the next one goes on; several failures in a row pause the job.
 VOCAL_LABEL_PACE_S = 6.0        # about ten YouTube Music lookups a minute, so the source feeds keep their share
@@ -286,11 +288,15 @@ VOCAL_LABEL_LOG_EVERY_S = 600.0
 VOCAL_LABEL_FAILS = 3           # failures in a row that pause the round
 VOCAL_RETRY_S = 24 * 3600
 _vocal_waiting = {}             # videoId -> time.monotonic() after which a failed lookup is tried again
+VOCAL_ARCHIVE_CHUNK = 200       # archive rows read per step
+VOCAL_ARCHIVE_STEPS = 10        # steps per round at most, so one round reads at most 2,000 archive rows
+_vocal_archive_after = [0]      # local_audio rowid the archive walk has passed; back to 0 after the last row
 
 
 def vocal_label_ids(con, held, limit=VOCAL_LABEL_ROUND):
     """Tracks still without a stored lyrics length, recently played ones first, then the held ones (`held`: ids read
-    beforehand, outside the lock), without those waiting after a failure. The caller holds music._lock."""
+    beforehand, outside the lock), then the next ones of the playable archive, without those waiting after a failure.
+    The caller holds music._lock."""
     from rules import vocal
     now = time.monotonic()
     played = json.loads(con.execute("select json_group_array(videoId) from (select videoId from plays "
@@ -298,7 +304,29 @@ def vocal_label_ids(con, held, limit=VOCAL_LABEL_ROUND):
     for vid in [v for v, until in _vocal_waiting.items() if until <= now]:
         del _vocal_waiting[vid]
     ids = [v for v in played + list(held) if v not in _vocal_waiting]
-    return vocal.unlabelled(con, ids, limit)
+    todo = vocal.unlabelled(con, ids, limit)
+    for _ in range(VOCAL_ARCHIVE_STEPS):
+        if len(todo) >= limit:
+            break
+        try:
+            rows = json.loads(con.execute(
+                "select json_group_array(json_array(rowid, videoId, state)) from (select rowid, videoId, state "
+                "from local_audio where rowid > ? order by rowid limit ?)",   # one chunk read, however few are ready
+                (_vocal_archive_after[0], VOCAL_ARCHIVE_CHUNK)).fetchone()[0] or "[]")
+        except sqlite3.OperationalError:   # no archive table yet
+            break
+        if not rows:
+            _vocal_archive_after[0] = 0   # walked it all; the next round starts again from the first row
+            break
+        fresh = (set(vocal.unlabelled(con, [vid for _, vid, state in rows if state == 'ready']))
+                 - _vocal_waiting.keys() - set(todo))
+        for rowid, vid, _ in rows:
+            if len(todo) >= limit:
+                break
+            _vocal_archive_after[0] = rowid
+            if vid in fresh:
+                todo.append(vid)
+    return todo
 
 
 def label_vocals(con, *, sleep=time.sleep, lyrics=None, limit=VOCAL_LABEL_ROUND):
