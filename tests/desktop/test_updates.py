@@ -167,6 +167,13 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual(len(refused), 1)
         self.assertTrue(updates.settings()["aggressive"])
 
+    def test_a_save_that_cannot_move_its_file_leaves_none_behind(self):
+        def replace(src, dst):
+            raise PermissionError("in use")
+        with mock.patch.object(updates.os, "replace", replace), self.assertRaises(PermissionError):
+            updates.save_settings({"aggressive": True})
+        self.assertEqual([p.name for p in updates.SETTINGS.parent.glob("*.part")], [])
+
     def test_a_docs_only_update_moves_the_page_version_and_its_time(self):
         updates._loaded.update(sha="aaaaaaa", at=100.0)
         self.addCleanup(updates._loaded.update, sha="", at=0.0)
