@@ -1086,6 +1086,11 @@ class History(TokenHarness):
                                                            "applied_at": 100.0, "retries": 1})
         self.assertEqual(updates.last_restart(lines[-1:]), {})
 
+    def test_a_history_that_cannot_be_read_never_stops_the_update_menu(self):
+        with mock.patch.object(updates, "last_restart", side_effect=OverflowError("odd")):
+            s = updates.status(self.root)
+        self.assertEqual((s["history"], s["last_restart"], s["mode"]), ([], {}, "token"))
+
     def test_status_shows_the_last_five_lines(self):
         for n in range(8):
             updates.record("applied", self.root, n=n)
@@ -1098,7 +1103,9 @@ class History(TokenHarness):
         path.parent.mkdir(parents=True)
         path.write_text('{"at": 1, "event": "applied"}\nnot json\n{"at": NaN, "event": "odd"}\n'
                         + '[' * 5000 + '\n{"event": "no time"}\n{"at": 1e400, "event": "too big"}\n{"at": 2, "event": "x", "took": -1e999}\n'
-                        + '{"at": true, "event": "a flag"}\n', encoding="utf-8")
+                        + '{"at": true, "event": "a flag"}\n{"at": 1' + '0' * 400 + ', "event": "huge int"}\n'
+                        + '{"at": 3, "event": "exit", "pid": 1' + '0' * 16 + '}\n'
+                        + '{"at": -1.7e308, "event": "exit"}\n', encoding="utf-8")
         self.assertEqual(self.events(), ["applied"])
         with mock.patch.object(updates, "HISTORY_MAX", 10):
             updates.record("serving", self.root)

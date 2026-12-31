@@ -264,8 +264,12 @@ def status(root=HERE):
         out.pop(inner, None)
     restart_error = out.pop("restart_error", "")
     out["error"] = out["error"] or restart_error   # the menu shows a restart still to retry
-    lines = history(root)
-    out.update(loaded_sha=_loaded["sha"], history=lines[-HISTORY_SHOWN:], last_restart=last_restart(lines))
+    try:   # the history never stops the update menu (#401)
+        lines = history(root)
+        out.update(history=lines[-HISTORY_SHOWN:], last_restart=last_restart(lines))
+    except Exception:
+        out.update(history=[], last_restart={})
+    out["loaded_sha"] = _loaded["sha"]
     return out
 
 
@@ -311,11 +315,15 @@ def _no_constant(name):
     raise ValueError(f"{name} is no JSON number")
 
 
-def _finite(text):
-    """A float of a history line; one too big for a float (1e400) would come back as Infinity, which the exe rejects."""
-    number = float(text)
-    if number != number or number in (float("inf"), float("-inf")):
-        raise ValueError(f"{text} is no finite number")
+NUMBER_MAX = 1e15   # a number of a history line beyond this is no time, count or duration: the line was edited by hand
+
+
+def _finite(text, kind=float):
+    """A number of a history line. One too big for a float (1e400) would come back as Infinity, which the exe rejects,
+    and two huge times would subtract to it; a huge integer would not convert to a float at all."""
+    number = kind(text)
+    if not -NUMBER_MAX <= number <= NUMBER_MAX:   # also False for NaN
+        raise ValueError(f"{text[:20]} is out of range")
     return number
 
 
@@ -335,7 +343,8 @@ def history(root=HERE):
             lines = []
             for line in text:
                 try:   # a hand-edited line may be deeply nested (RecursionError) or hold NaN, which the exe rejects
-                    entry = json.loads(line, parse_constant=_no_constant, parse_float=_finite)
+                    entry = json.loads(line, parse_constant=_no_constant, parse_float=_finite,
+                                       parse_int=lambda text: _finite(text, int))
                 except Exception:
                     continue
                 if isinstance(entry, dict) and "event" in entry and type(entry.get("at")) in (int, float):
