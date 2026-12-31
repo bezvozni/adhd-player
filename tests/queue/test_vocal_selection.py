@@ -68,20 +68,43 @@ class VocalPickTests(unittest.TestCase):
         return [dict(videoId=f'plainTrk{i:03d}', title='Plain', artists=f'Artist plainTrk{i:03d}',
                      source='youtube_recommendations') for i in range(count)]
 
-    def test_a_known_vocal_track_is_left_out_while_enough_others_remain(self):
+    def test_a_known_vocal_track_waits_behind_every_other_track(self):
         cands = self.cands() + self.add_plain(2)
         out = retention.pick(self.con, cands, len(cands), sampling=False, mode='source_only')
-        ids = [t['videoId'] for t in out]
-        self.assertNotIn('songTrack01', ids)
-        self.assertEqual(sorted(ids), sorted(['unknownTrk1', 'instrTrack1', 'plainTrk000', 'plainTrk001']))
-        # Neither end of the queue's alternation can reach it (#447 review: a penalty made songs the low stake).
-        self.assertNotIn('songTrack01', [play_queue.alternating_stakes(out, low_first=low)[0]['videoId']
-                                         for low in (False, True)])
-
-    def test_with_too_few_others_vocal_tracks_still_come_last(self):
-        out = retention.pick(self.con, self.cands(), 3, sampling=False, mode='source_only')
         self.assertEqual([t['videoId'] for t in out][-1], 'songTrack01')
+        self.assertTrue(out[-1]['vocal_last'])
         self.assertIn('с вокалом', out[-1]['why_pick'])
+        self.assertFalse(any(t.get('vocal_last') for t in out[:-1]))
+        # Neither end of the queue's alternation reaches it, even as the lowest stake (#447 review: a penalty made
+        # songs the low stake).
+        out[-1]['bet_score'] = min(t['bet_score'] for t in out) - 1
+        for low in (False, True):
+            self.assertEqual(play_queue.alternating_stakes(out, low_first=low)[-1]['videoId'], 'songTrack01')
+
+    def test_a_vocal_track_still_plays_when_nothing_else_is_ready(self):
+        # #447 second review: dropping songs emptied the queue when the only ready tracks were songs.
+        out = retention.pick(self.con, self.cands(), 3, sampling=False, mode='source_only')
+        only_ready = [t for t in out if t['videoId'] == 'songTrack01']
+        self.assertEqual([t['videoId'] for t in play_queue.alternating_stakes(only_ready)], ['songTrack01'])
+
+    def test_an_exploration_slot_never_goes_to_a_vocal_track(self):
+        def track(vid, artist, **extra):
+            return dict(videoId=vid, artists=artist, bet_score=0.1, bet_components={'source_n': 0}, **extra)
+        scored = [track('plainTrk001', 'X'), track('plainTrk002', 'Y'), track('plainTrk003', 'Z'),
+                  track('plainTrk004', 'X'), track('songTrack01', 'W', vocal_last=True)]
+        picked = player._diverse_pick(scored, 4, {}, reserve_explore=True)
+        self.assertEqual([t['videoId'] for t in picked], ['plainTrk001', 'plainTrk002', 'plainTrk003', 'plainTrk004'])
+
+    def test_repricing_keeps_the_vocal_mark_current(self):
+        play_queue.ensure(self.con)
+        song = dict(videoId='songTrack01', title='Song', artists='A', bet_score=0.5, vocal_last=True)
+        self.assertTrue(play_queue.append(self.con, [song], 1))
+        queued = play_queue.snapshot(self.con)[0]
+        self.assertTrue(queued['vocal_last'])
+        cleared = dict(queued)
+        cleared.pop('vocal_last')
+        play_queue.reprice(self.con, [cleared], 'k2')
+        self.assertNotIn('vocal_last', play_queue.snapshot(self.con)[0])
 
     def test_an_artist_the_listener_held_keeps_his_vocal_tracks(self):
         self.con.execute("insert into plays(videoId,title,artists,outcome,at,reward) "

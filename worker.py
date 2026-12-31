@@ -278,7 +278,7 @@ def reassess_pool(con, limit=60):
 # held locally (the tracks the picks choose from). Unlike the metadata upkeep it runs while the page is open (the page
 # is almost always open), gently: one lookup (two light requests) every VOCAL_LABEL_PACE_S. A track whose lookup
 # fails waits a day and the next one goes on; several failures in a row pause the job.
-VOCAL_LABEL_PACE_S = 3.0
+VOCAL_LABEL_PACE_S = 6.0        # about ten YouTube Music lookups a minute, so the source feeds keep their share
 VOCAL_LABEL_ROUND = 20
 VOCAL_LABEL_IDLE_S = 300.0      # nothing left to label, or YouTube Music refused: look again this much later
 VOCAL_LABEL_PLAYS = 500
@@ -295,7 +295,9 @@ def vocal_label_ids(con, held, limit=VOCAL_LABEL_ROUND):
     now = time.monotonic()
     played = json.loads(con.execute("select json_group_array(videoId) from (select videoId from plays "
                                     "order by id desc limit ?)", (VOCAL_LABEL_PLAYS,)).fetchone()[0] or "[]")
-    ids = [v for v in played + list(held) if _vocal_waiting.get(v, 0) <= now]
+    for vid in [v for v, until in _vocal_waiting.items() if until <= now]:
+        del _vocal_waiting[vid]
+    ids = [v for v in played + list(held) if v not in _vocal_waiting]
     return vocal.unlabelled(con, ids, limit)
 
 

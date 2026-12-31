@@ -115,8 +115,9 @@ def ensure(con):
 
 
 def stake_key(track):
+    # A track marked vocal_last (#447: the listener skips songs) has no stake: it waits behind every staked track.
     score = track.get('bet_score')
-    known = _finite(score)
+    known = _finite(score) and not track.get('vocal_last')
     return (0 if known else 1, -score if known else 0, track.get('queue_id', 0))
 
 
@@ -176,10 +177,10 @@ def reprice(con, tracks, key):
         if row:
             payload = json.loads(row[0])
             for name in ('bet_score', 'bet_components', 'bet_contributions', 'bet_intro', 'start_moment',
-                         'bet_prior', 'why_pick', 'bet_mood', 'session_mood'):
+                         'bet_prior', 'why_pick', 'bet_mood', 'session_mood', 'vocal_last'):
                 if name in track:
                     payload[name] = track[name]
-                elif name in ('bet_mood', 'session_mood'):
+                elif name in ('bet_mood', 'session_mood', 'vocal_last'):
                     payload.pop(name, None)
             con.execute('update play_queue set payload=? where seq=?',
                         (json.dumps(payload, ensure_ascii=False), track['queue_id']))

@@ -462,11 +462,11 @@ def top_sources(con, limit=16):
     return proven[:limit]
 
 
-# Issue #447: the listener skips tracks with vocals. While enough other candidates are left, pick_by_source leaves
-# out the tracks whose vocals are known (rules/vocal.known, stored evidence only), unless the listener held their
-# artist well. A score penalty would not do: the queue alternates the highest and the LOWEST stake (play_queue.
-# alternating_stakes), so penalised songs would be admitted on every low turn.
-VOCAL_KEEP_LEFT = 4       # never narrow the candidates below this many; with fewer, vocal tracks go last
+# Issue #447: the listener skips tracks with vocals. pick_by_source puts the tracks whose vocals are known (rules/
+# vocal.known, stored evidence only) after all the others and marks them vocal_last, unless the listener held their
+# artist well; play_queue.alternating_stakes keeps marked tracks out of the high/low alternation, behind every staked
+# one. Nothing is dropped, so a song still plays when nothing else is ready. A score penalty would not do: the queue
+# alternates the highest and the LOWEST stake, so penalised songs would be admitted on every low turn.
 _logged_once = set()
 
 
@@ -606,11 +606,7 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label, sung))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
-    plain = [item for item in scored if not item[-1]]
-    if len(plain) >= min(VOCAL_KEEP_LEFT, len(scored)):
-        scored = plain   # the sung ones are left out of this pick
-    else:
-        scored = plain + [item for item in scored if item[-1]]   # too few without vocals: sung ones go last
+    scored = [item for item in scored if not item[-1]] + [item for item in scored if item[-1]]
     out = []
     for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label, sung in scored[:n]:
         c["bet_score"] = round(score, 6)
@@ -619,6 +615,10 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             comps["source_prior"] = round(best_prior_reason[5], 6)
         c["bet_components"] = comps
         c["bet_contributions"] = {"source": round(score, 6)}
+        if sung:
+            c["vocal_last"] = True
+        else:
+            c.pop("vocal_last", None)
         for disabled in ("session_mood", "bet_mood", "bet_intro", "start_moment"):
             c.pop(disabled, None)
         if best_reason:
@@ -632,7 +632,7 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         else:
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник"
         if sung:
-            c["why_pick"] += " · с вокалом: без вокала почти ничего нет"
+            c["why_pick"] += " · с вокалом: после всех без вокала"
         out.append(c)
     return out
 

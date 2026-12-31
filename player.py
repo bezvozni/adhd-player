@@ -277,7 +277,7 @@ def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
             rest.append(track)
     if reserve_explore and limit >= 4 and len(picked) < limit:
         picked_ids = {t['videoId'] for t in picked}
-        untried = next((t for t in scored if t['videoId'] not in picked_ids
+        untried = next((t for t in scored if t['videoId'] not in picked_ids and not t.get('vocal_last')
                         and (t.get('bet_components') or {}).get('source_n', 0) == 0
                         and not ((cluster_by_id.get(t['videoId']) or '') in seen_sources)
                         and not (diversity._a0(t) in seen_artists)), None)
