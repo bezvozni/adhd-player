@@ -39,7 +39,7 @@ lowers and Ctrl+click still raises, unless Windows lets the keys read the mouse 
 
 | Key | Tap | Hold |
 |---|---|---|
-| Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on | 600 ms: pause / resume |
+| Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: pause / resume |
 | Left Ctrl | louder by a third of what is left up to your level; counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points about every 90 ms) until you let go |
 | Both together | show the player window; keep holding to assign new keys | |
 
