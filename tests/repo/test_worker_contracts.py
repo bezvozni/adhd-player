@@ -644,7 +644,7 @@ def answer_keys(route, routes, lambdas=None, seen=None, followed=()):
         return answer_keys(route, routes, lambdas, forwarded, (*followed, answer))
     keys, unread = literal_answer_keys(function)
     bare = sorted(line for line, value in _answers(function) if value is None)
-    if bare:
+    if bare and len(function.args.args) >= 2:      # a handler (h, qs); a plain function's bare return is its value
         return keys, (f"{answer} ({path}) has a bare return at line(s) {', '.join(map(str, bare))} with no answer "
                       f"before it in its block, so GET {route} gets no answer there: answer before it (h._json(...)), "
                       f"or teach _answers() in {THIS} the new form")
@@ -1368,6 +1368,10 @@ class TestAnswersOnMadeUpFunctions(unittest.TestCase):
                           '        return\n    return h._json({"root": 2})\n')
         self.assertEqual(literal_answer_keys(g), ({"root"}, [5]))
         self.assertIn((5, None), list(_answers(g)))
+        with mock.patch(f"{__name__}.function_node", return_value=("server.py", self.function(
+                'def states():\n    if x:\n        return\n    return {"drive": 1}\n'))):
+            _, problem = answer_keys("/s", {"GET /s": "server.states"})
+        self.assertIn("other than a dict literal at line(s) 3", problem)
         logged = self.function('def f(h, x):\n    if x:\n        h._json({"ok": 1})\n        log("x")\n'
                                '        return\n    return h._json({"ok": 1})\n')
         self.assertEqual(literal_answer_keys(logged), ({"ok"}, []))
