@@ -291,7 +291,7 @@ class Keys:
     line with the worker's answer and how long it took; a hold leaves one when it starts and one when it ends (#340)."""
 
     def __init__(self, keys, *, send, volume, set_volume, show, hide, save, peek=lambda: None, unpeek=lambda: None,
-                 held=None, hold_ids=None, log=lambda line: None, clock=None):
+                 held=None, hold_ids=None, log=lambda line: None, clock=None, wall=None):
         self.vol, self.skip = keys
         self.send, self.volume, self.set_volume = send, volume, set_volume
         self.show, self.hide, self.save, self.log = show, hide, save, log
@@ -314,6 +314,7 @@ class Keys:
         self.hold_ids = hold_ids or itertools.count(int(time.time() * 1000))   # unique across restarts too
         self.replies = collections.deque()      # (what, outcome, ms) from the sending threads, taken on the next tick
         self.clock = clock or (lambda: time.monotonic() * 1000)
+        self.wall = wall or (lambda: time.time() * 1000)   # ms since the epoch, for the skip command's `at` (#448)
         self.said_until = 0                     # when the label with the answer to a tap goes
 
     def key_down(self, vk, now, handed=False):
@@ -631,7 +632,10 @@ class Keys:
 
     def _fire(self, vk, now=0):
         if vk == self.skip:
-            return self.send({"cmd": "altx"}, reply=self._reply("altx"))
+            # When the key went down, as wall-clock ms: the page tells a quick second tap (restore the previous track)
+            # by the presses, not by when the commands arrive, which a slow worker can bunch together (#445, #448).
+            at = round(self.wall() - (self.clock() - self.down_at.get(vk, self.clock())))
+            return self.send({"cmd": "altx", "at": at}, reply=self._reply("altx"))
         # Only the command: the worker's volume module raises (an older worker hands it to the page). The Windows
         # volume key presses that used to show Windows' flyout moved the volume themselves (#278).
         self.send({"cmd": "volup"}, reply=self._reply("volup"))
