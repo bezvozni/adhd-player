@@ -105,8 +105,8 @@ have shown which calls remain. Allowing all of shell now would also allow import
   an allowed module, so a file-level boundary needs its own test.
 - **Checked by the reviewer, not by a test:** rule 2 (one move, no behaviour change, the stub), rule 5 except the
   peek events that `tests/repo/test_module_boundaries.py` pins and the volume store key that the page tests use by
-  name (`Local\ADHDPlayerKeys` and the handover keys are not pinned), and the mocks and docs of rule 6. The music test does not follow a function that the module
-  defines and calls at load time.
+  name (`Local\ADHDPlayerKeys` and the handover keys are not pinned), and the mocks and docs of rule 6. The music
+  test does not follow a function that the module defines and calls at load time.
 
 ## Verification
 
