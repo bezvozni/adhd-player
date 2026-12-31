@@ -118,7 +118,8 @@ previous one (`test_player.cjs`).
   (README "Сохранённое поведение", "Browser startup checks"; `test_player.cjs`; `dev/check_player_startup.py`).
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
-- The time to first sound is logged once per page (`test_volume.py::first_sound_is_logged_once_per_page`).
+- The time to first sound is logged once per page, also when the page code is replaced in place (2.6, issue #101;
+  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`).
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
