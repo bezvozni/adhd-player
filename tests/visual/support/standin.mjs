@@ -120,12 +120,13 @@ const stillOf = (video, name) => {
 };
 // It speaks the messages of YouTube's player: it says it is ready, that it plays once it is told to, and how sharp its
 // stream is, as an event or, for the live video, among its facts: YouTube does both. `quality` is that, or a list of [ms after the start, quality] for a stream that climbs or drops; null: it
-// never says.
+// never says. A video that `fails` answers error 150 instead, as a label's video does when it may not be embedded.
 const streams = (quality = 'hd1080') => quality === null ? [] : Array.isArray(quality) ? quality : [[0, quality]];
 const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
 <script>window.commands=[];const plan=${JSON.stringify(streams(video.quality))};let begun=false;
 onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
 const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
+if(m.event==='listening'&&${!!video.fails})return say('onError',150);
 if(m.event==='listening'){say('initialDelivery',{playbackQuality:'unknown'});say('onReady',null)}if(m.func==='playVideo'){say('onStateChange',1);if(!begun){begun=true;for(const [after,quality] of plan)setTimeout(()=>{window.quality=quality;${video.id.includes('Live') ? "say('infoDelivery',{currentTime:1,playbackQuality:quality})" : "say('onPlaybackQualityChange',quality)"}},after)}}if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
 
 const wavs = new Map();

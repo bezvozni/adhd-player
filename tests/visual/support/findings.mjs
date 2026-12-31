@@ -38,7 +38,7 @@ function read(text, title) {
       seed: Number(walk[1]), after: walk[2], seen: walk[3], steps: walk[4].split('\n').map((line) => line.trim()), repeat: walk[5].trim() }));
   }
   // layout.spec.mjs (#378): one finding for a state and a claim, whatever window sizes show it.
-  const layout = /the layout of "([^"]+)" in a window of (\d+×\d+ on \d+×\d+) \((\w+)\) uses its room well \(([^\n]*)\)/.exec(text);
+  const layout = /the layout of "([^"]+)" in a window of (\d+×\d+ on \d+×\d+(?: at [\d.]+×)?) \((\w+)\) uses its room well \(([^\n]*)\)/.exec(text);
   if (layout) return claimsIn(text).map(({ claim, why }) => ({ key: `layout:${layout[1]}|${claim}`, kind: 'layout', name: layout[1], claim, why, size: layout[2], seen: `${layout[2]} window: ${layout[4]}` }));
   const picture = /the picture of the state "([^"]+)"/.exec(text);
   if (picture) return [{ key: `picture:${picture[1]}`, kind: 'picture', name: picture[1], why: /(\d+ pixels[^\n]*different)/.exec(text)?.[1] ?? 'the picture differs from its baseline' }];

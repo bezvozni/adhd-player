@@ -95,3 +95,14 @@ test('a marked claim that holds now opens no issue: the pull request that fixed 
     '+   "the window has no large empty area: holds now, so issue #382 looks fixed. Remove its mark from layout.spec.mjs.",\n+ ]' }] }] }] }] }] };
   assert.deepEqual(findingsFrom(report), []);
 });
+
+// #407: a dense screen is part of the size, so its finding says how to repeat it at that density.
+test('a layout finding on a dense screen names its density', () => {
+  const report = { suites: [{ title: '1920×1040 on 1920×1080 at 2×', specs: [{ title: 'the music video is large', tests: [{ projectName: 'layout', status: 'unexpected', results: [{ errors: [{ message:
+    'Error: the layout of "the music video is large" in a window of 1920×1040 on 1920×1080 at 2× (timeline) uses its room well (timeline · empty 6.2%)\n\n- Array []\n+ Array [\n' +
+    '+   "no picture or video is drawn larger than its source: screen-poster (hqdefault) is drawn 3.48 times larger than its source, 480 px wide",\n+ ]' }] }] }] }] }] };
+  const [finding] = findingsFrom(report);
+  assert.equal(finding.key, 'layout:the music video is large|no picture or video is drawn larger than its source');
+  assert.deepEqual(finding.sizes, ['1920×1040 on 1920×1080 at 2×']);
+  assert.match(plan([finding], [])[0].body, /npx playwright test layout -g "1920×1040 on 1920×1080 at 2×"/);
+});

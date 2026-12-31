@@ -95,11 +95,12 @@ not a step of the walks yet (issue #138; #79 and #92, which it would have report
 
 ## The window's layout
 
-The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty
-space, nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens five states (a track
-plays, the music video is large, the listener pauses, a long title, waiting for the first track) in a sweep of
-window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged. Every state
-stands early in its track, before the current track's card starts to slide out, which drops its rows by design.
+The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty space,
+nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens six states (a track plays, the
+music video is large, the music video cannot play, the listener pauses, a long title, waiting for the first track)
+in a sweep of window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged.
+Every state stands early in its track, before the current track's card starts to slide out, which drops its rows by
+design.
 `support/layout.mjs` measures in the page what can be seen and judges it:
 
 - **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
@@ -110,12 +111,17 @@ stands early in its track, before the current track's card starts to slide out, 
 - **the page fits the window**;
 - **a video shows no black bars**: a playing video's frame leaves at most 2% of its screen uncovered (#376). Bars
   inside a video's own picture the page pushes out of the screen itself (#380); from outside the frame they cannot
-  be seen.
+  be seen;
+- **no picture or video is drawn larger than its source** (`support/sharp.mjs`, #408), judged here too. Three fixed
+  sizes stand on dense screens (1920×1040 and 400×1040 at 2×, 1280×720 at 1.5×), drawn sizes draw a density, and
+  the state "the music video cannot play" (the stand-in's video answers error 150, `fails`) keeps a screen's still in
+  place of its video (#407, #416). A mark's `fixed` names its sizes as they are written, with screen and density.
 
 ```
 npx playwright test layout                                      # the fixed sizes
 LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout         # and four sizes drawn from a seed
 npx playwright test layout -g "1100×620 on 1920×1080"           # one size
+npx playwright test layout -g "at 2×"                           # the dense screens
 ```
 
 Every test leaves its measures as `layout.json` and a one-line score in the run's summary, and a failing one leaves
