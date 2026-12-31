@@ -603,6 +603,78 @@ class TapLog(unittest.TestCase):
                          "a release while the reassign prompt shows leaves no line")
 
 
+
+class UnheardPresses(unittest.TestCase):
+    """#470: a press that never reached the keys says where it was lost."""
+
+    def test_a_player_key_the_keyboard_holds_with_no_event_is_logged_once_with_the_program_in_front(self):
+        for vk, name in ((P, "skip"), (Q, "volume")):
+            with self.subTest(name):
+                r = Rig(answer=NEW)
+                r.k.front = "claude.exe"
+                r.real.add(vk)                                     # the keyboard has it down; no key_down came
+                r.run(300)
+                r.real.discard(vk)
+                r.run(60)
+                self.assertEqual(r.lines, [f"press {name} unheard: the keyboard shows it down, but no key event came "
+                                           "(in front: claude.exe)"])
+                self.assertEqual(r.sent, [], "an unheard press does nothing")
+                r.real.add(vk)                                     # the next unheard press: one more line
+                r.run(60)
+                self.assertEqual(len(r.lines), 2)
+
+    def test_a_heard_press_and_a_single_tick_leave_no_unheard_line(self):
+        r = Rig(answer=NEW)
+        r.press(P)
+        r.press(Q)
+        r.real.add(P)                                              # down for one tick only
+        r.run(30)
+        r.real.discard(P)
+        r.run(90)
+        self.assertEqual(r.notes, [])
+        self.assertEqual(r.sent, ["altx", "volup"])
+
+    def test_no_program_name_when_none_is_known(self):
+        r = Rig()
+        r.real.add(P)
+        r.run(60)
+        self.assertEqual(r.lines, ["press skip unheard: the keyboard shows it down, but no key event came"])
+
+    def test_without_the_real_keyboard_nothing_is_unheard(self):
+        k = K.Keys(K.DEFAULTS, send=lambda body, reply=None: None, show=lambda t, f: None, hide=lambda: None,
+                   save=lambda keys: None, log=self.fail)
+        k.tick(30)
+        k.tick(60)
+
+
+class FrontLine(unittest.TestCase):
+    """#470: one keys.log line when a program run as administrator comes to the front, saying what the helper does."""
+
+    def test_an_ordinary_program_says_nothing(self):
+        self.assertIsNone(K.front_line("claude.exe", False, False, False))
+
+    def test_an_administrator_program_with_the_helper_off_names_the_tray_item(self):
+        line = K.front_line("claude.exe", True, False, False)
+        self.assertEqual(line, "in front: claude.exe runs as administrator: the administrator helper is off, so the "
+                               "player keys do nothing there; turn it on in the tray menu, Клавиши поверх окон "
+                               "администратора")
+
+    def test_the_helper_running_or_installed_and_unreadable_rights(self):
+        self.assertTrue(K.front_line("x.exe", True, True, True).endswith(
+            "the administrator helper is running and hands the player keys over"))
+        self.assertTrue(K.front_line("x.exe", True, False, True).endswith(
+            "the administrator helper is turned on but not running yet"))
+        self.assertTrue(K.front_line("", None, True, True).startswith(
+            "in front: a program has rights these keys cannot read (mostly: runs as administrator)"))
+
+    def test_run_watches_the_front_every_tick_before_the_keys_tick(self):
+        """run() is Windows only: the program in front is known before the tick that may log an unheard press."""
+        run = Path(K.__file__).read_text(encoding="utf-8").split("\ndef run(", 1)[1]
+        timer = run.split("elif msg == WM_TIMER:", 1)[1]
+        self.assertLess(timer.index("watch_front(now)"), timer.index("keys.tick(now)"))
+        self.assertIn("keys.front = name", run)
+
+
 class KeysLogFile(unittest.TestCase):
     """keys.log stays small: at its cap it moves to keys.log.1, one older file kept, as cache/volume.log does."""
 

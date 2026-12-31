@@ -855,7 +855,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   another key (0x41) went down while it was held`, `... both player keys were down`; the volume key leaves none, since
   every Ctrl+C would, and a long press of it leaves none either. So a skip press with no line never reached the keys (Windows gave it to an administrator window
   without the helper, or another program took it first), a volume press with no line never reached them or another key
-  or the mouse cancelled it, and a line with `no answer` or a long time says the worker was too slow. At 1 MB the file moves to `keys.log.1` (`test_keys.py`
+  or the mouse cancelled it, and a line with `no answer` or a long time says the worker was too slow. Since #470 a
+  player key the keyboard shows down on two ticks in a row with no key event for it leaves `press skip unheard: the
+  keyboard shows it down, but no key event came (in front: <program>)` (another program took the press before Raw
+  Input), and a program run as administrator (or whose rights the keys cannot read) coming to the front leaves one
+  line, at most every 10 minutes per program, saying whether the administrator helper hands the keys over or is off
+  (then: turn it on in the tray menu) (`test_keys.py` `UnheardPresses`, `FrontLine`). At 1 MB the file moves to `keys.log.1` (`test_keys.py`
   `TapLog`, `KeysLogFile`, `test_a_skip_press_that_ends_without_a_tap_says_why`).
 - **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
   Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
