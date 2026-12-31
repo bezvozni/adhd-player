@@ -122,7 +122,7 @@ and outcome (slow, or failed with that error) every 10 s at most; the next one e
 polls (`GET /api/cmd`, `GET /api/volume/state`, and an older page's `GET /api/volume-wait`) and `GET /api/audio` write
 none, so the time to the audio's headers is not in these lines (for a track start the `player: start` line below has it,
 as `served=`). A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
-queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
+queue, when tried), `remembered` (a page's first ask answered from the options offered last, #396), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
 `retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
 that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
 the Drive sign-in state. After a new database's first request the page's `/api/next` writes nothing, so another
@@ -341,6 +341,11 @@ handler does, so time before that (the connection, the thread start) shows only 
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
+- A page's first ask (no current track) is answered from the options the worker offered last, kept in
+  `cache/last-options.json`, without what was served or played since (`_blocked`), what started meanwhile and what has
+  no audio any more. In single-track mode nothing is committed, so the quick view had nothing to serve, and the first
+  track after the player opened waited 13-99 s for a full selection. With nothing left, or no file, the selection runs
+  as before; the page's next ask runs a fresh one (#396; `test_first_ask_remembered.py`).
 - A busy selector serves existing commitments without writing (`busy_selector_serves_existing_playable_commitments_without_writes`,
   `startup_uses_committed_audio_while_a_writer_is_active`).
 
