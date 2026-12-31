@@ -713,6 +713,33 @@ class TapLog(unittest.TestCase):
         r.run(30)
         self.assertEqual(len([line for line in self.commands(r) if "ended" in line]), 1)
 
+    def test_voldowns_dropped_as_stale_are_counted_apart(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(600)                                      # voldowns 1 and 2
+        r.answer_now(K.DROPPED, cmd="voldown")          # what Sender replies for a voldown it dropped
+        r.up(Q)
+        r.answer_now({"ok": True, "volume": "owner", "steps": 0}, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 90 ms: 2 voldown sent, 2 of them dropped "
+                                               "as stale, 0 answered, 0 taken by the volume module (0 steps down), slowest answer 0 ms")
+
+    def test_the_wait_for_a_volcancel_runs_from_the_last_answer_read(self):
+        # A slow worker works through earlier holds' volcancels first: while their answers keep coming, this hold's
+        # line waits for its own answer instead of saying it never came.
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(510)
+        r.up(Q)                                         # hold 1 ends at 510; its voldown and volcancel wait
+        r.run(K.END_WAIT_MS - 1000)
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"}, cmd="voldown")
+        r.run(K.END_WAIT_MS - 1000)                     # past the end + END_WAIT_MS, but not past the last answer's
+        self.assertEqual(self.commands(r), ["hold volume 1 started"])
+        r.answer_now({"ok": True, "volume": "owner", "steps": 1}, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                               "1 taken by the volume module (1 steps down), slowest answer 7980 ms")
+
     def test_a_late_answer_of_an_earlier_hold_counts_for_that_hold(self):
         r = Rig(answer=lambda body: LATER)
         r.down(Q)
@@ -1785,15 +1812,17 @@ class Sending(unittest.TestCase):
         send, replies = K.Sender(self.worker(slow=down[0])), []
         send(down[0], reply=lambda outcome: replies.append(1))
         self.assertTrue(self.started.wait(5))                      # the first voldown is with a slow worker
-        send(down[1], reply=lambda outcome: replies.append(2))
-        send(down[2], reply=lambda outcome: replies.append(3))
+        self.outcomes = []
+        send(down[1], reply=lambda outcome: (replies.append(2), self.outcomes.append(outcome)))
+        send(down[2], reply=lambda outcome: (replies.append(3), self.outcomes.append(outcome)))
         send(cancel)
         threading.Event().wait(0.1)
         self.assertEqual(self.arrived, [down[0]])                  # nothing reaches the worker before its answer
         self.go.set()
         self.settle(2)
         self.assertEqual(self.arrived, [down[0], cancel])          # the stale voldowns 2 and 3 were dropped
-        self.assertEqual(replies, [1])                             # a dropped voldown never answers
+        self.assertEqual(replies, [2, 3, 1])                       # a dropped voldown is told so at once ...
+        self.assertEqual(self.outcomes[:2], [K.DROPPED, K.DROPPED])  # ... and never reaches the worker
 
     def test_a_volcancel_is_never_dropped_and_a_newer_voldown_replaces_a_waiting_one(self):
         first = {"cmd": "voldown", "hold": 1, "n": 4}
@@ -1835,12 +1864,14 @@ class Sending(unittest.TestCase):
         send(first, reply=replies.append)
         self.assertTrue(started.wait(5))
         later = [{"cmd": "volcancel", "hold": 1}, {"cmd": "voldown", "hold": 2, "n": 1}]
-        send(later[0])
+        cancelled = []
+        send(later[0], reply=cancelled.append)
         send(later[1], reply=replies.append)
         go.set()
         self.settle(2)
         self.assertEqual(self.arrived, [first, later[1]])
         self.assertEqual(replies, [K.REFUSED, K.REFUSED])
+        self.assertEqual(cancelled, [K.REFUSED])                   # the dropped volcancel is told there is no worker
         send({"cmd": "volcancel", "hold": 2})                      # it was not waiting during a refusal: it goes
         self.settle(3)
         self.assertEqual(self.arrived[2:], [{"cmd": "volcancel", "hold": 2}])

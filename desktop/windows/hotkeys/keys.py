@@ -81,9 +81,12 @@ NO_PAGE = "no player page open"
 SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL, "no_room": NO_ROOM,
         "windows_unknown": None}
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
+DROPPED = "dropped"                    # Sender's reply for a voldown it dropped as stale: it never went out
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
 # A hold's end line waits for the answer to its volcancel, which comes after the answers to its voldowns (one thread
-# sends them in order): at most one voldown still on its way and the volcancel, each up to ANSWER_S.
+# sends them in order). Ahead of it there may be a voldown on its way and earlier holds' volcancels, each up to
+# ANSWER_S, so the wait runs from the last answer the keys read: while answers keep coming, the worker is working
+# through that queue.
 END_WAIT_MS = 2 * ANSWER_S * 1000 + 1000
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
 # A held key repeats (only the key pressed last), and the helper hands the repeats over too. With the usual keyboard
@@ -254,7 +257,10 @@ def hold_text(lowering, cancelled=UNANSWERED):
     how long the key was held, what the worker answered to the voldowns (a voldown the Sender dropped as stale was
     never sent), how many the volume module took (said "lowering"), and the steps it moved Windows down by, which the
     answer to the volcancel tells ("steps"; an older worker does not)."""
-    parts = [f"{lowering['n']} voldown sent", f"{lowering['answered']} answered"]
+    parts = [f"{lowering['n']} voldown sent"]
+    if lowering["dropped"]:
+        parts.append(f"{lowering['dropped']} of them dropped as stale")
+    parts.append(f"{lowering['answered']} answered")
     if lowering["silent"]:
         parts.append(f"{lowering['silent']} no answer")
     if lowering["refused"]:
@@ -297,6 +303,7 @@ class Keys:
         # own steps, lowering here)}
         self.lowering = None
         self.ending = {}                        # hold id -> a hold that has ended, until its volcancel is answered
+        self.last_reply = 0                     # when the keys last read an answer to any command (END_WAIT_MS)
         self.paused_by_hold = False
         self.assigning, self.assigned = False, []
         self.handed = set()                     # presses from the administrator helper, until both keys are up
@@ -417,9 +424,10 @@ class Keys:
         the label with the answer to a tap, hold-to-lower, hold-to-pause and the reassign countdown."""
         while self.replies:
             what, outcome, ms = self.replies.popleft()
+            self.last_reply = now
             self._answered(what, outcome, now, ms)
         for hold, ended in list(self.ending.items()):
-            if now >= ended["ended"] + END_WAIT_MS:
+            if now >= max(ended["ended"], self.last_reply) + END_WAIT_MS:
                 del self.ending[hold]
                 self.log(hold_text(ended))
         self._check_held(now)
@@ -491,6 +499,9 @@ class Keys:
         lowering = self.lowering
         counted = lowering if lowering and lowering["id"] == what else self.ending.get(what)
         if counted:                             # an answer to one of its voldowns, also one read after the release
+            if outcome is DROPPED:              # never went out: no answer to wait for or to time
+                counted["dropped"] += 1
+                return
             counted["slowest"] = max(counted["slowest"], ms)
             if outcome is None:
                 counted["silent"] += 1
@@ -641,7 +652,7 @@ class Keys:
             self.tap.discard(self.vol)          # the release is not a tap
             lowering = self.lowering = {"id": next(self.hold_ids), "n": 0, "here": False, "last": None,
                                         "since": now, "ended": None, "answered": 0, "silent": 0, "refused": 0,
-                                        "taken": 0, "slowest": 0, "steps": 0}
+                                        "dropped": 0, "taken": 0, "slowest": 0, "steps": 0}
             self.log(f"hold volume {lowering['id']} started")
             self._show(QUIETER, 0)
         if lowering["last"] is None or now - lowering["last"] >= LOWER_EVERY_MS:
@@ -732,8 +743,9 @@ class Sender:
     sending thread. A tap, a skip or a pause goes out on a thread of its own. A hold's commands (IN_ORDER) go out one
     after another from a single thread, so a volcancel never reaches the worker before the voldown sent ahead of it
     (the volume module would take that voldown for a new hold). A voldown still waiting to go when a newer voldown or
-    a volcancel comes is dropped, with no reply: what it says is stale. A volcancel is dropped only when a delivery
-    finds no worker (REFUSED): there is nothing to cancel then, and the next hold need not wait behind it."""
+    a volcancel comes is dropped, and its reply says DROPPED: what it says is stale. A volcancel is dropped only when
+    a delivery finds no worker, and its reply says REFUSED: there is nothing to cancel then, and the next hold need
+    not wait behind it. So every command with a reply gets exactly one (the keys' hold line counts them)."""
 
     def __init__(self, deliver=None):
         self.deliver = deliver or post
@@ -746,6 +758,7 @@ class Sender:
             threading.Thread(target=self._send, args=(body, reply), daemon=True).start()
             return
         with self.ready:
+            dropped = [item for item in self.waiting if item[0].get("cmd") == "voldown"]
             kept = [item for item in self.waiting if item[0].get("cmd") != "voldown"]
             self.waiting.clear()
             self.waiting.extend(kept)
@@ -754,16 +767,24 @@ class Sender:
                 self.thread = threading.Thread(target=self._in_order, daemon=True)
                 self.thread.start()
             self.ready.notify()
+        for _, stale in dropped:
+            if stale:
+                stale(DROPPED)
 
     def _send(self, body, reply):
         outcome = self.deliver(body)
+        dropped = []
         if outcome is REFUSED:                  # no worker: nothing to cancel
             with self.ready:
+                dropped = [item for item in self.waiting if item[0].get("cmd") == "volcancel"]
                 kept = [item for item in self.waiting if item[0].get("cmd") != "volcancel"]
                 self.waiting.clear()
                 self.waiting.extend(kept)
         if reply:
             reply(outcome)
+        for _, cancelled in dropped:
+            if cancelled:
+                cancelled(REFUSED)
 
     def _in_order(self):
         while True:

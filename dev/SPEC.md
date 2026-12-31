@@ -778,8 +778,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   raised, 140 ms`), of the skip key (`tap skip: ok, 35 ms`) and every pause (`pause: ...`) leaves one line with the
   worker's answer (`no worker`, `no answer`, `error ...`, and `no volume module` when an older worker or no volume
   module answered a volume command) and how long it took; a hold leaves one line when it starts and one once the
-  worker answered its `volcancel` (or 9 s after the release, `END_WAIT_MS`, with `volcancel not answered`): how long
-  the key was held after the hold began, the voldowns sent, answered, timed out (`no answer`) and refused (`no
+  worker answered its `volcancel` (or, with `volcancel not answered`, 9 s after the release or the last answer the
+  keys read, whichever is later, `END_WAIT_MS`): how long the key was held after the hold began, the voldowns sent,
+  the ones the keys dropped as stale before they went out, answered, timed out (`no answer`) and refused (`no
   worker`), how many the volume module took (answered `lowering`) and the steps it moved Windows down by (the
   `steps` of its `volcancel` answer), the slowest answer, and the steps the keys took themselves when they lower
   Windows. So a press with no line never reached the keys as a tap (Windows gave it
