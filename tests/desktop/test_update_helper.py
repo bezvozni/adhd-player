@@ -4,14 +4,14 @@ music.py only notes how it was started.
 
 The helper is the one piece that runs while no worker does: when it fails, the player stays silent until the listener
 restarts it (#294). Step 4 of the plan (#374) made it wait for the old process, keep its own log, never import music,
-and try a failed start once more."""
+and try a failed start once more (unit cases of the start itself: test_updates.py::WorkerStart)."""
 import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 from tests.paths import CACHE, ROOT
 
 # A stand-in music.py: notes each start in started.json (the last) and starts.json (all), and exits with the next code
-# of exit-codes.json (0 when there is none left), saying "boom" on stderr when that code is not 0.
+# of exit-codes.json (0 when there is none left).
 FAKE_MUSIC = '''import json, os, sys, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
@@ -23,8 +23,6 @@ codes = here / "exit-codes.json"
 left = json.loads(codes.read_text()) if codes.exists() else []
 code = left.pop(0) if left else 0
 codes.write_text(json.dumps(left))
-if code:
-    print("boom", file=sys.stderr)
 sys.exit(code)
 '''
 
@@ -144,7 +142,6 @@ class RestartHelper(unittest.TestCase):
         (self.root / "exit-codes.json").write_text("[1]")
         self.short_helper()
         self.assertEqual(len(self.starts()), 2)
-        self.assertIn("boom", (self.root / "cache" / "update" / "worker-start.err").read_text())
         self.assertIn("the worker exited with 1", self.log())
 
     def test_it_stops_after_the_second_failed_start(self):

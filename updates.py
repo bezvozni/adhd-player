@@ -581,16 +581,14 @@ def _ours(answer, pid, root=HERE):
 def _start_worker(log, root=HERE, tries=2):
     """Start music.py ensure-worker and wait until it answers /api/ping with this folder and its own pid. A start that
     exits with an error is tried once more; one that exits cleanly found another worker running. A slow start is
-    never killed. Its stderr goes to cache/update/worker-start.err."""
+    never killed. Its std handles are not redirected, as the exe starts it: a hidden worker with no stdout writes its
+    errors to cache/worker.err and keeps its child processes' consoles hidden (worker._prepare_process,
+    desktop.hide_child_consoles), both of which a redirected handle would turn off."""
     import desktop
     flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
-    errors = root / "cache" / "update" / "worker-start.err"
     for attempt in range(1, tries + 1):
-        errors.parent.mkdir(parents=True, exist_ok=True)
-        with open(errors, "ab") as err:
-            child = subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(root / "music.py"), "ensure-worker"],
-                                     cwd=root, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=err)
+        child = subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(root / "music.py"), "ensure-worker"],
+                                 cwd=root, creationflags=flags, close_fds=True)
         log(f"restart: started the worker (try {attempt}), pid {child.pid}")
         end = time.monotonic() + START_WAIT
         while time.monotonic() < end:
@@ -603,7 +601,7 @@ def _start_worker(log, root=HERE, tries=2):
                 log("restart: another worker runs" if running else "restart: the worker ended at once without an error")
                 return running
             if code is not None:
-                log(f"restart: the worker exited with {code} (see cache/update/worker-start.err)")
+                log(f"restart: the worker exited with {code} (see cache/worker.err)")
                 break
             time.sleep(1)
         else:
@@ -621,17 +619,32 @@ def _restart_main(pid, root=HERE, log=None):
     import desktop
     lock = root / "cache" / "worker.lock"
     log(f"restart: waiting for worker {pid or '(none named)'}")
+    # A pid Windows gave to another process since the old worker ended keeps this wait going to its end: silence for
+    # HELPER_WAIT, never for good.
     end = time.monotonic() + HELPER_WAIT
-    while time.monotonic() < end and (_pid_alive(pid) or desktop.is_locked(str(lock))):
+    while time.monotonic() < end:
+        try:
+            if not (_pid_alive(pid) or desktop.is_locked(str(lock))):
+                break
+        except OSError as error:
+            log(f"restart: could not look at the old worker: {error}")
+            break
         time.sleep(0.25)
-    held = desktop.single_instance(str(lock))
+    try:
+        held = desktop.single_instance(str(lock))
+    except OSError as error:   # the lock file cannot be opened: start anyway, ensure-worker finds a running worker
+        log(f"restart: could not take the worker lock ({error}); starting the worker without the packages step")
+        return _start_worker(log, root)
     if held is None:
         log(f"restart: the worker lock is still held after {HELPER_WAIT} s: a worker runs, so none is started")
         return False
     try:
         if _pid_alive(pid):
             log(f"restart: worker {pid} still runs after {HELPER_WAIT} s but holds no lock; going on")
-        sync_packages(root=root, log=log)
+        try:
+            sync_packages(root=root, log=log)
+        except Exception as error:   # it catches its own failures; anything else must not stop the start
+            log(f"restart: packages step failed: {type(error).__name__}: {error}")
     finally:
         try:
             desktop.unlock_handle(held)   # Windows lets a closed file's lock go only after a while

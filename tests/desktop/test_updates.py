@@ -743,5 +743,84 @@ class Packages(unittest.TestCase):
         self.assertFalse(desktop.is_locked(str(lock)), "the lock is free again for the new worker")
 
 
+class WorkerStart(unittest.TestCase):
+    """The restart helper's start of the new worker (updates._start_worker, #374), with Popen and /api/ping stood in."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "player"
+        (self.root / "cache").mkdir(parents=True)
+        self.children, self.lines, self.answers = [], [], []
+        self.codes = []          # what each started child's poll() says, one list per child
+        self.clock = [0.0]
+
+        def popen(argv, **kwargs):
+            child = mock.Mock(pid=4000 + len(self.children), kwargs=kwargs, argv=argv)
+            codes = iter(self.codes[len(self.children)] if len(self.codes) > len(self.children) else [])
+            child.poll.side_effect = lambda: next(codes, None)
+            self.children.append(child)
+            return child
+
+        def sleep(seconds):
+            self.clock[0] += seconds
+        patches = [mock.patch.object(updates.subprocess, "Popen", side_effect=popen),
+                   mock.patch.object(updates, "_ping", side_effect=lambda: self.answers.pop(0) if self.answers else None),
+                   mock.patch.object(updates, "time", mock.Mock(sleep=sleep, monotonic=lambda: self.clock[0]))]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+
+    def start(self):
+        return updates._start_worker(self.lines.append, self.root)
+
+    def test_its_std_handles_stay_as_the_exe_leaves_them(self):
+        # A redirected handle gives a pythonw worker a stdout, which turns off cache/worker.err and the hidden consoles
+        # of its child processes (worker._prepare_process, desktop.hide_child_consoles).
+        self.answers = [{"pid": 4000, "root": str(self.root)}]
+        self.assertTrue(self.start())
+        kwargs = self.children[0].kwargs
+        self.assertFalse({"stdin", "stdout", "stderr"} & set(kwargs), kwargs)
+        self.assertEqual(self.children[0].argv[-2:], [str(self.root / "music.py"), "ensure-worker"])
+
+    def test_only_this_folders_worker_with_the_new_pid_counts(self):
+        self.answers = [{"pid": 4000, "root": str(self.root.parent / "other")}, {"pid": 99, "root": str(self.root)},
+                        None, {"pid": 4000, "root": str(self.root / "cache" / "..")}]
+        self.assertTrue(self.start())
+        self.assertEqual(len(self.children), 1)
+        self.assertIn("restart: the new worker answers", self.lines)
+
+    def test_a_clean_exit_with_the_lock_held_means_another_worker_runs(self):
+        import desktop
+        self.codes = [[None, 0]]
+        with mock.patch.object(desktop, "is_locked", return_value=True):
+            self.assertTrue(self.start())
+        self.assertEqual(len(self.children), 1, "no second start beside a running worker")
+
+    def test_a_clean_exit_with_no_lock_is_not_tried_again(self):
+        import desktop
+        self.codes = [[0]]
+        with mock.patch.object(desktop, "is_locked", return_value=False):
+            self.assertFalse(self.start())
+        self.assertEqual(len(self.children), 1)
+
+    def test_a_slow_start_is_left_running(self):
+        self.assertFalse(self.start())
+        self.assertEqual(len(self.children), 1)
+        self.children[0].kill.assert_not_called()
+        self.children[0].terminate.assert_not_called()
+        self.assertGreaterEqual(self.clock[0], updates.START_WAIT)
+
+    def test_a_lock_file_that_cannot_be_opened_still_starts_the_worker(self):
+        import desktop
+        with mock.patch.object(updates, "_pid_alive", return_value=False), \
+             mock.patch.object(desktop, "is_locked", return_value=False), \
+             mock.patch.object(desktop, "single_instance", side_effect=PermissionError("in use")), \
+             mock.patch.object(updates, "sync_packages") as packages:
+            self.answers = [{"pid": 4000, "root": str(self.root)}]
+            self.assertTrue(updates._restart_main("1", root=self.root, log=self.lines.append))
+        packages.assert_not_called()
+        self.assertEqual(len(self.children), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
