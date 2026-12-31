@@ -3832,6 +3832,12 @@ async function testTracksPlayFromMemory(){
   assert.equal(wh.run('cur.videoId'),'b'); assert.deepEqual(JSON.parse(wh.run('JSON.stringify([hb.volume===gainLinear(),hb.volume<1,!!hb.warming])')),[true,true,false],'The end makes it heard, at the new gain');
   wh.run('hb.listeners.playing()');
   assert.deepEqual(JSON.parse(wh.run('JSON.stringify([hb.paused,started])')),[false,true],'and its sound starts the track rather than pausing it');
+  wh.tick(2000);
+  assert.deepEqual(JSON.parse(wh.run('JSON.stringify([hb.paused,hb.volume===gainLinear(),started])')),[false,true,true],
+    'The waking timer leaves a track that plays for real alone');
+  // A replay after an undo wakes the next file again; a file held only in the last seconds still wakes.
+  wk.run('nb.warmedNext=true; B.local.load(cur)');
+  assert.equal(wk.run('nb.warmedNext'),false,'Loading a track again lets it wake its next file');
   // A file that never sounds stops waking after 2 s.
   const wn=page(); wn.run('exploration=null');
   await wn.run('play()'); await drain(); await wn.answer('b');
@@ -3840,6 +3846,14 @@ async function testTracksPlayFromMemory(){
   assert.equal(wn.run('!!never.warming'),true);
   wn.tick(2000);
   assert.deepEqual(JSON.parse(wn.run('JSON.stringify([!!never.warming,never.paused,never.volume===gainLinear()])')),[false,true,true]);
+  // A next file held only in the last three seconds still wakes.
+  const wl=page(); wl.run('exploration=null');
+  await wl.run('play()'); await drain();
+  wl.run('X.audio.currentTime=98; X.audio.listeners.timeupdate()');
+  await wl.answer('b');
+  wl.run("var late=B.local.files.get('b'), latePlays=0; const lp=late.play; late.play=function(){ latePlays++; return lp.call(this) }");
+  wl.run('X.audio.currentTime=98.5; X.audio.listeners.timeupdate()');
+  assert.equal(wl.run('latePlays'),1,'A file held in the last seconds still wakes');
   // A track that is not held does not wake: it would begin loading.
   const ws=page(); ws.run('exploration=null');
   await ws.run('play()'); await drain();
