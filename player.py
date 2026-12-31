@@ -595,6 +595,11 @@ def on_event(e):
     # while one is unanswered, so an event must not wait for a selection in flight. Each step is one short
     # transaction, begun and committed under music._lock; the selection reads and writes the same rows under
     # music._lock too, so neither sees half of the other's step.
+    if e.get("kind") == "stalled":
+        # The page gave up waiting for this track's audio and played a buffered one first (issue #98). Nothing was
+        # heard and the listener did nothing: no skip, no reward, no ban. The track stays queued and eligible (H1).
+        music.log(f"player: stalled, its audio did not start  {e.get('artists')} — {e.get('title')}")
+        return
     con = music.db()
     _tables(con)
     kind, vid = e.get("kind"), e.get("videoId") or ""
