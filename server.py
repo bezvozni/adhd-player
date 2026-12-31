@@ -429,7 +429,9 @@ def post_event(h, body):
 
 def post_cmd(h, body):
     """A command from the keys. The volume commands go to the volume owner, whose answer says "volume": "owner" and
-    what it did; every other command goes to the active page."""
+    what it did; every other command goes to the active page. Each one keeps a worker update from its quiet moment
+    for a few seconds (updates.quiet)."""
+    page_bus.key_command()
     owner = volume_owner.running()
     if owner and body.get("cmd") in volume_owner.COMMANDS:
         try:

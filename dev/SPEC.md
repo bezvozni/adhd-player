@@ -935,8 +935,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Tray menu (all non-web controls live here): show/hide, sign in to GitHub, YouTube Music (WebView2 window, cookies
   to `state/accounts/cookies.json`, which win over Firefox) and Google Drive; updates and auto-update toggles; start
   with Windows; open the player folder; quit. Hover shows the current track.
-- **Self-update:** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; between
-  tracks; the new exe starts with `--replace` and waits for the old one.
+- **Self-update:** from GitHub Releases `exe-<sha12>` published by CI when the shell changes; the new exe starts with
+  `--replace` and waits for the old one. The automatic swap waits for the worker's `boundary_at`, which nothing stamps
+  since #368, so only the tray's manual exe update swaps it until the exe batch of #330 (13).
 - Flags: `--background`, `--root <folder>`, `--extract-only`, `--prepare`, `--no-window [--wait N]`, `--replace`.
 - **Gaps:** the style model (sentence-transformers, about 1 GB) is not
   downloaded, so style scoring does not run in the exe. The exe is unsigned.
@@ -958,9 +959,26 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Settings in `state/update-settings.json`:
   - `auto_web` (on by default): commits that change only the page, app files, docs or tests apply at once; the open
     page swaps itself (2.6).
-  - `auto_core` (off by default): Python changes apply at the next track boundary (right after an end or a skip),
-    then the worker restarts.
-  - `auto_exe`: the exe updates itself from Releases between tracks.
+  - `auto_core` (off by default): Python changes apply, and the worker restarts, at the player's start or at a quiet
+    moment, never in the middle of a track and never at a track change (#368, the plan in #330; the owner hardly ever
+    pauses, so the start is the main moment, 2026-12-31). The first check runs as soon as the worker starts, and
+    again at each look while it fails in the first `BOOT_WINDOW` (no network yet). Both moments count from the moment
+    the worker's server listens (`updates.serving`, after the database preparation, #89). At the start: a worker update
+    found in the first `BOOT_WINDOW` (180 s) before any page has said its music sounds to this worker applies once the
+    server has listened `BOOT_GRACE` (8 s), so a page that kept playing across a worker restart has polled again
+    (it retries every 3 s); it is looked at once more after the download and before the first write, and a page that
+    began to sound meanwhile leaves it waiting with nothing written. A guest page never says that it sounds, here as
+    for the button. Known residuals until the page reports its pauses and the staged swap of #330: a first track that
+    starts in the second or so between that last look and the restart is cut at its start; and a resume by the
+    page's «Resume music» button (no key command, no start event) reaches the worker only with the page's next poll,
+    up to 25 s later, so a quiet moment can still pass in that time (the button's own wait has the same gap). A quiet moment (`updates.quiet`): no page has said its
+    music sounds for 60 s of awake time (a sleep, seen as a late look of the update loop, starts the clock again), the
+    worker has watched for 60 s, no key command for 10 s, and every open page has said once to this worker that its
+    music sounds and polled within 30 s; a page that never said so may play music it does not report, so it blocks
+    the moment, and with no page open it is quiet (`test_updates.py::AutoCoreMoments`).
+  - `auto_exe`: the exe updates itself from Releases when the worker stamps `boundary_at`. Since #368 nothing stamps
+    it (a track boundary is no safe moment, #318): the automatic exe swap waits for reported pauses and the exe batch
+    of #330; the tray's manual exe update still works.
 - The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
   While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
   each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,
@@ -1064,8 +1082,7 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
     the next one that has not started, #319; the page's own volume flow and its second writer of the Windows volume
     are gone, ADR-0009)*
 15. **The update boundary while a skipped track plays on.** `updates.track_boundary()` runs on every `early`, `alt_x`
-    and `end` event (`player.py`) as the moment a worker restart interrupts nothing (13). Since issue #100 a skipped
-    track goes on sounding after its `early` event, so a pending worker update can restart the worker while that
-    track plays (before, the listener heard silence there): with `auto_core` on, and also after a press of the button
-    while music plays, which waits for the same boundary whatever `auto_core` says (13, H9, #325). Calling the boundary
-    when the skipped track stops would restore the assumption (#318).
+    and `end` event (`player.py`). Since issue #100 a skipped track goes on sounding after its `early` event, so a
+    worker update applied there can restart the worker while that track plays. `auto_core` no longer applies there
+    (#368, 13); a press of the button while music plays still waits for that boundary (H9, #325). Calling the boundary
+    when the skipped track stops, or the page's reported pauses (#330), would close it (#318).
