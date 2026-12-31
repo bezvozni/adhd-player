@@ -307,8 +307,8 @@ def served_routes(source, module="server"):
     dict (METHOD one of HTTP_METHODS) and its <METHOD>_ROUTES["/path"] = ... assignments, and the paths a request
     method (do_GET, do_POST) of a handler class compares the request's path with: == "/video" as "GET /video",
     .startswith("/app/") and a compiled pattern's .match as "GET /app/*" and "GET /ui/*", answered by that method.
-    Raises UnreadableRoutes for a table it cannot read whole: a ** entry, a non-string key, an .update(), a |= or a
-    <METHOD>_ROUTES that is not a dict literal."""
+    Raises UnreadableRoutes for a table it cannot read whole: a ** entry, a non-string key, a method call on it at
+    load time (.update(), .pop()), a del, a |= or a <METHOD>_ROUTES that is not a dict literal."""
     tree = ast.parse(source)
     imported = imported_names(tree)
     defined = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -326,9 +326,14 @@ def served_routes(source, module="server"):
                                f"keys, or teach served_routes() to read the new form.")
 
     for node in _module_statements(tree):
-        if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-                and isinstance(node.value.func, ast.Attribute) and method_of(node.value.func.value)):
-            unreadable(node, f"changes {node.value.func.value.id} with .{node.value.func.attr}()")
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for inner in ast.walk(node):
+                if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
+                        and method_of(inner.func.value)):
+                    unreadable(node, f"changes {inner.func.value.id} with .{inner.func.attr}()")
+        if isinstance(node, ast.Delete) and any(isinstance(t, ast.Subscript) and method_of(t.value)
+                                                for t in node.targets):
+            unreadable(node, "deletes an entry of a route table")
         if isinstance(node, ast.AugAssign) and method_of(node.target):
             unreadable(node, f"changes {node.target.id} with an augmented assignment")
         if isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -404,8 +409,10 @@ def route_problems(found, pinned):
     for route in sorted(set(pinned) - set(found) - unresolvable):
         problems.append(f"ROUTES in {THIS} lists {route}, but the worker no longer serves it. If a handler move "
                         f"dropped it, put it back: the exe, keys.py, the page or CI may call it (the other tests here "
-                        f"check the callers they can read). If it was retired on purpose and nothing calls it, delete "
-                        f"its entry.")
+                        f"check the callers they can read; a path without /api only while it is in ROUTES). If the "
+                        f"worker still serves it, served_routes() in {THIS} cannot read the new code (a do_GET that "
+                        f"keeps the path in a local, a pattern from another module): teach it. Delete the entry only "
+                        f"if the route was retired on purpose and nothing calls it.")
     for route in sorted(set(found) & set(pinned)):
         if found[route] != pinned[route]:
             problems.append(f"{route} is answered by {found[route]}, but ROUTES in {THIS} says {pinned[route]}. If you "
@@ -455,21 +462,33 @@ def _own_nodes(function):
         pending.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, nested))
 
 
-def _is_error_answer(value):
-    """True for h._send(...) and for h._json(..., code) with a constant code other than 200: an error answer, which a
-    caller tells by its status, not by its keys."""
+def _answer_status(value):
+    """The constant status of h._send(code, ...) or h._json(value, code): 200 when _json gives none, None when it is not
+    a constant or the value is no such call."""
     if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)):
-        return False
+        return None
     if value.func.attr == "_send":
-        return True
-    code = value.args[1] if len(value.args) > 1 else next((k.value for k in value.keywords if k.arg == "code"), None)
-    return value.func.attr == "_json" and isinstance(code, ast.Constant) and code.value != 200
+        code = value.args[0] if value.args else next((k.value for k in value.keywords if k.arg == "code"), None)
+    elif value.func.attr == "_json":
+        code = value.args[1] if len(value.args) > 1 else next((k.value for k in value.keywords if k.arg == "code"),
+                                                              ast.Constant(200))
+    else:
+        return None
+    return code.value if isinstance(code, ast.Constant) else None
+
+
+def _is_error_answer(value):
+    """True for h._send(code, ...) or h._json(..., code) with a constant code other than 200: an error answer, which a
+    caller tells by its status, not by its keys."""
+    status = _answer_status(value)
+    return status is not None and status != 200
 
 
 def literal_answer_keys(function):
     """(keys, [lines]) of what a function answers with: the keys that every dict literal it returns has, directly or
     through h._json({...}), so a key missing on one path is missing; error answers (_is_error_answer) are passed
-    over. lines are the returns that answer with something else, whose keys this reader cannot see."""
+    over. lines are the returns that answer with something else, whose keys this reader cannot see (the function's own
+    line when it has no successful return to read)."""
     keys, unread = None, []
     for node in _own_nodes(function):
         if not isinstance(node, ast.Return):
@@ -485,35 +504,101 @@ def literal_answer_keys(function):
             keys = found if keys is None else keys & found
         else:
             unread.append(node.lineno)
+    if keys is None and not unread:
+        unread.append(function.lineno)
     return keys or set(), sorted(unread)
 
 
+def forwarded_answer(function, answer):
+    """The "module.function" a handler answers with when its only successful return is h._json(f(...)) or f(...) of a
+    function defined in its module or imported there, so a named handler reads like the lambda it replaces; else
+    None."""
+    module = answer.rpartition(".")[0]
+    tree = ast.parse(read(module_file(module)))
+    imported = imported_names(tree)
+    defined = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    returns = [node.value for node in _own_nodes(function) if isinstance(node, ast.Return)
+               and not _is_error_answer(node.value)]
+    if len(returns) != 1:
+        return None
+    value = returns[0]
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "_json":
+        value = value.args[0] if value.args else None
+    if not isinstance(value, ast.Call):
+        return None
+    return _named(value.func, module, imported, defined)
+
+
+def _fresh_update_state():
+    """updates._state as updates.py writes it, not as earlier tests in this process left it."""
+    for node in _module_statements(ast.parse(read(module_file("updates")))):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_state" for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"updates.py has no _state literal any more: teach _fresh_update_state() in {THIS}")
+
+
+UPDATE_STATES = ({}, {"busy": "check"}, {"error": "x"}, {"behind": 1, "waiting": True, "restart": True})
+
+
 def update_answer():
-    """What GET /api/update answers (updates.status), with no settings file: the defaults."""
+    """The keys every GET /api/update answer (updates.status) carries, with no settings file and updates._state as
+    updates.py writes it, idle, busy, failed and behind; a dict of those keys."""
     import updates
-    with tempfile.TemporaryDirectory(dir=CACHE) as folder, \
-            mock.patch.object(updates, "SETTINGS", Path(folder) / "update-settings.json"):
-        return updates.status()
+    shared = None
+    with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+        target = Path(folder) / "update-settings.json"
+        with mock.patch.object(updates, "SETTINGS", target), \
+                mock.patch.dict(updates.settings.__globals__, SETTINGS=target):
+            for change in UPDATE_STATES:
+                with mock.patch.dict(updates._state, {**_fresh_update_state(), **change}, clear=True):
+                    answer = updates.status()
+                shared = set(answer) if shared is None else shared & set(answer)
+                last = answer
+    return {key: last[key] for key in shared}
 
 
-def answer_keys(route, routes):
+def answer_keys(route, routes, seen=None):
     """(keys, problem or None) of the answer of a GET route, read from the function that answers it (routes:
-    served_routes()). /api/update is answered by calling updates.status(): its keys come from a dict the module keeps,
-    which a static reader cannot follow."""
+    served_routes()), followed through a handler that only forwards another function's answer. /api/update is answered
+    by calling updates.status(): its keys come from a dict the module keeps, which a static reader cannot follow."""
     if f"GET {route}" not in routes:
         return set(), f"the worker does not serve GET {route}"
-    answer = routes[f"GET {route}"]
+    answer = seen or routes[f"GET {route}"]
     if answer == "updates.status":
         return set(update_answer()), None
     path, function = function_node(answer)
     if function is None:
         return set(), unresolved(f"GET {route}", answer, path)
+    forwarded = forwarded_answer(function, answer)
+    if forwarded and forwarded != answer and (forwarded == "updates.status" or function_node(forwarded)[1]):
+        return answer_keys(route, routes, forwarded)
     keys, unread = literal_answer_keys(function)
     if unread:
         return keys, (f"{answer} ({path}) answers GET {route} with something other than a dict literal at line(s) "
                       f"{', '.join(map(str, unread))}, so this test cannot read its keys: answer with a dict literal, "
                       f"or teach answer_keys() in {THIS} to read it")
     return keys, None
+
+
+def reshaping_lambdas(source):
+    """{"GET /path": line} for each lambda in GET_ROUTES whose answer is not exactly another function's answer, f(...)
+    or h._json(f(...)): such a lambda may add, drop or rename keys, which answer_keys() cannot see."""
+    found = {}
+    for node in _module_statements(ast.parse(source)):
+        if not (isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if not any(isinstance(t, ast.Name) and t.id == "GET_ROUTES" for t in targets):
+            continue
+        for key, value in zip(node.value.keys, node.value.values):
+            if not (isinstance(key, ast.Constant) and isinstance(value, ast.Lambda)):
+                continue
+            body = value.body
+            if isinstance(body, ast.Call) and isinstance(body.func, ast.Attribute) and body.func.attr == "_json":
+                body = body.args[0] if len(body.args) == 1 and not body.keywords else None
+            if not isinstance(body, ast.Call):
+                found[f"GET {key.value}"] = value.lineno
+    return found
 
 
 def unresolved(route, answer, path):
@@ -685,7 +770,8 @@ def read_problems(found, pinned, produced):
     for route in sorted(set(found) | set(pinned)):
         for key in sorted(found.get(route, set()) - pinned.get(route, set())):
             problems.append(f"The exe reads '{key}' from the answer of GET {route}, which EXE_READS in {THIS} does not "
-                            f"list: add it, so the worker cannot stop sending it unnoticed.")
+                            f"list: add it, so the worker cannot stop sending it unnoticed. If that call is not a key "
+                            f"read, leave its method out of the pattern in EXE_READERS.")
         keys, problem = produced.get(route, (set(), f"no answer was read for GET {route}"))
         if problem:
             problems.append(f"Cannot check what the exe reads from GET {route}: {problem}.")
@@ -833,6 +919,9 @@ def js_code(source, strings=True):
     and a command commented out is not a command. A / starts a regular expression where an operand is expected."""
     out, i, n = list(source), 0, len(source)
     last = ""                          # the last character of code before i that is not a space
+    word = ""                          # the word that ends at last, if last ends one
+    regex_words = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw",
+                   "instanceof", "yield", "await"}
 
     def blank(start, end):
         for k in range(start, min(end, n)):
@@ -851,7 +940,7 @@ def js_code(source, strings=True):
             end = n if end < 0 else end + 2
             blank(i, end)
             i = end
-        elif char == "/" and (not last or last in "(,=:[!&|?{};+-*%~^"):   # not < or >: </tag> in the HTML
+        elif char == "/" and (not last or last in "(,=:[!&|?{};+-*%~^" or word in regex_words):   # not <, >: HTML
             j, in_class = i + 1, False
             while j < n and source[j] != "\n" and (in_class or source[j] != "/"):
                 if source[j] == "\\":
@@ -862,16 +951,18 @@ def js_code(source, strings=True):
                     in_class = False
                 j += 1
             blank(i, j + 1)
-            i, last = j + 1, "x"
+            i, last, word = j + 1, "x", ""
         elif char in "'\"`":
             j = i + 1
             while j < n and source[j] != char and (char == "`" or source[j] != "\n"):
                 j += 2 if source[j] == "\\" else 1
             if strings:
                 blank(i + 1, j)
-            i, last = j + 1, char
+            i, last, word = j + 1, char, ""
         else:
             if not char.isspace():
+                word = word + char if (char.isalnum() or char in "_$") and (last.isalnum() or last in "_$") and word \
+                    else (char if char.isalnum() or char in "_$" else "")
                 last = char
             i += 1
     return "".join(out)
@@ -1109,6 +1200,11 @@ class Handler:
         self.assertTrue(is_volume("GET /api/volume/state"))
         self.assertFalse(is_volume("GET /video"))
 
+    def test_a_deleted_or_popped_route_cannot_be_read(self):
+        for change in ('del GET_ROUTES["/a"]\n', '_gone = GET_ROUTES.pop("/a")\n'):
+            with self.subTest(change=change), self.assertRaises(UnreadableRoutes):
+                served_routes('GET_ROUTES = {"/a": f}\n' + change)
+
 
 class TestAnswersOnMadeUpFunctions(unittest.TestCase):
     def function(self, source):
@@ -1132,6 +1228,25 @@ class TestAnswersOnMadeUpFunctions(unittest.TestCase):
     def test_an_answer_that_is_not_a_dict_literal_is_reported(self):
         f = self.function('def f():\n    out = {}\n    return out\n')
         self.assertEqual(literal_answer_keys(f), (set(), [3]))
+
+    def test_a_send_with_200_is_an_answer_not_an_error(self):
+        f = self.function('def f(h, x):\n    if x:\n        return h._send(200, "{}")\n'
+                          '    return h._json({"root": 1})\n')
+        self.assertEqual(literal_answer_keys(f), ({"root"}, [3]))
+        g = self.function('def g(h):\n    h._json({"root": 1})\n')
+        self.assertEqual(literal_answer_keys(g), (set(), [1]))
+
+    def test_a_lambda_that_reshapes_an_answer_is_reported(self):
+        source = ('GET_ROUTES = {\n    "/a": lambda h, qs: h._json(states()),\n    "/b": lambda h, qs: states(),\n'
+                  '    "/c": lambda h, qs: h._json({k: v for k, v in states().items() if k}),\n'
+                  '    "/d": lambda h, qs: h._json(states(), 500),\n}\n')
+        self.assertEqual(reshaping_lambdas(source), {"GET /c": 4, "GET /d": 5})
+
+    def test_a_named_handler_that_forwards_is_followed(self):
+        f = ast.parse('def handler(h, qs):\n    return h._json(states())\n').body[0]
+        with mock.patch(f"{__name__}.read", return_value="def handler(h, qs): pass\ndef states(): pass\n"), \
+                mock.patch(f"{__name__}.module_file", return_value="server.py"):
+            self.assertEqual(forwarded_answer(f, "server.handler"), "server.states")
 
     def test_read_problems_name_missing_unknown_and_unreadable_keys(self):
         problems = read_problems({"/r": {"a", "new"}}, {"/r": {"a", "gone"}}, {"/r": ({"a"}, None)})
@@ -1311,6 +1426,7 @@ class TestPathsOnMadeUpSources(unittest.TestCase):
 # ---- the repository ---------------------------------------------------------------------------------------------
 
 class TestWorkerContracts(unittest.TestCase):
+    longMessage = False                # the problems, once, not their list's repr before them
     @classmethod
     def setUpClass(cls):
         cls.tracked = tracked()
@@ -1354,6 +1470,12 @@ class TestWorkerContracts(unittest.TestCase):
             self.assertTrue(found.get(route), f"EXE_READERS in {THIS} finds no key the exe reads from GET {route}: has "
                                               f"the exe's accessor changed?")
         produced = {route: answer_keys(route, self.routes) for route in EXE_READS}
+        reshaped = reshaping_lambdas(read(SERVER))
+        for route in EXE_READS:
+            if f"GET {route}" in reshaped:
+                produced[route] = (set(), f"the lambda at {SERVER}:{reshaped[f'GET {route}']} answers GET {route} with "
+                                          f"something other than another function's answer, so this test cannot read "
+                                          f"its keys: name a function that answers, or teach answer_keys() in {THIS}")
         problems = read_problems(found, EXE_READS, produced)
         self.assertFalse(problems, "\n".join(problems))
 
@@ -1386,8 +1508,9 @@ class TestWorkerContracts(unittest.TestCase):
     def test_what_the_exe_posts_to_update_reaches_updates(self):
         # The exe's three menu checks post {"settings": {key: bool}}, its menu items {"action": ...}, with no Origin
         # header (WebClient). The route table's own entry is called, as do_POST calls it. The settings go to a file in a
-        # temporary folder, and updates' work (git, the GitHub API, writing files, restarting) is replaced by mocks that
-        # fail the test, so nothing is checked, applied or restarted even when a refactor calls updates by name.
+        # temporary folder (also where the functions that read and write them live), updates._state starts as
+        # updates.py writes it and is put back, nothing is logged, and updates' work (git, the GitHub API, writing
+        # files, restarting) is replaced by mocks that fail the test even when a refactor calls updates by name.
         import updates
         table = getattr(importlib.import_module(SERVER[:-len(".py")]), "POST_ROUTES", {})
         route = table.get("/api/update")
@@ -1400,7 +1523,10 @@ class TestWorkerContracts(unittest.TestCase):
                 self.answer = (code, value)
 
             def _send(self, code, body, *rest, **options):
-                self.answer = (code, body)
+                try:
+                    self.answer = (code, json.loads(body))
+                except (TypeError, ValueError):
+                    self.answer = (code, body)
 
         def post(body):
             exe = Exe()
@@ -1422,6 +1548,10 @@ class TestWorkerContracts(unittest.TestCase):
                                     "apply_now", "restart_worker", "sync_packages") if hasattr(updates, name)]
         with tempfile.TemporaryDirectory(dir=CACHE) as folder, \
                 mock.patch.object(updates, "SETTINGS", Path(folder) / "update-settings.json"), \
+                mock.patch.dict(updates.settings.__globals__, SETTINGS=Path(folder) / "update-settings.json"), \
+                mock.patch.dict(updates.save_settings.__globals__, SETTINGS=Path(folder) / "update-settings.json"), \
+                mock.patch.dict(updates._state, _fresh_update_state(), clear=True), \
+                mock.patch.object(updates, "_log"), \
                 mock.patch.multiple(updates, **{name: real_work(name) for name in leaves}), \
                 mock.patch.object(updates, "auto"), \
                 mock.patch.object(updates, "check", return_value=replies["check"]), \
@@ -1450,7 +1580,8 @@ class TestWorkerContracts(unittest.TestCase):
             for place in non_status_returns(function):
                 problems.append(f"{place}: {function} answers with something other than status(), but the exe keeps "
                                 f"the answer of POST /api/update {{action: {action}}} as its update state (Frame.cs "
-                                f"UpdateFeed), and its menu reads the settings from it: answer with status().")
+                                f"UpdateFeed), and its menu reads the settings from it: answer with status(). If it "
+                                f"does (through a local, say), teach non_status_returns() in {THIS}.")
         self.assertFalse(problems, "\n".join(problems))
 
     def test_the_page_accepts_every_command_the_player_sends(self):
@@ -1476,7 +1607,7 @@ class TestWorkerContracts(unittest.TestCase):
         self.assertFalse(problems, "\n".join(problems))
 
     def test_every_worker_path_the_player_names_is_served(self):
-        routes_by_path = {route.split(" ", 1)[1] for route in self.routes}
+        routes_by_path = {route.split(" ", 1)[1] for route in [*self.routes, *ROUTES]}
         named = {}
         pages = [PAGE] + [name for name in self.tracked
                           if (name.startswith("ui/") and name.endswith(".js")) or
