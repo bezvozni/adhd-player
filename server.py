@@ -12,9 +12,12 @@ Only the player's own page and programs on this machine get an answer; another w
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
   GET  /api/audio         the audio bytes, with Range
+  GET  /api/track-media   v, artist, title, duration: the track's video, live video, lyrics and Genius notes
+                          (track_media; what is missing is looked up in the background, listed in "pending")
   ... and the rest in GET_ROUTES / POST_ROUTES.
 """
 import json
+import math
 import mimetypes
 import re
 import sqlite3
@@ -38,6 +41,7 @@ import music
 import page_bus
 import player
 import resource_usage
+import track_media
 import updates
 import volume_events
 
@@ -248,6 +252,27 @@ def get_jev_usage(h, qs):
     return h._json(usage)
 
 
+TRACK_KEY = re.compile(r"[A-Za-z0-9:_-]{1,64}")   # a YouTube id or another platform's (sp:..., tt:...)
+TRACK_TEXT_MAX = 300
+
+
+def get_track_media(h, qs):
+    """What the track block shows about the current track (track_media.lookup): answered from the cache at once."""
+    v, artist, title, duration = (
+        (qs.get(key) or [""])[0] for key in ("v", "artist", "title", "duration"))
+    if not TRACK_KEY.fullmatch(v):
+        return h._send(400, '{"error":"v must be a track id"}')
+    if len(artist) > TRACK_TEXT_MAX or len(title) > TRACK_TEXT_MAX:
+        return h._send(400, '{"error":"artist and title must be at most 300 characters"}')
+    try:
+        seconds = float(duration) if duration else 0.0
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds >= 0):
+        return h._send(400, '{"error":"duration must be a number of seconds"}')
+    return h._json(track_media.lookup(v, artist, title, seconds or None))
+
+
 def get_cmd(h, qs):
     """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
     that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108)."""
@@ -274,6 +299,7 @@ GET_ROUTES = {
     "/api/audio": get_audio,
     "/api/next": get_next,
     "/api/track": lambda h, qs: h._json(player.track_info((qs.get("v") or [""])[0])),
+    "/api/track-media": get_track_media,
     "/api/stats": lambda h, qs: h._json(player.stats(fresh=(qs.get("fresh") or [""])[0] == "1")),
     "/api/jev-usage": get_jev_usage,
     "/api/downloads": lambda h, qs: h._json(local_audio.download_progress()),
