@@ -40,6 +40,7 @@ the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
 """
 import collections
+import hashlib
 import http.client
 import itertools
 import json
@@ -686,9 +687,42 @@ def log(line):
         pass
 
 
+# The code these keys run, and where they say which code that was: the worker restarts the keys only when the files
+# now hold other code than they started with (desktop/windows/__init__.py keys_outdated, #339). An update writes every
+# file anew, so a newer file time alone says nothing.
+CODE_FILES = (HERE / "keys.py", ROOT / "desktop" / "windows" / "volume.py")
+CODE_STAMP = ROOT / "cache" / "keys-code.json"
+
+
+def code_id(paths=CODE_FILES):
+    """The same digest as desktop/windows/__init__.py keys_code_id(): each file's bytes, then a zero byte."""
+    digest = hashlib.sha256()
+    for path in paths:
+        try:
+            digest.update(Path(path).read_bytes())
+        except OSError:
+            pass
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def stamp_code(code, path=CODE_STAMP):
+    """Say which code this copy of the keys started with, and its process (and the parent: under a venv the pythonw
+    the worker starts is a launcher whose child runs this). Written whole or not at all; a failure only means the worker
+    judges these keys by file times, as before #339."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_text(json.dumps({"pid": os.getpid(), "parent": os.getppid(), "code": code}), encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        pass
+
+
 def run():  # pragma: no cover - Windows only
     import ctypes
     from ctypes import wintypes
+    code = code_id()                            # read as this copy starts, before it loads the volume module
     sys.path.insert(0, str(ROOT))
     from desktop.windows.volume import set_system_volume, system_volume
 
@@ -696,6 +730,7 @@ def run():  # pragma: no cover - Windows only
     mutex = kernel32.CreateMutexW(None, False, "Local\\ADHDPlayerKeys")
     if ctypes.get_last_error() == 183:          # ERROR_ALREADY_EXISTS: keys already run in this session
         return
+    stamp_code(code)                            # only the copy that runs says so; a second one has just left
     LRESULT = ctypes.c_ssize_t
     WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     user32.DefWindowProcW.restype = LRESULT
@@ -770,7 +805,7 @@ def run():  # pragma: no cover - Windows only
     keys = Keys(keys_file.load(), send=Sender(), volume=system_volume, set_volume=set_system_volume,
                 show=show, hide=hide, save=keys_file.save, held=held, log=log,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
-    log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
+    log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}, code {code[:8]}")
     watch = {"next": 0, "told": None}
     helper_start = HelperStart()
 
