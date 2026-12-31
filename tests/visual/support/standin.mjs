@@ -60,9 +60,11 @@ const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_reque
   drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
   codex: null, ffmpeg: { state: 'ok', version: '7.1' } };
 
-const cover = (track, fill) => fill ? `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="${fill === 'spots' ? '#101010' : fill}"/>${fill === 'spots' ? '<path fill="#fff" d="M20 20h80v80h-80zM60 250h300v40h-300zM380 60h40v40h-40z"/>' : ''}</svg>` : `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
-<rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
-<rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`;
+// A track's cover: 480x360, and the same picture as the 1280x720 maxresdefault, cropped as YouTube's is.
+const cover = (track, fill, large) => `<svg xmlns="http://www.w3.org/2000/svg" ${large ? 'width="1280" height="720" viewBox="0 45 480 270"' : 'width="480" height="360" viewBox="0 0 480 360"'}>` + (fill
+  ? `<rect width="480" height="360" fill="${fill === 'spots' ? '#101010' : fill}"/>${fill === 'spots' ? '<path fill="#fff" d="M20 20h80v80h-80zM60 250h300v40h-300zM380 60h40v40h-40z"/>' : ''}</svg>`
+  : `<rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
+<rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`);
 
 // What the worker found about a track (/api/track-media): synthetic videos, lyrics written for this test, and notes.
 const SUNG = [
@@ -103,21 +105,29 @@ const scene = ({ id, shape = 'wide' }) => {
 <svg x="${(width - w) / 2}" y="${(height - h) / 2}" width="${w}" height="${h}" viewBox="0 0 480 270" preserveAspectRatio="xMidYMid slice">${drawing(id)}</svg></svg>`;
 };
 // YouTube's stills are 480x360 with the whole video fitted inside, on black, or on a blurred picture for an upright one.
-// oar1 has the video's own shape. A still that does not exist (`stills: false`) is a 404 with a small grey picture.
+// oar1 has the video's own shape, and maxresdefault is up to 1280x720 of it. A still that does not exist is a 404 with a
+// small grey picture: with `stills: false` all but hqdefault, with `lines` (an old video that has only so many lines)
+// the large ones.
 const picture = (width, height, inside, fill = '#000') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/>${inside}</svg>`;
 const stillOf = (video, name) => {
   const [width, height] = SHAPES[video.shape ?? 'wide'];
-  if (video.stills === false && name !== 'hqdefault') return { status: 404, body: picture(120, 90, '', '#666') };
-  if (name === 'oar1') return { status: 200, body: picture(width * 2, height * 2, scene(video)) };
+  if (video.stills === false && name !== 'hqdefault' || video.lines && /^(maxres|sd)default$/.test(name)) return { status: 404, body: picture(120, 90, '', '#666') };
+  const own = (scale) => ({ status: 200, body: picture(Math.round(width * scale), Math.round(height * scale), scene(video)) });
+  if (name === 'maxresdefault') return own(Math.min(1280 / width, 720 / height));
+  if (name === 'oar1') return own(video.lines ? video.lines / Math.min(width, height) : 2);
+  if (name === 'sddefault') return { status: 200, body: picture(640, 480, scene(video)) };
   return { status: 200, body: picture(480, 360, scene(video), video.shape === 'upright' && name !== 'hqdefault' ? '#456' : '#000') };
 };
-// It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to. A video that
-// `fails` answers error 150 instead, as a label's video does when it may not be embedded.
+// It speaks the messages of YouTube's player: it says it is ready, that it plays once it is told to, and how sharp its
+// stream is, as an event or, for the live video, among its facts: YouTube does both. `quality` is that, or a list of [ms after the start, quality] for a stream that climbs or drops; null: it
+// never says. A video that `fails` answers error 150 instead, as a label's video does when it may not be embedded.
+const streams = (quality = 'hd1080') => quality === null ? [] : Array.isArray(quality) ? quality : [[0, quality]];
 const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
-<script>window.commands=[];onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
+<script>window.commands=[];const plan=${JSON.stringify(streams(video.quality))};let begun=false;
+onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
 const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
 if(m.event==='listening'&&${!!video.fails})return say('onError',150);
-if(m.event==='listening')say('onReady',null);if(m.func==='playVideo')say('onStateChange',1);if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
+if(m.event==='listening'){say('initialDelivery',{playbackQuality:'unknown'});say('onReady',null)}if(m.func==='playVideo'){say('onStateChange',1);if(!begun){begun=true;for(const [after,quality] of plan)setTimeout(()=>{window.quality=quality;${video.id.includes('Live') ? "say('infoDelivery',{currentTime:1,playbackQuality:quality})" : "say('onPlaybackQualityChange',quality)"}},after)}}if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
 
 const wavs = new Map();
 function wav(track) {
@@ -133,6 +143,8 @@ export class StandIn {
     this.mode = { next: 'answer', event: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.media = new Map();            // videoId -> what the worker found about the track; nothing by default
+    this.largeCovers = true;           // whether the covers' 1280x720 files exist
+    this.coverSize = null;             // [width, height] of the covers the worker names, instead of 480x360
     this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
@@ -299,7 +311,8 @@ export class StandIn {
         return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, ...stillOf(video, name) });
       }
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
-      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
+      if (track && !this.largeCovers && path.endsWith('/maxresdefault.jpg')) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: this.coverSize && !path.endsWith('/maxresdefault.jpg') ? picture(...this.coverSize, '', '#4a6') : cover(track, this.coverFill, path.endsWith('/maxresdefault.jpg')) }) : route.fulfill({ status: 404, body: '' });
     }
     if (url.origin === VIDEO_ORIGIN && path === '/video') {   // the worker's own page, under its other name
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync(ROOT + 'app/video.html', 'utf8') });

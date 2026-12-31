@@ -5,6 +5,7 @@ import { test as base, expect } from '@playwright/test';
 import { ORIGIN, StandIn, TRACKS } from './standin.mjs';
 import { installEar, listen } from './sound.mjs';
 import { judge } from './truth.mjs';
+import { measureDrawn } from './sharp.mjs';
 
 const VOLUME_STORE = 'adhd-player.volume-flow';
 
@@ -131,7 +132,8 @@ export class Player {
     await this.settle();
     const sound = await this.sound(), shows = await this.shows();
     const windows = this.worker.windows?.level ?? null;
-    return { sound, shows, windows, left: this.left(), track: TRACKS.find((t) => t.videoId === sound.track) ?? null };
+    const drawn = await measureDrawn(this.page, this.worker);
+    return { sound, shows, drawn, windows, left: this.left(), track: TRACKS.find((t) => t.videoId === sound.track) ?? null };
   }
 
   // Wait until the window has drawn what it knows: fonts in, two frames painted.

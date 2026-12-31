@@ -50,6 +50,8 @@ KNOWN_GAPS = {
     "ui/": "the page's script blocks that player.html loads (ui/README.md); the exe's window shows them",
     "track_media/": "the worker's per-track media (music video, live performance, lyrics, Genius notes, #274)",
     "jev_recording_v1.json": "the default task that jev_tasks.py (shipped, matched by *.py) reads",
+    "updater/": "the update module (docs/adr/0011, #330): shipped Python; nothing imports it until the switch (step 19 "
+                "of #330), and step 26 (the exe batch) adds updater/** to the filters",
 }
 
 # Units of the payload that no filter matches and that do not change what the exe runs: build.py packs them into the

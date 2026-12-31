@@ -1,6 +1,6 @@
 // How well the window uses its room at many sizes (issue #378, support/layout.mjs). Every state below is opened in a
 // sweep of window sizes, each on a screen of its own, so the timeline and the playlist are both judged: the largest
-// empty area, texts over texts, texts cut off, the page wider than the window, black bars of a video. A pull request
+// empty area, texts over texts, texts cut off, the page wider than the window, black bars of a video, pictures and videos drawn larger than their source. A pull request
 // repeats the fixed sizes; a scheduled run adds LAYOUT_SIZES new ones drawn from LAYOUT_SEED.
 //   npx playwright test layout                                     # the fixed sizes
 //   LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout        # and four new ones
@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { test, expect, TRACKS } from './support/player.mjs';
 import { MEDIA } from './support/standin.mjs';
 import { dice } from './support/walk.mjs';
+import { measureDrawn } from './support/sharp.mjs';
 import { LIMITS, readLayout, judgeLayout, score } from './support/layout.mjs';
 
 // Window sizes, each with the screen it stands on. A window as tall as its screen and narrower than it is docked at
@@ -54,16 +55,11 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
 const WAITING = 'waiting for the first track';
 const KNOWN = [
-  // A media screen shows YouTube's 480×360 still until its video plays, and for good when it cannot play.
-  { claim: 'no picture is shown larger than its detail', issue: 416,
-    when: ({ blurred }, state) => state === 'the music video cannot play' && blurred.every((b) => b.picture === '#track-screens' && b.natural === '480×360'),
-    fixed: (where, state) => state === 'the music video cannot play' && ['1280×720 on 1280×800 at 1.5×', '1400×900 on 1920×1080',
-      '1920×1040 on 1920×1080', '1920×1040 on 1920×1080 at 2×', '2560×1400 on 2560×1440', '400×1040 on 1920×1080 at 2×'].includes(where) },
   // A very tall docked window: the panel or the media under the cards run out of content and leave the bottom empty.
-  // At a fixed size only on the 2× screen, where the cover is kept at its own detail and so is half as tall (#407).
+  // Seen at drawn sizes only, so no fixed size fails once it is fixed: the fix of #413 removes this mark by hand.
   { claim: 'the window has no large empty area', issue: 413,
     when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 && empty.box.top >= size.height * 0.6,
-    fixed: (where, state) => where === '400×1040 on 1920×1080 at 2×' && ['a track plays', 'the listener pauses', 'a track with a long title plays'].includes(state) },
+    fixed: () => false },
   // The block above a lower current card: it starts at the chart's top, ends inside the chart, and is not most of it.
   { claim: 'the window has no large empty area', issue: 403,
     when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.chart && empty.share < 0.2 &&
@@ -96,7 +92,7 @@ const STATES = {
     }
     await page.waitForTimeout(800);   // the screens glide into place in 0.6 s
   },
-  // #407: a video that may not be embedded keeps its still in its screen, large and unblurred.
+  // #407: a video that may not be embedded keeps its still in its screen, large and unblurred (#416, fixed by #410).
   'the music video cannot play': async ({ player, standin, page }) => {
     standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, fails: true }, live: { ...MEDIA.live, fails: true } });
     await player.open();
@@ -142,7 +138,7 @@ for (const size of SIZES) {
         await reach({ player, standin, page });
         await player.settle();
         await page.waitForTimeout(300);
-        const facts = await page.evaluate(readLayout, LIMITS);
+        const facts = { ...await page.evaluate(readLayout, LIMITS), drawn: await measureDrawn(page, standin) };
         const verdicts = judgeLayout(facts);
         info.annotations.push({ type: 'layout', description: score(facts) });
         const measured = info.outputPath('layout.json');

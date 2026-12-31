@@ -388,6 +388,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
   row, #113). Web plus Vite for live editing (2026-12-13).
+  No picture or video is ever drawn larger than its source, on a dense display either (the owner's standing rule,
+  2026-12-31, #408): take a sharper source, and when there is none, show it at its own size. `tests/visual/support/sharp.mjs`
+  judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
   level (2026-12-04). Windows returns to `WINDOWS_HOME` = 50%. The worker's owner thread (`volume/owner.py`) is the
@@ -413,7 +416,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
   PC (2026-12-07). The shell is C# 5, built by Windows' `csc.exe`. CI fails an exe over 5 MB. Packages change through
   `desktop/windows/exe/runtime-requirements.txt` and `python desktop/windows/exe/build.py --lock`. Every non-page
-  control lives in the tray menu (2026-12-08).
+  control lives in the tray menu (2026-12-08). One module owns every update (2026-12-31, #330, ADR-0011, Proposed):
+  its rules are pure functions in `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and
+  a mutation gate. Put a new update rule there; until the switch (step 19 of #330) nothing imports `updater` and
+  `updates.py` decides, so a change to a moment goes into both.
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive

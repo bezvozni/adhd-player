@@ -47,6 +47,11 @@ the baselines on the pull request's branch, commits them there and runs the suit
 the new pictures in the diff before asking for review, the same as any other change. A commit made by a workflow
 starts no checks by itself; the workflow starts the `Visual` check for it.
 
+One claim is about sharpness (`support/sharp.mjs`, #408): no picture or video is drawn larger than its source. It
+counts the pixels of the screen, so a dense display needs twice as many, and judges a video by the stream that the
+stand-in for YouTube's player says it sends (`quality` of a video in `support/standin.mjs`). The size sweep below judges
+it too.
+
 ## When a claim does not hold
 
 A state whose window does not tell the truth today carries a `known` mark with the number of its issue:
@@ -107,13 +112,10 @@ design.
 - **a video shows no black bars**: a playing video's frame leaves at most 2% of its screen uncovered (#376). Bars
   inside a video's own picture the page pushes out of the screen itself (#380); from outside the frame they cannot
   be seen;
-- **no picture is shown larger than its detail** (#407): no cover, artwork or still is painted at more than
-  `LIMITS.zoom` (1.15) screen pixels per pixel of its own, at the screen's density, so nothing looks blurred or
-  blocky. Three fixed sizes stand on dense screens (2× and 1.5×), and drawn sizes draw a density too. A mark's
-  `fixed` names its sizes as they are written, with the screen and the density. Pictures blurred on purpose (the
-  cover under the current card, a still under its playing video) and icons are left out; a video that cannot play
-  (the stand-in's `fails`) keeps its still unblurred, and that still is measured (#416). A video's own stream
-  quality cannot be read from outside its frame, and the stand-in's videos have none.
+- **no picture or video is drawn larger than its source** (`support/sharp.mjs`, #408), judged here too. Three fixed
+  sizes stand on dense screens (1920×1040 and 400×1040 at 2×, 1280×720 at 1.5×), drawn sizes draw a density, and
+  the state "the music video cannot play" (the stand-in's video answers error 150, `fails`) keeps a screen's still in
+  place of its video (#407, #416). A mark's `fixed` names its sizes as they are written, with screen and density.
 
 ```
 npx playwright test layout                                      # the fixed sizes
