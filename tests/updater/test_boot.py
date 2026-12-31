@@ -1,0 +1,267 @@
+"""What the player does with updates as a worker starts: updater/boot.py and music.py's first lines (#330 step 13,
+#435).
+
+Offline, in temporary folders: GitHub is a function given to boot(), and music.py's first lines run in a child Python
+against a copy of the folder.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.paths import ROOT
+from tests.updater.test_stage import BASE, OTHER, SHA, zipball
+from tests.updater.test_swap import OLD, PAST, Died, Swap, tree
+from updater import boot, stage, swap
+
+
+class Clock:
+    def __init__(self, start=PAST):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Started(Swap):
+    def cut_off(self, files=None, sha=SHA):
+        """A swap that died while writing: its journal says "begun"."""
+        folder = self.staged(files or self.new_files(music_dot_py="m()\n", ui__new_dot_js="n()\n"), sha=sha)
+        beats = iter([None, Died()])
+
+        def beat():
+            step = next(beats)
+            if step:
+                raise step
+        with self.assertRaises(Died):
+            swap.swap(folder, self.root, beat=beat)
+        return folder
+
+    def heartbeat(self, at):
+        path = self.root / boot.HEARTBEAT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        os.utime(path, (at, at))
+
+
+class Recover(Started):
+    def test_nothing_to_do_without_a_journal(self):
+        self.installed()
+        self.assertEqual(boot.recover_at_start(self.root), "none")
+
+    def test_a_swap_cut_off_while_writing_is_undone(self):
+        self.installed()
+        before = tree(self.root)
+        self.cut_off()
+        self.assertEqual(boot.recover_at_start(self.root), "undo")
+        self.assertEqual(tree(self.root), before)
+        self.assertIn("undo", (self.root / boot.LOG).read_text(encoding="utf-8"))
+
+    def test_a_swap_cut_off_after_its_last_file_is_finished(self):
+        self.installed()
+        with mock.patch.object(swap, "finish", side_effect=Died()), self.assertRaises(Died):
+            swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
+        self.assertEqual(boot.recover_at_start(self.root), "finish")
+        self.assertEqual((self.root / ".source-sha").read_text(encoding="utf-8"), SHA)
+
+    def test_a_live_helper_is_waited_for_and_then_left_to_finish_its_work(self):
+        self.installed()
+        self.cut_off()
+        clock = Clock()
+        self.heartbeat(clock.now)   # touched just now: the helper is at work
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock.sleep(seconds)
+            if len(sleeps) == 5:      # the helper dies without a word: its heartbeat goes stale
+                self.heartbeat(clock.now - 60)
+        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock), "undo")
+        self.assertEqual(len(sleeps), 5)
+
+    def test_a_helper_still_at_work_after_the_longest_write_is_not_touched(self):
+        self.installed()
+        self.cut_off()
+        clock = Clock()
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            self.heartbeat(clock.now)   # it keeps beating
+        self.heartbeat(clock.now)
+        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock), "busy")
+        self.assertEqual(clock.now - PAST, boot.WAIT_FOR_HELPER)
+        self.assertEqual(swap.journal(self.root)["phase"], "begun")
+
+    def test_a_failure_is_logged_and_never_raised(self):
+        self.installed()
+        self.cut_off()
+        with mock.patch.object(swap, "recover", side_effect=RuntimeError("broken")):
+            self.assertEqual(boot.recover_at_start(self.root), "error")
+        self.assertIn("RuntimeError: broken", (self.root / boot.LOG).read_text(encoding="utf-8"))
+
+    def test_another_folders_journal_is_left_alone(self):
+        self.installed()
+        journal = self.root / swap.JOURNAL
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps({"root": "elsewhere", "phase": "begun", "backup": "x"}), encoding="utf-8")
+        self.assertEqual(boot.recover_at_start(self.root), "none")
+
+
+class Boot(Started):
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+    def on(self, auto_core=True):
+        self.put({"state/update-settings.json": json.dumps({"auto_core": auto_core})})
+
+    def github(self, sha=SHA, files=None, offline=False):
+        def latest(token, timeout):
+            self.calls.append(("latest", timeout))
+            if offline:
+                raise OSError("no network")
+            return sha, "the newest commit"
+
+        def download(wanted, token, timeout):
+            self.calls.append(("zipball", wanted, timeout))
+            return zipball(files or self.new_files(music_dot_py="new()\n"), sha=wanted)
+        return {"latest": latest, "zipball": download}
+
+    def test_the_newest_main_is_swapped_in_before_the_worker_starts(self):
+        self.installed()
+        self.on()
+        result = boot.boot(self.root, **self.github())
+        self.assertEqual((result["result"], result["sha"]), ("swapped", SHA))
+        self.assertEqual((self.root / "music.py").read_text(encoding="utf-8"), "new()\n")
+        self.assertEqual((self.root / ".source-sha").read_text(encoding="utf-8"), SHA)
+        self.assertEqual(self.calls[0], ("latest", boot.CHECK_TIMEOUT))
+        self.assertEqual(self.calls[1], ("zipball", SHA, boot.DOWNLOAD_TIMEOUT))
+
+    def test_a_stage_made_while_music_played_is_used_as_it_is(self):
+        self.installed()
+        self.on()
+        self.staged(self.new_files(music_dot_py="staged()\n"))
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
+        self.assertEqual([call[0] for call in self.calls], ["latest"])
+        self.assertEqual((self.root / "music.py").read_text(encoding="utf-8"), "staged()\n")
+
+    def test_offline_it_starts_on_what_it_has(self):
+        self.installed()
+        self.on()
+        before = tree(self.root)
+        self.assertEqual(boot.boot(self.root, **self.github(offline=True))["result"], "offline")
+        self.assertEqual(tree(self.root), before)
+
+    def test_nothing_newer(self):
+        self.installed(sha=SHA)
+        self.on()
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "current")
+        self.assertEqual([call[0] for call in self.calls], ["latest"])
+
+    def test_the_commit_an_exe_unpacked_counts_when_no_update_wrote_one(self):
+        self.installed()
+        os.remove(self.root / ".source-sha")
+        (self.root / ".payload-id").write_text(SHA[:12] + "-dirty-20261231", encoding="utf-8")
+        self.on()
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "current")
+
+    def test_only_with_auto_core_on_and_never_in_a_checkout(self):
+        self.installed()
+        before = tree(self.root)
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "off")       # off by default
+        self.on(False)
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "off")
+        self.on()
+        (self.root / ".git").mkdir()
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "git")
+        self.assertEqual(self.calls, [])
+        self.assertEqual({k: v for k, v in tree(self.root).items() if not k.startswith("state/")},
+                         {k: v for k, v in before.items() if not k.startswith("state/")})
+
+    def test_a_package_change_is_left_to_the_restart_helper(self):
+        self.installed()
+        self.on()
+        files = dict(BASE, **{"desktop/windows/runtime-lock.json": '{"packages": []}'})
+        result = boot.boot(self.root, **self.github(files=files))
+        self.assertEqual(result["result"], "packages")
+        self.assertIsNone(swap.journal(self.root))
+        self.assertIsNotNone(stage.staged(self.root, SHA))    # ready for the helper
+
+    def test_a_half_done_swap_is_recovered_first(self):
+        self.installed()
+        self.on()
+        self.cut_off(sha=OTHER)
+        result = boot.boot(self.root, **self.github())
+        self.assertEqual(result["result"], "swapped")
+        self.assertEqual(swap.journal(self.root)["sha"], SHA)
+
+    def test_a_bad_archive_changes_nothing(self):
+        self.installed()
+        self.on()
+        before = tree(self.root)
+        github = self.github()
+        github["zipball"] = lambda sha, token, timeout: b"not a zip"
+        result = boot.boot(self.root, **github)
+        self.assertEqual(result["result"], "error")
+        self.assertEqual(tree(self.root), before)
+        self.assertIn("boot failed", (self.root / boot.LOG).read_text(encoding="utf-8"))
+
+
+class FirstLines(Started):
+    """music.py's own first lines, run in a child Python against a copy of the folder: everything up to the first
+    import of the player beyond player_paths, then a marker."""
+
+    def child(self, command):
+        source = (ROOT / "music.py").read_text(encoding="utf-8")
+        head = source[:source.index("import desktop")]
+        (self.root / "music.py").write_text(head + "print('loaded')\n", encoding="utf-8")
+        shutil.copy(ROOT / "player_paths.py", self.root / "player_paths.py")
+        shutil.copytree(ROOT / "updater", self.root / "updater", ignore=shutil.ignore_patterns("__pycache__"))
+        return subprocess.run([sys.executable, "-B", str(self.root / "music.py"), command], cwd=self.root.parent,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_worker_start_recovers_a_half_done_swap_before_the_player_loads(self):
+        self.installed()
+        self.cut_off()
+        self.assertEqual(swap.journal(self.root)["phase"], "begun")
+        done = self.child("ensure-worker")
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "loaded"), done.stderr)
+        self.assertEqual(swap.journal(self.root)["phase"], "done")
+        self.assertTrue(swap.journal(self.root)["undone"])
+
+    def test_other_commands_and_a_folder_without_a_journal_load_nothing_of_the_updater(self):
+        self.installed()
+        self.cut_off()
+        done = self.child("whoami")
+        self.assertEqual(done.stdout.strip(), "loaded", done.stderr)
+        self.assertEqual(swap.journal(self.root)["phase"], "begun")
+        source = (ROOT / "music.py").read_text(encoding="utf-8")
+        hook = source.index("from updater import boot")
+        self.assertLess(source.index("import player_paths"), hook)
+        self.assertLess(hook, source.index("import desktop"))
+
+
+class ByPath(Started):
+    def test_recover_runs_by_path_and_prints_its_result(self):
+        root = Path(tempfile.mkdtemp(prefix="bypath-")) / "player"
+        self.addCleanup(shutil.rmtree, root.parent, ignore_errors=True)
+        shutil.copytree(ROOT / "updater", root / "updater", ignore=shutil.ignore_patterns("__pycache__"))
+        done = subprocess.run([sys.executable, "-B", str(root / "updater" / "boot.py"), "recover"],
+                              cwd=root.parent, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {"result": "none"}), done.stderr)
+        done = subprocess.run([sys.executable, "-B", str(root / "updater" / "boot.py")], capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(done.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

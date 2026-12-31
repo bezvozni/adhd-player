@@ -1,7 +1,8 @@
 """Until the switch (step 19 of #330) updates.py decides and updater/rules.py only states the rules (ADR-0011, #412).
 
 So the two must not drift: a moment or a class changed in one place and not the other fails here, and nothing in the
-player imports `updater` yet.
+player imports `updater` yet but music.py's recovery of a half-done swap at a worker start (step 13, #435), which does
+nothing until a swap runs.
 """
 
 import re
@@ -11,7 +12,7 @@ import unittest
 import page_bus
 import updates
 from tests.paths import ROOT
-from updater import rules
+from updater import boot, rules
 
 
 class SameRules(unittest.TestCase):
@@ -21,6 +22,9 @@ class SameRules(unittest.TestCase):
             self.assertEqual(getattr(updates, name), getattr(rules, name), name)
         # updates.quiet() asks page_bus.playing(), whose window is PLAYED_FOR: the rules' QUIET_FOR for sound
         self.assertEqual(page_bus.PLAYED_FOR, rules.QUIET_FOR)
+        # boot reads the listener's setting from the same file, with the same default
+        self.assertEqual(updates.DEFAULTS["auto_core"], boot.AUTO_CORE)
+        self.assertEqual(updates.SETTINGS.relative_to(updates.HERE), boot.SETTINGS)
 
     def test_the_same_classes(self):
         # updates.py knows three classes; a live-host change is a page change to it, and the runtime lock worker code.
@@ -36,12 +40,18 @@ class NothingImportsTheModuleYet(unittest.TestCase):
     def test_no_production_file_imports_updater(self):
         files = subprocess.run(["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True,
                                check=True).stdout.split()
-        pattern = re.compile(r"^\s*(import updater|from updater[ .])", re.M)
+        pattern = re.compile(r"^\s*(import updater|from updater[ .].*)$", re.M)
         for name in files:
             if name.startswith(("tests/", "updater/")):
                 continue
             text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
-            self.assertIsNone(pattern.search(text), f"{name} imports updater before the switch (step 19 of #330)")
+            found = pattern.findall(text)
+            if name == "music.py":   # the one import before the switch: recovery at a worker start
+                self.assertEqual([line.split("#")[0].strip() for line in found],
+                                 ["from updater import boot as _update_boot"])
+                self.assertEqual(re.findall(r"_update_boot\.(\w+)", text), ["recover_at_start"])
+                continue
+            self.assertEqual(found, [], f"{name} imports updater before the switch (step 19 of #330)")
 
 
 if __name__ == "__main__":

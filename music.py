@@ -23,6 +23,14 @@ if sys.stdout:  # None under pythonw (hidden worker)
     sys.stdout.reconfigure(encoding="utf-8")
 
 import player_paths  # noqa: E402  the player folder, the database path and the port
+
+# A swap of an update that the last run left half done (a shutdown, a crash) is finished or undone before anything
+# else of the player loads (U13 of the update module plan, #330). Only a worker start does this, only when a swap
+# journal exists, and it never stops the start (updater/boot.py logs a failure).
+if __name__ == "__main__" and sys.argv[1:2] in (["worker"], ["ensure-worker"]) and os.path.exists(
+        os.path.join(player_paths.CACHE, "update", "journal.json")):
+    from updater import boot as _update_boot  # noqa: E402
+    _update_boot.recover_at_start(player_paths.HERE)
 import desktop  # noqa: E402  everything OS-specific: keys, volume, window, autostart, process flags
 import voice_audio  # noqa: E402  listening to a whole track (PANNs)
 

@@ -1,0 +1,150 @@
+"""What the player does with updates as a worker starts (#330 step 13, rules U2a and U13).
+
+    recover_at_start(root)  a swap that the last run left half done (a shutdown, a crash) is finished or undone
+                            before anything of the player loads; while a live helper is still at work (its heartbeat
+                            is fresh) it waits for it. music.py calls it first thing for `worker` and `ensure-worker`,
+                            only when a journal exists. It never raises: a failure is logged and the worker starts.
+    boot(root)              the player always starts on the newest main (owner, 2026-12-31): checks GitHub with a
+                            short timeout, downloads and checks anything newer than what the folder holds (a stage
+                            already made while music played is used as it is) and swaps it in before the worker
+                            starts. Offline, it starts on what it has. A change of the exe's packages waits for the
+                            restart helper (step 14), which installs them with the keys stopped. Not called by the
+                            player until the switch (step 19): until then updates.py applies updates.
+
+Run by path too, as the exe and the helper will: `python -B updater/boot.py recover|boot`, printing the result as
+JSON. Standard library only, and nothing of the player but updater/ (an older or half-swapped folder must still run
+it).
+"""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__":   # run by path: the player folder is the parent of this one
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from updater import rules, source, stage, swap  # noqa: E402
+
+HEARTBEAT = swap.UPDATE / "helper.heartbeat"   # the restart helper touches it while it works (step 14)
+LOG = swap.UPDATE / "boot.log"
+SETTINGS = Path("state") / "update-settings.json"
+AUTO_CORE = False          # the default of updates.DEFAULTS["auto_core"] (tests/updater/test_rules_match_updates.py)
+CHECK_TIMEOUT = 5          # seconds the start waits for GitHub's answer before it goes on with what it has
+DOWNLOAD_TIMEOUT = 60      # seconds for the zipball, once GitHub has answered that something newer exists
+WAIT_FOR_HELPER = rules.BUSY_MAX["write"]   # longest wait for a live helper before recovery goes on without it
+
+
+def _log(root, line):
+    try:
+        path = Path(root) / LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
+
+
+def heartbeat_age(root, now=None):
+    """Seconds since the restart helper last touched its heartbeat, or None without one."""
+    try:
+        touched = os.stat(Path(root) / HEARTBEAT).st_mtime
+    except OSError:
+        return None
+    return max(0.0, (time.time() if now is None else now) - touched)
+
+
+def recover_at_start(root, sleep=time.sleep, clock=time.time):
+    """Finish or undo a swap that is not done; returns what happened: "none", "finish", "undo", "busy" (a helper
+    still at work after WAIT_FOR_HELPER) or "error"."""
+    root = Path(root)
+    try:
+        began = clock()
+        while True:
+            action = rules.recover_action(swap.journal(root), swap._key(root), heartbeat_age(root, clock()))
+            if action != "wait":
+                break
+            if clock() - began >= WAIT_FOR_HELPER:
+                _log(root, f"recover: a helper is still at work after {WAIT_FOR_HELPER} s; starting without it")
+                return "busy"
+            sleep(1)
+        if action == "none":
+            return "none"
+        done = swap.recover(root, None)
+        _log(root, f"recover: {done} of the swap to {(swap.journal(root) or {}).get('sha', '?')[:12]}")
+        return done
+    except Exception as error:   # the worker must start whatever happens here
+        _log(root, f"recover failed: {type(error).__name__}: {error}")
+        return "error"
+
+
+def _current(root):
+    for name in (swap.SOURCE_SHA, ".payload-id"):
+        try:
+            text = (Path(root) / name).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text.split("-")[0]
+    return ""
+
+
+def auto_core(root):
+    """The listener's "worker updates by themselves" setting (state/update-settings.json, as updates.py keeps it)."""
+    try:
+        saved = json.loads((Path(root) / SETTINGS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return bool(saved.get("auto_core", AUTO_CORE)) if isinstance(saved, dict) else AUTO_CORE
+
+
+def boot(root, latest=source.latest, zipball=source.zipball, now=None):
+    """Swap the newest main in before the worker starts. Returns {"result": ..., ...}: "git" (a checkout updates
+    through git), "off" (auto_core is off), "offline", "current", "packages" (left to the helper), "swapped", or
+    "error" (nothing half done: a failed swap is undone)."""
+    root = Path(root)
+    try:
+        if (root / ".git").exists():
+            return {"result": "git"}
+        if not auto_core(root):
+            return {"result": "off"}
+        recovered = recover_at_start(root)
+        if recovered in ("busy", "error"):
+            return {"result": "error", "error": f"recovery: {recovered}"}
+        token = source.read_token(root)
+        try:
+            sha, subject = latest(token, timeout=CHECK_TIMEOUT)
+        except Exception as error:   # no network, GitHub down, a refused token: start on what the folder holds
+            return {"result": "offline", "error": f"{type(error).__name__}: {error}"}
+        current = _current(root)
+        if current and sha.startswith(current):
+            return {"result": "current", "sha": sha}
+        folder = stage.staged(root, sha) or stage.stage(zipball(sha, token, timeout=DOWNLOAD_TIMEOUT), sha, root)
+        plan = stage.plan(folder, root)
+        if "packages" in plan["classes"]:
+            return {"result": "packages", "sha": sha}
+        done = swap.swap(folder, root, plan=plan, now=now)
+        _log(root, f"boot: swapped {current[:12] or '?'} -> {sha[:12]} ({done['written']} written, "
+                   f"{done['deleted']} deleted): {subject}")
+        return {"result": "swapped", "sha": sha, "written": done["written"], "deleted": done["deleted"]}
+    except Exception as error:
+        _log(root, f"boot failed: {type(error).__name__}: {error}")
+        return {"result": "error", "error": f"{type(error).__name__}: {error}"}
+
+
+def main(argv):
+    root = Path(__file__).resolve().parent.parent
+    command = argv[1] if len(argv) > 1 else ""
+    if command == "recover":
+        print(json.dumps({"result": recover_at_start(root)}))
+    elif command == "boot":
+        print(json.dumps(boot(root)))
+    else:
+        print("usage: python -B updater/boot.py recover|boot", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
