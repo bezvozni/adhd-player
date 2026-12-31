@@ -60,6 +60,36 @@ class Samples:
         def test_marked(self):
             self.fail("still broken, see its issue")
 
+    class Marked(unittest.TestCase):
+        """Cases marked with live.known, as the end-to-end volume test marks them."""
+
+        @live.known(285, "moved the listener's level")
+        def test_rule_fails(self):
+            self.fail("after taps, a change moved the listener's level. What the case saw: ...")
+
+        @live.known(285, "moved the listener's level")
+        def test_precondition_fails(self):
+            self.fail("the hold did not pause. What the case saw: ...")
+
+        @live.known(285, "moved the listener's level")
+        def test_harness_breaks(self):
+            raise TimeoutError("DevTools Runtime.evaluate: no answer within 5 s")
+
+        @live.known(286, "lowered the Windows volume")
+        def test_passes(self):
+            pass
+
+        @live.known(285, "moved the listener's level")
+        def test_precondition_then_rule(self):
+            if Counted.count("flaky precondition") == 1:
+                self.fail("no steady reading of what is heard")
+            self.fail("a tap moved the listener's level")
+
+        @live.known(285, "moved the listener's level")
+        def test_passes_then_rule(self):
+            if Counted.count("passes once") > 1:
+                self.fail("a tap moved the listener's level")
+
     class FailsTwice(unittest.TestCase):
         def tearDown(self):
             self.fail("keys.py did not go back to the default keys")
@@ -144,6 +174,62 @@ class Retries(unittest.TestCase):
         self.assertEqual(run.outcome([bad, bad, ok]), "unsteady")
         self.assertEqual(run.outcome([bad, {"status": "error"}, bad]), "failed")
         self.assertEqual(run.outcome([{"status": "skipped"}]), "skipped")
+
+    def test_outcome_of_a_marked_case_over_its_retries(self):
+        known, error, passed = {"status": "known"}, {"status": "error"}, {"status": "failed", "marked_passed": True}
+        self.assertEqual(run.outcome([known]), "known")
+        self.assertEqual(run.outcome([error, known]), "unsteady")          # the harness failed once, then the rule
+        self.assertEqual(run.outcome([error, error, error]), "failed")
+        self.assertEqual(run.outcome([passed, known]), "failed")           # the review's probe2: a mark on a chance case
+        self.assertEqual(run.outcome([passed, passed, passed]), "failed")
+
+    def by_method(self, *cases):
+        return {name.rsplit(".", 1)[-1]: t for name, t in self.run_sample(*cases).items()}
+
+    def test_only_the_rule_of_a_marked_case_is_its_known_failure(self):
+        tests = self.by_method(Samples.Marked)
+        rule = tests["test_rule_fails"]
+        self.assertEqual((rule["outcome"], len(rule["attempts"])), ("known", 1))
+        self.assertEqual(rule["attempts"][0]["known"], [285, "moved the listener's level"])
+        self.assertIn("#285: moved the listener's level", run.summary({"tests": {"x": rule}}))
+        self.assertIn("after taps, a change moved", run.details({"tests": {"x": rule}}))
+        for name, why in (("test_precondition_fails", "AssertionError: the hold did not pause"),
+                          ("test_harness_breaks", "TimeoutError: DevTools Runtime.evaluate")):
+            with self.subTest(case=name):
+                test = tests[name]
+                self.assertEqual(test["outcome"], "failed")
+                self.assertEqual([a["status"] for a in test["attempts"]], ["error"] * (1 + run.RETRIES))
+                last = test["attempts"][-1]["error"].strip().splitlines()[-1]
+                self.assertIn("NotTheKnownFailure", last)
+                self.assertIn("marked as known for #285", last)
+                self.assertIn(why, last)
+
+    def test_a_marked_case_that_passes_fails_and_says_to_remove_the_mark(self):
+        test = self.by_method(Samples.Marked)["test_passes"]
+        self.assertEqual(test["outcome"], "failed")
+        self.assertTrue(all(a["status"] == "failed" and a["marked_passed"] for a in test["attempts"]))
+        self.assertIn("passed although it is marked as known for #286", test["attempts"][0]["error"])
+        self.assertIn("remove the mark", run.summary({"tests": {"x": test}}))
+        self.assertEqual([f["outcome"] for f in findings.findings_from({"tests": {"x": test}})], ["failed"])
+
+    def test_a_marked_case_over_its_retries(self):
+        tests = self.by_method(Samples.Marked)
+        flaky = tests["test_precondition_then_rule"]
+        self.assertEqual([a["status"] for a in flaky["attempts"]], ["error", "known"])
+        self.assertEqual(flaky["outcome"], "unsteady")
+        chance = tests["test_passes_then_rule"]
+        self.assertEqual([a["status"] for a in chance["attempts"]], ["failed", "known"])
+        self.assertEqual(chance["outcome"], "failed")
+
+    def test_the_mark_keeps_unittests_meaning_outside_the_runner(self):
+        result = unittest.TestResult()
+        suite_of(Samples.Marked).run(result)
+        names = lambda pairs: sorted(t.id().rsplit(".", 1)[-1] for t, _ in pairs)
+        self.assertEqual(names(result.expectedFailures), ["test_rule_fails"])
+        self.assertEqual(names(result.errors), ["test_harness_breaks", "test_precondition_fails",
+                                                "test_precondition_then_rule"])          # each on its first try
+        self.assertEqual(names(result.failures), ["test_passes", "test_passes_then_rule"])
+        self.assertEqual(result.unexpectedSuccesses, [])
 
 
 def report_with(**outcomes):

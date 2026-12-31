@@ -60,6 +60,9 @@ Behaviour:
 
 - The local API starts before the style model warms up. The source thread starts before the model too
   (`test_source_worker.py::canonical_worker_starts_source_thread_before_style_warmup`).
+- The local API starts after the database preparation: schema upgrades, the source backfill of 7.4 and small
+  clean-ups. The log line `worker: database prepared in N s before the server started` gives its length
+  (#89; `test_source_worker.py::worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting`).
 - A failing source step closes its connection and waits instead of spinning
   (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
 - **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound
@@ -77,13 +80,14 @@ Behaviour:
 |----------|---------|
 | `GET /` | the page (served uncached) |
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
-| `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
+| `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard/stalled, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
-| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
+| `GET/POST /api/cmd` | the page long-polls for 25 s, with `playing=1` while its music sounds (see 13); keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
 | `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level |
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
 | `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
+| `POST /api/start-timing` | the page's record of the silence before a track start (a beacon); one worker log line per start (2.1) |
 | `GET /api/ui-version` | the page file's version, for live UI swap |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
 | `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
@@ -92,7 +96,7 @@ Behaviour:
 | `/api/guest`, `/api/guest-active` | guest catalogue and activation |
 | `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
 | `/api/track` | details of one track |
-| `/api/audio` | the audio bytes, with Range |
+| `/api/audio` | the audio bytes, with Range; one answer to a Range request carries at most 1 MiB (see 3.7) |
 
 Only the player itself may call the API: its page (its own Origin on this server's port, `Sec-Fetch-Site: same-origin`)
 and programs on this machine that send no Origin (the exe, the keys). A foreign or `null` Origin, a cross-site or
@@ -107,6 +111,22 @@ track (no answer to `/api/next` yet, at most 90 s after it started) it starts no
 The panel reads from its first second, with or without a track, and counts its 15 s between reads from the end of the
 previous one (`test_player.cjs`).
 
+An answer slower than 1 s, or one that fails, leaves one line in `cache/worker.log` (#288): `server: slow GET
+/api/ping 2370 ms`, or `server: failed GET /api/next 303 ms, OperationalError`. It names the method, the path without
+its query string (`/app/*`, `/ui/*` for the page's files, `(no route)` for any other path), the time and counts: never
+a track id, a title or the exception's message (the traceback stays in `cache/worker.err`). One line per method, path
+and outcome (slow, or failed with that error) every 10 s at most; the next one ends with `(+N more)`. The page's long
+polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
+not in these lines (for a track start the `player: start` line below has it, as `served=`). A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
+queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
+`retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
+that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
+the Drive sign-in state. After a new database's first request the page's `/api/next` writes nothing, so another
+connection's open write transaction does not make it wait (#86, `test_play_queue.py`). The clock starts when the
+handler does, so time before that (the connection, the thread start) shows only on the client's side
+(`test_slow_answers.py`, `test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of
+`worker.log`, so during a stall these lines fill it: each path the page polls can add one every 10 s.
+
 ---
 
 ## 2. Playback page (player.html)
@@ -118,7 +138,58 @@ previous one (`test_player.cjs`).
   (README "Сохранённое поведение", "Browser startup checks"; `test_player.cjs`; `dev/check_player_startup.py`).
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
-- The time to first sound is logged once per page (`test_volume.py::first_sound_is_logged_once_per_page`).
+- The time to first sound is logged once per page, also when the page code is replaced in place (2.6, issue #101;
+  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`). Its "worker up N s" counts from the
+  worker's process start, the database preparation included
+  (#89; `test_worker_start.py::worker_up_counts_from_the_process_start_not_from_the_server_start`).
+- Every track start, not only the first, leaves one line in the worker log (`cache/worker.log`; for the exe
+  `player\cache\worker.log`) that says how long the listener heard silence and where the time went (issue #287). The
+  page keeps one record per silence: from leaving a track (or opening the page) to the next track's first sound, or to
+  a pause, another window or closing the page, which end it first. After a skip the silence begins only when the
+  skipped track stops sounding (issue #100): when the next track is there, that is the moment it sounds, and the
+  record says `silence_ms=0`. A page replaced in place carries it on (2.6). The
+  page sends it with `navigator.sendBeacon` to `POST /api/start-timing`, never through `api()` or the event chain, and
+  the worker answers without the database or `music._lock`. The worker joins its own `/api/next` and `/api/audio`
+  times that overlap the silence, by the clock the page and the worker share (`start_timing.py`;
+  `test_start_timing.py`, `test_player.cjs`, `tests/visual` states `after-a-skip`, `skips-nothing-prepared`). Nothing
+  is recorded for a guest or a preview. The tokens and their order are fixed, `-` is an empty value, and the line
+  carries ids and numbers only, never a title or an artist:
+
+  ```
+  player: start silence_ms= cause= ended= named_ms= worker_ms= event_ms= next_ms= next_calls= pending= srv_next_ms=
+    srv_next_calls= srv_next_open= load_ms= audio_ms= preloaded= ready= primed_ms= storage= seek= served= arrived_ms=
+    tries= empty= failed= fail= skips= page_ms= late_ms= up_s= v=
+  ```
+
+  (written as one line). The log time is when the silence ended; it began `silence_ms` earlier. `named_ms`, `load_ms`
+  and `arrived_ms` count from that beginning; the other `_ms` values are durations.
+  - `cause`: what began it: `first` (the page opened), `end`, `early` (a skip), `alt_x` (right Ctrl), `unplayable`,
+    `undo`, `resume` (Resume, also of a named track that had not sounded yet), `swap` (a page replaced in place while
+    it waited), `retry`. `ended`: `playing` (the first sound), `paused`, `yielded` (another window), `closed`.
+  - `event_ms` large: `/api/next` waited behind the page's event POSTs (#99).
+  - `worker_ms`: how long the page waited for the worker to name a track, through "No track ready" answers (`empty`)
+    and their retries; `named_ms`: when the track that sounded was named. `next_ms`/`next_calls`: the page's own
+    `/api/next` requests in that wait. `srv_next_ms`/`srv_next_calls`: the worker's own answers that overlapped the
+    same wait, the longest part of one inside it and how many. `next_ms` about `srv_next_ms`, both large: the worker was slow (#82, #83, #85, #89).
+    `next_ms` large with `srv_next_calls=0`: the request waited in the browser (#97, #103).
+  - `pending=next` (or `event`): the silence ended with that request unanswered, its open time counted in `next_ms`
+    and `worker_ms`. With `srv_next_open=1` the worker was still working on it; with `srv_next_calls=0` it never got
+    there.
+  - `load_ms`: when the named track's audio was loaded; `audio_ms`: from then to its first sound. `preloaded=true`:
+    its element existed before the silence began, with `ready` its readyState then (4: enough to play) and `primed_ms`
+    its age. `storage`: `local` or `google_drive`; `seek`: it starts part way in.
+  - `served=<ram|disk|drive|local|missing>:<ms>`: how long the worker took to have the bytes of the track's first
+    audio request in the silence ready (`+` when they were still not ready); `arrived_ms`: when that request reached
+    the worker. `before`: no request in the silence, the element had its audio; `none`: none reached the worker.
+    `audio_ms` large with `served=none`, or `arrived_ms` much larger than `load_ms`: the request waited in the
+    browser (#98, #103).
+  - `tries`: tracks named; `failed`/`fail`: unplayable ones and the last reason, a named track whose audio never
+    started counted with `fail=stalled` (issue #98); `skips`: skips during the silence.
+  - `page_ms`: the page's age; `late_ms`: the record reached the worker this long after the silence ended (requests
+    queued in the browser); `up_s`: the worker's age, below `silence_ms`/1000 when it restarted during the silence
+    (#108).
+  - The starts that took a second or more: `grep -h 'player: start ' worker.log* | grep -E 'silence_ms=[0-9]{4,}'`,
+    or in PowerShell `Select-String -Path player\cache\worker.log* -Pattern 'player: start silence_ms=\d{4,}'`.
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
@@ -126,12 +197,43 @@ previous one (`test_player.cjs`).
   title is "Picking the first track…" or "Picking the next track…" and the track that was left is no longer shown
   as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
   that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
-  `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
+  `first-track-waiting-minutes`, `track-ends-nothing-prepared`).
+- A skip (the skip key, right Ctrl, the `next` command, the media Next button) keeps the skipped track playing until
+  the next track sounds, and pauses it in that same moment, so a skip never ends in silence (issue #100). The skip is
+  reported at once as before, and the skipped track's listening clock stops there: what it plays after the skip is not
+  listening time. While it plays on, the window keeps showing it and its position; when the next track is not there
+  at once, the status line says "Next track is not ready yet" (with nothing prepared at once, with a named track
+  whose audio has not started after 1.5 s), and the page asks the worker, again every second while its answer
+  brings no track. Further skips (the same keys, and a quick double tap of right Ctrl) add nothing until the next
+  track sounds, whether it is named yet or not: a track named for the skip, which the window shows as the next one,
+  is never left unheard (H1), and one whose audio never starts is given up as below (issue #98). The Like key rates
+  nothing meanwhile. When the skipped track runs out, its file fails or something outside the player pauses it first,
+  the silence begins there and the window shows the wait above, its clock counting from then, or the named track
+  with "Waiting for audio…". The skipped track is not reported again then: not as `end` when it runs out, nor as
+  `start` when something outside the player plays it again. A track that ended by itself, a failed file and a track
+  that was never heard have nothing to keep playing: the page moves on as before (`test_player.cjs`; `tests/visual`,
+  states `skips-nothing-prepared`, `like-while-waiting`; `swap.spec.mjs`, "after a skip").
+- When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
+  from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
+  listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
 - A pause or another window that takes over such a wait keeps the track that was left out of the window and out of
   the speakers: the title stays "Picking the next track…", and **Resume music**, **Play music** or the media Play
   button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
   either. A page replaced in place keeps this (issue #143; `test_player.cjs`; `tests/visual`, state `paused-while-waiting`).
+  A skipped track that still plays on stops with the pause too; when the next track was already named, the window
+  shows that one, and Resume plays it (issue #100).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
+- A named track whose audio has not started 8 s after the page loaded it, with no error (an audio request that hangs
+  in the browser raises none), is given up when another prepared track is buffered (readyState 3 or more): the page
+  plays the first such track in the order it would play them (the queue, then the options), reports the stuck one
+  once as `stalled` (2.2), says so in the notice line, and puts it back right after the track that plays, once per
+  page, so it stays shown and plays next; after a skip the skipped track plays on meanwhile (issue #100). A second
+  give-up on the same track reports it again and skips it. With
+  nothing buffered the page keeps waiting on the track, with "Waiting for audio…", and looks again every 2 s. A
+  pause stops the count and Resume starts it again; a start the browser refused waits for **Play music** instead; a
+  page replaced in place, and a skip taken back (2.3), watch the track again (issue #98; `test_player.cjs`,
+  `test_unheard.py`). Among options
+  with equal scores the page prefers one whose audio is buffered; which options are offered stays the worker's choice.
 
 ### 2.2 Events the page reports
 
@@ -139,6 +241,9 @@ previous one (`test_player.cjs`).
   evidence of playback.
 - `end` on a natural end, `early` / `alt_x` on a manual skip, `unplayable:<code>` on a real failure, which
   shows "Could not play …" and moves on.
+- `stalled` when the page gave up waiting for a track's audio (2.1). It is neither a skip nor a failure: the worker
+  only logs it, the track stays in the queue and eligible (H1), and nothing is learnt from it
+  (`test_unheard.py::a_stalled_start_is_neither_a_skip_nor_a_failure`).
 - Each event carries `dwell` (seconds really listened), `played` (the actual heard ranges), `halfskip`,
   `queue_id`, `queue_size` and `manual_switch`.
 - **Dwell** grows only while the position advances by less than 2.5 s per 1 s tick, so a seek is never
@@ -149,11 +254,13 @@ previous one (`test_player.cjs`).
   `test_intro.py::clock_fragmentation_*`, `observed_native_clock_split_*`, `overlapping_or_invalid_later_ranges_*`;
   `dev/check_played_ranges.py`).
 - On `pagehide` the page sends a pending skip by beacon only if something was actually heard, then `/api/bye`.
-  Closing a paused or blocked page is not a skip (`test_player.cjs`).
+  Closing a paused or blocked page is not a skip, and a skip whose track still plays on (2.1) is not reported a
+  second time (`test_player.cjs`).
 
 ### 2.3 Skip gesture (Alt+X rule, now the skip key)
 
-- First press: the next ready file plays at once. The old event is held for 200 ms.
+- First press: the next ready file plays at once. With none ready the track plays on until the next one sounds
+  (2.1, issue #100). The old event is held for 200 ms.
 - Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
   `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records
   no skip, sends no preview start to platforms and adds nothing to the queue. The restored track is marked
@@ -162,10 +269,13 @@ previous one (`test_player.cjs`).
   or platform event", "Double restores old audio even while queue is empty").
 - The restored track is the current one again, also when nothing was prepared and the page had begun to wait for
   the next track: that wait ends, and a pause right after it resumes the restored track (2.1, issue #143;
-  `test_player.cjs`).
+  `test_player.cjs`). A track that played on because the next one had not sounded yet (2.1) never stopped: it goes
+  on where it is, with no jump, its listening clock runs again, and it keeps the `halfskip` mark it had (issue #100).
 - After 200 ms the skip commits: the old event is sent once and the preview start once.
 - Visual: the plot dims while the gesture is pending, then the next track slides in from the left (timeline)
-  or from below (list). Reduced motion turns this off. Audio never waits for animation (`test_player.cjs`).
+  or from below (list) when it comes on show. After a skip whose next track has not sounded yet (2.1), the dim ends
+  when the skip commits and the slide waits for that track to sound (issue #100). Reduced motion turns this off.
+  Audio never waits for animation (`test_player.cjs`).
 
 ### 2.4 Like
 
@@ -188,7 +298,10 @@ previous one (`test_player.cjs`).
 - When `player.html` changes on disk, the open page loads the new code in place without a reload and without
   stopping the sound. The old generation hands over its full state (`LIVE.handover`: queue, current track,
   audio elements, dwell, heard ranges, gesture state, volume-flow state). A pending skip gesture blocks the
-  handover until it finishes (`player.html` end; `test_live_ui.py`).
+  handover until it finishes, and so does a skipped track that still plays on (2.1): the code is replaced once the
+  next track sounds or the skipped one has stopped (`player.html` end; `test_live_ui.py`, `test_player.cjs`,
+  `tests/visual/swap.spec.mjs`). Meanwhile the host fetches and parses the page again every second, for as long as
+  that track plays, which can be minutes when the worker is slow.
 - A page from before the volume flow hands over no gain, so the new code keeps 0 dB.
 
 ### 2.7 Preview and dev modes
@@ -284,10 +397,19 @@ database starts with two tracks (README "Постоянная очередь"; `
 ### 3.7 Ready reserve and preparation
 
 - The page preloads the current file and the next five. The whole remaining tail opens separately (README).
+- `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
+  the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
+  file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's
+  request waited in the browser. A 1 MiB answer is read to its end (`test_audio_ranges.py`, #290).
 - Idle preparation expands new audio without changing the committed queue. The library does not count toward the
   new-audio target. A full idle reserve starts no more downloads (`test_play_queue.py::idle_*`, `library_does_not_satisfy_battle_new_audio_target`).
 - If no new files are ready, a previously saved, never-disliked library track plays (`retained_fallback_keeps_soundcloud_supplemental_and_excludes_playing_track`).
 - Full-queue requests do not call the recommender or the downloader (`full_queue_requests_do_not_invoke_recommender_or_downloader`).
+- The worker's background reserve pass (`local_audio.maintain`, every 2 s) yields to the page (#87). It waits while
+  the worker picks its first track (no answer to `/api/next` yet, at most 90 s after the start), skips its turn while
+  a selection holds the selection lock, and, with Drive as the only store, waits while the Drive sign-in is expired,
+  because then it could only queue prefetches that cannot download. A worker with no page tops up its reserve once the
+  90 s are over (`test_preparation.py::ReserveLoopYieldsTests`).
 
 ---
 
@@ -378,6 +500,14 @@ database starts with two tracks (README "Постоянная очередь"; `
   - opening/intro similarity, session mood, Jev mood, forecast calibration;
   - a small tie-breaker from pool rank.
   After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
+- Live selection is `source_only` (`player.selection_mode()`): `retention.pick_by_source()` ranks the candidates by
+  the rewards of earlier plays per source, source kind, parent shelf, pool source and artist, and the exploration
+  options start from the best proven sources (`retention.top_sources()`). These play totals stay in memory (#83). They
+  are read whole once, at worker start or by the first pick, on a read-only connection and without `music._lock`.
+  Before each pick, keyed reads add the plays rows recorded since, so a pick counts every play, the latest included.
+  A whole read in the background, at most every 5 minutes, brings in what changes without a play: a played track's
+  new source links or shelves, its pool row, a source's title. An emptied or replaced `plays` table is read whole
+  again. The picks are those a whole read gives (`test_source_selection.py`).
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
@@ -447,6 +577,9 @@ database starts with two tracks (README "Постоянная очередь"; `
 - Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). The source scheduler
   reads that feedback: skips demote repeated sources but keep unexplored ones
   (`test_source_choose.py::skips_demote_a_feed_but_an_unexplored_feed_is_kept`).
+- Each worker start links only the pool rows whose label has no historical edge yet, before the server answers:
+  over a pool that is already linked it runs a few statements and writes nothing (#89;
+  `test_source_graph.py::a_worker_start_links_only_pool_rows_whose_label_has_no_edge_yet`).
 - Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails
   even on equal names (`test_recording_identity.py`).
 
@@ -512,7 +645,7 @@ Heard level = Windows dB + player gain dB. The gain is ≤ 0 dB and ≥ −40 dB
 | V2 Listener's level | A hand change of Windows is settled after 4 s without change. Then the heard level becomes the listener's level (`ceilingDb`, "100% for us"). A raise of ≥ 0.5 dB counts as a like. | `SETTLE_MS`, `RAISE_DB` |
 | V3 Return to 50 % | Then Windows moves quietly toward 50 % (`WINDOWS_HOME`, fixed by the owner) in 0.5 dB steps every 2 s, each exactly compensated by the gain. Going down: Windows first, then the gain up. Going up: the gain down first, then Windows, then the gain back by what Windows did not give. A step may dip for an instant, never get louder. If the gain is at 0 dB, Windows stays higher until the drain makes room. Below 2 % Windows is left alone (silence). Within ±1 % nothing moves. A step the device ignores grows next time (up to ×6). | `MOVE_STEP_DB`, `MOVE_EVERY_MS`, `moveStuck` |
 | V4 Volume key | Each tap adds a third of what is left up to the listener's level: `heard' = heard + (level − heard)/3` in linear terms. The gain rises first; Windows takes only what the gain cannot. A tap is a like but never sets a new level. At the level it does nothing. | `volumeKey()` |
-| V5 Hold to lower | Holding the volume key for 300 ms lowers Windows 2 points every 75 ms until release. Then V2/V3 apply. | `keys.py` `LOWER_*` |
+| V5 Hold to lower | Holding the volume key for 500 ms lowers Windows 2 points about every 90 ms (75 ms, rounded up to the keys' 30 ms timer) until release (section 10). Then V2/V3 apply. | `keys.py` `LOWER_*` |
 | V6 Persistence | Gain and level are kept in `localStorage`, so a new run never starts louder. The live UI swap hands them over. | `VOLUME_STORE` |
 | V7 Mirror | The page holds `/api/volume-wait`; the worker answers as soon as Windows' own volume-change event fires (30 ms check fallback), so the bar follows a hand change within tens of ms. Unknown volume returns at once; the wait gives up after a timeout. | `test_volume.py::returns_as_soon_as_windows_moves`, `windows_change_event_wakes_the_wait` |
 | V8 First look | On the first reading the level is at least what is heard now. | `pollVolume` |
@@ -524,7 +657,9 @@ the Windows width (dim amber = room, bright amber = heard). A white pointer = th
 no in-page slider. No CSS gradients (a test forbids them).
 
 `desktop/windows/volume.py`: master endpoint volume through pycaw, as 0–100 and dB, clamped to the device range,
-COM initialised once per thread (`test_windows_volume.py`).
+COM initialised once per thread (`test_windows_volume.py`). Its `Endpoint` class (compare-and-set, own changes told
+apart, the default device followed) is for one owner thread of the worker; nothing uses it yet (#284), and the owner
+thread arrives with #285.
 
 Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
@@ -538,10 +673,64 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 | Key | Tap | Hold |
 |-----|-----|------|
-| Volume | `volup` → V4 | 300 ms: lower Windows (V5). A held shortcut does not lower. |
-| Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 % | 600 ms: `pausetoggle` (2.5) |
-| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc or letting go early changes nothing. | |
+| Volume | `volup` to the worker → V4, and nothing else: no Windows volume key presses, so no Windows flyout (#278). The keys' corner label shows the answer's `said` for 0.6 s: `raised` «Громче», `at_level` «Это твой уровень», `silent` «Музыка не играет»; `no_level` «Это твой уровень» (the volume module leads and the music sounds, but it knows no level for this output yet: it raises nothing, and what plays now becomes the level, R8 of the volume flow); `no_room` «Громче некуда» (the music sounds under the level, but nothing the worker could see rose: mostly the gain is at its top and Windows at 100%, the music on another output, or what is left for Windows less than one step of the sound card, so Windows stays where it is and further taps say the same; rarely the tap's Windows set failed or was overtaken by hand, and the next tap may raise, or was never seen to land, and the next tap shows no label until the volume module reads Windows again); `windows_unknown` no label (the music sounds, but the volume module cannot read the Windows volume now: a failed read not read again yet, an earlier set it never saw land, no sound card yet; it raised nothing and that says nothing about the music); any other (`forward`), none (an older worker) «Громче»; an answer with an `error` and no `ok` that says no page is open (409 `no player page open`, from an older worker or the volume module) and no worker at all «Музыка не играет»; any other error of the volume module (`busy`, a tap it never carried out; `failed`; `still at it`, which comes only after the keys' 4 s wait) says nothing about the music and, like no answer, shows no label. | 500 ms (the owner 2026-12-30; a 0.4 s press is a tap): `voldown {hold, n}` about every 90 ms (75 ms, rounded up to the keys' 30 ms timer) while the key is down, `volcancel {hold}` when it ends; label «Тише» (V5). A shortcut does not lower. |
+| Skip | `altx` → 2.3; a second tap within 200 ms restores at +30 %, or where it is if it never stopped | 600 ms: `pausetoggle` (2.5) |
+| Both together | The player window shows at once; a countdown bar runs 1.5 s; then press the new volume key and the new skip key; the window hides and the keys work at once. Esc, or letting go of either key early (also after holding the skip key to pause), changes nothing: a reassign follows only 1.5 s of both keys held without a break (#261). | |
 
+- The worker's volume module does the change (#280); its answer carries `"volume": "owner"`. When the answer lacks
+  it (an older worker, whose page does not know `voldown`, or a volume module that cannot reach Windows and says
+  `no_system_volume`) or the connection is refused (no worker), the hold lowers Windows itself, 2 points at the same
+  pace, with the same start and stop rules. A timeout is no reason to: then the hold goes on sending `voldown`
+  (`test_keys.py` `hold_volume_lowers_windows_itself_*`, `a_timeout_never_*`).
+- Another key, a mouse button going down or up, or the mouse wheel while the volume key is down cancels its tap, and
+  stops a hold with `volcancel`; what the hold lowered until then stays, and the hold does not come back while the
+  key stays down. A key or a mouse button already held as the volume key goes down (Shift+Ctrl, Ctrl during a drag)
+  makes that press a shortcut too: no tap and no hold. Such a key counts only when the real keyboard shows it down,
+  so a key whose release never came cannot block the volume key. Raw Input hears the mouse only while the volume key
+  is down; while its tap or hold is live, every tick also looks at the five mouse buttons through `GetAsyncKeyState`,
+  which catches a click of a tick or more that Raw Input did not report (`test_keys.py` `Mouse`). The skip key keeps
+  its rules.
+- Over administrator windows the helper hands over keys only (ADR-0008), so Raw Input hears no mouse there: Ctrl+wheel
+  held past 0.5 s over such a window still lowers, and Ctrl+click there still raises, unless the keys can read the
+  mouse buttons over that window and the click lasts a tick or more. Whether an ordinary program can read held keys and
+  mouse buttons while an administrator window is in front is measured on the CI runner and written to the run's log
+  (`test_keys_admin_live.py` `what_an_ordinary_program_reads_*`).
+- A hold's commands go out in order from one thread: a `volcancel` never reaches the worker before the `voldown` sent
+  ahead of it, and a `voldown` still waiting when a newer one or the `volcancel` comes is dropped. A waiting
+  `volcancel` is dropped only when a delivery finds no worker (refused): there is nothing to cancel, and the next
+  hold need not wait behind it. A tap, a skip or a pause goes out on a thread of its own, so a `volup` can overtake a
+  hold's `volcancel` (`test_keys.py` `Sending`). The worker therefore ends any open hold on `volup`. It may ignore a
+  `voldown` for a hold it has already cancelled or ended, matching the exact id and keeping the last few; it never
+  compares ids by size, since each keys process starts them from the wall clock in ms, which can step back.
+- Every timer tick (about 30 ms) the keys check the keys they think are down against the real keyboard
+  (`GetAsyncKeyState`). A key the keyboard has shown down and then shows up on two ticks in a row, without its
+  release event (released over an administrator's window or on the secure desktop), is forgotten: no tap, a hold
+  stops with `volcancel`, a reassign countdown stops if the key is one of the two player keys (#261), and the
+  reassign does not start on a tick where the keyboard shows a player key up (the next tick has it held again, or
+  forgets it). A player key that is left or right Ctrl counts as shown down from the press Raw Input hears, since the
+  keyboard state knows both by those codes: so one let go within a tick of an administrator window or a secure
+  desktop coming up is forgotten too. Any other key the keyboard never showed down (a reassigned key it may know by
+  another code) works as before. A key the administrator helper hands over (ADR-0008) is checked only
+  once the keyboard has shown it down while it is handed, or once Raw Input hears a key itself (then no administrator
+  window is in front), since the keys may not be able to read the keyboard over an administrator window. On the CI
+  runner they cannot: an ordinary program there sees neither a held key nor a held mouse button while such a window
+  is in front (`test_keys_admin_live.py` prints it). Until then a held key's auto-repeat, which the helper hands over
+  too, shows that it is held: a handed volume key that is the key pressed last and gets no key_down for 1.1 s is
+  forgotten, and its hold stops. So a hold whose release a secure desktop took, or that the helper's end cut off,
+  lowers for at most 1.1 s after the last repeat, 0.6 s when it never repeated. With the usual keyboard settings the
+  first repeat comes within 1 s and the next ones faster; slower ones (Filter Keys with a delay or rate of 1.5 s or
+  2 s, or no repeat; a keyboard at its longest delay) stop the hold after 1.1 s there, and a handed key_down less than
+  2.5 s after the last one, with no release and no other key in between, takes the press up again with no tap: the
+  hold goes on with a new id after a gap, and its release raises nothing (`test_keys.py` `SlowAutoRepeat`). A key
+  pressed earlier does not repeat, so the both-keys countdown is left alone; and a key_down of a handed key that is
+  still down after another key went down is a new press, its release having been lost. A key forgotten while the
+  helper's first repeat had not come yet (an administrator window came to the front before the auto-repeat began)
+  goes on as it was when a handed repeat or release comes less than 1.1 s after its last key_down and no other key went
+  down in between: a tap stays a tap, a hold starts again with a new id, and a release that comes after a hold or a
+  pause would have started does nothing (`test_keys.py` `ReleaseNeverCame`). A handed key the keyboard shows up when
+  Raw Input hears a key is forgotten at once, before the heard key counts, so a lost release of one player key never
+  swallows the next heard tap of the other (no two ticks of grace: the helper posts its release as a message, which
+  Windows hands over before keyboard input).
 - Saved per Windows user in `state/hotkeys/<domain>_<user>_two-keys.txt` as `volume,skip` virtual-key codes.
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
@@ -573,8 +762,28 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 
 ### 11.3 Playlist
 
-- Every card has a fixed height of 84 px (gap 6 px). A shorter window shows fewer cards. Only a lone card that does
-  not fit shrinks. The current card loses height in step with the time left, as if sliding up behind the top edge.
+- Every card is 84 px high (gap 6 px). A shorter window shows fewer cards. Only a lone card that does not fit
+  shrinks. The current card loses height in step with the time left, as if sliding up behind the top edge.
+- A card's rows read from the top: the title with the artist after it, the clock with the status and the notice (the
+  length, in a waiting card), the explanation, the parts of the bet. Rows wrap; the title and the artist share two
+  lines at most, and a longer name ends with an ellipsis. A row that does not fit above the card's bottom edge is
+  hidden whole, never cut, and so is every row after it, so the title of the current track stays until the card is
+  lower than the title: after about 65% of a track for a title on one line in a 400 px window (61% from about 445 px,
+  where its font stops growing), and never in the first quarter (the title's font grows with the window, so a
+  two-line name goes at about 37% of a track in a 400 px window and 30% in a wider one). The title and the artist end
+  2 px below their text's box, where the tails of g, j, p, y and the marks under ș, ţ, ç are drawn, so the edge never
+  cuts them. The title's line goes with the title, ellipsis included, and a name the clamp shortens (a long title, or
+  a long list of artists) is one row: the title and the artist go together, so the ellipsis never stays without its
+  text. While the page flip turns the name in, the rows are read as the line lies flat. The card that says there is
+  no track is fitted the same way and grows to hold its row of the clock, the status and the notice whole (#112;
+  `ui/queue-view.js` `cardRowEnds`, `fitCardRows`, `clockRowRoom`; `test_player.cjs`; visual claim "nothing in the
+  playlist is cut off").
+- While the status line has text, the current card stops sliding out where the row of the clock and the status ends
+  (measured, so a title on two lines raises it; 57 px where nothing can be measured) and goes on when the status is
+  cleared. When that row ends lower than a full card (a title on two lines with a status and a notice that wrap), the
+  card stands taller than 84 px while the status lasts. Informational texts (playing from the library, a Like, a
+  restored track) hold it too. The notice holds no room (#113; `ui/queue-view.js` `clockRowRoom`; `test_player.cjs`;
+  visual states "the listener pauses late in a track", alone and with a long title or a long artist).
 
 ### 11.4 Track card
 
@@ -582,7 +791,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   factors move into one line; then only the stake number; then nothing. Short wide strips keep one line; thin tall
   strips turn the text sideways; below 16 px nothing is shown (`test_player.cjs`; `dev/check_column_layout.py`).
 - Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
-  pixels at 1× and 2×. No automatic video.
+  pixels at 1× and 2×.
 - Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
   factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
 - Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
@@ -592,7 +801,24 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 11.5 Look
 
 - Black and grey palette (`background:#090909`), own CSS and SVG. Reduced motion disables all motion.
-  No CSS gradients. Specific animations are agreed with the owner first.
+  No CSS gradients. Specific animations are agreed with the owner first; since 2026-12-29 the owner leaves most of the
+  design to the agents.
+- The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a blurred, darkened copy of
+  its own cover tinted with a colour read from that cover; a track without a readable cover gets a colour from its
+  artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
+  (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened
+  so that the card's grey text keeps a contrast of at least 4.5:1.
+- Media screens (#266, `ui/track-screens.js`; the owner 2026-12-29, replacing the earlier "no automatic video"): the
+  card's four corners hold a music video, a live performance, the lyrics and Genius notes, as far as the worker found
+  them (`/api/track-media`). One screen is large at a time and the song's position picks it, in 12 s slots; nothing is
+  clicked. While something is sung every second slot is the lyrics, and between them come a Genius note, when a line
+  just sung has one, and the videos in turn. Large lyrics show the word being sung, the Russian line and the whole
+  text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
+  Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
+  0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
+  without room (the docked playlist) or a track without media keeps its cover.
+- Videos play in `/video` (`app/video.html`), framed from `http://localhost`: YouTube refuses many labels' videos to a
+  page at `http://127.0.0.1` (error 150). It is the only page another origin may frame, and only this machine's pages.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
 ### 11.6 Algorithm panel (M73, draft PR #42)
@@ -665,6 +891,14 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   - `auto_core` (off by default): Python changes apply at the next track boundary (right after an end or a skip),
     then the worker restarts.
   - `auto_exe`: the exe updates itself from Releases between tracks.
+- The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
+  While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
+  each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,
+  whatever `auto_core` says, and is downloaded, written and restarted only then: written at once, the open page would
+  swap to the new code and talk to the old worker for the rest of the track (#109). Once no page has sounded for a
+  minute (paused, closed), the update loop applies it within 10 s (`after_silence`). With no music, and for a
+  page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
+  `testPollSaysWhetherMusicSounds`).
 - A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
 
 ---
@@ -720,7 +954,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 | Learning | `test_dislike_decay.py`, `test_misskip.py`, `test_bet_forecast.py`, `test_intro.py`, `test_session_mood.py`, `test_section_audio.py`, `test_many_ids.py`, `test_audio_features.py` |
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
-| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
+| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py`, `test_audio_ranges.py` |
 | Volume, keys, desktop | `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |
@@ -755,3 +989,14 @@ Each needs a decision or a doc fix before or during a rewrite. None was changed 
     cause; the worker restarts it.
 13. **README sections are a diary.** Several dated sections ("24.11.2026", "Компактное окно", "640×560 window") describe
     superseded states. A rewrite should take this spec, not the dated README sections, as the reference.
+14. **A volume raise while a skipped track plays on.** While a skip waits for the next track to sound (2.1, issue
+    #100) the Like key rates nothing, but a left Ctrl raise, which counts as a like, still records `cur` and its
+    position (`volumeFeedback`). Once the next track is named, that is the unheard next track at 0 s while the
+    listener hears the skipped one. A raise should go to the track on show (`shownTrack()`) and the position shown.
+    The volume-flow code is changed in its own pull request (#276).
+15. **The update boundary while a skipped track plays on.** `updates.track_boundary()` runs on every `early`, `alt_x`
+    and `end` event (`player.py`) as the moment a worker restart interrupts nothing (13). Since issue #100 a skipped
+    track goes on sounding after its `early` event, so a pending worker update can restart the worker while that
+    track plays (before, the listener heard silence there): with `auto_core` on, and also after a press of the button
+    while music plays, which waits for the same boundary whatever `auto_core` says (13, H9, #325). Calling the boundary
+    when the skipped track stops would restore the assumption (#318).

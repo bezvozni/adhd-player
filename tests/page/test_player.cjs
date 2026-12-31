@@ -134,7 +134,9 @@ assert.equal(created[1].paused,false);
 assert(!html.includes('src="https://sdk.scdn.co/spotify-player.js"'));
 assert(!html.includes('src="https://w.soundcloud.com/player/api.js"'));
 
-function gestureHarness(query=''){
+// prev: the state an older generation handed over (LIVE.handover()). The page code then runs as the newer generation
+// of an in-place update: it takes that state over at its end, as after the #live-host script's swap.
+function gestureHarness(query='',prev=null){
   let now=0, id=0;
   const pending=new Map(), dom=new Map(), handlers=new Map(), beacons=[], frames=[];
   const getElement=key=>{
@@ -160,6 +162,7 @@ function gestureHarness(query=''){
     },
   });
   c.window=c;
+  if(prev) c.playerLive={enter:()=>({alive:()=>true,prev})};
   installBlocks(c);
   const run=code=>vm.runInContext(code,c);
   run(script.replace(/\napplyMode\(\);\s*$/, '\n'));
@@ -221,10 +224,11 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
   await paused.run('resumePlayback()'); await settle();
   assert.deepEqual(shown(paused),{playing:'true',status:'',button:null},'The button of the new page resumes the track');
 
-  // A track that is chosen and whose audio has not come yet: the window says so before and after.
+  // A track that is chosen and whose audio has not come yet: the window says so before and after. (After a track
+  // ends: after a skip the track left would play on, issue #100.)
   const loading=gestureHarness(); await loading.start();
   loading.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' event
-  await loading.run("nextTrack('early')"); await settle(); loading.tick(2000);
+  await loading.run("nextTrack('end')"); await settle(); loading.tick(2000);
   assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null});
   replace(loading);
   assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null},'The status line says why it is silent');
@@ -273,9 +277,16 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   assert.deepEqual(now(between),{track:'b',heard:true,playing:'true',asked:true},'Between two tracks: the new page plays the next one');
   assert.equal(between.run("calls.filter(c=>c.url.startsWith('/api/next')).length")>=2,true);
 
+  // After a skip the track left plays on, and the page code waits with its update (issue #100). Once that track has run
+  // out, the old page waits for the next one like after any track.
   const skipped=gestureHarness(); await skipped.start();
   skipped.run('q=[]; exploration=null;'+waiting); skipped.run("nextTrack('early')"); await settle();
-  assert.equal(skipped.run('!!trackWait&&!X.audio.ended&&X.audio.paused'),true,'After a skip the old page waits, its track paused, not ended');
+  assert.equal(skipped.run('LIVE.handover()===null&&!X.audio.paused'),true,'After a skip the track left plays on, and no handover is given');
+  // A browser fires 'pause' and then 'ended' when the track reaches its end.
+  skipped.run('X.audio.currentTime=X.audio.duration; X.audio.paused=true; X.audio.listeners.pause(); X.audio.listeners.ended()');
+  await settle(); await skipped.run('eventDelivery');
+  assert.equal(skipped.run('!!trackWait&&X.audio.ended'),true,'When it has run out the old page waits');
+  assert.deepEqual(skipped.events().map(e=>e.kind),['early'],'and its end is not reported: the skip was');
   await replace(skipped);
   assert.deepEqual(now(skipped),{track:'b',heard:true,playing:'true',asked:true},'After a skip: the new page plays the next track');
 
@@ -296,7 +307,7 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
 
   // While the newer page waits on: the wait on show, and no button, since the music comes by itself.
   const slow=gestureHarness(); await slow.start();
-  slow.run('q=[]; exploration=null;'+waiting); slow.run("nextTrack('early')"); await settle(); slow.tick(2000);
+  slow.run('q=[]; exploration=null;'+waiting); slow.run("nextTrack('end')"); await settle(); slow.tick(2000);
   assert.equal(slow.dom.get('title').textContent,'Picking the next track…');
   await replace(slow,{worker:waiting});
   assert.deepEqual([slow.dom.get('title').textContent,slow.dom.get('status').textContent,slow.dom.get('startbtn').hidden],
@@ -470,8 +481,40 @@ async function testEmergencyPause(){
   assert.equal(late.run('X.audio.paused'),true);
   assert.equal(late.events().length,0,'A rejected start cancelled by pause cannot become an unplayable skip');
 }
+// Issue #108: the worker learns from the page's poll for keys whether its music sounds, so an update the listener asked
+// for that restarts the worker waits for the end of the track. A paused page, a finished track and a guest say nothing.
+async function testPollSaysWhetherMusicSounds(){
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var polls=[], answerPoll=null, recordCalls=api;
+    api=(url,body)=>{
+      if(!url.startsWith('/api/cmd?')) return recordCalls(url,body);
+      polls.push(url); return new Promise(resolve=>{ answerPoll=resolve });
+    };
+    poll();
+  `);
+  const pid=page.run('PID'), last=()=>page.run('polls.at(-1)');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','A page whose music sounds says so in its poll');
+  page.run("answerPoll({cmd:'pause'})"); await settle();
+  assert.equal(page.run('X.audio.paused'),true);
+  assert.equal(last(),'/api/cmd?pid='+pid,'Paused: the next poll says nothing');
+  // A browser reports "playing" a moment after play(): the poll right after the resume must not wait for it.
+  page.run("var playingEvent=X.audio.listeners.playing; X.audio.listeners.playing=undefined; answerPoll({cmd:'resume'})");
+  await settle();
+  assert.equal(page.run('X.audio.paused||started'),false);
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','Resumed: it says so again');
+  page.run('X.audio.listeners.playing=playingEvent; playingEvent()');
+  page.run('X.audio.currentTime=X.audio.duration; answerPoll({cmd:null})'); await settle();
+  assert.equal(last(),'/api/cmd?pid='+pid,'A track that has ended sounds no more');
+  assert.equal(page.run('polls.length'),4);
+  const guest=gestureHarness('?guest');
+  assert.equal(guest.run('X={audio:{paused:false,ended:false}}; sounding()'),false,
+    'A guest page never holds an update back: its track ends do not reach the worker');
+}
 async function testWaitingForATrack(){
-  // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits.
+  // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits. This is the
+  // wait after a track ends; after a skip the track left plays on and stays on show (issue #100,
+  // testSkipKeepsTheTrackUntilTheNextSounds), and the window waits like this once it has stopped.
   const silentWorker=`
     q=[]; exploration=null;
     var answer;
@@ -539,13 +582,14 @@ async function testWaitingForATrack(){
   assert.equal(paused.run('shownTrack()===cur'),true);
   assert.deepEqual(paused.events().map(e=>[e.kind,e.videoId]),[['end','a'],['start','b']],'The next track reports its start');
 
-  // A pause before the wait is on show: the track the listener just skipped leaves the window at once.
+  // A pause right after a skip: the track the listener skipped, which played on, leaves the window and the speakers.
   const early=gestureHarness(); await early.start();
   early.run(silentWorker.replace("nextTrack('end')","nextTrack('early')"));
-  early.tick(500);
-  assert.equal(text(early,'title'),'Song a');
+  early.tick(2000);
+  assert.deepEqual([text(early,'title'),text(early,'status'),early.run('X.audio.paused')],['Song a','Next track is not ready yet',false]);
   early.run('emergencyPause()'); early.tick(5000);
-  assert.equal(text(early,'title'),'Picking the next track…','A pause right after a skip shows no track');
+  assert.equal(text(early,'title'),'Picking the next track…','A pause during a skip shows no track');
+  assert.equal(early.run('X.audio.paused'),true);
   early.run('resumePlayback()'); await settle();
   assert.equal(early.run('X.audio.paused'),true,'and Resume does not play the skipped track again');
 
@@ -1047,17 +1091,18 @@ async function testOptimisticGestures(){
   delayed.run('releaseNext([tracks[1]])');
   await pendingPlay; await settle();
   assert.equal(delayed.run('cur.videoId'),'a','Late next response cannot replace restored track');
-  assert.equal(delayed.run('X.pos()'),44);
+  assert.equal(delayed.run('X.pos()'),20,'Nothing was prepared, so the track never stopped and does not jump (issue #100)');
   assert.equal(delayed.run('X.audio.paused'),false);
   assert.equal(delayed.events().length,0);
   delayed.run('cur=null; altx(); altx()');
 
   const empty=gestureHarness(); await empty.start();
   await empty.run('q=[]; altx()');
-  assert.equal(empty.run('cur'),undefined);
+  assert.equal(empty.run('cur.videoId'),'a','With no track ready the skipped track plays on (issue #100)');
+  assert.equal(empty.dom.get('status').textContent,'Next track is not ready yet');
   empty.run('altx()');
   assert.equal(empty.run('cur.videoId'),'a','Double restores old audio even while queue is empty');
-  assert.equal(empty.run('X.pos()'),44);
+  assert.equal(empty.run('X.pos()'),20,'and it goes on where it was');
   assert.equal(empty.run('X.audio.paused'),false);
   empty.tick(300);
   assert.equal(empty.events().length,0);
@@ -1069,7 +1114,9 @@ async function testOptimisticGestures(){
       new Promise(resolve=>{releaseNext=resolve}) : Promise.resolve({}) };
   `);
   const loadingNext=oldEnded.run('altx()');
-  oldEnded.run('altxGesture.snapshot.audio.currentTime=100; altxGesture.snapshot.audio.listeners.ended()');
+  // The old track plays on (issue #100) and runs out: a browser fires 'pause' and then 'ended'.
+  oldEnded.run(`var oldAudio=altxGesture.snapshot.audio; oldAudio.currentTime=100; oldAudio.paused=true;
+    oldAudio.listeners.pause(); oldAudio.listeners.ended()`);
   assert.equal(oldEnded.events().length,0,'Queued old ended must not commit the tentative transition');
   assert.equal(oldEnded.run('altxGesture!==null'),true);
   oldEnded.tick(200); oldEnded.run('releaseNext([tracks[1]])');
@@ -2085,6 +2132,259 @@ async function testBetGraphRescalesOnQueueGrowth(){
   assert.equal(graph.run("chartNodes.get('q:q-b').row.getAttribute('data-inside')"),'','Next track keeps its info card inside the column');
 }
 
+// #264 (the owner 2026-12-29): the current track's card takes its background from the track. A blurred copy of its own
+// cover tinted with a colour from that cover; without a cover, a colour from the track's name. The same track always
+// looks the same, two tracks look different even when they come from one platform.
+async function testTrackCardBackgroundFollowsTheTrack(){
+  const page=gestureHarness(); await page.start();
+  const stage=()=>page.run("blocks['track-stage']"), ambient=page.run('document').getElementById('track-ambient'), row=page.run('document').getElementById('track-current');
+  const accent=()=>row.style.setProperty?null:row.style['--track-accent'];
+  // Pure colour rules.
+  const a={artists:'Northern Relay',title:'Amber Lines'}, b={artists:'Mira Holt Trio',title:'Basalt'};
+  assert.equal(stage().nameColor(a),stage().nameColor({...a}),'The same name always gives the same colour');
+  assert.notEqual(stage().nameColor(a),stage().nameColor(b),'Two names give two colours');
+  assert.match(stage().nameColor(a),/^hsl\(\d+ 52% 62%\)$/);
+  const pixels=(...rgb)=>{ const data=[]; for(let i=0;i<64;i++){ const [r,g,bb]=rgb[i%rgb.length]; data.push(r,g,bb,255) } return data };
+  assert.match(stage().coverColor(pixels([20,60,200],[20,60,200],[230,230,230])),/^hsl\(22[0-9] /,'A blue cover gives a blue accent');
+  assert.match(stage().coverColor(pixels([200,40,30])),/^hsl\((?:[0-9]|[12][0-9]) /,'A red cover gives a red accent');
+  assert.equal(stage().coverColor(pixels([40,40,40],[200,200,200])),null,'A grey cover leaves the colour to the name');
+
+  // A track with a cover: the cover is asked for with CORS (so its colour can be read), shown behind the text.
+  page.run("cur.artists='Northern Relay'; cur.title='Amber Lines'; cur.artwork_urls=['https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg']; fit()");
+  let image=ambient.children[0];
+  assert.equal(row.dataset.ambient,'','The card shows the track behind its text');
+  assert.equal(ambient.children.length,0,'The cover appears once it has loaded');
+  const loading=page.run("blocks['track-stage']").shownColor();
+  assert.equal(loading,stage().nameColor(a),'Until the cover is read the name gives the colour');
+  assert.equal(accent(),stage().nameColor(a));
+  // The image the block asked for is not in the DOM yet: reach it through the next load (onload is its own property).
+  const created=[]; const realCreate=page.run('document.createElement');
+  page.run('document').createElement=tag=>{ const e=realCreate(tag); if(tag==='img') created.push(e); return e };
+  page.run("cur.videoId='other-cover'; cur.artwork_urls=['https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg']; fit()");
+  assert.equal(created.length,1); image=created[0];
+  assert.equal(image.crossOrigin,'anonymous','The cover is asked for with CORS first');
+  assert.equal(image.getAttribute('referrerpolicy'),'no-referrer');
+  assert.equal(image.getAttribute('src'),'https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg');
+  image.onerror();   // a cover host without CORS
+  assert.equal(created.length,2,'Without CORS the cover is asked for again as a plain picture');
+  assert.equal(created[1].crossOrigin,undefined);
+  created[1].onload();
+  assert.deepEqual(ambient.children,[created[1]],'The cover fills the background');
+  assert.equal(ambient.dataset.cover,'shown');
+  assert.equal(ambient.dataset.source,'name','A cover that cannot be read leaves the colour to the name');
+  // Another track replaces the picture and the colour; a late answer about the old track changes nothing.
+  page.run("cur.videoId='third'; cur.artists='Mira Holt Trio'; cur.title='Basalt'; cur.artwork_urls=['https://i.scdn.co/image/basalt']; fit()");
+  const third=created.at(-1);
+  created[1].onload(); created[0].onload();
+  assert.deepEqual(ambient.children,[created[1]],'Until the new cover loads the old one stays, a late answer changes nothing');
+  assert.equal(accent(),stage().nameColor({...a,videoId:'other-cover'}),'The old cover keeps its colour while it is on show');
+  third.onload();
+  assert.equal(accent(),stage().nameColor(b),'The colour changes together with the cover');
+  assert.deepEqual(ambient.children,[third],'The new cover replaces the old one');
+  // A cover that fails both ways leaves only the colour.
+  page.run("cur.videoId='broken'; cur.artwork_urls=['https://i.scdn.co/image/broken']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(ambient.children.length,0,'A cover that does not load leaves the tinted colour alone');
+  assert.equal(ambient.dataset.cover,'failed');
+  const asked=created.length; page.run('fit(); fit()');
+  assert.equal(created.length,asked,'A cover that failed is not asked for again on every redraw');
+  // The next address is tried when the first fails.
+  page.run("cur.videoId='two'; cur.artwork_urls=['https://i.scdn.co/image/gone','https://i.scdn.co/image/good']; fit()");
+  created.at(-1).onerror(); created.at(-1).onerror();
+  assert.equal(created.at(-1).getAttribute('src'),'https://i.scdn.co/image/good'); assert.equal(created.at(-1).crossOrigin,'anonymous');
+  created.at(-1).onload(); assert.equal(ambient.dataset.cover,'shown');
+  // The fade (agreed with the owner 2026-12-30): the new cover fades in over the old one, which goes when it ends.
+  const fades=[]; let calm=false;
+  const live=page.run('document').createElement;
+  page.run('document').createElement=tag=>{ const e=live(tag); e.animate=(frames,options)=>{ const fade={e,frames,options}; fades.push(fade); return fade }; return e };
+  page.run('window').matchMedia=()=>({matches:calm});
+  const to=name=>{ page.run(`cur.videoId='${name}'; cur.artwork_urls=['https://i.scdn.co/image/${name}']; fit()`); return created.at(-1) };
+  const good=ambient.children[0], one=to('one'); one.onload();
+  assert.deepEqual(ambient.children,[good,one],'The old cover stays under the new one'); assert.equal(fades.length,1);
+  assert.equal(fades[0].options.duration,700); assert.equal(fades[0].frames[0].opacity,0);
+  const two=to('skip2'); two.onload(); const skip3=to('skip3'); skip3.onload();
+  assert.equal(ambient.children.at(-1),skip3); assert(ambient.children.length<=3,'A series of skips does not pile up covers');
+  fades[0].onfinish(); assert.equal(ambient.children.at(-1),skip3,'An older fade that ends takes nothing newer away');
+  fades[2].onfinish(); assert.deepEqual(ambient.children,[skip3]);
+  const loads=created.length; to('never'); to('skip3');
+  assert.equal(created.length,loads+1,'An undone skip keeps the cover still on show'); assert.equal(ambient.dataset.cover,'shown'); assert.equal(fades.length,3);
+  calm=true; const still=to('still'); still.onload();
+  assert.equal(fades.length,3,'Reduced motion never fades'); assert.deepEqual(ambient.children,[still]);
+  page.run('document').createElement=live;
+  // Bright parts are darkened one by one, so the text stays readable; dark ones keep their depth and colour.
+  const dark=rgb=>[...stage().darken([...rgb,255])], level=([r,g,bb])=>(.213*(r/255)**2.2+.715*(g/255)**2.2+.072*(bb/255)**2.2)**(1/2.2);
+  for(const rgb of [[255,255,255],[230,220,40],[0,255,255],[255,30,30]]) assert(level(dark(rgb))<=.325,'Dark enough: '+rgb);
+  assert(level(dark([30,30,30]))>.09); assert(dark([20,40,200])[2]>120,'A strong blue keeps its colour');
+  const spot=[...stage().darken([...[16,16,16,255],...[255,255,255,255]])]; assert(spot[0]>=12&&spot[4]<=83,'A white spot does not darken the rest');
+  assert.equal(still.style.filter,undefined,'A cover that cannot be read keeps the filter of the page');
+  // The next track of an album has the same cover: it stays, and gives this track its colour too.
+  still.dataset.color='hsl(330 45% 62%)'; const same=created.length; calm=false;
+  page.run("cur.videoId='same-album'; fit()");
+  assert.equal(created.length,same); assert.equal(accent(),'hsl(330 45% 62%)'); assert.equal(ambient.dataset.source,'cover');
+  // No cover at all: the colour of the name, nothing loaded.
+  const before=created.length;
+  page.run("cur.videoId='bare'; cur.artwork_urls=[]; fit()");
+  assert.equal(created.length,before,'A track without a cover loads nothing');
+  assert.equal(ambient.dataset.cover,'none');
+  assert.equal(accent(),stage().nameColor(b));
+  // A colour read from a cover is kept for the track and handed to the next version of the block.
+  const saved={covers:{bare:'hsl(200 60% 62%)'}};
+  page.run(`blocks['track-stage'].dispose(); blocks['track-stage']=playerBlocks['track-stage'].mount(BLOCK_HOSTS['track-stage'](),${JSON.stringify(saved)}); blocks['track-stage'].render()`);
+  assert.equal(accent(),'hsl(200 60% 62%)','A new version keeps the colours read from covers');
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify(blocks['track-stage'].state())")),saved);
+  // No track on show: the background goes.
+  page.run('(()=>{ const playing=cur; cur=null; fit(); cur=playing })()');
+  assert.equal(row.dataset.ambient,undefined,'Without a track the card has no track background');
+  page.run('document').createElement=realCreate;
+}
+
+// Issue #266: four media screens in the card, in fixed corners, one large at a time, switching with the song.
+async function testTrackCardMediaScreens(){
+  const page=gestureHarness(); await page.start();
+  const window=page.run('globalThis'), find=id=>page.run('document').getElementById(id), stage=find('track-screens'), card=find('track-current');
+  const line=(start,end,text,ru)=>({start,end,text,ru,words:text.split(' ').map((word,i,all)=>({text:word,start:start+(end-start)*i/all.length}))});
+  const clip={id:'clipclip001',title:'A clip'}, live={id:'livelive001',title:'A concert'};
+  const lyrics={timed:true,credit:'LRCLIB',lines:[line(2,6,'one two three','раз два три'),line(6,10,'four five','четыре пять'),line(61,70,'six seven','шесть семь')]};
+  const genius={about:'About it',notes:[{fragment:'one two three',line:0,text:'Counting',ru:'Счёт'},{fragment:'six',line:2,text:'More',ru:'Дальше'}]};
+  const all={pending:[],clip,live,lyrics,genius};
+  const at={t:0,now:0,playing:true,still:false,cur:{videoId:'a',artists:'A & B',title:'T?',duration_s:200},next:{videoId:'b',title:'N'}};
+  let asked=[], reply=()=>all, size={width:1200,height:400};
+  stage.getBoundingClientRect=()=>size;
+  const host={$:find,cur:()=>at.cur,next:()=>at.next,now:()=>at.now,position:()=>at.t,playing:()=>at.playing,
+    reducedMotion:()=>at.still,api:async path=>{ asked.push(path); return reply(path) }};
+  const block=window.playerBlocks['track-screens'].mount(host,null);
+  const plain=value=>JSON.parse(JSON.stringify(value));
+  const node=name=>stage.children.find(each=>each.dataset.screen===name);
+  const inside=(from,name)=>[from,...from.children.flatMap(each=>inside(each,name))].filter(each=>each===from?each.className===name:true);
+
+  // The worker is asked once for the track, with its name escaped, and the card shows what it found.
+  await block.refresh();
+  assert.deepEqual(asked,['/api/track-media?v=a&artist=A%20%26%20B&title=T%3F&duration=200']);
+  assert.equal(card.dataset.screens,'');
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['clip','live','lyrics','genius']);
+  await block.refresh(); assert.equal(asked.length,2,'The next track is asked about ahead'); assert.match(asked[1],/\?v=b&/);
+  at.now=9000; await block.refresh(); assert.equal(asked.length,2,'Nothing is asked again when nothing is pending');
+
+  // The song's position alone picks the large screen; a screen that is missing gives its turn to the next.
+  const focus=(t,data)=>block.focusAt(t,data);
+  assert.equal(focus(3,all),'lyrics'); assert.equal(focus(14,all),'genius','The note of the line just sung');
+  assert.equal(focus(26,all),'clip','Nothing is sung there: a video'); assert.equal(focus(38,all),'live');
+  assert.equal(focus(62,all),'lyrics'); assert.equal(focus(74,all),'genius','The next note, a slot after its line');
+  assert.equal(focus(14,{...all,genius:null}),'clip');
+  // A song sung throughout with a note on every line: words, note, words, video. Without notes the videos take turns.
+  const sung=Array.from({length:24},(_,i)=>line(i*6,i*6+6,'la la','ля ля')), noted={about:'',notes:sung.map((l,i)=>({fragment:l.text,line:i,text:'n'}))};
+  const busy={...all,lyrics:{timed:true,lines:sung},genius:noted};
+  assert.deepEqual(plain(Array.from({length:8},(_,i)=>focus(i*12+1,busy))),['lyrics','genius','lyrics','clip','lyrics','genius','lyrics','live']);
+  assert.deepEqual(plain(Array.from({length:4},(_,i)=>focus(i*12+1,{...busy,genius:null}))),['lyrics','clip','lyrics','live']);
+  assert.deepEqual(plain(Array.from({length:8},(_,i)=>focus(i*12+1,{...busy,clip:null,live:null}))),['lyrics','genius','lyrics','lyrics','genius','lyrics','lyrics','genius'],'Without a video the notes keep coming');
+  // Lyrics without times: every screen has its turn, and the notes go by the share of the song that has passed.
+  const untimed={...busy,lyrics:{timed:false,lines:sung.map(l=>({text:l.text}))}};
+  assert.deepEqual(plain(Array.from({length:4},(_,i)=>focus(i*12+1,untimed))),['clip','lyrics','live','genius']);
+  assert.equal(block.noteAt(0,untimed).line,0); assert.equal(block.noteAt(100,untimed).line,12); assert.equal(block.noteAt(200,untimed).line,23);
+  assert.equal(focus(30,{clip}),'clip'); assert.equal(focus(30,{}),null);
+  assert.deepEqual(plain(block.present({clip:{id:'"><script>'},live:null,lyrics:{lines:[]},genius:{notes:[]}})),[],'Nothing usable: no screens');
+
+  // Every screen keeps its corner, none overlap or leave the stage, and the large one is the largest text or video.
+  for(const names of [['clip','live','lyrics','genius'],['clip','lyrics'],['live','lyrics'],['clip','live'],['lyrics','genius'],['clip','live','genius']])
+    for(const large of names){
+      const rects=plain(block.layout(names,large,1200,400)), list=Object.values(rects);
+      assert.equal(list.length,names.length);
+      list.forEach((a,i)=>{
+        assert(a.w>0&&a.h>0&&a.x>=0&&a.y>=0&&a.x+a.w<=1201&&a.y+a.h<=401,names+' '+large);
+        for(const b of list.slice(i+1)) assert(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,'Screens do not overlap: '+names+' '+large);
+      });
+      if(rects.clip&&rects.live) assert(rects.clip.x<rects.live.x);
+      if(rects.clip&&rects.lyrics) assert(rects.clip.y<rects.lyrics.y);
+    }
+  assert.deepEqual(Object.keys(plain(block.layout(['clip','lyrics'],'lyrics',300,150))),['lyrics'],'A small card shows one screen');
+
+  // Lyrics: the word being sung, the Russian line under it, and the whole text beside it.
+  at.t=4; block.tick();
+  const words=()=>inside(node('lyrics'),'lyric-word');
+  assert.equal(words().find(each=>each.dataset.now==='').textContent.trim(),'two');
+  assert.equal(words().filter(each=>each.dataset.sung==='').length,1);
+  assert.equal(inside(node('lyrics'),'lyric-ru')[0].textContent,'раз два три');
+  assert.deepEqual(inside(node('lyrics'),'sheet-line').map(each=>each.textContent),['one two three','four five','six seven']);
+  const moved=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>{ moved.push([name,options.duration]); return {} };
+  at.t=38; block.tick();
+  assert.equal(block.shownFocus(),'live');
+  assert.deepEqual(moved,[['clip',600],['live',600],['lyrics',600],['genius',600]],'The screens glide to their new places');
+  assert.equal(inside(node('lyrics'),'rsvp').length,1,'The small lyrics show one word');
+  at.t=62; block.tick();
+  assert.equal(node('genius').dataset.focus,'false');
+  assert.equal(inside(node('genius'),'genius-note')[0].textContent,'Дальше','The note of the line being sung, in Russian, small as well');
+  assert(Number(inside(node('genius'),'genius-note')[0].style.webkitLineClamp)>=1,'cut to whole lines');
+
+  // Videos: a frame from localhost, told to play only while the song is heard, shown once it plays, dropped on error.
+  const frame=inside(node('clip'),'screen-frame')[0];
+  assert.match(frame.getAttribute('src'),/^http:\/\/localhost(:\d+)?\/video\?v=clipclip001&start=\d+$/);
+  assert.equal(block.embedUrl('bad id',0),null);
+  const sent=[]; frame.contentWindow={postMessage:(data,origin)=>sent.push([data.video,origin])};
+  const origin=new URL(frame.getAttribute('src')).origin, say=(video,from=origin,source=frame.contentWindow)=>block.heard({origin:from,source,data:{video}});
+  say('ready'); block.tick(); at.playing=false; block.tick(); block.tick();
+  assert.deepEqual(sent,[['play',origin],['pause',origin]],'The video follows the song');
+  say('playing','https://evil.example'); say('playing',origin,{}); assert.equal(node('clip').dataset.playing,undefined,'Only our own frame is heard');
+  say('playing'); assert.equal(node('clip').dataset.playing,'');
+  say('error'); at.t=90; block.tick();
+  assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
+  assert.equal(inside(node('clip'),'screen-poster').length,1);
+
+  // The worker finds the parts one by one: a video already on show plays on, the other screens join it.
+  at.next=null; at.t=26; at.cur={videoId:'parts',title:'S'}; reply=()=>({pending:['genius'],clip,live:null,lyrics,genius:null});
+  await block.refresh(); const playing=inside(node('clip'),'screen-frame')[0], words1=node('lyrics').children[0].children[0]; assert(playing);
+  at.now+=3000; await block.refresh();
+  assert.equal(inside(node('clip'),'screen-frame')[0],playing); assert.equal(node('lyrics').children[0].children[0],words1,'The same answer changes nothing');
+  at.now+=3000; reply=()=>all; await block.refresh();
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen).sort(),['clip','genius','live','lyrics']);
+  assert.equal(inside(node('clip'),'screen-frame')[0],playing,'The clip is not loaded again');
+  at.now+=3000; at.cur={videoId:'parts2',title:'S'}; reply=()=>({...all,pending:['live']}); await block.refresh();
+  assert.notEqual(inside(node('clip'),'screen-frame')[0],playing,'Another track starts anew');
+  at.now+=3000; reply=()=>({...all,clip:{id:'clipclip002',title:'Another'},live:null}); await block.refresh();
+  assert.match(inside(node('clip'),'screen-frame')[0].getAttribute('src'),/clipclip002/); assert.equal(node('live'),undefined);
+
+  // One screen in a small card: the video that makes room is stopped, not left loaded out of sight.
+  size={width:300,height:150}; block.render(); const alone=stage.children[0], src=inside(alone,'screen-frame')[0]; assert.equal(alone.dataset.screen,'clip'); assert(src);
+  alone.dataset.playing=''; at.t=3; block.tick();
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['lyrics']);
+  assert.equal(inside(alone,'screen-frame').length,0); assert.equal(alone.dataset.playing,undefined);
+  size={width:1200,height:400};
+
+  // A hidden window loads no video and pauses the ones it has.
+  const visible=page.run('document').visibilityState; page.run('document').visibilityState='hidden';
+  at.now+=3000; at.cur={videoId:'hidden',title:'S'}; reply=()=>all; await block.refresh(); assert.equal(inside(stage,'screen-frame').length,0);
+  page.run('document').visibilityState=visible;
+
+  // Less motion: one screen stays large and no video is loaded.
+  at.still=true; at.cur={videoId:'still',title:'S'}; await block.refresh();
+  const kept=[3,14,62].map(t=>{ at.t=t; block.tick(); return block.shownFocus() });
+  assert.deepEqual(kept,['lyrics','lyrics','lyrics']); assert.equal(inside(stage,'screen-frame').length,0);
+
+  // While the worker still looks, it is asked every 3 s; without the route, once a minute.
+  asked=[]; at.next=null; at.cur={videoId:'slow',title:'S'}; reply=()=>({pending:['clip'],clip:null,live:null,lyrics:null,genius:null});
+  await block.refresh(); await block.refresh(); assert.equal(asked.length,1);
+  assert.equal(card.dataset.screens,undefined,'Nothing found yet: the card keeps its cover');
+  at.now+=3000; await block.refresh(); assert.equal(asked.length,2);
+  asked=[]; at.cur={videoId:'old',title:'S'}; reply=()=>{ throw new Error('HTTP 404') };
+  await block.refresh(); at.now+=30000; await block.refresh(); assert.equal(asked.length,1,'An older worker is left alone for a minute');
+  at.now+=31000; await block.refresh(); assert.equal(asked.length,2);
+
+  // Too little room, or no track: the screens go.
+  reply=()=>all; at.still=false; at.now+=61000; at.cur={videoId:'a2',title:'T'}; await block.refresh(); assert.equal(stage.children.length,4);
+  size={width:380,height:60}; block.render(); assert.equal(stage.children.length,0); assert.equal(card.dataset.screens,undefined);
+  size={width:1200,height:400}; block.render(); assert.equal(stage.children.length,4);
+  // One question at a time: while the worker is slow, nothing else is asked, whatever track comes.
+  let slow; asked=[]; at.cur={videoId:'slow1',title:'T'}; reply=()=>new Promise(resolve=>{ slow=resolve }); const waiting=block.refresh();
+  at.now+=9000; block.refresh(); at.cur={videoId:'slow2',title:'T'}; block.refresh(); assert.equal(asked.length,1);
+  slow(all); await waiting; reply=()=>all; await block.refresh(); assert.equal(asked.length,2);
+
+  // A newer version of the block took over while the worker was asked: the late answer is not drawn by the old one.
+  let answer; at.cur={videoId:'late',title:'T'}; reply=()=>new Promise(resolve=>{ answer=resolve });
+  const late=block.refresh(); block.dispose(); answer(all); await late; assert.equal(stage.children.length,0);
+  block.remounted(); at.now+=3000; reply=()=>all; await block.refresh(); assert.equal(stage.children.length,4,'A version that is put back draws again');
+  at.cur=null; block.render(); assert.equal(stage.children.length,0);
+  block.dispose(); delete stage.getBoundingClientRect;
+}
+
 // Issue #141: a block reads the page only through its host. After an in-place update the newer page code runs inside
 // new Function(), so its state no longer has global names, and a block that names page state reads the state of the
 // first page code that ran in the window. Here every block is mounted in a world with the page's browser objects and
@@ -2233,6 +2533,658 @@ async function testCurrentInfoStaysInsideItsBetColumn(){
   assert.equal(view.dom.get('track-current').hidden,true,'Final-second metadata must leave with the column');
 }
 
+// Issue #103: the browser opens at most six connections to the worker, and every unanswered /api/ui-blocks check holds
+// one (it is sent with cache:'no-store', so the browser does not hold identical requests back). While the worker is
+// slow the 2 s timer must not pile them up: a tick while a check is pending sends nothing, the next tick after the
+// answer (or a failure) asks again, and a block change the dev server pushes meanwhile is checked once the answer is in.
+async function testOneBlocksCheckAtATime(){
+  const page=gestureHarness();
+  page.run(`
+    for(const name of Object.keys(BLOCK_HOSTS)) blockVersions[name]='v1';   // what is mounted is current: nothing loads
+    var blockAsks=[];
+    fetch=(url,options)=>url==='/api/ui-blocks'?new Promise((resolve,reject)=>blockAsks.push({options,resolve,reject}))
+                                                :new Promise(()=>{});
+  `);
+  const asks=()=>page.run('blockAsks.length');
+  const answer=i=>page.run(`blockAsks[${i}].resolve({ok:true,json:async()=>({...blockVersions})})`);
+  const drain=async()=>{ for(let i=0;i<4;i++) await settle() };
+  for(let i=0;i<3;i++){ page.run('checkBlocks()'); await drain() }   // three ticks of the timer, the worker silent
+  assert.equal(asks(),1,'A tick while /api/ui-blocks is pending sends no second request');
+  assert.equal(page.run('blockAsks[0].options.cache'),'no-store');
+  answer(0); await drain();
+  assert.equal(asks(),1,'A skipped tick is not sent later either');
+  page.run('checkBlocks()'); await drain();
+  assert.equal(asks(),2,'The tick after the answer asks again');
+  page.run("blockAsks[1].reject(new TypeError('Failed to fetch'))"); await drain();
+  page.run('checkBlocks()'); await drain();
+  assert.equal(asks(),3,'A failed request frees the next tick too');
+  page.run('checkBlocks(true); checkBlocks(true); checkBlocks()'); await drain();
+  assert.equal(asks(),3,'A pushed change while a check is pending waits for its answer');
+  answer(2); await drain();
+  assert.equal(asks(),4,'and is then checked once more');
+  answer(3); await drain();
+  assert.equal(asks(),4,'once only');
+  assert.equal(page.run("Object.keys(BLOCK_HOSTS).every(name=>blocks[name]&&blockVersions[name]==='v1')"),true,
+    'The mounted blocks stay as they are');
+}
+
+// Issue #101: the worker writes one "first sound N ms after the page opened" line per page (POST /api/startup). A page
+// whose code is replaced in place is still the same page: the newer generation takes the flag over, and its next track
+// start sends no second line, which would carry the whole age of the page.
+async function testReplacedPageLogsFirstSoundOnce(){
+  const startups=page=>JSON.parse(page.run("JSON.stringify(calls.filter(c=>c.url==='/api/startup').map(c=>c.body.videoId))"));
+  // The newer generation runs for a few seconds, then the track ends by itself and it plays the next one.
+  async function replaced(handed){
+    const page=gestureHarness('',handed);
+    page.run(`
+      q=[...LIVE.prev.q];   // the harness gave this generation its own fixture queue
+      // The command poll waits for a command, as the worker's does, instead of spinning on an answer that comes at once.
+      api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/cmd')?new Promise(()=>{}):Promise.resolve([]) };
+    `);
+    page.tick(3000);
+    page.run('X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+    assert.equal(page.run("cur.videoId+' '+started"),'b true','The newer generation plays the next track');
+    return page;
+  }
+  const older=gestureHarness();
+  await older.run('play()'); await settle(); older.tick(3000);   // start() would clear the calls
+  assert.deepEqual(startups(older),['a'],'The first track start logs the first sound');
+  const handed=older.run('LIVE.handover()');
+  assert.equal(handed.firstSoundLogged,true,'The handover says the first sound is logged');
+  assert.deepEqual(startups(await replaced(handed)),[],'The newer generation logs no second first sound for the same page');
+
+  // A page from before this change hands no flag over: the newer generation takes that as not logged yet.
+  const unflagged=gestureHarness();
+  await unflagged.run('play()'); await settle(); unflagged.tick(3000);
+  const unflaggedState=unflagged.run('LIVE.handover()'); delete unflaggedState.firstSoundLogged;
+  assert.deepEqual(startups(await replaced(unflaggedState)),['b'],'Without the flag the newer generation logs its first track start');
+}
+
+// Issue #287: every track start, not only the first one, sends one record of the silence before it: a beacon to
+// /api/start-timing, never an api() call or a link of the event chain. It says where the time went.
+async function testSilenceBeforeEveryStart(){
+  function page(prev=null){
+    const p=gestureHarness('',prev);
+    p.run(`
+      var timings=[], held={}, answer=()=>[];
+      var more=['e','f','g'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
+      var beacon=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      // hold(kind) keeps that kind of request waiting until release(kind); /api/cmd waits for a command, as the worker's does.
+      api=(url,body)=>{
+        calls.push({url,body});
+        if(url.startsWith('/api/cmd')) return new Promise(()=>{});
+        const kind=url.startsWith('/api/next')?'next':url==='/api/event'?'event':null;
+        if(kind&&held[kind]) return new Promise(resolve=>held[kind].push(resolve));
+        return Promise.resolve(kind==='next'?answer():[]);
+      };
+      var hold=kind=>{ held[kind]=[] };
+      var release=kind=>{ const waiting=held[kind]||[]; delete held[kind]; waiting.forEach(resolve=>resolve(kind==='next'?answer():[])) };
+      var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
+    `);
+    p.timings=()=>JSON.parse(p.run('JSON.stringify(timings)'));
+    p.last=()=>p.timings().at(-1);
+    p.viaApi=()=>p.run("calls.some(c=>c.url==='/api/start-timing')");
+    // The refill that the last start began has its answer: a skip after this waits on a request of its own.
+    p.idle=async()=>{ for(let i=0;i<4;i++){ await p.run('refillPending'); await settle() } };
+    return p;
+  }
+  const pick=(record,keys)=>Object.fromEntries(keys.map(k=>[k,record?.[k]]));
+
+  // The first start: the page loads for 300 ms, then the worker takes 2.5 s to name the first track.
+  const p=page();
+  p.run('q=[]; hold("next")');
+  p.tick(300);
+  p.run('play()'); await settle();
+  p.tick(2500);
+  p.run('answer=()=>[tracks[0]]; release("next")'); await settle();
+  assert.equal(p.timings().length,1,'The first start sends one record');
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','page_ms','named_ms','worker_ms','event_ms','next_ms',
+    'next_calls','load_ms','audio_ms','preloaded','ready','primed_ms','storage','seek','tries','empty','failed','skips']),
+    {cause:'first',ended:'playing',v:'a',silence_ms:2800,page_ms:2800,named_ms:2800,worker_ms:2500,event_ms:0,next_ms:2500,
+     next_calls:1,load_ms:2800,audio_ms:0,preloaded:false,ready:0,primed_ms:0,storage:'local',seek:false,tries:1,empty:0,
+     failed:0,skips:0},'The first silence counts from the page opening; the element primed by that answer was not preloaded');
+  assert.equal(p.last().pid,p.run('PID'));
+  assert(Number.isFinite(p.last().left_at),'The record says when the silence began, on the clock the worker shares');
+
+  // A natural end with the next file ready: no silence, and the element was there before the track ended.
+  p.run("q=[tracks[1]]; primeQueue(); B.local.files.get('b').readyState=4");
+  p.tick(1000);
+  p.run('X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','silence_ms','preloaded','ready','primed_ms','worker_ms','next_calls']),
+    {cause:'end',v:'b',silence_ms:0,preloaded:true,ready:4,primed_ms:1000,worker_ms:0,next_calls:0});
+
+  // A track ends with nothing prepared, while the worker takes 3 s to answer /api/next. (After a skip the track left
+  // would play on meanwhile, and the listener would hear no silence: issue #100, testSkipKeepsTheTrackUntilTheNextSounds.)
+  await p.idle();
+  p.run('q=[]; exploration=null; hold("next"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  p.tick(3000);
+  p.run('answer=()=>[tracks[2]]; release("next")'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','silence_ms','worker_ms','next_ms','next_calls','event_ms']),
+    {cause:'end',v:'c',silence_ms:3000,worker_ms:3000,next_ms:3000,next_calls:1,event_ms:0});
+
+  // The end's event POST takes 4 s, and /api/next waits behind it (issue #99).
+  await p.idle();
+  p.run('q=[]; exploration=null; hold("event"); answer=()=>[tracks[3]]; X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  p.tick(4000);
+  p.run('release("event")'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','silence_ms','event_ms','next_ms','worker_ms']),
+    {cause:'end',v:'d',silence_ms:4000,event_ms:4000,next_ms:0,worker_ms:4000});
+
+  // The next file cannot be played: the silence goes on to the track after it.
+  p.run(`q=[more[0],more[1]]; primeQueue();
+    B.local.files.get('e').play=()=>Promise.reject(Object.assign(new Error('unsupported'),{name:'NotSupportedError'}));
+    X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()`); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','failed','fail','tries']),
+    {cause:'end',v:'f',failed:1,fail:'Unsupported local file format',tries:2});
+
+  // Right Ctrl skips, and a second tap takes the skip back: two starts, two records.
+  p.run('q=[more[2]]; primeQueue(); altx()'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v']),{cause:'alt_x',v:'g'});
+  p.run('altx()'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','preloaded']),{cause:'undo',v:'f',preloaded:true},
+    'The restored track sounds again with started already set: its record is sent all the same');
+
+  // A pause during the silence ends the record; Resume asks for the next track and opens a new one, which ends
+  // when the window closes while /api/next has still not answered.
+  let before=p.timings().length;
+  await p.idle();
+  p.run('q=[]; exploration=null; hold("next"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  p.tick(1000);
+  p.run('emergencyPause()');
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','worker_ms','pending','next_ms']),
+    {cause:'end',ended:'paused',v:undefined,silence_ms:1000,worker_ms:1000,pending:'next',next_ms:1000});
+  p.run('resumePlayback()'); await settle();
+  p.tick(2000);
+  p.fire('pagehide');
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','worker_ms','pending','next_ms','next_calls']),
+    {cause:'resume',ended:'closed',v:undefined,silence_ms:2000,worker_ms:2000,pending:'next',next_ms:2000,next_calls:1});
+  assert.equal(p.timings().length,before+2);
+  assert.equal(p.viaApi(),false,'The record is a beacon, never an api() call');
+
+  // An /api/next that never answers, then the window closes after 7 s (issue #97): the record still says where.
+  const unanswered=page();
+  await unanswered.run('play()'); await unanswered.idle();
+  unanswered.run('q=[]; exploration=null; hold("next"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  unanswered.tick(7000);
+  unanswered.fire('pagehide');
+  assert.deepEqual(pick(unanswered.last(),['cause','ended','silence_ms','pending','next_ms','next_calls','worker_ms','named_ms']),
+    {cause:'end',ended:'closed',silence_ms:7000,pending:'next',next_ms:7000,next_calls:1,worker_ms:7000,named_ms:undefined});
+
+  // A skip while the named track's audio stays silent (issue #98) counts in the same silence.
+  const silent=page();
+  await silent.run('play()'); await settle();
+  silent.run('silentFile("b"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  silent.tick(2000);
+  silent.run('nextTrack("early")'); await settle();
+  assert.deepEqual(pick(silent.last(),['cause','v','silence_ms','skips','tries']),
+    {cause:'end',v:'c',silence_ms:2000,skips:1,tries:2});
+  // A pause while the named track has not sounded, then Resume plays that same track: that start has its record too.
+  silent.run('silentFile("d"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  silent.tick(1500);
+  silent.run('emergencyPause()');
+  assert.deepEqual(pick(silent.last(),['cause','ended','v','silence_ms']),{cause:'end',ended:'paused',v:'d',silence_ms:1500});
+  silent.run("delete B.local.files.get('d').play; resumePlayback()"); await settle();
+  assert.deepEqual(pick(silent.last(),['cause','ended','v','silence_ms','preloaded']),
+    {cause:'resume',ended:'playing',v:'d',silence_ms:0,preloaded:true});
+  assert.deepEqual(silent.timings().map(r=>r.cause),['first','end','end','resume']);
+
+  // The page code is replaced in place during a silence: the newer generation sends the record the older one began.
+  async function swapped(drop){
+    const older=page();
+    await older.run('play()'); await older.idle();
+    older.run('q=[]; exploration=null; hold("next"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+    const handed=older.run('LIVE.handover()');
+    if(drop) delete handed.silence;   // a page from before this change hands no record over
+    const newer=page(handed);
+    newer.run('q=[]; answer=()=>[tracks[1]]'); await settle();
+    // Its first ask went out before the harness answered for the worker; it asks again a second later.
+    newer.tick(1500); await settle();
+    assert.equal(older.timings().length,1,'The older generation sent only its first start');
+    return newer.timings();
+  }
+  assert.deepEqual((await swapped(false)).map(r=>pick(r,['cause','v','silence_ms'])),[{cause:'end',v:'b',silence_ms:1500}]);
+  assert.deepEqual((await swapped(true)).map(r=>pick(r,['cause','v'])),[{cause:'swap',v:'b'}]);
+
+  // "No track ready" twice, then a track.
+  const empty=page();
+  await empty.run('play()'); await empty.idle();
+  empty.run('q=[]; exploration=null; X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();   // the worker names nothing
+  empty.tick(1000); await settle();                                              // nothing again
+  empty.run('answer=()=>[tracks[1]]');
+  empty.tick(1000); await settle();
+  assert.deepEqual(pick(empty.last(),['cause','v','empty','next_calls','worker_ms','silence_ms','tries']),
+    {cause:'end',v:'b',empty:2,next_calls:3,worker_ms:2000,silence_ms:2000,tries:1});
+  for(const each of [unanswered,silent,empty]) assert.equal(each.viaApi(),false);
+}
+// Right Ctrl skips with nothing prepared after 3 s of listening, while the 3 s timer's /api/next (it carries settled=1,
+// so the skip's own request differs from it) has not answered yet. The track starts on that answer, with no second
+// /api/next for the track that was left (issue #289).
+async function testQuickSkipUsesTheAnswerOnItsWay(){
+  async function page(){
+    const p=gestureHarness(); await p.start();
+    await p.run('refillPending'); await settle();
+    p.run(`
+      q=[]; exploration=null; var nextAnswers=[];
+      api=(url,body)=>{ calls.push({url,body});
+        return url.startsWith('/api/next')?new Promise((resolve,reject)=>nextAnswers.push({resolve,reject})):Promise.resolve({}) };
+      var answerNext=data=>nextAnswers.shift().resolve(data), failNext=()=>nextAnswers.shift().reject(new Error('HTTP 500'));
+    `);
+    p.asked=()=>JSON.parse(p.run("JSON.stringify(calls.filter(c=>c.url.startsWith('/api/next')).map(c=>c.url))"));
+    p.run("refill().catch(()=>status('Could not refresh the queue'))");   // the 3 s timer's request
+    assert.deepEqual(p.asked(),['/api/next?view=1&explore=1&settled=1&v=a'],'The timer asks with settled=1 after 3 s heard');
+    p.run('altx()'); await settle();
+    assert.equal(p.run('cur.videoId'),'a','Nothing is prepared: the skip waits for the worker');
+    return p;
+  }
+  const answer=()=>'answerNext({tracks:[tracks[1]],exploration:[tracks[2],tracks[3]]})';
+
+  // The answer comes after the skip has committed (200 ms).
+  const late=await page();
+  late.tick(200); await settle();
+  late.run(answer()); await settle(); await settle();
+  assert.equal(late.run('cur.videoId'),'b','The skip starts the track the answer on its way brought');
+  assert.equal(late.run('X.audio.paused'),false,'and it plays before any second /api/next answers');
+  assert.equal(late.asked().filter(url=>url.endsWith('v=a')).length,1,'No second /api/next for the track that was left');
+
+  // The answer comes while the skip can still be taken back.
+  const early=await page();
+  early.tick(100);
+  early.run(answer()); await settle(); await settle();
+  assert.equal(early.run('cur.videoId'),'b');
+  assert.equal(early.run('X.audio.paused'),false);
+  assert.deepEqual(early.asked(),['/api/next?view=1&explore=1&settled=1&v=a'],'The open skip sends no request of its own');
+  early.tick(100); await settle();
+  assert.equal(early.run('altxGesture'),null,'The skip commits as before');
+
+  // An answer on its way that brings nothing: the skip asks for itself, once.
+  const nothing=await page();
+  nothing.run('answerNext([])'); await settle(); await settle();
+  assert.equal(nothing.asked().length,2,'The skip asks again when the answer on its way brought no track');
+  assert.equal(nothing.run('cur.videoId'),'a');
+  nothing.run(answer()); await settle(); await settle();
+  assert.equal(nothing.run('cur.videoId'),'b');
+  assert.equal(nothing.run('X.audio.paused'),false);
+
+  // The answer on its way fails: that failure is the timer's, and the skip asks for itself at once.
+  const failed=await page();
+  failed.run('failNext()'); await settle(); await settle();
+  assert.equal(failed.asked().length,2,'The skip asks for itself when the answer on its way failed');
+  failed.run(answer()); await settle(); await settle();
+  assert.equal(failed.run('cur.videoId'),'b');
+  assert.equal(failed.run('X.audio.paused'),false);
+}
+
+// The named track's audio never starts: no 'playing', no error, as when its request hangs in the browser (issue #98).
+// After 8 s the page plays the first prepared track that is buffered, tells the worker once with the neutral kind
+// 'stalled' (not a skip, not unplayable), and puts the stuck track back right after it, once per page.
+async function testGiveUpOnAudioThatNeverStarts(){
+  function page(){
+    const p=gestureHarness();
+    p.run(`
+      var timings=[], beacon=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
+      var buffered=id=>{ B.local.files.get(id).readyState=4 };
+    `);
+    p.kinds=()=>p.events().map(e=>e.kind+':'+e.videoId);
+    p.queue=()=>JSON.parse(p.run('JSON.stringify(q.map(t=>t.videoId))'));
+    p.status=()=>p.dom.get('status').textContent;
+    return p;
+  }
+  // (1) b, the track after a, never starts; c is buffered.
+  const p=page(); await p.start();
+  p.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  assert.equal(p.run('cur.videoId'),'b');
+  p.tick(7000); await settle();
+  assert.equal(p.run('cur.videoId'),'b','The page waits 8 s for the named track');
+  assert.equal(p.status(),'Waiting for audio…');
+  p.tick(1000); await settle(); await p.run('eventDelivery');
+  assert.equal(p.run('cur.videoId'),'c','After 8 s the buffered track plays');
+  assert.equal(p.run('X.audio.paused'),false);
+  assert.equal(p.run('started'),true);
+  assert.notEqual(p.status(),'Waiting for audio…');
+  assert.deepEqual(p.kinds(),['end:a','stalled:b','start:c'],'One neutral report for the stuck track, no skip and no failure');
+  assert.equal(p.events()[1].manual_switch,false);
+  assert.deepEqual(p.queue(),['b','d'],'The stuck track is shown next, right after the one that plays');
+  assert.equal(p.run("picked.has('q-b')"),false,'and it can still be played');
+  assert(p.dom.get('notice').textContent.includes('Song b'));
+  assert.deepEqual((({cause,v,failed,fail,tries})=>({cause,v,failed,fail,tries}))(p.run('timings').at(-1)),
+    {cause:'end',v:'c',failed:1,fail:'stalled',tries:2},'The silence record counts the give-up as a failure');
+  // c ends and b is still silent: a second give-up reports it again, and b is not put back a second time.
+  p.run('buffered("d"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  assert.equal(p.run('cur.videoId'),'b','The stuck track comes next');
+  p.tick(8000); await settle(); await p.run('eventDelivery');
+  assert.equal(p.run('cur.videoId'),'d');
+  assert.deepEqual(p.kinds().filter(k=>k.startsWith('stalled')),['stalled:b','stalled:b']);
+  assert.deepEqual(p.queue(),[],'A track is put back once per page');
+  assert.equal(p.kinds().some(k=>k.startsWith('early')||k.startsWith('unplayable')),false);
+
+  // (2) Nothing else is buffered: the page stays on b and says so, and moves on as soon as a track is buffered.
+  const waiting=page(); await waiting.start();
+  waiting.run('silentFile("b"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  waiting.tick(10000); await settle();
+  assert.equal(waiting.run('cur.videoId'),'b','With nothing buffered the page keeps waiting');
+  assert.equal(waiting.status(),'Waiting for audio…');
+  assert.equal(waiting.kinds().some(k=>k.startsWith('stalled')),false);
+  waiting.run('buffered("d")');
+  waiting.tick(2000); await settle();
+  assert.equal(waiting.run('cur.videoId'),'d','It checks again every 2 s, in queue order: c has no data, d has');
+  assert.deepEqual(waiting.queue(),['b','c']);
+
+  // (3) No give-up while the listener has paused; after Resume the 8 s count again.
+  const paused=page(); await paused.start();
+  paused.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  paused.tick(3000);
+  paused.run('emergencyPause()');
+  paused.tick(20000); await settle();
+  assert.equal(paused.run('cur.videoId'),'b','A pause stops the give-up');
+  assert.equal(paused.kinds().some(k=>k.startsWith('stalled')),false);
+  paused.run('resumePlayback()'); await settle();
+  paused.tick(7000); await settle();
+  assert.equal(paused.run('cur.videoId'),'b');
+  paused.tick(1000); await settle();
+  assert.equal(paused.run('cur.videoId'),'c','After Resume the stuck track is given up 8 s later');
+
+  // (4) The buffered track is an exploration option: the page plays it, and b is still shown next.
+  // The worker still offers b, the committed head it was never told had started.
+  const option=page(); await option.start();
+  option.run(`
+    var options=()=>[{...tracks[2],queue_id:-3},{...tracks[3],queue_id:-4}];
+    api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?{tracks:[tracks[1]],exploration:options()}:[] };
+    silentFile("b"); q=[tracks[1]]; exploration=options();
+    primeQueue(); buffered("d"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()`); await settle();
+  assert.equal(option.run('cur.videoId'),'b');
+  option.tick(8000); await settle(); await option.run('refillPending'); await settle();
+  assert.equal(option.run('cur.videoId'),'d');
+  assert.equal(option.run('cur.queue_id'),-4);
+  assert.equal(option.run('X.audio.paused'),false);
+  assert.deepEqual(option.queue(),['b'],'After the next queue answer b is still shown next');
+  assert.deepEqual(option.kinds().filter(k=>!k.startsWith('end')),['stalled:b','start:d']);
+
+  // (5) The page code is replaced in place while b is stuck: the newer generation watches b's audio again.
+  const older=page(); await older.start();
+  older.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  older.tick(3000);
+  const newer=gestureHarness('',older.run('LIVE.handover()'));
+  newer.run(`q=[...LIVE.prev.q];   // the harness gave this generation its own fixture queue
+    api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/cmd')?new Promise(()=>{}):Promise.resolve([]) }`);
+  newer.tick(7000); await settle();
+  assert.equal(newer.run('cur.videoId'),'b');
+  newer.tick(1000); await settle();
+  assert.equal(newer.run('cur.videoId'),'c','The newer generation gives b up 8 s after it took over');
+  assert.deepEqual(JSON.parse(newer.run('JSON.stringify(q.map(t=>t.videoId))')),['b','d']);
+
+  // (6) The browser refused to start the audio: the page waits for the listener's Play, not for the audio.
+  const refused=page(); await refused.start();
+  refused.run(`B.local.files.get('b').play=()=>Promise.reject(Object.assign(new Error('autoplay'),{name:'NotAllowedError'}));
+    buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()`); await settle();
+  refused.tick(20000); await settle();
+  assert.equal(refused.run('cur.videoId'),'b','A refused start is not a stuck one');
+  assert.equal(refused.dom.get('startbtn').hidden,false);
+  assert.equal(refused.kinds().some(k=>k.startsWith('stalled')),false);
+
+  // (7) The listener skips the stuck track and takes the skip back at once: the restored track is watched again.
+  const undone=page(); await undone.start();
+  undone.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  undone.tick(3000);
+  undone.run('altx()'); await settle();
+  assert.equal(undone.run('cur.videoId'),'c','The skip plays the buffered track');
+  undone.tick(100);
+  undone.run('altx()'); await settle();
+  assert.equal(undone.run('cur.videoId'),'b','A second tap within 200 ms brings the stuck track back');
+  undone.tick(7900); await settle();
+  assert.equal(undone.run('cur.videoId'),'b');
+  undone.tick(100); await settle(); await undone.run('eventDelivery');
+  assert.equal(undone.run('cur.videoId'),'c','8 s after the undo the restored track is given up, as any stuck track');
+  assert.equal(undone.run('X.audio.paused'),false);
+  assert.equal(undone.kinds().filter(k=>k.startsWith('stalled')).length,1);
+
+  // A buffered option wins a tie in the choice of the next track; the options offered stay the same.
+  const tie=page();
+  tie.run(`cur=tracks[0]; q=[]; exploration=[{...tracks[1],queue_id:-2},{...tracks[2],queue_id:-3}]; primeQueue()`);
+  assert.equal(tie.run('exploratoryChoice(cur).videoId'),'b','Without data the first option wins a tie');
+  tie.run('previewNext=null; buffered("c")');
+  assert.equal(tie.run('exploratoryChoice(cur).videoId'),'c','A buffered option wins a tie');
+  tie.run(`previewNext=null; exploration[0].session_mood={score:.5}`);
+  assert.equal(tie.run('exploratoryChoice(cur).videoId'),'b','A better score still wins over a buffered option');
+}
+
+// Issue #100: a skip keeps the track playing until the next one sounds. With nothing to switch to, the track goes on
+// and the window says that the next one is not ready; it stops the moment the next track fires 'playing'.
+async function testSkipKeepsTheTrackUntilTheNextSounds(){
+  function page(){
+    const p=gestureHarness();
+    p.run(`
+      var timings=[], beacon=navigator.sendBeacon, nextAnswers=[];
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
+    `);
+    p.kinds=()=>p.events().map(e=>e.kind+':'+e.videoId);
+    p.text=id=>p.dom.get(id).textContent;
+    p.last=()=>JSON.parse(p.run('JSON.stringify(timings.at(-1)??null)'));
+    p.asked=()=>p.run("calls.filter(c=>c.url.startsWith('/api/next')).length");
+    // Nothing is prepared, and the worker leaves /api/next unanswered until answer().
+    p.silentWorker=()=>p.run(`q=[]; exploration=null;
+      api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?new Promise(resolve=>nextAnswers.push(resolve)):Promise.resolve({}) };`);
+    p.answer=async ids=>{ p.run(`nextAnswers.shift()(${JSON.stringify(ids)}.map(id=>({...tracks.find(t=>t.videoId===id)})))`); for(let i=0;i<3;i++) await settle() };
+    // The track left runs out. A browser fires 'pause' and then 'ended' when an element reaches its end.
+    p.runOut=async name=>{
+      p.run(`${name}.currentTime=${name}.duration; ${name}.paused=true; ${name}.listeners.pause(); ${name}.listeners.ended()`);
+      await settle(); await p.run('eventDelivery');
+    };
+    return p;
+  }
+  const pick=(record,keys)=>Object.fromEntries(keys.map(k=>[k,record?.[k]]));
+
+  // (1) Nothing to switch to: the track plays on and stays on show, the skip is reported, and the worker is asked.
+  const p=page(); await p.start(); p.silentWorker();
+  p.run("var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.equal(p.run('left.paused'),false,'A skip with nothing to switch to leaves the track playing');
+  assert.equal(p.text('title'),'Song a','and on show');
+  assert.equal(p.text('status'),'Next track is not ready yet');
+  assert.equal(p.dom.get('player-shell').dataset.playing,'true');
+  p.run('fit()'); assert.equal(p.text('buffer'),'Picking the next track…');
+  assert.deepEqual(p.kinds(),['early:a'],'The skip is reported at once');
+  assert.deepEqual([p.events()[0].pos,p.events()[0].dwell],[20,3],'with what was heard up to the skip');
+  assert.equal(p.asked(),1,'and the page asks the worker');
+  const heard=p.run('listenedSeconds()');
+  p.tick(60000); p.run('left.currentTime=80; left.listeners.timeupdate()'); await settle();
+  assert.equal(p.run('left.paused'),false,'A long wait is not silence');
+  assert.deepEqual([p.text('title'),p.text('status'),p.text('elapsed')],['Song a','Next track is not ready yet','1:20'],
+    'The window keeps the track that is heard, and follows its position');
+  assert.equal(p.run('listenedSeconds()'),heard,'What it plays after the skip is not counted as listening');
+  p.run("like(); command({cmd:'next'}); altx()"); p.tick(300); await settle();
+  assert.deepEqual(p.kinds(),['early:a'],'Like rates nothing, and more skips before a track is named add nothing');
+  assert.equal(p.asked(),1,'nor ask again');
+  assert.equal(p.run('LIVE.handover()'),null,'The page code is not replaced while the track left plays on');
+  await p.answer(['b']);
+  assert.equal(p.run('cur.videoId'),'b');
+  assert.equal(p.run('X.audio.paused'),false);
+  assert.equal(p.run('left.paused'),true,'The track left stops when the next one sounds');
+  assert.deepEqual([p.text('title'),p.text('status')],['Song b','']);
+  await p.run('eventDelivery');
+  assert.deepEqual(p.kinds(),['early:a','start:b']);
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','worker_ms']),{cause:'early',ended:'playing',v:'b',silence_ms:0,worker_ms:0},
+    'The listener heard no silence, and the record says so (issue #287)');
+  assert.notEqual(p.run('LIVE.handover()'),null);
+
+  // (2) The next track is named and its audio has not started: the track left plays until it does, then stops in the
+  // same moment.
+  const named=page(); await named.start();
+  named.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle();
+  assert.equal(named.run('cur.videoId'),'b','The next track is named at once');
+  assert.equal(named.run('left.paused'),false,'The track left plays until the next one sounds');
+  assert.equal(named.text('title'),'Song a','and stays on show');
+  named.tick(1600);
+  assert.equal(named.text('status'),'Next track is not ready yet');
+  named.run('fit()');
+  assert.deepEqual([named.text('buffer'),named.run("shownQueue().map(t=>t.videoId).join()")],['3 in queue','b,c,d'],
+    'The named track is shown as the next one');
+  named.run('left.currentTime=95');
+  assert.deepEqual(JSON.parse(named.run("var screens=BLOCK_HOSTS['track-screens'](); "+
+    "JSON.stringify([screens.cur()?.videoId,screens.position(),screens.next()?.videoId])")),['a',95,'b'],
+    'The media screens follow the track on show: its position, and the named track as the next one (#281)');
+  named.run("var b=B.local.files.get('b'), playing=b.listeners.playing, leftAtSound;"+
+    "b.listeners.playing=()=>{ leftAtSound=left.paused; playing() }; b.listeners.playing()");
+  assert.deepEqual([named.run('leftAtSound'),named.run('left.paused')],[false,true],'It stops the moment the next track sounds');
+  assert.deepEqual([named.text('title'),named.text('status')],['Song b','']);
+  await named.run('eventDelivery');
+  assert.deepEqual(named.kinds(),['early:a','start:b'],'One skip, one start');
+
+  // (2b) More skips while the named track has not sounded add nothing: that track, shown as the next one, is not dropped
+  // unheard (H1), and the track left plays on. A quick double tap of right Ctrl brings nothing back either.
+  const again=page(); await again.start();
+  again.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle();
+  again.run("command({cmd:'next'}); nextTrack('early')"); await settle();
+  again.run('altx()'); again.tick(100); again.run('altx()'); again.tick(300); await settle();
+  assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',false,'Song a'],
+    'A second skip keeps the named track as the next one, and the track left playing');
+  assert.equal(again.run('altxGesture'),null);
+  assert.notEqual(again.text('status'),'Previous track restored · Jumped ahead 30% of the remaining time');
+  assert.equal(again.run("B.local.files.get('b').currentTime"),0,'and the named track does not jump ahead');
+  again.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  await again.run('eventDelivery');
+  assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',true,'Song b']);
+  assert.deepEqual(again.kinds(),['early:a','start:b'],'Only the first skip is reported, and the named track plays');
+
+  // (3) The give-up of issue #98 applies to the named track while the track left plays on.
+  const stuck=page(); await stuck.start();
+  stuck.run("var left=X.audio; silentFile('b'); B.local.files.get('c').readyState=4; command({cmd:'next'})"); await settle();
+  stuck.tick(7900); await settle();
+  assert.deepEqual([stuck.run('cur.videoId'),stuck.run('left.paused')],['b',false],'The track left plays while the named one stays silent');
+  stuck.tick(100); await settle(); await stuck.run('eventDelivery');
+  assert.equal(stuck.run('cur.videoId'),'c','After 8 s a buffered track plays');
+  assert.equal(stuck.run('left.paused'),true,'and the track left stops then');
+  assert.deepEqual(stuck.kinds(),['early:a','stalled:b','start:c']);
+
+  // (4) A prepared option switches at once, as before.
+  const option=page(); await option.start();
+  option.run("q=[]; exploration=[{...tracks[2],queue_id:-3}]; primeQueue(); var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.deepEqual([option.run('cur.videoId'),option.run('X.audio.paused'),option.run('left.paused')],['c',false,true]);
+  assert.equal(option.text('title'),'Song c');
+
+  // (5) Right Ctrl with nothing prepared: the skip commits after 200 ms, and the next track starts when it comes. The
+  // plot dims only while the gesture is pending, and the next track slides in when it sounds.
+  const right=page(); await right.start(); right.silentWorker();
+  right.run(`var effects=[]; $('queue-plot').animate=(frames,options)=>{
+    const effect={frames,options,cancelled:false,cancel(){ this.cancelled=true }}; effects.push(effect); return effect };`);
+  right.run('var left=X.audio; altx()'); right.tick(100);
+  assert.deepEqual([right.run('effects.length'),right.run('effects[0].options.fill'),right.run('effects[0].cancelled')],[1,'forwards',false],
+    'The plot dims while the gesture is pending');
+  right.tick(100); await settle();
+  assert.equal(right.run('left.paused'),false);
+  assert.equal(right.run('effects[0].cancelled'),true,'and no longer once the skip commits, while the track left plays on');
+  assert.deepEqual(right.kinds(),['early:a']);
+  assert.equal(right.events()[0].manual_switch,true);
+  await right.answer(['b']); await right.run('eventDelivery'); right.run('fit()');
+  assert.deepEqual([right.run('cur.videoId'),right.run('left.paused')],['b',true]);
+  assert.deepEqual([right.run('effects.length'),right.run('effects[1].frames[0].translate')],[2,'-12px 0'],'The next track slides in when it sounds');
+  assert.deepEqual(pick(right.last(),['cause','silence_ms']),{cause:'alt_x',silence_ms:0});
+
+  // (6) A second tap within 200 ms takes the skip back: the track never stopped, so it goes on where it is.
+  const undo=page(); await undo.start(); undo.silentWorker();
+  undo.run('var left=X.audio; altx()'); undo.tick(100);
+  assert.equal(undo.run('left.paused'),false);
+  undo.run('altx()'); undo.tick(300); await settle();
+  assert.equal(undo.run('cur.videoId'),'a');
+  assert.equal(undo.run('X.audio===left&&!left.paused'),true,'Taking the skip back leaves the track playing');
+  assert.equal(undo.run('X.pos()'),20,'where it is: nothing jumps');
+  assert.equal(undo.run('halfskip'),false,'and nothing was skipped over');
+  assert.deepEqual([undo.text('title'),undo.text('status'),undo.run('trackWait')],['Song a','',null]);
+  assert.equal(undo.events().length,0,'Nothing is reported');
+  undo.tick(1000); undo.run('left.currentTime=21; left.listeners.timeupdate()');
+  assert.equal(undo.run('listenedSeconds()'),4,'and its listening clock runs again');
+
+  // (7) The track left runs out before the next one comes: the silence begins there, and the window shows the wait,
+  // counted from then: the minute the track played on was not waiting.
+  const out=page(); await out.start(); out.silentWorker();
+  out.run("var left=X.audio; command({cmd:'next'})"); await settle();
+  out.tick(60000);
+  await out.runOut('left');
+  assert.deepEqual([out.text('title'),out.text('status'),out.dom.get('player-shell').dataset.playing],
+    ['Picking the next track…','Waiting for a track…','false'],'When the track left runs out the window shows the wait at once');
+  assert.deepEqual(out.kinds(),['early:a'],'Its end is not reported: the skip was');
+  assert.equal(out.asked(),1,'and the page does not move on a second time');
+  out.tick(11000);
+  assert.equal(out.text('status'),'Waiting for a track · 11 s','The wait on show counts the silence');
+  await out.answer(['b']);
+  assert.deepEqual([out.run('cur.videoId'),out.run('X.audio.paused')],['b',false]);
+  assert.deepEqual(pick(out.last(),['cause','ended','v','silence_ms','worker_ms','next_ms']),
+    {cause:'early',ended:'playing',v:'b',silence_ms:11000,worker_ms:11000,next_ms:11000},'The silence counts from the end of the track left');
+  await out.run('eventDelivery');
+  assert.deepEqual(out.kinds(),['early:a','start:b']);
+  // (7b) Something outside the player pauses the track left and plays it again before a track is named: that is not a
+  // start of its own, and the window keeps the wait.
+  const resumed=page(); await resumed.start(); resumed.silentWorker();
+  resumed.run("var left=X.audio; command({cmd:'next'})"); await settle();
+  resumed.run('left.paused=true; left.listeners.pause()'); await settle();
+  resumed.run('left.paused=false; left.listeners.playing(); left.currentTime=50; left.listeners.timeupdate()'); await settle();
+  await resumed.run('eventDelivery');
+  assert.deepEqual(resumed.kinds(),['early:a'],'The skipped track playing again from outside is not reported a second time');
+  assert.deepEqual([resumed.text('title'),resumed.run('started'),resumed.run('listenedSeconds()')],['Picking the next track…',false,3]);
+  await resumed.answer(['b']); await resumed.run('eventDelivery');
+  assert.deepEqual([resumed.run('cur.videoId'),resumed.kinds()],['b',['early:a','start:b']]);
+
+  // (8) A pause while a named track has not sounded stops both; the window shows that track, and Resume plays it.
+  const paused=page(); await paused.start();
+  paused.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle(); paused.tick(2000);
+  paused.run('emergencyPause()');
+  assert.deepEqual([paused.run('left.paused'),paused.run('X.audio.paused'),paused.text('title')],[true,true,'Song b'],
+    'A pause stops the track left too, which leaves the window');
+  paused.run("delete B.local.files.get('b').play; resumePlayback()"); await settle();
+  assert.deepEqual([paused.run('cur.videoId'),paused.run('X.audio.paused'),paused.run('left.paused')],['b',false,true],
+    'Resume plays the named track, not the track left');
+  // With no track named the pause takes the wait over as before (issue #143).
+  const waiting=page(); await waiting.start(); waiting.silentWorker();
+  waiting.run("var left=X.audio; command({cmd:'next'})"); await settle(); waiting.tick(2000);
+  waiting.run('emergencyPause()');
+  assert.deepEqual([waiting.run('left.paused'),waiting.text('title')],[true,'Picking the next track…']);
+  waiting.run('resumePlayback()'); await settle();
+  assert.equal(waiting.run('left.paused'),true,'Resume does not play the track left again');
+  await waiting.answer(['b']);
+  assert.deepEqual([waiting.run('cur.videoId'),waiting.run('X.audio.paused')],['b',false]);
+
+  // (9) The next track is the same recording as the track left: its own file starts again from the top.
+  const replay=page(); await replay.start();
+  replay.run("q=[{...tracks[0],queue_id:'q-a-again'}]; var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.deepEqual([replay.run('cur.queue_id'),replay.run('X.audio===left&&!left.paused'),replay.run('X.pos()')],['q-a-again',true,0]);
+
+  // (10) The named track cannot be played, and nothing else is prepared: the track left plays on, and when it runs out
+  // the window shows the wait, not the failed track.
+  for(const [setup,fail,kind] of [["q=[tracks[1]]; silentFile('b')","B.local.files.get('b').listeners.error()",'Local file'],
+    ["q=[{...tracks[1],audio_url:undefined}]; B.local.files.delete('b')",'','File is not ready']]){
+    const broken=page(); await broken.start(); broken.silentWorker();
+    broken.run(setup+"; var left=X.audio; command({cmd:'next'})"); await settle();
+    broken.run(fail); await settle();
+    assert.deepEqual([broken.run('left.paused'),broken.text('title'),broken.text('status')],[false,'Song a','Next track is not ready yet'],
+      'A next track that cannot be played leaves the track left playing: '+kind);
+    assert.deepEqual(broken.kinds(),['early:a','unplayable:'+kind+':b']);
+    await broken.runOut('left');
+    assert.equal(broken.text('title'),'Picking the next track…');
+    assert.deepEqual(broken.kinds(),['early:a','unplayable:'+kind+':b'],'and its end is not reported');
+  }
+
+  // (11) Closing the window while the track left plays does not report the skip a second time.
+  const closing=page(); await closing.start(); closing.silentWorker();
+  closing.run("command({cmd:'next'})"); await settle();
+  closing.fire('pagehide');
+  assert.equal(closing.beacons().length,0);
+
+  // (12) Something outside the player pauses the track left (the browser or the system): the silence begins there, as
+  // when it runs out, the window shows the named track, and the page code may be replaced again.
+  const outside=page(); await outside.start();
+  outside.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle(); outside.tick(500);
+  outside.run('left.paused=true; left.listeners.pause()');
+  assert.deepEqual([outside.run('handoff'),outside.text('title'),outside.text('status'),outside.dom.get('player-shell').dataset.playing],
+    [null,'Song b','Waiting for audio…','false'],'A pause from outside the player ends the handoff');
+  outside.tick(1000);
+  outside.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  assert.deepEqual([outside.run('cur.videoId'),outside.text('title'),outside.text('status')],['b','Song b','']);
+  assert.deepEqual(pick(outside.last(),['cause','ended','v','silence_ms']),{cause:'early',ended:'playing',v:'b',silence_ms:1000});
+  assert.notEqual(outside.run('LIVE.handover()'),null);
+}
+
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
 vm.runInContext(`
   var releaseRefill, refillCalls=0;
@@ -2254,6 +3206,7 @@ return vm.runInContext('pendingRefill',context);
   await testPlayedRangesBelongToOneOccurrence();
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
+  await testPollSaysWhetherMusicSounds();
   await testWaitingForATrack();
   await testQueueLineFollowsPlayback();
   testAdaptiveVolumeDrain();
@@ -2292,10 +3245,18 @@ return vm.runInContext('pendingRefill',context);
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
+  await testTrackCardBackgroundFollowsTheTrack();
+  await testTrackCardMediaScreens();
   await testBrokenBlockKeepsTheMusic();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
+  await testOneBlocksCheckAtATime();
+  await testReplacedPageLogsFirstSoundOnce();
+  await testSilenceBeforeEveryStart();
+  await testQuickSkipUsesTheAnswerOnItsWay();
+  await testGiveUpOnAudioThatNeverStarts();
+  await testSkipKeepsTheTrackUntilTheNextSounds();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;
@@ -2420,6 +3381,51 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:slide-queue',seconds:100})",context),67);
   assert.equal(vm.runInContext("listCurrentHeight({phase:'current',key:'q:other',seconds:100})",context),84,'not playing yet: full card');
   assert.equal(vm.runInContext("listCurrentHeight({phase:'next',seconds:100})",context),0);
+  // Issue #113: late in a track (8 px of card left) the status keeps its row: the card stops sliding out at two rows
+  // (57 px where nothing can be measured) as soon as the status is set, and goes on when it is cleared. A notice
+  // holds no room, so an old one does not stop the card on later tracks.
+  const card=code=>vm.runInContext(code+"; $('track-current').style.height",context);
+  vm.runInContext(`document.documentElement.clientWidth=600; listMode=true; $('notice').textContent='';
+    X={pos:()=>90,dur:()=>100,seek(){},play(){},pause(){}}; cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a',duration:100}`,context);
+  assert.equal(card("status(''); fit()"),'8px');
+  assert.equal(card("status('Emergency pause · Resume when ready')"),'57px','the status keeps its row at once');
+  assert.equal(card("status('')"),'8px','and the card goes on when it is cleared');
+  assert.equal(card("$('notice').textContent='Could not play “t” · 2 · Skipping'; fit()"),'8px','a notice holds no room');
+  // A card that has slid out to nothing is hidden, and a hidden row measures nothing. clockRowRoom() shows the card
+  // for the reading, so the floor is the measured row (here it ends at 73 px under a title on two lines: 80 px), not
+  // the 57 px of two rows.
+  vm.runInContext(`(()=>{ const row=$('track-current'), none={top:0,bottom:0,height:0,left:0,right:0,width:0};
+    globalThis.lateClock={classList:{contains:c=>c==='position'},dataset:{},parentElement:null,
+      getBoundingClientRect:()=>row.hidden?none:{top:57,bottom:73,height:16,left:11,right:360,width:349}};
+    row.getBoundingClientRect=()=>row.hidden?none:{top:0,bottom:8,height:8,left:0,right:376,width:376};
+    row.querySelectorAll=()=>[lateClock];
+    $('notice').textContent=''; X={pos:()=>100,dur:()=>100,seek(){},play(){},pause(){}}; status(''); fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').hidden",context),true,'the card has slid out');
+  assert.equal(card("status('Emergency pause · Resume when ready')"),'80px','a hidden card is measured, not guessed');
+  assert.equal(vm.runInContext("$('track-current').hidden",context),false,'and shows again with the status');
+  vm.runInContext("status(''); delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.lateClock",context);
+  vm.runInContext("$('notice').textContent=''; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
+  // Issue #112: with no track the card that says so is fitted too. The card had slid out at the end of the last track
+  // and hidden every row; "No track ready" shows again (here its row ends at 27 px of the 64 px card).
+  vm.runInContext(`(()=>{ document.documentElement.clientWidth=600; listMode=true;
+    const card=$('track-current'), title=$('title');
+    card.getBoundingClientRect=()=>({top:0,bottom:64,height:64,left:0,right:376,width:376});
+    card.querySelectorAll=()=>[title]; title.dataset.room='none';
+    title.getBoundingClientRect=()=>({top:9,bottom:27,height:18,left:11,right:120,width:109});
+    cur=null; fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'64px');
+  assert.equal(vm.runInContext("$('title').dataset.room",context),undefined,'the card that says there is no track shows its rows');
+  // When the status and a notice share the clock's row and it wraps onto a second line (here it ends at 65 px), the
+  // card grows to hold it whole (7 px below the row, as above the title), and shrinks back once it fits again.
+  vm.runInContext(`(()=>{ const card=$('track-current'), title=$('title');
+    globalThis.clockRow={classList:{contains:c=>c==='position'},dataset:{},parentElement:null,
+      getBoundingClientRect:()=>({top:33,bottom:65,height:32,left:11,right:360,width:349})};
+    card.querySelectorAll=()=>[title,clockRow]; fit() })()`,context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'72px','a clock row on two lines makes the no-track card taller');
+  assert.equal(vm.runInContext("clockRow.dataset.room",context),undefined,'and the status and the notice show');
+  vm.runInContext("clockRow.getBoundingClientRect=()=>({top:33,bottom:49,height:16,left:11,right:360,width:349}); fit()",context);
+  assert.equal(vm.runInContext("$('track-current').style.height",context),'64px','one line again: the card is 64 px again');
+  vm.runInContext("delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.clockRow; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   finished = true;
   console.log('Browser contracts passed, including HTTP error recovery');
 }).catch(error=>{console.error(error);process.exitCode=1});
