@@ -3641,7 +3641,11 @@ async function testSkipBurstTakesASpare(){
   assert.deepEqual(JSON.parse(p.run('JSON.stringify(spareOptions.map(t=>t.videoId))')),['n1','e1','e2','s1','s2']);
   const skip=async()=>{ p.run('nextTrack("early")'); await settle() };
   const seen=[];
-  for(let i=0;i<4;i++){ await skip(); seen.push(p.run('cur?.videoId')) }
+  for(let i=0;i<4;i++){ await skip(); seen.push(p.run('cur?.videoId'));
+    // With two options left the page holds the first two spares as well, so a third and fourth quick skip sound at
+    // once; the track being loaded holds the same list (primeList).
+    if(i===0) assert.deepEqual(JSON.parse(p.run("JSON.stringify(['s1','s2'].filter(id=>B.local.files.has(id)))")),['s1','s2'],'The spares are held a skip ahead');
+  }
   assert.equal(p.run('visibleQueue()[0]?.videoId'),'s2','The next spare is on show');
   // A page swapped in place keeps the spares, so the spare on show still plays (H1).
   p.run('var handed=LIVE.handover(); poll=async()=>{}; spareOptions.length=0; liveAdopt(handed)');

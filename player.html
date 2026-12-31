@@ -564,14 +564,16 @@ let selection=null, exploration=null, previewNext=null;
 // answers, newest first, that never played. A burst of quick skips can use every option of the last answer before a
 // busy worker answers again (8-25 s): the next skip then takes a spare at once instead of leaving the track it left
 // playing on while the skip key seems dead. While the answer has options left, the page chooses among them as before.
-const spareOptions=[], SPARES_KEPT=12, SPARES_HELD=2;
+const spareOptions=[], SPARES_KEPT=16, SPARES_HELD=2;
 function keepSpares(tracks){
   for(const t of [...tracks].reverse()){
     if(!t?.videoId||!t.audio_url) continue;
     const at=spareOptions.findIndex(s=>s.videoId===t.videoId); if(at>=0) spareOptions.splice(at,1);
     spareOptions.unshift(t);
   }
-  spareOptions.length=Math.min(spareOptions.length,SPARES_KEPT);
+  // What played already goes first, so that a stale answer full of played tracks cannot push unplayed spares out.
+  const fresh=spareOptions.filter(t=>!picked.has(queueKey(t))&&!recentPlayed.includes(t.videoId));
+  spareOptions.splice(0,spareOptions.length,...fresh.slice(0,SPARES_KEPT));
 }
 function usableSpares(anchor){
   return spareOptions.filter(t=>t.videoId!==anchor?.videoId&&t.videoId!==cur?.videoId&&!picked.has(queueKey(t))&&
@@ -651,7 +653,9 @@ function primeQueue(){
 // last answer is nearly used up two spares, so that a quick third or fourth skip sounds at once (#441).
 function primeList(first,depth){
   const left=(exploration||[]).filter(t=>t.videoId!==first?.videoId&&!picked.has(queueKey(t))).length;
-  const spares=!GUEST&&q.length+left<3?usableSpares(first).slice(0,SPARES_HELD):[];
+  // Spares that are options or queued already are held as those; these are the others.
+  const named=new Set([...q,...(exploration||[])].map(t=>t.videoId));
+  const spares=!GUEST&&q.length+left<3?usableSpares(first).filter(t=>!named.has(t.videoId)).slice(0,SPARES_HELD):[];
   return [first,...visibleQueue().filter(t=>t.videoId!==first?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[]),...spares];
 }
 // Keep the last few confirmed reactions in this window. A new listener can

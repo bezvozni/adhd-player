@@ -90,7 +90,7 @@ _started_guard = threading.Lock()
 _started = set()   # (database, videoId) of the starts recorded since a selection last read the exclusions
 _open_views = 0    # queue views in flight: they read the database without any lock
 _EXPLORATION_POOL = 96
-SPARE_OPTIONS = 4   # options offered beyond the reserve, for a burst of skips (#441)
+SPARE_OPTIONS = 8   # options offered beyond the reserve, for a burst of skips (#441)
 _GENERIC_SOURCES = {'', 'youtube_recommendations'}
 
 

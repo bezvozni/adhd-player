@@ -283,7 +283,7 @@ export class StandIn {
   next(route) {
     const current = new URL(route.request().url()).searchParams.get('v') || '';
     const fresh = this.catalog.slice(0, this.readyCount).filter((t) => !this.started.has(t.videoId) && t.videoId !== current);
-    return { ...PROFILE, tracks: fresh.slice(0, 1), exploration: fresh.slice(1, 5), spare: fresh.slice(5, 9), single_next: true, skip_burst: 0, discovery_reserve: 4 };
+    return { ...PROFILE, tracks: fresh.slice(0, 1), exploration: fresh.slice(1, 5), spare: fresh.slice(5, 13), single_next: true, skip_burst: 0, discovery_reserve: 4 };
   }
 
   // ---- answering ----

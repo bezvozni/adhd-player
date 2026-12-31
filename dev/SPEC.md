@@ -377,7 +377,7 @@ handler does, so time before that (the connection, the thread start) shows only 
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
-- An exploration answer also carries `spare`: up to four next best options after its own (`SPARE_OPTIONS`), none of
+- An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy
   worker while the track left plays on (#441). While the answer has options left, the page chooses among them as
