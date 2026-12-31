@@ -399,6 +399,11 @@ class Boot(Started):
         self.assertEqual({k: v for k, v in tree(self.root).items() if not k.startswith("cache/")},
                          {k: v for k, v in before.items() if not k.startswith("cache/")})
 
+    def test_aggressive_updates_also_swap_at_the_start(self):
+        self.installed()
+        self.put({"state/update-settings.json": json.dumps({"auto_core": False, "aggressive": True})})
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
+
     def test_only_with_auto_core_on_and_never_in_a_checkout(self):
         self.installed()
         before = tree(self.root)
