@@ -588,8 +588,9 @@ def unplaced_message(new, stale):
 
 def frozen_message(missing, frozen):
     lines = [f"  {path} is no longer tracked at this path, but {frozen[path]}" for path in missing]
-    return ("\n".join(lines) + "\nMoving such a file needs a stub left at the old path and an exe release first ("
-            + SECTION + "); FROZEN in " + THIS + " records why each file is pinned.")
+    return ("\n".join(lines) + "\nMoving such a file needs a stub left at the old path and, where an installed exe "
+            "starts it, an exe release first (" + SECTION + "); FROZEN in " + THIS + " records why each file is "
+            "pinned.")
 
 
 # ---- the real repository ---------------------------------------------------------------------------------------------
@@ -844,7 +845,7 @@ class TestChecks(unittest.TestCase):
         self.assertIn("updates.py is no longer tracked at this path, but an old worker starts it", message)
         self.assertNotIn("the exe starts it", message)
         self.assertNotIn("nstalled exes start", message)
-        self.assertIn("stub left at the old path and an exe release first", message)
+        self.assertIn("stub left at the old path and, where an installed exe starts it, an exe release first", message)
 
 
 # ---- tests: the real repository --------------------------------------------------------------------------------------
