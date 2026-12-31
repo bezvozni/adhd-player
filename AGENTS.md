@@ -405,23 +405,21 @@ Read the listed files before you change an area. A rule with a date is the owner
   judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
-  level (2026-12-04). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the
-  Windows volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise
-  that needs Windows and a held key's step. The worker's owner thread (`volume/owner.py`) is the
-  only writer of the Windows volume: the keys only send it commands, and lower Windows themselves only for a hold
-  that no owner takes (an older worker, no worker, or an owner without the Windows volume); the page applies the gain
-  it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer or a copy of
-  the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not into the
-  page or `keys.py`.
+  level (2026-12-04). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the Windows
+  volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise that
+  needs Windows and, for keys older than #443, a held key's step. The worker's owner thread (`volume/owner.py`) is the
+  only writer of the Windows volume: the keys only send it commands and never set Windows themselves (#443); the page
+  applies the gain it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer
+  or a copy of the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not
+  into the page or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl is volume (tap louder, hold quieter after 500 ms, 2026-12-30), right Ctrl skips (a quick second tap restores
-  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` about every
-  90 ms, and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its
-  corner label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
-  `"volume": "owner"` (an older worker, or a volume owner without the Windows volume) or nothing listens does a hold
-  lower Windows itself, never after a mere timeout. Another key, a mouse button or the wheel while the volume key is
-  down, or a key or a mouse button already held as it goes down, cancels the tap and stops a hold; what the hold
-  lowered stays. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
+  Ctrl is volume and only adds (a tap is louder; a press of 500 ms or longer does nothing, and the listener lowers
+  with the Windows volume, 2026-12-31, #443), right Ctrl skips (a quick second tap restores the previous track). The
+  volume key only sends `volup` to the worker and never presses the Windows volume keys or sets the Windows volume, so
+  Windows shows no flyout (#278); its corner label says what the worker answered (agents choose the wording,
+  2026-12-30). The worker still answers `voldown` and `volcancel` from keys older than #443. Another key, a mouse
+  button or the wheel while the volume key is down, or a key or a mouse button already held as it goes down, cancels
+  the tap. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
   (dev/SPEC.md section 10). A key whose release never came is forgotten (#261), a handed one also when it stops
   repeating. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name
   "Alt+X" lives on in the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).

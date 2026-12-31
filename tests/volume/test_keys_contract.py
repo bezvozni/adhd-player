@@ -1,12 +1,11 @@
 """The keys (desktop/windows/hotkeys/keys.py, #286) against the volume owner (volume/owner.py, #285), end to end.
 
 Each answer the owner can give a volume command is made by a real Owner on the fakes of owner_fakes.py and fed to the
-real key logic (keys.Keys), which must do what dev/SPEC.md section 10 says: the corner label for a tap's `said`, no
-label for an error that says nothing about the music, and a hold that the keys lower themselves only when the answer
-lacks "volume": "owner". The hold itself runs from the keys' commands to the owner's Windows sets, on one clock.
+real key logic (keys.Keys), which must do what dev/SPEC.md section 10 says: the corner label for a tap's `said`, and
+no label for an error that says nothing about the music. Since #443 the volume key only adds: a long press sends
+nothing and sets nothing, whatever the owner would answer. The owner still takes an older keys.py's hold commands.
 """
 
-import itertools
 import threading
 import time
 import unittest
@@ -20,16 +19,15 @@ VOL = K.DEFAULTS[0]                   # the volume key (left Ctrl)
 
 
 class Keys:
-    """keys.Keys with a fake corner label, a fake Windows volume and a fake real keyboard. Its commands go to
-    `answer(body)`, whose dict is what keys.post() returns: the answer's body, whatever its HTTP status."""
+    """keys.Keys with a fake corner label and a fake real keyboard. Its commands go to `answer(body)`, whose dict is
+    what keys.post() returns: the answer's body, whatever its HTTP status."""
 
-    def __init__(self, answer, volume=50, hold_ids=None, pump=None):
+    def __init__(self, answer, pump=None):
         self.answer, self.pump = answer, pump or (lambda ms: None)
-        self.level, self.sets, self.shown, self.bodies, self.real = volume, [], [], [], set()
-        self.k = K.Keys(K.DEFAULTS, send=self.send, volume=lambda: self.level, set_volume=self.set_volume,
+        self.shown, self.bodies, self.real = [], [], set()
+        self.k = K.Keys(K.DEFAULTS, send=self.send,
                         show=lambda text, fraction: self.shown.append(text), hide=lambda: self.shown.append(None),
-                        save=lambda keys: None, held=self.real.__contains__, hold_ids=hold_ids,
-                        log=lambda line: None)
+                        save=lambda keys: None, held=self.real.__contains__, log=lambda line: None)
         self.now = 0
 
     def send(self, body, reply=None):
@@ -37,10 +35,6 @@ class Keys:
         outcome = self.answer(body)
         if reply is not None:
             reply(outcome)
-
-    def set_volume(self, level):
-        self.sets.append(level)
-        self.level = level
 
     def run(self, ms, step=5):
         for _ in range(ms // step):
@@ -176,46 +170,26 @@ class TapAnswers(unittest.TestCase):
         self.assertTrue(result[0][1]['begun'])
 
 
-class HoldAnswers(unittest.TestCase):
-    """The keys lower Windows themselves only for a hold that the owner does not take."""
+class LongPress(unittest.TestCase):
+    """The volume key only adds (the owner 2026-12-31, #443): a press of TAP_MAX_MS or longer does nothing."""
 
-    def hold(self, answer, ms=800):
-        keys = Keys(lambda body: answer)
-        keys.press(hold=ms)
-        return keys
+    def test_a_long_press_sends_nothing_whatever_the_owner_would_answer(self):
+        answers = ({'ok': True, 'volume': 'owner', 'said': 'lowering'}, {'ok': True, 'said': 'no_system_volume'},
+                   {'error': 'volume owner busy', 'volume': 'owner'}, K.REFUSED, None)
+        for answer in answers:
+            for ms in (K.TAP_MAX_MS, K.TAP_MAX_MS + 5, 3000):
+                with self.subTest(answer=answer, ms=ms):
+                    keys = Keys(lambda body: answer)
+                    keys.press(hold=ms)
+                    keys.run(1000)
+                    self.assertEqual(keys.bodies, [])
+                    self.assertEqual([text for text in keys.shown if text], [])
 
-    def test_lowering_and_ended_leave_the_hold_to_the_owner(self):
-        rig = Rig(self)
-        rig.lead()
-        lowering = owner_answer(rig, {'cmd': 'voldown', 'hold': 7, 'n': 1})
-        owner_answer(rig, {'cmd': 'volcancel', 'hold': 7})
-        ended = owner_answer(rig, {'cmd': 'voldown', 'hold': 7, 'n': 2})
-        self.assertEqual(lowering, {'ok': True, 'volume': 'owner', 'said': 'lowering'})
-        self.assertEqual(ended, {'ok': True, 'volume': 'owner', 'said': 'ended'})
-        for answer in (lowering, ended):
-            with self.subTest(answer['said']):
-                keys = self.hold(answer)
-                self.assertEqual((keys.sets, keys.level), ([], 50))
-                self.assertGreater(len([b for b in keys.bodies if b['cmd'] == 'voldown']), 3)
-                self.assertEqual(keys.bodies[-1]['cmd'], 'volcancel')
-
-    def test_an_owner_without_the_windows_volume_hands_the_hold_to_the_keys(self):
-        def no_endpoint(events):
-            raise OSError('the audio service is away')
-        rig = Rig(self, factory=no_endpoint)
-        answer = owner_answer(rig, {'cmd': 'voldown', 'hold': 3, 'n': 1})
-        self.assertEqual(answer, {'ok': True, 'said': 'no_system_volume'})
-        keys = self.hold(answer, ms=650)
-        self.assertEqual(keys.sets[:2], [48, 46])
-        self.assertLess(keys.level, 50)
-
-    def test_a_busy_owner_keeps_the_hold(self):
-        rig = Rig(self)
-        rig.owner.cmd_wait_s = 0.05
-        status, answer = rig.owner.command({'cmd': 'voldown', 'hold': 4, 'n': 1})     # nobody pumps
-        self.assertEqual((status, answer), (503, {'error': 'volume owner busy', 'volume': 'owner'}))
-        keys = self.hold(answer)
-        self.assertEqual(keys.sets, [], 'a busy owner made the keys a second writer')
+    def test_a_press_just_under_the_limit_is_still_a_tap(self):
+        keys = Keys(lambda body: {'ok': True, 'volume': 'owner', 'said': 'raised'})
+        keys.press(hold=K.TAP_MAX_MS - 10)
+        keys.run(100)
+        self.assertEqual(keys.bodies, [{'cmd': 'volup'}])
 
 
 class OneClock(unittest.TestCase):
@@ -235,31 +209,18 @@ class OneClock(unittest.TestCase):
         self.assertEqual(keys.bodies, [{'cmd': 'volup'}])
         self.assertGreater(rig.flow.gain_db, before)
         self.assertEqual([text for text in keys.shown if text], [K.LOUDER])
-        self.assertEqual(keys.sets, [])
 
-    def test_a_hold_lowers_windows_through_the_owner_alone(self):
-        rig, keys = self.connected()
-        keys.real.add(VOL)
-        keys.k.key_down(VOL, keys.now)
-        keys.run(K.LOWER_AFTER_MS - 5)
-        self.assertEqual((keys.bodies, rig.ep.pct), ([], 50.0), 'lowered before the hold began')
-        keys.run(505)
-        keys.real.discard(VOL)
-        keys.k.key_up(VOL, keys.now)
-        downs = [b for b in keys.bodies if b['cmd'] == 'voldown']
-        self.assertEqual([b['n'] for b in downs], list(range(1, len(downs) + 1)))
-        self.assertEqual(len({b['hold'] for b in keys.bodies}), 1)
-        self.assertEqual(keys.bodies[-1], {'cmd': 'volcancel', 'hold': downs[0]['hold']})
-        self.assertEqual(keys.sets, [], 'the keys set Windows themselves although the owner took the hold')
-        # One step of HOLD_STEP_PCT per voldown, LOWER_EVERY_MS apart: what the keys alone did before.
-        self.assertAlmostEqual(rig.ep.pct, 50.0 - F.HOLD_STEP_PCT * len(downs), delta=F.HOLD_STEP_PCT)
-        self.assertIsNone(rig.flow.hold)
-        lowered = rig.ep.pct
+    def test_a_long_press_leaves_windows_and_the_gain_as_they_were(self):
+        rig, keys = self.connected(applied=-6.0, level=-2.0)
+        before = (rig.ep.pct, rig.flow.gain_db, rig.flow.level_db)
+        keys.press(hold=1500)
         keys.run(1000)
-        self.assertEqual(rig.ep.pct, lowered, 'the hold went on after the key was let go')
-        self.assertEqual(keys.shown, [K.QUIETER, None])
+        self.assertEqual(keys.bodies, [])
+        self.assertEqual((rig.ep.pct, rig.flow.gain_db, rig.flow.level_db), before)
+        self.assertIsNone(rig.flow.hold)
 
     def test_a_tap_ends_a_hold_whose_volcancel_it_overtook(self):
+        # The hold comes from an older keys.py (before #443), which still lowers on a hold.
         rig, keys = self.connected()
         hold = int(time.time() * 1000)
         owner_answer(rig, {'cmd': 'voldown', 'hold': hold, 'n': 1})
@@ -271,19 +232,18 @@ class OneClock(unittest.TestCase):
         self.assertEqual(owner_answer(rig, {'cmd': 'voldown', 'hold': hold, 'n': 2})['said'], 'ended')
 
     def test_wall_clock_hold_ids_are_compared_by_equality_only(self):
-        # Each keys process starts its ids from the wall clock in ms, which can step back: a newer process may send
-        # a smaller id than an ended one, and the owner must take it as a new hold.
+        # An older keys.py (before #443) starts its hold ids from the wall clock in ms, which can step back: a newer
+        # process may send a smaller id than an ended one, and the owner must take it as a new hold.
         rig, _ = self.connected()
         start = int(time.time() * 1000)
-        old = Keys(lambda body: owner_answer(rig, body), hold_ids=itertools.count(start), pump=rig.pump)
-        old.press(hold=600)
-        new = Keys(lambda body: owner_answer(rig, body), hold_ids=itertools.count(start - 60_000), pump=rig.pump)
+        owner_answer(rig, {'cmd': 'voldown', 'hold': start, 'n': 1})
+        owner_answer(rig, {'cmd': 'volcancel', 'hold': start})
+        rig.pump(500)
         before = rig.ep.pct
-        new.real.add(VOL)
-        new.k.key_down(VOL, new.now)
-        new.run(600)
-        self.assertEqual(new.bodies[0], {'cmd': 'voldown', 'hold': start - 60_000, 'n': 1})
-        self.assertEqual(O.parse_command(new.bodies[0])['hold'], start - 60_000)
+        answer = owner_answer(rig, {'cmd': 'voldown', 'hold': start - 60_000, 'n': 1})
+        rig.pump(200)
+        self.assertEqual(answer['said'], 'lowering')
+        self.assertEqual(O.parse_command({'cmd': 'voldown', 'hold': start - 60_000, 'n': 1})['hold'], start - 60_000)
         self.assertLess(rig.ep.pct, before, 'a hold with a smaller id than an ended one was ignored')
 
 
@@ -295,18 +255,8 @@ class Timing(unittest.TestCase):
         self.assertLess(O.CMD_WAIT_S, K.ANSWER_S)
         self.assertLess(K.ANSWER_S, O.CLAIMED_WAIT_S)
 
-    def test_the_keys_repeat_a_hold_within_the_owners_lease(self):
-        self.assertEqual((K.LOWER_EVERY_MS, K.LOWER_STEP), (F.HOLD_EVERY_MS, F.HOLD_STEP_PCT))
-        self.assertLess(K.LOWER_EVERY_MS, F.HOLD_LEASE_MS)
-        self.assertEqual(K.LOWER_AFTER_MS, 500)            # the owner 2026-12-30 (R6 of volume/flow.py)
-        # The keys tick on a 30 ms Windows timer (keys.run, SetTimer), which Windows rounds up to its own 15.6 ms
-        # clock, and send a voldown on the first tick at least LOWER_EVERY_MS after the last: every third tick, so
-        # about every 90 ms (91 ms measured by the keys' join review, the runner's job log 80-104 ms), as the docs say.
-        # That is still well inside the owner's lease, so a hold never lapses between two repeats.
-        for tick in (30, 31.25):
-            gap = -(-K.LOWER_EVERY_MS // tick) * tick
-            self.assertLess(gap, F.HOLD_LEASE_MS, tick)
-            self.assertTrue(85 <= gap <= 95, (tick, gap))
+    def test_a_tap_is_a_press_under_half_a_second(self):
+        self.assertEqual(K.TAP_MAX_MS, 500)                 # the owner 2026-12-30, the hold's old start (#443)
 
 
 if __name__ == '__main__':

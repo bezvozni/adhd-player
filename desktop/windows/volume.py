@@ -4,8 +4,8 @@
 Two ways in, for two kinds of caller:
 
 - The old functions (system_volume, set_system_volume, system_volume_db, set_system_volume_db, wait_volume_event)
-  work from any thread and any process: the player keys (desktop/windows/hotkeys/keys.py), the worker's HTTP
-  threads and the live tests (tests/exe). Each returns a value or None and never raises. Their sets carry no event
+  work from any thread and any process: the player keys older than #443 (desktop/windows/hotkeys/keys.py; the keys
+  set no volume since), the worker's HTTP threads and the live tests (tests/exe). Each returns a value or None and never raises. Their sets carry no event
   context (NULL), so Windows' change events report them as somebody else's change.
 - `Endpoint` (#284, step 3 of the volume module #280) is for the one thread that will own the Windows volume. It
   opens the default output device once, tells its own changes from everybody else's by a per-set event id, never

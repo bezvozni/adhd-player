@@ -160,7 +160,7 @@ MIXED = {
     "catalog_sync.py": ("data",),
     "desktop/portable.py": ("keys", "volume"),
     "desktop/windows/__init__.py": ("keys", "volume"),
-    "desktop/windows/hotkeys/keys.py": ("volume", "shell"),
+    "desktop/windows/hotkeys/keys.py": ("shell",),
     "drive_audio.py": ("playback", "integrations", "tools"),
     "guest_catalog.py": ("integrations", "data"),
     "intro.py": ("algorithms",),
@@ -233,11 +233,6 @@ ALLOWED = {
 # either routed through an allowed module or, if the owner agrees, made allowed in ALLOWED. The file-level imports
 # behind each pair are in the failure message of tests/repo/test_module_boundaries.py when one changes.
 KNOWN_CROSSINGS = {
-    # Since #326 the volume key only asks the worker, but when the answer does not say the volume module owns the
-    # Windows volume (an older worker, none listening, or an owner that cannot reach Windows), a hold still lowers
-    # Windows itself (keys.py run() -> desktop/windows/volume.py). ADR-0009 keeps this fallback for a hold that no
-    # owner takes (#285).
-    ("keys", "volume"),
     # volume_events.py, and the volume owner's fallbacks for an older page's set and for a missing Endpoint
     # (volume/owner.py), read and set the Windows volume through the OS adapter (desktop/__init__.py), which holds
     # volume's part of desktop/windows/__init__.py.
