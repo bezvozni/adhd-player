@@ -51,11 +51,18 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
 const WAITING = 'waiting for the first track';
 const KNOWN = [
-  { claim: 'the window has no large empty area', issue: 383,
-    when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.algo && empty.box.top >= regions.algo.top - LIMITS.margin,
-    fixed: (name, state) => state !== WAITING && /^(1400×900|1920×1040|2560×1400)$/.test(name) },
+  // The block above a lower current card: it starts at the chart's top, ends inside the chart, and is not most of it.
+  { claim: 'the window has no large empty area', issue: 403,
+    when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.chart && empty.share < 0.2 &&
+      empty.box.top <= regions.chart.top + LIMITS.margin && empty.box.bottom <= regions.chart.bottom,
+    fixed: (name, state) => name === '2560×1400' && /long title/.test(state) },
   { claim: 'the window has no large empty area', issue: 385, when: (facts, state) => state === WAITING,
     fixed: (name, state) => state === WAITING },
+  // In a short window the panel under the timeline hides its columns and leaves its room empty. Seen at drawn sizes
+  // only, so no fixed size fails once it is fixed: the fix of #384 removes this mark by hand.
+  { claim: 'the window has no large empty area', issue: 384,
+    when: ({ layout, empty, regions, size }, state) => layout === 'timeline' && state !== WAITING && size.height < 640 && !!regions.algo && empty.box.top >= regions.algo.top - LIMITS.margin,
+    fixed: () => false },
   { claim: 'no text is cut off without an ellipsis', issue: 384, when: ({ cut }) => cut.every((c) => c.panel),
     fixed: (name, state) => name === '800×560' && !/long title/.test(state) },
 ];

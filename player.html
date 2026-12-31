@@ -355,7 +355,7 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 #player-shell:has(#track-current[data-screens]) .list-stage>.track-artwork,
 #player-shell:not(:has(#track-current[data-screens])) .list-stage>.track-screens{display:none!important}
 @container algo (max-height:110px){#algo-columns{display:none}}
-#bet-chart{display:block;width:100%;height:clamp(40px,min(64dvh,100dvh - 160px),530px);overflow:hidden}
+#bet-chart{display:block;width:100%;height:clamp(40px,max(64dvh,100dvh - 300px),100dvh - 160px);overflow:hidden}
 .chart-axis{stroke:#333;stroke-width:1}.chart-axis-label{fill:#aaa;font-size:10px}
 .bet-column{fill-opacity:.72}.bet-bar[data-phase="current"] .bet-column{fill-opacity:1}
 .bet-value{font-size:11px;font-variant-numeric:tabular-nums;text-anchor:middle;paint-order:stroke;stroke:#090909;stroke-width:2.5px}

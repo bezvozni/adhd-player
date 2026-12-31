@@ -14,6 +14,7 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 | `key_state_probe.py` | reads held keys and mouse buttons through `GetAsyncKeyState` as an ordinary program, for that measurement |
 | `test_volume_live.py` | `desktop/windows/volume.py` on the bundled pycaw: the old functions, and the `Endpoint` (its thread's apartment, own and foreign change events, compare-and-set, the sound card's range and increment); the exe's worker: `/api/volume`, `/api/volume-wait`, a key press reaching the page |
 | `test_volume_e2e_live.py` | the volume rules end to end (#283): the exe's worker and keys at the listener's integrity level, the real page playing tones in the runner's Edge, real key presses, the mouse wheel and hand-made Windows changes, and what is heard read from Windows and the browser, not from the player. Each case, and the whole of it, is checked at every change of Windows and of the gain; the listener's level is read from the worker's volume owner (`GET /api/volume/state`, #285). Case i swaps the page's code in place right after a raise by hand. No case is marked `live.known`: the marks of #285 (a2, d2, e) came off with the volume owner, and those of #286 (b, c, h1, h2) with the keys that only send commands and start a hold at 500 ms |
+| `test_update_restart_live.py` | a worker restart after an update (#406): the worker's own `updates.restart_worker()` starts the restart helper in the exe's folder, the old worker ends as its exit would, and a new worker from the same folder must answer; the helper's log and the update history (`cache/update/history.jsonl`, #401) must record the exit, the helper's success and the new worker serving |
 | `e2e.py` | the end-to-end test's harness and why it is built so: Edge over the DevTools protocol, the tones it answers for the worker, the readers of Windows and the page (every change of an audio element's volume, on the page's clock, linked to the test's at every read), the listener's level read as often as the page, what was heard at every change, and how late Windows calls the observer, and `swap_page`, which changes the player.html the worker serves so that the page's live host swaps its code in place as an update does; writes the player's `cache/e2e.log` (each case's readings), `cache/e2e-windows.log` and `cache/e2e-sessions.log` |
 | `volume_observer.py` | Windows' own volume change events as JSON lines, with whether the change came without an event context, and the changes its 0.2 s re-read saw (each reading taken twice and kept only when both agree, so a set between its calls never pairs the old dB with the new scalar); and, in a second process so that it never delays the events, the audio sessions on the endpoint. Runs on the bundled Python for the end-to-end test. Its `clock()` is the precise wall clock that the harness uses too |
 | `test_e2e.py` | the parts of the end-to-end harness that need no Windows, offline (runs everywhere), the observer with a stand-in pycaw, and the injected page script under Node when Node is there |
@@ -26,8 +27,8 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 ## Where they run
 
 `.github/workflows/exe-live.yml` (check **Exe**): on a pull request that touches `desktop/`, the worker's volume
-and key paths (`volume/` among them), `player.html` or this folder, on a push to `main`, and four times a day. It
-builds the exe, installs a virtual sound card, unpacks the exe and runs
+and key paths (`volume/` among them), `updates.py`, `player.html` or this folder, on a push to `main`, and four times
+a day. It builds the exe, installs a virtual sound card, unpacks the exe and runs
 
     python -B -m tests.exe.run --report exe-report.json [names ...]
 
