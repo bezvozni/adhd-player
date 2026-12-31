@@ -464,37 +464,49 @@ function platformLink(url,platform,label){
     return `<a href="${attr(u.href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
   }catch(error){ return text }
 }
-async function api(path, body){
+async function api(path, body, signal){
   if(!LIVE.alive()&&path!=='/api/event') throw new Error('replaced by a newer page');
   const response=await fetch(path, body?{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)
-  }:{});
+  }:signal?{signal}:{});
   if(!response.ok) throw new Error('HTTP '+response.status);
   return response.json();
 }
 
 /* ---- the window's own reads share one connection (#364) ----
-   Chromium opens at most six connections to the worker, and the worker answers one request per connection. Two are
-   always held by the long polls (/api/cmd, /api/volume/state), and /api/next, the event chain and the audio fetch
-   (#346) each need theirs when they need it. The blocks' and the diagnostics' reads (ui-blocks, stats, jev-usage,
-   track-media, resources, the dev panel) only refresh what the window shows, so they take turns on one connection,
-   in the order asked: with a slow worker they once wanted four connections between them. A read that hangs gives up
-   its turn after BACKGROUND_TURN_MS. A request that sends something (a click) does not wait for its turn. */
+   Chromium opens at most six connections to the worker, and the worker answers one request per connection. The long
+   polls (/api/cmd, /api/volume/state) always hold two and the live-host's /api/ui-version check often a third, while
+   /api/next, the event chain and the audio fetch (#346) each need theirs when they need it. The blocks' and the
+   diagnostics' reads (ui-blocks, stats, jev-usage, track-media, resources, the dev panel) only refresh what the window
+   shows, so they take turns on one connection, in the order asked: with a slow worker they once wanted four
+   connections between them. The current track's media read goes to the front (its lyrics and notes show while it
+   plays). A read that has not finished BACKGROUND_TURN_MS after its turn began is aborted, which frees its connection
+   too. A request that sends something (a click) does not wait for a turn. Each caller keeps one read open at a time. */
 const BACKGROUND_TURN_MS=20000;
-let backgroundTurn=Promise.resolve();
-function background(ask){
-  let release;
-  const before=backgroundTurn; backgroundTurn=new Promise(done=>release=done);
-  return before.then(()=>{
-    const timer=setTimeout(release,BACKGROUND_TURN_MS), asked=Promise.resolve().then(ask);   // the turn begins now
-    const done=()=>{ clearTimeout(timer); release() };
-    asked.then(done,done);
-    return asked;
+const backgroundQueue=[];
+let backgroundBusy=false;
+// ask(signal): the read, given an AbortSignal to pass to fetch (none where the page has no AbortController).
+function background(ask,first=false){
+  return new Promise((resolve,reject)=>{
+    const job={ask,resolve,reject};
+    if(first) backgroundQueue.unshift(job); else backgroundQueue.push(job);
+    nextBackground();
   });
 }
-function backgroundApi(path,body){ return body?api(path,body):background(()=>api(path)) }
+function nextBackground(){
+  if(backgroundBusy||!backgroundQueue.length) return;
+  backgroundBusy=true;
+  const job=backgroundQueue.shift(), control=typeof AbortController==='function'?new AbortController():null;
+  let over=false;
+  const finish=()=>{ if(over) return; over=true; clearTimeout(timer); backgroundBusy=false; nextBackground() };
+  const timer=setTimeout(()=>{ control?.abort(); finish() },BACKGROUND_TURN_MS);
+  Promise.resolve().then(()=>job.ask(control?.signal)).then(job.resolve,job.reject).finally(finish);
+}
+// The track screens' read for the track on show goes first.
+function mediaOfShown(path){ const shown=shownTrack(); return !!shown&&new URL(path,'http://localhost/').searchParams.get('v')===shown.videoId }
+function backgroundApi(path,body,first=false){ return body?api(path,body):background(signal=>api(path,undefined,signal),first) }
 
 /* ---- dev mode: the diagnostics show with ?dev, never for a guest ---- */
 function applyMode(){ const on = !GUEST && DEV_PANELS;
@@ -839,7 +851,7 @@ const BLOCK_HOSTS={
   'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
   // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
-  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(...a)=>backgroundApi(...a), now:()=>Date.now(),
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(path,body)=>backgroundApi(path,body,mediaOfShown(path)), now:()=>Date.now(),
     position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
@@ -888,7 +900,7 @@ async function checkBlocks(pushed){
   if(blocksChecking){ if(pushed===true) blocksPushed=true; return }
   blocksChecking=true; blocksPushed=false;
   let versions=null;
-  try{ const r=await background(()=>fetch('/api/ui-blocks',{cache:'no-store'})); if(r.ok) versions=await r.json() }catch{}
+  try{ versions=await background(async signal=>{ const r=await fetch('/api/ui-blocks',signal?{cache:'no-store',signal}:{cache:'no-store'}); return r.ok?await r.json():null }) }catch{}
   finally{ blocksChecking=false }
   if(!LIVE.alive()) return;
   for(const name of Object.keys(BLOCK_HOSTS)){
