@@ -2800,6 +2800,141 @@ async function testQuickSkipUsesTheAnswerOnItsWay(){
   assert.equal(failed.run('X.audio.paused'),false);
 }
 
+// The named track's audio never starts: no 'playing', no error, as when its request hangs in the browser (issue #98).
+// After 8 s the page plays the first prepared track that is buffered, tells the worker once with the neutral kind
+// 'stalled' (not a skip, not unplayable), and puts the stuck track back right after it, once per page.
+async function testGiveUpOnAudioThatNeverStarts(){
+  function page(){
+    const p=gestureHarness();
+    p.run(`
+      var timings=[], beacon=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
+      var buffered=id=>{ B.local.files.get(id).readyState=4 };
+    `);
+    p.kinds=()=>p.events().map(e=>e.kind+':'+e.videoId);
+    p.queue=()=>JSON.parse(p.run('JSON.stringify(q.map(t=>t.videoId))'));
+    p.status=()=>p.dom.get('status').textContent;
+    return p;
+  }
+  // (1) b, the track after a, never starts; c is buffered.
+  const p=page(); await p.start();
+  p.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  assert.equal(p.run('cur.videoId'),'b');
+  p.tick(7000); await settle();
+  assert.equal(p.run('cur.videoId'),'b','The page waits 8 s for the named track');
+  assert.equal(p.status(),'Waiting for audio…');
+  p.tick(1000); await settle(); await p.run('eventDelivery');
+  assert.equal(p.run('cur.videoId'),'c','After 8 s the buffered track plays');
+  assert.equal(p.run('X.audio.paused'),false);
+  assert.equal(p.run('started'),true);
+  assert.notEqual(p.status(),'Waiting for audio…');
+  assert.deepEqual(p.kinds(),['end:a','stalled:b','start:c'],'One neutral report for the stuck track, no skip and no failure');
+  assert.equal(p.events()[1].manual_switch,false);
+  assert.deepEqual(p.queue(),['b','d'],'The stuck track is shown next, right after the one that plays');
+  assert.equal(p.run("picked.has('q-b')"),false,'and it can still be played');
+  assert(p.dom.get('notice').textContent.includes('Song b'));
+  assert.deepEqual((({cause,v,failed,fail,tries})=>({cause,v,failed,fail,tries}))(p.run('timings').at(-1)),
+    {cause:'end',v:'c',failed:1,fail:'stalled',tries:2},'The silence record counts the give-up as a failure');
+  // c ends and b is still silent: a second give-up reports it again, and b is not put back a second time.
+  p.run('buffered("d"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  assert.equal(p.run('cur.videoId'),'b','The stuck track comes next');
+  p.tick(8000); await settle(); await p.run('eventDelivery');
+  assert.equal(p.run('cur.videoId'),'d');
+  assert.deepEqual(p.kinds().filter(k=>k.startsWith('stalled')),['stalled:b','stalled:b']);
+  assert.deepEqual(p.queue(),[],'A track is put back once per page');
+  assert.equal(p.kinds().some(k=>k.startsWith('early')||k.startsWith('unplayable')),false);
+
+  // (2) Nothing else is buffered: the page stays on b and says so, and moves on as soon as a track is buffered.
+  const waiting=page(); await waiting.start();
+  waiting.run('silentFile("b"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  waiting.tick(10000); await settle();
+  assert.equal(waiting.run('cur.videoId'),'b','With nothing buffered the page keeps waiting');
+  assert.equal(waiting.status(),'Waiting for audio…');
+  assert.equal(waiting.kinds().some(k=>k.startsWith('stalled')),false);
+  waiting.run('buffered("d")');
+  waiting.tick(2000); await settle();
+  assert.equal(waiting.run('cur.videoId'),'d','It checks again every 2 s, in queue order: c has no data, d has');
+  assert.deepEqual(waiting.queue(),['b','c']);
+
+  // (3) No give-up while the listener has paused; after Resume the 8 s count again.
+  const paused=page(); await paused.start();
+  paused.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  paused.tick(3000);
+  paused.run('emergencyPause()');
+  paused.tick(20000); await settle();
+  assert.equal(paused.run('cur.videoId'),'b','A pause stops the give-up');
+  assert.equal(paused.kinds().some(k=>k.startsWith('stalled')),false);
+  paused.run('resumePlayback()'); await settle();
+  paused.tick(7000); await settle();
+  assert.equal(paused.run('cur.videoId'),'b');
+  paused.tick(1000); await settle();
+  assert.equal(paused.run('cur.videoId'),'c','After Resume the stuck track is given up 8 s later');
+
+  // (4) The buffered track is an exploration option: the page plays it, and b is still shown next.
+  // The worker still offers b, the committed head it was never told had started.
+  const option=page(); await option.start();
+  option.run(`
+    var options=()=>[{...tracks[2],queue_id:-3},{...tracks[3],queue_id:-4}];
+    api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?{tracks:[tracks[1]],exploration:options()}:[] };
+    silentFile("b"); q=[tracks[1]]; exploration=options();
+    primeQueue(); buffered("d"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()`); await settle();
+  assert.equal(option.run('cur.videoId'),'b');
+  option.tick(8000); await settle(); await option.run('refillPending'); await settle();
+  assert.equal(option.run('cur.videoId'),'d');
+  assert.equal(option.run('cur.queue_id'),-4);
+  assert.equal(option.run('X.audio.paused'),false);
+  assert.deepEqual(option.queue(),['b'],'After the next queue answer b is still shown next');
+  assert.deepEqual(option.kinds().filter(k=>!k.startsWith('end')),['stalled:b','start:d']);
+
+  // (5) The page code is replaced in place while b is stuck: the newer generation watches b's audio again.
+  const older=page(); await older.start();
+  older.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  older.tick(3000);
+  const newer=gestureHarness('',older.run('LIVE.handover()'));
+  newer.run(`q=[...LIVE.prev.q];   // the harness gave this generation its own fixture queue
+    api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/cmd')?new Promise(()=>{}):Promise.resolve([]) }`);
+  newer.tick(7000); await settle();
+  assert.equal(newer.run('cur.videoId'),'b');
+  newer.tick(1000); await settle();
+  assert.equal(newer.run('cur.videoId'),'c','The newer generation gives b up 8 s after it took over');
+  assert.deepEqual(JSON.parse(newer.run('JSON.stringify(q.map(t=>t.videoId))')),['b','d']);
+
+  // (6) The browser refused to start the audio: the page waits for the listener's Play, not for the audio.
+  const refused=page(); await refused.start();
+  refused.run(`B.local.files.get('b').play=()=>Promise.reject(Object.assign(new Error('autoplay'),{name:'NotAllowedError'}));
+    buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()`); await settle();
+  refused.tick(20000); await settle();
+  assert.equal(refused.run('cur.videoId'),'b','A refused start is not a stuck one');
+  assert.equal(refused.dom.get('startbtn').hidden,false);
+  assert.equal(refused.kinds().some(k=>k.startsWith('stalled')),false);
+
+  // (7) The listener skips the stuck track and takes the skip back at once: the restored track is watched again.
+  const undone=page(); await undone.start();
+  undone.run('silentFile("b"); buffered("c"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  undone.tick(3000);
+  undone.run('altx()'); await settle();
+  assert.equal(undone.run('cur.videoId'),'c','The skip plays the buffered track');
+  undone.tick(100);
+  undone.run('altx()'); await settle();
+  assert.equal(undone.run('cur.videoId'),'b','A second tap within 200 ms brings the stuck track back');
+  undone.tick(7900); await settle();
+  assert.equal(undone.run('cur.videoId'),'b');
+  undone.tick(100); await settle(); await undone.run('eventDelivery');
+  assert.equal(undone.run('cur.videoId'),'c','8 s after the undo the restored track is given up, as any stuck track');
+  assert.equal(undone.run('X.audio.paused'),false);
+  assert.equal(undone.kinds().filter(k=>k.startsWith('stalled')).length,1);
+
+  // A buffered option wins a tie in the choice of the next track; the options offered stay the same.
+  const tie=page();
+  tie.run(`cur=tracks[0]; q=[]; exploration=[{...tracks[1],queue_id:-2},{...tracks[2],queue_id:-3}]; primeQueue()`);
+  assert.equal(tie.run('exploratoryChoice(cur).videoId'),'b','Without data the first option wins a tie');
+  tie.run('previewNext=null; buffered("c")');
+  assert.equal(tie.run('exploratoryChoice(cur).videoId'),'c','A buffered option wins a tie');
+  tie.run(`previewNext=null; exploration[0].session_mood={score:.5}`);
+  assert.equal(tie.run('exploratoryChoice(cur).videoId'),'b','A better score still wins over a buffered option');
+}
+
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
 vm.runInContext(`
   var releaseRefill, refillCalls=0;
@@ -2870,6 +3005,7 @@ return vm.runInContext('pendingRefill',context);
   await testReplacedPageLogsFirstSoundOnce();
   await testSilenceBeforeEveryStart();
   await testQuickSkipUsesTheAnswerOnItsWay();
+  await testGiveUpOnAudioThatNeverStarts();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;
