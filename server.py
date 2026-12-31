@@ -483,10 +483,13 @@ def post_volume(h, body):
 
 
 def post_start_timing(h, body):
-    """The page's record of the silence before a track start: one worker log line (start_timing.py, issue #287).
+    """The page's record of the silence before a track start, or of a stall after it: one worker log line
+    (start_timing.py, issues #287 and #371).
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
-    now = time.time()
-    line = start_timing.record(body, now, time.monotonic() - WORKER_STARTED)   # WORKER_STARTED is monotonic (#89)
+    now, up = time.time(), time.monotonic() - WORKER_STARTED   # WORKER_STARTED is monotonic (#89)
+    # A stall of a track that had sounded (issue #371) comes the same way, with kind 'stall'.
+    stalled = isinstance(body, dict) and body.get("kind") == "stall"
+    line = start_timing.stall(body, up) if stalled else start_timing.record(body, now, up)
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)
