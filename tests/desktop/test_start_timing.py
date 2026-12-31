@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""Issue #287: every track start leaves one worker log line that says how long it was silent and where the time went.
+The page sends its record to POST /api/start-timing; the worker joins its own /api/next and /api/audio times."""
+import io
+import json
+import re
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+import music
+import server
+import start_timing
+
+NOW = 1_800_000_000.0   # a fixed time.time() for the join tests
+
+
+def fields(line):
+    return re.findall(r"(\w+)=(\S+)", line)
+
+
+def post(body):
+    """POST /api/start-timing through the real handler; returns (status sent, lines logged)."""
+    handler = MagicMock()
+    handler.path = "/api/start-timing"
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    handler.headers = {"Content-Length": str(len(raw))}
+    handler.rfile = io.BytesIO(raw)
+    with patch.object(music, "log") as log:
+        server.Handler.do_POST(handler)
+    return handler._send.call_args.args[0], [call.args[0] for call in log.call_args_list]
+
+
+def note(kind, started, ms, video_id="", source=""):
+    """A request the worker answered (ms None: still running) at a fixed time."""
+    entry = {"kind": kind, "v": video_id, "started": started, "ms": ms, "source": source}
+    start_timing._notes.append(entry)
+    return entry
+
+
+class StartTimingLine(unittest.TestCase):
+    def setUp(self):
+        start_timing._notes.clear()
+        self.addCleanup(start_timing._notes.clear)
+
+    def test_one_line_per_record_with_the_fixed_tokens_in_order(self):
+        status, lines = post({"pid": "p1", "cause": "early", "ended": "playing", "v": "sc:fixture", "silence_ms": 3433,
+                              "named_ms": 3400, "worker_ms": 3344, "event_ms": 0, "next_ms": 3340, "next_calls": 1,
+                              "load_ms": 3401, "audio_ms": 32, "preloaded": False, "ready": 0, "primed_ms": 0,
+                              "storage": "local", "seek": False, "tries": 1, "empty": 0, "failed": 0, "skips": 0,
+                              "page_ms": 64000, "left_at": time.time() * 1000 - 3433,
+                              "title": "Fixture Song", "artists": "Fixture Artist"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(lines), 1, "exactly one line for one record")
+        line = lines[0]
+        self.assertTrue(line.startswith("player: start silence_ms=3433 cause=early ended=playing "), line)
+        self.assertNotIn("\n", line)
+        self.assertEqual([key for key, _ in fields(line)], list(start_timing.LINE), "the tokens keep their order")
+        values = dict(fields(line))
+        self.assertEqual((values["named_ms"], values["worker_ms"], values["next_ms"], values["next_calls"]),
+                         ("3400", "3344", "3340", "1"))
+        self.assertEqual((values["pending"], values["fail"]), ("-", "-"), "an empty value is '-'")
+        self.assertEqual((values["preloaded"], values["ready"], values["storage"], values["served"], values["v"]),
+                         ("false", "0", "local", "none", "sc:fixture"))
+        self.assertNotIn("Fixture", line, "the line names no title and no artist")
+
+    def test_garbage_writes_nothing_or_a_cleaned_line(self):
+        for body in ({"silence_ms": "x"}, {"silence_ms": -5}, {"silence_ms": 1e9}, {"silence_ms": True}, {},
+                     {"cause": "first"}):
+            self.assertEqual(post(body)[1], [], body)
+        self.assertEqual(post(b'{"silence_ms": NaN}')[1], [])
+        self.assertEqual(post(b'{"silence_ms": Infinity}')[1], [])
+        self.assertEqual(post(b'not json')[1], [])
+        _, lines = post({"silence_ms": 12, "cause": "end\nplayer: first sound 1 ms", "ended": "gone",
+                         "v": "sc:x y\nplayer: forged", "fail": "Unsupported local file format and more words",
+                         "named_ms": -1, "tries": "2", "ready": 9, "preloaded": "yes", "storage": "local disk\r\n"})
+        self.assertEqual(len(lines), 1)
+        line = lines[0]
+        self.assertNotIn("\n", line)
+        self.assertNotIn("\r", line)
+        values = dict(fields(line))
+        self.assertEqual(len(fields(line)), len(start_timing.LINE), "nothing in the body adds a token")
+        self.assertEqual((values["cause"], values["ended"], values["named_ms"], values["tries"], values["ready"],
+                          values["preloaded"]), ("-", "-", "-", "-", "-", "-"))
+        self.assertEqual(values["v"], "sc:x_y_player:_forged")
+        self.assertEqual(values["fail"], "Unsupported_local_file_format_")
+        self.assertEqual(values["storage"], "local_disk_")
+
+    def test_the_record_never_waits_for_the_music_lock(self):
+        answered = threading.Event()
+
+        def send():
+            post({"silence_ms": 100, "cause": "end", "ended": "playing"})
+            answered.set()
+        with music._lock:   # a writer holds the database lock for as long as it likes
+            threading.Thread(target=send, daemon=True).start()
+            self.assertTrue(answered.wait(5), "the beacon is answered while music._lock is held")
+
+
+    def test_up_s_is_the_worker_age_on_the_monotonic_start_clock(self):
+        # server.WORKER_STARTED is a time.monotonic() reading since #89, so the route measures the age on that clock
+        # too: on the wall clock up_s would come out as decades.
+        with patch.object(server, "WORKER_STARTED", time.monotonic() - 42):
+            status, lines = post({"silence_ms": 100, "cause": "end", "ended": "playing"})
+        self.assertEqual(status, 200)
+        self.assertEqual(int(dict(fields(lines[0]))["up_s"]), 42)
+
+class WorkerJoin(unittest.TestCase):
+    def setUp(self):
+        start_timing._notes.clear()
+        self.addCleanup(start_timing._notes.clear)
+
+    def join(self, **body):
+        body.setdefault("silence_ms", 24000)
+        body.setdefault("left_at", NOW * 1000)
+        line = start_timing.record(body, now=NOW + body["silence_ms"] / 1000, up_s=312)
+        return dict(fields(line))
+
+    def test_a_slow_next_that_began_before_the_leave_counts(self):
+        # The 3 s refill asked 2 s before the leave; the worker answered 23 s into the silence.
+        note("next", NOW - 2, 25000)
+        values = self.join()
+        self.assertEqual(values["srv_next_calls"], "1")
+        self.assertGreaterEqual(int(values["srv_next_ms"]), 23000)
+        self.assertEqual(values["srv_next_open"], "0")
+        self.assertEqual(values["up_s"], "312")
+
+    def test_answers_outside_the_silence_do_not_count(self):
+        note("next", NOW - 10, 1000)            # answered 9 s before the leave
+        note("next", NOW + 30, 500)             # asked after the first sound
+        note("next", NOW + 1, 900)              # inside: counts
+        values = self.join()
+        self.assertEqual((values["srv_next_calls"], values["srv_next_ms"]), ("1", "900"))
+
+    def test_next_counts_only_until_the_track_was_named(self):
+        note("next", NOW + 1, 900)              # the page waited for this one
+        note("next", NOW + 5, 700)              # the refill after the track was named, while its audio loaded
+        values = self.join(named_ms=2000)
+        self.assertEqual((values["srv_next_calls"], values["srv_next_ms"]), ("1", "900"))
+
+    def test_an_unanswered_next_is_still_open_at_the_worker(self):
+        note("next", NOW + 0.01, None)
+        values = self.join(silence_ms=7000, ended="closed", pending="next")
+        self.assertEqual((values["pending"], values["srv_next_open"], values["srv_next_calls"]), ("next", "1", "1"))
+        self.assertGreaterEqual(int(values["srv_next_ms"]), 6900)
+
+    def test_served_names_where_the_track_audio_came_from(self):
+        note("audio", NOW + 3.4, 55, "sc:fixture", "disk")
+        note("audio", NOW + 3.5, 5, "sc:fixture", "ram")   # a later range request of the same track
+        note("audio", NOW + 3.4, 999, "sc:other", "drive")
+        values = self.join(silence_ms=3600, v="sc:fixture")
+        self.assertEqual((values["served"], values["arrived_ms"]), ("disk:55", "3400"))
+        self.assertEqual(self.join(v="sc:fresh", preloaded=True)["served"], "before",
+                         "no request in the silence: the element had the audio already")
+        self.assertEqual(self.join(v="sc:fresh", preloaded=False)["served"], "none")
+
+    def test_a_late_beacon_still_finds_its_requests(self):
+        note("next", NOW + 1, 4000)
+        body = {"silence_ms": 6000, "left_at": NOW * 1000, "cause": "early"}
+        values = dict(fields(start_timing.record(body, now=NOW + 36, up_s=900)))   # arrived 30 s after first sound
+        self.assertEqual((values["srv_next_calls"], values["late_ms"]), ("1", "30000"))
+
+    def test_without_a_usable_left_at_the_silence_ends_on_arrival(self):
+        note("next", NOW - 3, 2000)
+        values = dict(fields(start_timing.record({"silence_ms": 4000, "left_at": "x"}, now=NOW, up_s=1)))
+        self.assertEqual((values["srv_next_calls"], values["late_ms"]), ("1", "-"))
+
+
+class WorkerNotes(unittest.TestCase):
+    def setUp(self):
+        start_timing._notes.clear()
+        self.addCleanup(start_timing._notes.clear)
+
+    def test_next_notes_its_own_time(self):
+        handler = MagicMock()
+        handler._json.side_effect = lambda body: body
+        with patch.object(server.player, "next_tracks", side_effect=lambda *a, **k: time.sleep(0.05) or []), \
+                patch.object(server.player, "first_pick_answered"):
+            server.get_next(handler, {})
+        (kind, ms), = [(n["kind"], n["ms"]) for n in start_timing._notes]
+        self.assertEqual(kind, "next")
+        self.assertGreaterEqual(ms, 40)
+
+    def test_audio_notes_where_its_bytes_came_from(self):
+        db = MagicMock()
+        db.__enter__.return_value = MagicMock()
+        cloud = {"name": "f.m4a", "file_id": "synthetic", "size": 3, "sha256": "0" * 64}
+        cases = [("local", None, "/no/such/file"), ("missing", None, None), ("ram", cloud, None), ("disk", cloud, None),
+                 ("drive", cloud, None)]
+        for source, found, path in cases:
+            start_timing._notes.clear()
+            with patch.object(server, "_read_only_db", return_value=db), \
+                    patch.object(server.drive_audio, "lookup", return_value=found), \
+                    patch.object(server.drive_audio, "primary", return_value=False), \
+                    patch.object(server.local_audio, "audio_path", return_value=path), \
+                    patch.object(server.drive_audio.RAM, "contains", return_value=source == "ram"), \
+                    patch.object(server.drive_audio, "on_disk", return_value=source == "disk"), \
+                    patch.object(server.drive_audio.RAM, "get", return_value=b"abc"), \
+                    patch.object(server.drive_audio, "serve"), patch.object(server, "serve_local_file"):
+                server.get_audio(MagicMock(), {"v": ["sc:fixture"]})
+            self.assertEqual([(n["kind"], n["v"], n["source"]) for n in start_timing._notes],
+                             [("audio", "sc:fixture", source)], source)
+            self.assertIsNotNone(start_timing._notes[0]["ms"], "the bytes were ready: the note is closed")
+
+
+if __name__ == "__main__":
+    unittest.main()

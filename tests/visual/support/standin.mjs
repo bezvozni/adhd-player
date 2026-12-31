@@ -117,6 +117,7 @@ export class StandIn {
     this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     this.events = [];                  // what the page reported to /api/event
+    this.timings = [];                 // the page's records of the silence before each track start (/api/start-timing)
     this.asked = new Map();            // path -> how many times the page asked
     this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
     this.held = { next: [], event: [], cmd: [], volume: [], audio: [], volumeSet: [] };
@@ -226,6 +227,7 @@ export class StandIn {
       if (this.mode.event === 'hold') { this.held.event.push(route); return }
       return this.json(route, {});
     }
+    if (path === '/api/start-timing') { this.timings.push(request.postDataJSON()); return this.json(route, {}) }
     if (path === '/api/cmd') {
       if (request.method() === 'POST') return this.json(route, {});
       const cmd = this.commands.shift();

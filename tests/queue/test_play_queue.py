@@ -956,7 +956,7 @@ class CommittedQueueTests(unittest.TestCase):
                          [(1, play_queue.INITIAL_TARGET)])
         self.assertEqual(len([s for s, _ in seen if 'into queue_policy' in s]), 1)
         pool_reads = [pending for statement, pending in seen
-                      if statement.startswith('select videoId,source from pool')]
+                      if statement.startswith('select count(*) from pool')]
         self.assertEqual(pool_reads, [False])   # the write is committed; the pool read holds no write lock
 
     def test_a_page_request_answers_while_another_connection_holds_the_write_lock(self):

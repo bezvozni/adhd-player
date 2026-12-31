@@ -42,12 +42,13 @@ import music
 import page_bus
 import player
 import resource_usage
+import start_timing
 import track_media
 import updates
 import volume_events
 
 PORT = 8791
-WORKER_STARTED = time.time()
+WORKER_STARTED = time.monotonic()   # worker.run() sets it to the process start before the server opens (#89)
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d+)?", re.IGNORECASE)
@@ -194,21 +195,36 @@ def serve_local_file(h, path):
         pass  # seeking/next cancels the preceding Range request
 
 
+def _cloud_source(cloud):
+    """Where a Drive recording's bytes will come from: RAM, the disk cache, or a download inside this request."""
+    try:
+        return "ram" if drive_audio.RAM.contains(cloud) else "disk" if drive_audio.on_disk(cloud) else "drive"
+    except (KeyError, TypeError):
+        return "drive"
+
+
 def get_audio(h, qs):
-    """The track's audio: from the Drive archive through RAM, or from a local file while Drive is not primary."""
+    """The track's audio: from the Drive archive through RAM, or from a local file while Drive is not primary.
+    The start record joins how long the bytes took to be ready, and where they came from (issue #287)."""
+    vid = (qs.get('v') or [''])[0]
+    note = start_timing.begin("audio", vid)
     try:
         with _read_only_db() as con:
-            vid = (qs.get('v') or [''])[0]
             cloud = drive_audio.lookup(con, vid)
             path = None if cloud or drive_audio.primary(con) else local_audio.audio_path(con, vid)
     except sqlite3.Error:
+        start_timing.end(note, "index-failed")
         return h._send(503, '{"error":"audio index unavailable"}')
     if cloud:
+        source = _cloud_source(cloud)
         try:
             data = drive_audio.RAM.get(cloud['name'], cloud['file_id'], cloud['size'], cloud['sha256'])
         except (OSError, ValueError, subprocess.TimeoutExpired):
+            start_timing.end(note, source + "-failed")
             return h._send(503, '{"error":"Drive audio unavailable"}')
+        start_timing.end(note, source)
         return drive_audio.serve(h, data, cloud['name'], local_audio.byte_range)
+    start_timing.end(note, "local" if path else "missing")
     if not path:
         return h._send(404, '{"error":"audio not ready"}')
     return serve_local_file(h, path)
@@ -230,10 +246,12 @@ def get_next(h, qs):
         n = int(qs['n'][0]) if 'n' in qs else None
     except ValueError:
         return h._send(400, '{"error":"n must be a whole number"}')
+    note = start_timing.begin("next")   # the start record joins the worker's own time for it (issue #287)
     try:
         tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
                                     settled=qs.get('settled') == ['1'])
     finally:
+        start_timing.end(note)
         player.first_pick_answered()   # answered, or failed: from now on /api/stats may collect its numbers
     return h._json(tracks)
 
@@ -387,7 +405,17 @@ def post_startup(h, body):
     """Time from opening the page to the first sound: one log line per page."""
     if isinstance(body, dict) and isinstance(body.get("ms"), (int, float)):
         music.log(f"player: first sound {int(body['ms'])} ms after the page opened, "
-                  f"worker up {int(time.time() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
+                  f"worker up {int(time.monotonic() - WORKER_STARTED)} s ({str(body.get('videoId') or '')[:40]})")
+
+
+def post_start_timing(h, body):
+    """The page's record of the silence before a track start: one worker log line (start_timing.py, issue #287).
+    It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
+    now = time.time()
+    line = start_timing.record(body, now, time.monotonic() - WORKER_STARTED)   # WORKER_STARTED is monotonic (#89)
+    if line is None:
+        return h._send(400, '{"error":"not a start record"}')
+    music.log(line)
 
 
 def post_volume_event(h, body):
@@ -414,6 +442,7 @@ POST_ROUTES = {
     "/api/feedback": in_background(player.on_feedback),
     "/api/volume": lambda h, body: h._json(volume_events.set_volume(body)),
     "/api/startup": post_startup,
+    "/api/start-timing": post_start_timing,
     "/api/volume-event": post_volume_event,
 }
 

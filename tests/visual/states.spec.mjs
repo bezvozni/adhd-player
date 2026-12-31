@@ -178,6 +178,9 @@ test.describe('sound', () => {
     await player.untilHeard('amber');
     await standin.press('altx');
     await player.untilHeard('basalt');
+    // The worker logs the silence before this start too, not only before the first one (issue #287).
+    await expect.poll(() => standin.timings.at(-1)?.v, { message: 'the page sent the record of the silence' }).toBe('basalt');
+    expect(standin.timings.map((record) => [record.cause, record.ended, record.v])).toEqual([['first', 'playing', 'amber'], ['alt_x', 'playing', 'basalt']]);
     await player.untilDrawn();
     await player.check('after-a-skip', { hold: 42 });
   });
@@ -351,7 +354,7 @@ test.describe('silence', () => {
     await player.check('track-chosen-no-audio');
   });
 
-  test('skips until nothing is prepared, and the worker does not answer', async ({ player, standin }) => {
+  test('skips until nothing is prepared, and the worker does not answer', async ({ player, standin, page }) => {
     standin.ready(3);
     await player.open();
     await player.untilHeard('amber');
@@ -362,9 +365,23 @@ test.describe('silence', () => {
     await standin.press('altx');
     await player.untilHeard('cinder');
     await player.holdAt(7);
+    const left = Date.now();
     await standin.press('altx');
     await player.untilSilentFor(2);
     await player.check('skips-nothing-prepared');
+
+    // The worker answers 4 s after the skip: the record of that silence says the page waited for the worker, and it
+    // never claims more silence than the ear heard (issue #287).
+    await page.waitForTimeout(Math.max(0, 4000 - (Date.now() - left)));
+    standin.ready(4);
+    await standin.releaseNext();
+    await player.untilHeard('dune');
+    const heard = Date.now() - left;
+    await expect.poll(() => standin.timings.at(-1)?.v, { message: 'the page sent the record of the silence' }).toBe('dune');
+    const record = standin.timings.at(-1);
+    expect([record.cause, record.ended]).toEqual(['alt_x', 'playing']);
+    expect(record.worker_ms, 'the page waited for the worker to name a track').toBeGreaterThanOrEqual(2800);
+    expect(record.silence_ms, 'no more silence than the ear heard').toBeLessThanOrEqual(heard);
   });
 
   test('a track ends, nothing is prepared, and the worker does not answer', async ({ player, standin, page }) => {

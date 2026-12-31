@@ -60,6 +60,9 @@ Behaviour:
 
 - The local API starts before the style model warms up. The source thread starts before the model too
   (`test_source_worker.py::canonical_worker_starts_source_thread_before_style_warmup`).
+- The local API starts after the database preparation: schema upgrades, the source backfill of 7.4 and small
+  clean-ups. The log line `worker: database prepared in N s before the server started` gives its length
+  (#89; `test_source_worker.py::worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting`).
 - A failing source step closes its connection and waits instead of spinning
   (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
 - **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound
@@ -84,6 +87,7 @@ Behaviour:
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
 | `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
+| `POST /api/start-timing` | the page's record of the silence before a track start (a beacon); one worker log line per start (2.1) |
 | `GET /api/ui-version` | the page file's version, for live UI swap |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
 | `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
@@ -113,7 +117,7 @@ its query string (`/app/*`, `/ui/*` for the page's files, `(no route)` for any o
 a track id, a title or the exception's message (the traceback stays in `cache/worker.err`). One line per method, path
 and outcome (slow, or failed with that error) every 10 s at most; the next one ends with `(+N more)`. The page's long
 polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
-not in this log. A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
+not in these lines (for a track start the `player: start` line below has it, as `served=`). A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
 queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
 `retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
 that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
@@ -135,7 +139,54 @@ handler does, so time before that (the connection, the thread start) shows only 
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
 - The time to first sound is logged once per page, also when the page code is replaced in place (2.6, issue #101;
-  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`).
+  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`). Its "worker up N s" counts from the
+  worker's process start, the database preparation included
+  (#89; `test_worker_start.py::worker_up_counts_from_the_process_start_not_from_the_server_start`).
+- Every track start, not only the first, leaves one line in the worker log (`cache/worker.log`; for the exe
+  `player\cache\worker.log`) that says how long the listener heard silence and where the time went (issue #287). The
+  page keeps one record per silence: from leaving a track (or opening the page) to the next track's first sound, or to
+  a pause, another window or closing the page, which end it first. A page replaced in place carries it on (2.6). The
+  page sends it with `navigator.sendBeacon` to `POST /api/start-timing`, never through `api()` or the event chain, and
+  the worker answers without the database or `music._lock`. The worker joins its own `/api/next` and `/api/audio`
+  times that overlap the silence, by the clock the page and the worker share (`start_timing.py`;
+  `test_start_timing.py`, `test_player.cjs`, `tests/visual` states `after-a-skip`, `skips-nothing-prepared`). Nothing
+  is recorded for a guest or a preview. The tokens and their order are fixed, `-` is an empty value, and the line
+  carries ids and numbers only, never a title or an artist:
+
+  ```
+  player: start silence_ms= cause= ended= named_ms= worker_ms= event_ms= next_ms= next_calls= pending= srv_next_ms=
+    srv_next_calls= srv_next_open= load_ms= audio_ms= preloaded= ready= primed_ms= storage= seek= served= arrived_ms=
+    tries= empty= failed= fail= skips= page_ms= late_ms= up_s= v=
+  ```
+
+  (written as one line). The log time is when the silence ended; it began `silence_ms` earlier. `named_ms`, `load_ms`
+  and `arrived_ms` count from that beginning; the other `_ms` values are durations.
+  - `cause`: what began it: `first` (the page opened), `end`, `early` (a skip), `alt_x` (right Ctrl), `unplayable`,
+    `undo`, `resume` (Resume, also of a named track that had not sounded yet), `swap` (a page replaced in place while
+    it waited), `retry`. `ended`: `playing` (the first sound), `paused`, `yielded` (another window), `closed`.
+  - `event_ms` large: `/api/next` waited behind the page's event POSTs (#99).
+  - `worker_ms`: how long the page waited for the worker to name a track, through "No track ready" answers (`empty`)
+    and their retries; `named_ms`: when the track that sounded was named. `next_ms`/`next_calls`: the page's own
+    `/api/next` requests in that wait. `srv_next_ms`/`srv_next_calls`: the worker's own answers that overlapped the
+    same wait, the longest part of one inside it and how many. `next_ms` about `srv_next_ms`, both large: the worker was slow (#82, #83, #85, #89).
+    `next_ms` large with `srv_next_calls=0`: the request waited in the browser (#97, #103).
+  - `pending=next` (or `event`): the silence ended with that request unanswered, its open time counted in `next_ms`
+    and `worker_ms`. With `srv_next_open=1` the worker was still working on it; with `srv_next_calls=0` it never got
+    there.
+  - `load_ms`: when the named track's audio was loaded; `audio_ms`: from then to its first sound. `preloaded=true`:
+    its element existed before the silence began, with `ready` its readyState then (4: enough to play) and `primed_ms`
+    its age. `storage`: `local` or `google_drive`; `seek`: it starts part way in.
+  - `served=<ram|disk|drive|local|missing>:<ms>`: how long the worker took to have the bytes of the track's first
+    audio request in the silence ready (`+` when they were still not ready); `arrived_ms`: when that request reached
+    the worker. `before`: no request in the silence, the element had its audio; `none`: none reached the worker.
+    `audio_ms` large with `served=none`, or `arrived_ms` much larger than `load_ms`: the request waited in the
+    browser (#98, #103).
+  - `tries`: tracks named; `failed`/`fail`: unplayable ones and the last reason; `skips`: skips during the silence.
+  - `page_ms`: the page's age; `late_ms`: the record reached the worker this long after the silence ended (requests
+    queued in the browser); `up_s`: the worker's age, below `silence_ms`/1000 when it restarted during the silence
+    (#108).
+  - The starts that took a second or more: `grep -h 'player: start ' worker.log* | grep -E 'silence_ms=[0-9]{4,}'`,
+    or in PowerShell `Select-String -Path player\cache\worker.log* -Pattern 'player: start silence_ms=\d{4,}'`.
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
@@ -144,6 +195,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
   that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
   `first-track-waiting-minutes`, `skips-nothing-prepared`, `track-ends-nothing-prepared`).
+- When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
+  from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
+  listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
 - A pause or another window that takes over such a wait keeps the track that was left out of the window and out of
   the speakers: the title stays "Picking the next track…", and **Resume music**, **Play music** or the media Play
   button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
@@ -481,6 +535,9 @@ database starts with two tracks (README "Постоянная очередь"; `
 - Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). The source scheduler
   reads that feedback: skips demote repeated sources but keep unexplored ones
   (`test_source_choose.py::skips_demote_a_feed_but_an_unexplored_feed_is_kept`).
+- Each worker start links only the pool rows whose label has no historical edge yet, before the server answers:
+  over a pool that is already linked it runs a few statements and writes nothing (#89;
+  `test_source_graph.py::a_worker_start_links_only_pool_rows_whose_label_has_no_edge_yet`).
 - Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails
   even on equal names (`test_recording_identity.py`).
 
