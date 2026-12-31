@@ -165,6 +165,9 @@ async function run(media, seed) {
   await page.evaluate(() => {
     const real = command;
     command = function (c) { if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = { t: performance.now(), from: cur?.videoId }; return real.apply(this, arguments) };
+    // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
+    const undo = restoreAltx;
+    restoreAltx = function () { window.__guard.push({ k: 'undo', t: performance.now() }); return undo.apply(this, arguments) };
   });
   await page.evaluate(() => { const b = document.getElementById('startbtn'); if (b && !b.hidden) b.click() });
 
@@ -172,7 +175,12 @@ async function run(media, seed) {
   let presses = 0;
   while (Date.now() < end) {
     await sleep(rand() < 0.15 ? between(500, 1500) : between(2000, 25000));
-    if (rand() < 0.7) { await standin.press('altx'); presses++ }
+    if (rand() >= 0.7) continue;
+    const now = Date.now();
+    // Sometimes two presses 0.8 s apart reach the page together and in the wrong order, as when the worker was slow
+    // (the owner's complaint of 2026-12-31): they are two skips, never a skip and an undo (#445).
+    if (rand() < 0.2) { await standin.press('altx', { at: now + 800, got: now + 900 }); await standin.press('altx', { at: now, got: now + 900 }); presses += 2 }
+    else { await standin.press('altx', { at: now, got: now }); presses++ }
   }
   await sleep(20000);
   const { log, origin } = await page.evaluate(() => { window.__guardClose(); return { log: window.__guard, origin: performance.timeOrigin } });
@@ -192,6 +200,7 @@ async function run(media, seed) {
   if (!first) failures.push('nothing ever sounded');
   else if (firstNamed !== null && origin + first.t - firstNamed > LIMITS.firstAfterNamedMs)
     failures.push(`the first track sounded ${Math.round(origin + first.t - firstNamed)} ms after the worker named it`);
+  for (const e of of('undo')) failures.push('a skip was undone, although no two presses came within 200 ms');
   for (const message of errors) failures.push(`page error: ${message}`);
   // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
   const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
