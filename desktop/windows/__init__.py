@@ -103,23 +103,32 @@ def ensure_hotkeys(log=print):
         import psutil
         running = False
         code_at, stamp = keys_code_time(), keys_stamp()
-        for p in psutil.process_iter(["name", "cmdline", "create_time"]):
-            line = [c or "" for c in p.info["cmdline"] or []]
-            name = (p.info["name"] or "").lower()
-            if name.startswith("autohotkey") and any(c.endswith("two-keys.ahk") for c in line):
-                p.terminate()
-                log("worker: stopped the old AutoHotkey keys")
-            elif name.startswith("python") and any(os.path.normcase(c) == os.path.normcase(str(KEYS_SCRIPT)) for c in line):
-                if keys_outdated(p, code_at, stamp):
-                    # An update changed the keys' code: the running copy would keep the old behaviour forever.
+        for p in psutil.process_iter():
+            # One process at a time (#359): psutil turns only AccessDenied and ZombieProcess into a missing value, and
+            # a process whose memory cannot be read (WinError 87 from ReadProcessMemory: one that is exiting, or a
+            # protected one) raises OSError. Inside process_iter(attrs) that ended the whole scan, so the keys were
+            # never found, started or restarted while such a process existed.
+            try:
+                p.info = p.as_dict(attrs=["name", "cmdline", "create_time"])
+                line = [c or "" for c in p.info["cmdline"] or []]
+                name = (p.info["name"] or "").lower()
+                if name.startswith("autohotkey") and any(c.endswith("two-keys.ahk") for c in line):
                     p.terminate()
-                    try:
-                        p.wait(5)
-                    except Exception:
-                        pass
-                    log("worker: player keys code changed — restarting them")
-                else:
-                    running = True
+                    log("worker: stopped the old AutoHotkey keys")
+                elif name.startswith("python") and any(os.path.normcase(c) == os.path.normcase(str(KEYS_SCRIPT))
+                                                       for c in line):
+                    if keys_outdated(p, code_at, stamp):
+                        # An update changed the keys' code: the running copy would keep the old behaviour forever.
+                        p.terminate()
+                        try:
+                            p.wait(5)
+                        except Exception:
+                            pass
+                        log("worker: player keys code changed — restarting them")
+                    else:
+                        running = True
+            except (psutil.Error, OSError):
+                continue                        # gone, or unreadable: it is neither the keys nor the old script
         if running:
             return False
         subprocess.Popen([pythonw(), "-X", "utf8", "-B", str(KEYS_SCRIPT)], cwd=str(ROOT),

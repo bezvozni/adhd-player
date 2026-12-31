@@ -773,7 +773,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   both files as they were leaves the running keys alone; keys that wrote no such stamp (older copies) go by the file
   times (#339, `test_desktop.py` `KeysRestartOnlyForNewCode`).
 - The worker checks that the keys run at most every 30 s, also while an open page keeps the style model waiting,
-  and at once when their code's files changed: each check lists every process on the PC (`test_worker_keys.py`).
+  and at once when their code's files changed: each check lists every process on the PC (`test_worker_keys.py`), and
+  skips one it cannot read, such as one that is exiting (#359, `test_desktop.py` `KeysScanSkipsUnreadableProcesses`).
 - **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
   Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
 
