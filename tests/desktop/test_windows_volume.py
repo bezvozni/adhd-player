@@ -798,8 +798,8 @@ class EndpointDeviceTests(EndpointCase):
         speakers = self.windows.add("speakers", db=-20.0)
         headphones = self.windows.add("headphones", db=-30.0, low=-60.0, inc=1.5, hardware=1)
         endpoint = volume.Endpoint(self.events)
-        self.assertEqual((endpoint.device_id(), endpoint.range_db, endpoint.inc_db, endpoint.hardware_volume),
-                         ("speakers", (-65.25, 0.0, 0.75), 0.75, False))
+        self.assertEqual((endpoint.device_id(), endpoint.range_db, endpoint.inc_db, endpoint.top_db,
+                          endpoint.hardware_volume), ("speakers", (-65.25, 0.0, 0.75), 0.75, 0.0, False))
         old = speakers.volume.callbacks[0]
         self.windows.default = "headphones"
         self.windows.clients[0].OnDefaultDeviceChanged(0, 1, "headphones")
@@ -819,7 +819,8 @@ class EndpointDeviceTests(EndpointCase):
 
     def test_without_an_output_device_every_answer_says_so(self):
         endpoint = volume.Endpoint(self.events)
-        self.assertEqual((endpoint.device_id(), endpoint.read(), endpoint.inc_db), (None, None, 0.0))
+        self.assertEqual((endpoint.device_id(), endpoint.read(), endpoint.inc_db, endpoint.top_db),
+                         (None, None, 0.0, None))
         self.assertEqual(endpoint.compare_and_set(-20.0, -19.5), ("failed", "no output device"))
         self.assertEqual(endpoint.set_pct(-20.0, 40), ("failed", "no output device"))
         self.assertIsNone(endpoint.browser_session_active())

@@ -89,7 +89,6 @@ class TapAnswers(unittest.TestCase):
         no_level.send_report(applied=0.0, store=None)      # no level known yet: the report and the tap in one batch
         cases = [
             ('raised', leading(), None, K.LOUDER),
-            ('at_level', leading(applied=-6.0, level=db_of(50.0) - 6.0), None, K.AT_LEVEL),
             ('silent', leading(sounding=False), None, K.NO_MUSIC),
             ('no_level', no_level, None, K.AT_LEVEL),
             ('no_room', leading(applied=0.0, level=-2.0), failed_set, K.NO_ROOM),
@@ -101,7 +100,8 @@ class TapAnswers(unittest.TestCase):
                 status, answer, shown = self.tap(rig, prepare)
                 self.assertEqual((status, answer), (200, {'ok': True, 'volume': 'owner', 'said': said}))
                 self.assertEqual(shown, label)
-        self.assertEqual(set(K.SAID) | {'forward'}, {said for said, *_ in cases})
+        # at_level comes only from an older worker now: at the level the volume module raises the level itself (#354).
+        self.assertEqual(set(K.SAID) | {'forward'}, {said for said, *_ in cases} | {'at_level'})
 
     def no_endpoint(self):
         """An owner whose Endpoint failed to build (the audio service not up yet; it tries again every 30 s), leading

@@ -173,7 +173,8 @@ class VolumeRoutes(unittest.TestCase):
         # Any other command still goes to the page as before.
         with patch.object(server.page_bus, 'send', return_value=True) as send:
             self.assertEqual(self.ask('POST', '/api/cmd', {'cmd': 'next'}), (200, {'ok': True}))
-        send.assert_called_once_with('next')
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0], 'next')   # with the worker's receipt time (issue #445)
 
     def test_a_busy_owner_answers_503_with_volume_owner(self):
         release = threading.Event()

@@ -106,6 +106,82 @@ class StartTimingLine(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(int(dict(fields(lines[0]))["up_s"]), 42)
 
+class KeyLine(unittest.TestCase):
+    """Issue #445: every skip key command the page gets leaves one 'player: key' line: what the page did with it and
+    how long it took from the press to the worker and on to the page."""
+
+    def test_one_line_per_key_command_with_the_fixed_tokens_in_order(self):
+        with patch.object(server, "WORKER_STARTED", time.monotonic() - 9):
+            status, lines = post({"kind": "key", "pid": "p1", "cmd": "altx", "did": "restore", "at": 1_800_000_000_000,
+                                  "got": 1_800_000_002_625, "page": 1_800_000_002_640, "gap_ms": 812, "v": "sc:abc"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("player: key "))
+        self.assertEqual([key for key, _ in fields(lines[0])], list(start_timing.KEY_LINE))
+        self.assertEqual(dict(fields(lines[0])), {"cmd": "altx", "did": "restore", "to_worker_ms": "2625",
+                                                  "to_page_ms": "15", "gap_ms": "812", "up_s": "9", "v": "sc:abc"})
+
+    def test_an_older_keys_py_without_a_press_time_and_garbage(self):
+        status, lines = post({"kind": "key", "cmd": "altx", "did": "skip", "at": None, "got": 5_000, "page": 5_040})
+        self.assertEqual(status, 200)
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["to_worker_ms"], values["to_page_ms"], values["gap_ms"]), ("-", "40", "-"))
+        self.assertEqual(post({"kind": "key", "cmd": "altx", "did": "maybe"})[0], 400, "an unknown outcome: no line")
+        # A press that came first and reached the page second keeps its negative gap: that is the evidence.
+        self.assertEqual(dict(fields(post({"kind": "key", "cmd": "altx", "did": "skip", "gap_ms": -800})[1][0]))["gap_ms"],
+                         "-800")
+        self.assertEqual(dict(fields(post({"kind": "key", "cmd": "altx", "did": "skip", "gap_ms": -2e8})[1][0]))["gap_ms"],
+                         "-")
+        status, lines = post({"kind": "key", "cmd": "alt x\nplayer: start", "did": "waiting", "got": 10, "page": 4,
+                              "at": True})
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["to_page_ms"], values["to_worker_ms"]), ("-", "-"), "a negative or boolean time is no time")
+        self.assertNotIn("\n", lines[0])
+
+
+class KeyCommandStamps(unittest.TestCase):
+    """Issue #445: the worker passes the keys' press time (at) and its own receipt time (got) to the page with the
+    command, so the page judges a quick second tap by when the keys were pressed."""
+
+    def setUp(self):
+        import page_bus
+        self.page_bus = page_bus
+        page_bus._queues.clear(); page_bus._seen.clear(); page_bus._active[0] = None
+        page_bus._queues["p1"] = __import__("queue").Queue(); page_bus._seen["p1"] = time.time(); page_bus._active[0] = "p1"
+
+    def tearDown(self):
+        self.page_bus._queues.clear(); self.page_bus._seen.clear(); self.page_bus._active[0] = None
+
+    def cmd(self, body):
+        handler = MagicMock()
+        with patch.object(server.volume_owner, "running", return_value=None):
+            server.post_cmd(handler, body)
+        command = self.page_bus.poll_command("p1", timeout=0)
+        got = MagicMock()
+        with patch.object(self.page_bus, "poll_command", return_value=command):
+            server.get_cmd(got, {"pid": ["p1"]})
+        return got._json.call_args.args[0]
+
+    def test_press_time_and_receipt_go_to_the_page(self):
+        before = int(time.time() * 1000)
+        answer = self.cmd({"cmd": "altx", "at": 1_800_000_000_123})
+        self.assertEqual((answer["cmd"], answer["at"]), ("altx", 1_800_000_000_123))
+        self.assertGreaterEqual(answer["got"], before)
+
+    def test_no_or_bad_press_time_sends_only_the_receipt(self):
+        for at in (None, "soon", float("nan"), True):
+            answer = self.cmd({"cmd": "altx", "at": at})
+            self.assertEqual(answer["cmd"], "altx")
+            self.assertIsNone(answer["at"])
+            self.assertIn("got", answer)
+
+    def test_yield_and_an_empty_poll_keep_their_shape(self):
+        got = MagicMock()
+        with patch.object(self.page_bus, "poll_command", return_value=None):
+            server.get_cmd(got, {"pid": ["p1"]})
+        self.assertEqual(got._json.call_args.args[0], {"cmd": None, "at": None, "got": None})
+
+
 class StallLine(unittest.TestCase):
     """Issue #371: a track that had sounded and then stood still leaves one 'player: stall' line."""
 
