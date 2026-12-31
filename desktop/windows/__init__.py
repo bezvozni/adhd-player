@@ -171,7 +171,8 @@ def keys_outdated(process, code_at, stamp):
     parent's: a venv's pythonw.exe is a launcher that runs the real interpreter as its child, with the same command
     line), the code it started with decides, so an update that leaves keys.py and volume.py as they were leaves the
     keys alone (#339). Without such a stamp, the file times do: started before its code's files last changed."""
-    if stamp and getattr(process, "pid", None) in (stamp.get("pid"), stamp.get("parent")):
+    pid = getattr(process, "pid", None)
+    if stamp and isinstance(pid, int) and pid in (stamp.get("pid"), stamp.get("parent")):
         return stamp["code"] != keys_code_id()
     return stale_keys(process.info.get("create_time"), code_at)
 

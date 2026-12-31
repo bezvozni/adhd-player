@@ -74,11 +74,14 @@ class DesktopAdapterTests(unittest.TestCase):
         keys = SimpleNamespace(info={"name": "pythonw.exe", "cmdline": ["pythonw.exe", "-B", str(windows.KEYS_SCRIPT)]},
                                terminate=Mock())
         import psutil
-        with patch.object(psutil, "process_iter", return_value=[ahk]), patch.object(windows.subprocess, "Popen") as run:
+        no_stamp = patch.object(windows, "KEYS_STAMP", Path(tempfile.gettempdir()) / "no-such-dir-339" / "keys-code.json")
+        with no_stamp, patch.object(psutil, "process_iter", return_value=[ahk]), \
+                patch.object(windows.subprocess, "Popen") as run:
             self.assertTrue(windows.ensure_hotkeys(lambda *_: None))
         ahk.terminate.assert_called_once()
         self.assertEqual(run.call_args.args[0][-1], str(windows.KEYS_SCRIPT))
-        with patch.object(psutil, "process_iter", return_value=[keys]), patch.object(windows.subprocess, "Popen") as run:
+        with no_stamp, patch.object(psutil, "process_iter", return_value=[keys]), \
+                patch.object(windows.subprocess, "Popen") as run:
             self.assertFalse(windows.ensure_hotkeys(lambda *_: None))
         run.assert_not_called()
         keys.terminate.assert_not_called()
@@ -231,6 +234,38 @@ class KeysRestartOnlyForNewCode(unittest.TestCase):
         self.assertEqual(self.windows.keys_stamp(self.stamp),
                          {"pid": 4242, "parent": 1000, "code": self.windows.keys_code_id(self.code)})
         self.assertEqual(list(self.stamp.parent.iterdir()), [self.stamp], "no partial file is left behind")
+
+    def test_a_stamp_without_a_code_is_no_stamp(self):
+        self.stamp.parent.mkdir(parents=True, exist_ok=True)
+        for text in ('{"pid": 4242, "parent": 1000}', '{"pid": 4242, "code": ""}', '{"pid": 4242, "code": 7}',
+                     '["not", "a", "stamp"]', '"code"', ''):
+            with self.subTest(text):
+                self.stamp.write_text(text, encoding="utf-8")
+                self.assertEqual(self.windows.keys_stamp(self.stamp), {})
+                keys = self.process(4242)
+                self.rewrite(self.keys_py, "keys v1")
+                started, run = self.ensure(keys)
+                self.assertTrue(started, "judged by the file times, as keys from before #339")
+                keys.terminate.assert_called_once()
+
+    def test_a_stamp_that_could_not_be_written_leaves_the_last_one_whole(self):
+        from desktop.windows.hotkeys import keys as K
+        from unittest.mock import patch
+        self.keys_start(pid=4242, parent=1000)
+        before = self.stamp.read_bytes()
+        with patch.object(K.os, "replace", side_effect=PermissionError("the worker is reading it")):
+            K.stamp_code("another code", self.stamp)
+        self.assertEqual(self.stamp.read_bytes(), before)
+
+    def test_a_process_without_a_pid_never_matches_a_stamp(self):
+        self.stamp.parent.mkdir(parents=True, exist_ok=True)
+        self.stamp.write_text('{"pid": null, "parent": null, "code": "%s"}' % self.windows.keys_code_id(self.code),
+                              encoding="utf-8")
+        keys = self.process(None)
+        self.rewrite(self.keys_py, "keys v1")
+        started, run = self.ensure(keys)
+        self.assertTrue(started)
+        keys.terminate.assert_called_once()
 
     def test_only_the_copy_that_holds_the_mutex_stamps_and_it_reads_its_code_first(self):
         import ast

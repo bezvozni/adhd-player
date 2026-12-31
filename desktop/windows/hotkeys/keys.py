@@ -722,7 +722,7 @@ def stamp_code(code, path=CODE_STAMP):
 def run():  # pragma: no cover - Windows only
     import ctypes
     from ctypes import wintypes
-    code = code_id()                            # read as this copy loads its code, before the volume module
+    code = code_id()                            # read as this copy starts, before it loads the volume module
     sys.path.insert(0, str(ROOT))
     from desktop.windows.volume import set_system_volume, system_volume
 
