@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 import hashlib
 import io
+import json
 from pathlib import Path
 import queue
 import tempfile
@@ -16,6 +17,7 @@ import audio_features
 import drive_audio
 import local_audio
 import music
+import voice_audio
 from tests.paths import ROOT
 
 
@@ -88,13 +90,24 @@ class AudioFeatureTests(unittest.TestCase):
         self.assertEqual(calls, [b'one'])
         self.assertTrue(audio_features.has(self.con, 'abc'))
 
-    def test_backfill_downloads_at_most_twice_the_workers_ahead_of_the_analysis(self):
+    def archive(self, count, size=10):
         drive_audio.table(self.con)
-        names = [f'{i:02d}.m4a' for i in range(30)]
+        names = [f'{i:02d}.m4a' for i in range(count)]
         self.con.executemany('insert into drive_audio(videoId,name,file_id,size,sha256,duration,verified_at) '
-                             'values(?,?,?,10,?,180,?)',
-                             [(f'v{i:02d}', name, f'f{i}', 'sha', 1000 - i) for i, name in enumerate(names)])
+                             'values(?,?,?,?,?,180,?)',
+                             [(f'v{i:02d}', name, f'f{i}', size, 'sha', 1000 - i) for i, name in enumerate(names)])
         self.con.commit()
+        return names
+
+    def models(self, panns=True):
+        """Loaded models without torch: prepare() and embed() are patched by each test."""
+        models = patch.dict(audio_features._models, {'device': 'cpu', 'processor': object(),
+                                                     'panns': object() if panns else None})
+        models.start(); self.addCleanup(models.stop)
+
+    def test_backfill_downloads_at_most_twice_the_workers_ahead_of_the_models(self):
+        names = self.archive(30)
+        self.models()
         lock, fetched, analysed, ahead = threading.Lock(), [], [], []
         def remote_bytes(name, file_id, size, sha256):  # a download that is much faster than the analysis
             with lock:
@@ -102,20 +115,86 @@ class AudioFeatureTests(unittest.TestCase):
             if name == '05.m4a':
                 raise ConnectionError('read failed')
             return name.encode()
-        def analyze(data):
+        def embed(prepared):
             time.sleep(.005)
+            name = prepared['name']
             with lock:
-                analysed.append(data.decode())
-                # downloads started beyond this recording, which is the (index+1)-th the analysis takes
-                ahead.append(len(fetched) - names.index(data.decode()) - 1)
+                analysed.append(name)
+                # downloads started beyond this recording, which is the (index+1)-th the models take
+                ahead.append(len(fetched) - names.index(name) - 1)
             return fake_row()
+        progress = self.home / 'progress.json'
         with patch.object(drive_audio, 'remote_bytes', side_effect=remote_bytes), \
-             patch.object(audio_features, 'analyze', side_effect=analyze), patch.object(music, 'log'), \
+             patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: {'name': data.decode()}), \
+             patch.object(audio_features, 'embed', side_effect=embed), patch.object(music, 'log'), \
              redirect_stdout(io.StringIO()):
-            audio_features.backfill(workers=2)
+            audio_features.backfill(workers=2, processes=0, progress=progress)
         self.assertLessEqual(max(ahead), 4)
         self.assertEqual(analysed, [n for n in names if n != '05.m4a'])  # newest first, the failed read skipped
         self.assertEqual(len(audio_features.load(self.con, [f'v{i:02d}' for i in range(30)])), 29)
+        report = json.loads(progress.read_text(encoding='utf-8'))
+        self.assertEqual((report['total'], report['done'], report['failed']), (30, 29, 1))
+        self.assertIn('finished', report)
+
+    def test_backfill_resumes_without_measuring_stored_recordings_again(self):
+        self.archive(5)
+        self.models()
+        audio_features.store(self.con, 'v01', fake_row())
+        audio_features.store(self.con, 'v03', fake_row())
+        seen = []
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+             patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: seen.append(data) or {}), \
+             patch.object(audio_features, 'embed', return_value=fake_row()), redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0)
+        self.assertEqual(seen, [b'00.m4a', b'02.m4a', b'04.m4a'])
+
+    def test_backfill_stops_when_recordings_keep_failing(self):
+        self.archive(80)
+        self.models()
+        out = io.StringIO()
+        with patch.object(drive_audio, 'remote_bytes', side_effect=ConnectionError('login gone')) as read, \
+             patch.object(audio_features, 'embed') as embed, patch.object(music, 'log'), redirect_stdout(out):
+            audio_features.backfill(workers=1, processes=0)
+        embed.assert_not_called()
+        self.assertIn(f'stopped: {audio_features.FAILED_IN_A_ROW} recordings failed in a row', out.getvalue())
+        self.assertLess(read.call_count, 80)
+
+    def test_backfill_without_panns_checkpoint_needs_explicit_clap_only(self):
+        self.archive(1)
+        with patch.object(audio_features, '_models', {}), patch.object(audio_features, '_panns_path', return_value=None), \
+             patch.object(voice_audio, '_tagger', None), patch.object(music, 'log'), \
+             patch.dict('sys.modules', {'torch': SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)),
+                                        'transformers': SimpleNamespace(ClapModel=FakeClap, ClapProcessor=FakeClap)}):
+            with redirect_stdout(io.StringIO()) as out:
+                audio_features.backfill(workers=1, processes=0)
+            self.assertIn('PANNs checkpoint', out.getvalue())
+            audio_features._state['disabled'] = None
+            self.assertTrue(audio_features._load_models(require_panns=False))
+            self.assertIsNone(audio_features._models['panns'])
+            self.assertFalse(audio_features._load_models())  # the player's own path still needs both
+
+    def test_clap_only_row_leaves_panns_columns_empty(self):
+        self.models(panns=False)
+        prepared = {'clap': {'input_features': np.zeros((4, 1, 2, 2), np.float32)}, 'panns': None, 'duration_s': 35.0}
+        clap = np.eye(4, 512, dtype=np.float32)
+        with patch.object(audio_features, '_clap_from_inputs', return_value=clap):
+            row = audio_features.embed(prepared)
+        audio_features.store(self.con, 'abc', row)
+        got = audio_features.load(self.con, ['abc'])['abc']
+        self.assertEqual(set(got), {'clap_whole', 'clap_first30'})
+        self.assertAlmostEqual(float(np.linalg.norm(got['clap_whole'])), 1.0, places=2)
+
+
+class FakeClap:
+    @classmethod
+    def from_pretrained(cls, *a, **k):
+        return cls()
+
+    def to(self, device):
+        return self
+
+    def eval(self):
+        return self
 
 
 class DownloadWorkerHandsAudioToFeatures(unittest.TestCase):
