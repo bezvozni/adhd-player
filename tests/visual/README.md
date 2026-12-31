@@ -90,11 +90,12 @@ not a step of the walks yet (issue #138; #79 and #92, which it would have report
 
 ## The window's layout
 
-The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty
-space, nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens six states (a track
-plays, the music video is large, the music video cannot play, the listener pauses, a long title, waiting for the
-first track) in a sweep of window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged. Every state
-stands early in its track, before the current track's card starts to slide out, which drops its rows by design.
+The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty space,
+nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens six states (a track plays, the
+music video is large, the music video cannot play, the listener pauses, a long title, waiting for the first track)
+in a sweep of window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged.
+Every state stands early in its track, before the current track's card starts to slide out, which drops its rows by
+design.
 `support/layout.mjs` measures in the page what can be seen and judges it:
 
 - **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
@@ -108,11 +109,11 @@ stands early in its track, before the current track's card starts to slide out, 
   be seen;
 - **no picture is shown larger than its detail** (#407): no cover, artwork or still is painted at more than
   `LIMITS.zoom` (1.15) screen pixels per pixel of its own, at the screen's density, so nothing looks blurred or
-  blocky. Three fixed sizes stand on dense screens (2× and 1.5×), and drawn sizes draw a density too. A mark's `fixed` names
-  its sizes as they are written, with the screen and the density. Pictures blurred
-  on purpose (the cover under the current card, a still under its playing video) and icons are left out; a video
-  that cannot play (the stand-in's `fails`) keeps its still unblurred, and that still is measured (#416). A video's
-  own stream quality cannot be read from outside its frame, and the stand-in's videos have none.
+  blocky. Three fixed sizes stand on dense screens (2× and 1.5×), and drawn sizes draw a density too. A mark's
+  `fixed` names its sizes as they are written, with the screen and the density. Pictures blurred on purpose (the
+  cover under the current card, a still under its playing video) and icons are left out; a video that cannot play
+  (the stand-in's `fails`) keeps its still unblurred, and that still is measured (#416). A video's own stream
+  quality cannot be read from outside its frame, and the stand-in's videos have none.
 
 ```
 npx playwright test layout                                      # the fixed sizes

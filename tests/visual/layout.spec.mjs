@@ -56,7 +56,7 @@ const WAITING = 'waiting for the first track';
 const KNOWN = [
   // A media screen shows YouTube's 480×360 still until its video plays, and for good when it cannot play.
   { claim: 'no picture is shown larger than its detail', issue: 416,
-    when: ({ blurred }) => blurred.every((b) => b.picture === '#track-screens' && b.natural === '480×360'),
+    when: ({ blurred }, state) => state === 'the music video cannot play' && blurred.every((b) => b.picture === '#track-screens' && b.natural === '480×360'),
     fixed: (where, state) => state === 'the music video cannot play' && ['1280×720 on 1280×800 at 1.5×', '1400×900 on 1920×1080',
       '1920×1040 on 1920×1080', '1920×1040 on 1920×1080 at 2×', '2560×1400 on 2560×1440', '400×1040 on 1920×1080 at 2×'].includes(where) },
   // A very tall docked window: the panel or the media under the cards run out of content and leave the bottom empty.
