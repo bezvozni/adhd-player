@@ -2,6 +2,7 @@
 // and never takes the focus or a click, it follows a DPI change, a XAML edit applies while it runs, how smooth and
 // cheap its motion is, and what it looked like (screenshots). C# 5 only.
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -68,6 +69,22 @@ namespace AdhdPlayer.Native
             probe.Step(new VolumeState { WindowsPct = 50, WindowsDb = VolumeState.Taper * Math.Log10(0.5), GainDb = -3 }, 16);
             Check("an unknown state draws nothing and the next known one draws at once", hidden && Math.Abs(probe.Windows - 0.5) < 1e-9 && !double.IsNaN(probe.Heard),
                   "windows " + F(probe.Windows) + ", heard " + F(probe.Heard));
+
+            // --live says «Громче» once per new raise: also for the first tap after a state with no raises, and not when the
+            // worker republishes the same raise a millisecond later (it turns times to wall-clock ms on every publish).
+            var words = new List<string>();
+            var live = new LiveSource((st, w) => words.Add(w ?? "-"));
+            Func<double[], Dictionary<string, object>> published = times =>
+            {
+                var list = new ArrayList();
+                foreach (var t in times) list.Add(t);
+                return new Dictionary<string, object> { { "windowsPct", 50 }, { "windowsDb", -10.3 }, { "gainDb", -3 }, { "raiseTimes", list } };
+            };
+            live.Deliver(published(new double[0]));
+            live.Deliver(published(new double[] { 1000000 }));
+            live.Deliver(published(new double[] { 1000001 }));
+            live.Deliver(published(new double[] { 1000001, 1004000 }));
+            Check("--live says louder once for each new raise, also the first", string.Join(",", words) == "-,Громче,-,Громче", string.Join(",", words));
 
             // The window under the display: a normal window that has the focus, as a browser or an editor would.
             var below = new Window

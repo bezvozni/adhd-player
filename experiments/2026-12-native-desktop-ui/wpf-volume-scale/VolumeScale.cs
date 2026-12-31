@@ -430,7 +430,11 @@ namespace AdhdPlayer.Native
         public const string Url = "http://127.0.0.1:8791/api/volume/state";
         readonly Action<VolumeState, string> changed;   // the state, and a word for the display when a key did something
         Thread thread;
-        double lastRaise = double.NaN;   // the newest raise time seen (raiseTimes is pruned and replaced, so its length says little)
+        // The newest raise time seen; -infinity once a state came with none. raiseTimes is pruned and replaced, so its
+        // length says little, and the worker turns each time to wall-clock ms again on every publish, so the same raise
+        // can come back a millisecond later: only a time clearly newer than the last one is a new tap.
+        double lastRaise = double.NaN;
+        public const double RaiseJitterMs = 50;
         double lastPct = double.NaN;
 
         public LiveSource(Action<VolumeState, string> changed) { this.changed = changed; }
@@ -476,7 +480,7 @@ namespace AdhdPlayer.Native
             }
         }
 
-        void Deliver(Dictionary<string, object> d)
+        internal void Deliver(Dictionary<string, object> d)
         {
             var s = new VolumeState();
             s.WindowsPct = Num(d, "windowsPct");
@@ -491,10 +495,11 @@ namespace AdhdPlayer.Native
             // a raise adds to raiseTimes; a hold or a hand change shows as Windows moving while a gesture is open.
             // «Громче некуда», «Музыка не играет» and a tap that changed nothing come back only to keys.py today.
             string word = null;
-            if (!double.IsNaN(lastRaise) && !double.IsNaN(newest) && newest > lastRaise) word = "Громче";
+            if (!double.IsNaN(lastRaise) && !double.IsNaN(newest) && newest > lastRaise + RaiseJitterMs) word = "Громче";
             else if (s.Holding && !double.IsNaN(lastPct) && !double.IsNaN(s.WindowsPct) && Math.Abs(s.WindowsPct - lastPct) > 0.01)
                 word = s.WindowsPct < lastPct ? "Тише" : "";
             if (!double.IsNaN(newest)) lastRaise = newest;
+            else if (double.IsNaN(lastRaise)) lastRaise = double.NegativeInfinity;
             lastPct = s.WindowsPct;
             changed(s, word);
         }
@@ -563,8 +568,11 @@ namespace AdhdPlayer.Native
         static int Run(bool live, bool motion, bool pageFormula)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            var osd = new OsdWindow(new Look(System.IO.Path.Combine(Here, "osd.xaml")));
+            var osdLook = new Look(System.IO.Path.Combine(Here, "osd.xaml"));
             var stripLook = new Look(System.IO.Path.Combine(Here, "strip.xaml"));
+            if (osdLook.Error != null) throw osdLook.Error;   // a broken look at start: say why, not a null on the first frame
+            if (stripLook.Error != null) throw stripLook.Error;
+            var osd = new OsdWindow(osdLook);
             var strip = new Window
             {
                 Title = "Шкала громкости (прототип, полоса окна)", Width = 520, Height = 120, Content = stripLook.Root,
