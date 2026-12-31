@@ -9,11 +9,13 @@ plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a
 sets it (2026-12-08); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
 numbers come from the design on #280.
 
-This file landed before the new volume module, so it ran against the page's own volume flow first. A case that the
-page's flow breaks is marked with live.known, the issue whose change fixes it and the words of the rule it breaks:
-#285 (the worker's volume module owns the Windows volume) or #286 (the volume key only sends commands). Only a
-failure of that rule counts as known; a broken precondition or harness is an error, and a marked case that passes
-fails the run, so the fix removes its mark (tests/exe/README.md, "Findings").
+This file landed before the new volume module, so it ran against the page's own volume flow and the old keys first.
+Since #286 the volume key only sends commands to the worker and presses no Windows Volume key, and a hold starts at
+500 ms; the cases that the old keys broke (b, c, h1, h2) lost their marks with it. A case that the page's flow breaks
+is marked with live.known, the issue whose change fixes it and the words of the rule it breaks: #285 (the worker's
+volume module owns the Windows volume). Only a failure of that rule counts as known; a broken precondition or
+harness is an error, and a marked case that passes fails the run, so the fix removes its mark (tests/exe/README.md,
+"Findings").
 
 Each case starts from its own state: the Windows volume set before the page opens, a fresh browser profile, and,
 where a case needs one, a stored volume flow as an earlier run of the page would have left it (`start`). Each case
@@ -35,10 +37,10 @@ SETTLE_S = 6.5          # a gesture settles 4 s after its last change, checked a
 EVENT_MARGIN_S = 0.03   # the test and the observer read one clock (e2e.clock); Windows calls the observer a moment late
 KNOWN_SHARE = 0.9       # what was heard must be known for this share of a checked span, or the check saw too little
 READ_IN_PRESS_S = 1.0   # a key press shorter than this is timed by a plain sleep, with no read of the page in it
-PRESS_HOLD_S = 0.5      # the design of #280: a press of the volume key this long is a hold (#286)
+PRESS_HOLD_S = 0.5      # a press of the volume key this long is a hold (keys.py LOWER_AFTER_MS, the owner 2026-12-30)
 
-# The words of each rule that today's code is known to break (live.known): the rule's assertion carries them, and
-# no other assertion of its case does.
+# The words of each rule that a case checks: the rule's assertion carries them, and no other assertion of its case
+# does, so a mark of live.known on its case counts only that failure as known.
 A2_RULE = "a Windows change that came back moved the listener's level"
 B_RULE = "a tap that the gain alone could take moved the Windows volume"
 C_RULE = "at the top lowered the Windows volume"
@@ -277,8 +279,8 @@ class VolumeRules(unittest.TestCase):
             self.wait(0.7)
             heard = self.heard()
             if number == 1:
-                # Up to 0.5 dB short is allowed: today's page may read Windows during the flyout's volume-up press
-                # and then raise from there (#286). More than 0.25 dB over would be louder than the rule.
+                # Up to 0.5 dB short is allowed: the page's own flow before #285 may read Windows a moment late and
+                # raise from there. More than 0.25 dB over would be louder than the rule.
                 wanted = e2e.after_tap(before, level)
                 self.assertTrue(wanted - 0.5 <= heard <= wanted + 0.25, f"the first tap took what is heard to "
                                 f"{heard:.2f} dB, not a third of what is left up to the level ({wanted:.2f} dB). "
@@ -286,13 +288,13 @@ class VolumeRules(unittest.TestCase):
             self.assertGreater(heard, before + 0.2, f"tap {number} did not raise what is heard. " + self.why())
             self.assertLessEqual(heard, level + 0.05, f"tap {number} went above the listener's level. " + self.why())
 
-    # Known: #285. After every tap the keys flash Windows' volume flyout with a volume-up and a volume-down press, less
-    # than a millisecond apart on the runner, and today's page takes any change it reads between them for the
-    # listener's hand: four seconds later it makes what is heard after the taps the listener's level. A read inside
-    # that millisecond is a race the page almost never wins (the first runner run passed it three times out of three),
-    # so the case makes the same change itself, 2 points up and back, with the middle held a second so that any reader
-    # sees it. Its net is zero, so it leaves the level (R3 of #280: only a net raise of 0.5 dB or more, or a net
-    # lowering, sets it), and taps never set it (R5).
+    # Known: #285. After taps, the case makes a Windows change that comes back, 2 points up and back with the middle
+    # held a second so that any reader sees it, and the page's own flow before #285 takes the change it reads for the
+    # listener's hand: four seconds later it makes what is heard after the taps the listener's level. Its net is zero,
+    # so it should leave the level (R3 of #280: only a net raise of 0.5 dB or more, or a net lowering, sets it), and
+    # taps never set it (R5). The old keys made such a pair after every tap, a volume-up and a volume-down press for
+    # Windows' flyout less than a millisecond apart; the keys press no Windows key since #286, so the case makes the
+    # change itself.
     @live.known(285, A2_RULE)
     @start(windows=50, gain=-12)
     def test_a2_after_taps_a_windows_change_that_comes_back_leaves_the_level(self):
@@ -311,9 +313,9 @@ class VolumeRules(unittest.TestCase):
 
     # ---- (b) and (c) a tap leaves Windows alone ----
 
-    # Known: #286. After every tap the keys press volume up and volume down to show Windows' flyout, which moves the
-    # Windows volume twice. The runner's shell acts on those presses (seen on the first run: 52% and back to 50%).
-    @live.known(286, B_RULE)
+    # A tap that the gain alone can take leaves Windows alone: the keys send volup and press no Windows Volume key
+    # (#278, #286), and the volume flow raises the gain first (R5). The old keys pressed volume up and volume down for
+    # Windows' flyout after every tap, which moved Windows twice (seen on the runner: 52% and back to 50%).
     @start(windows=50, gain=-12)
     def test_b_a_tap_the_gain_can_take_does_not_move_windows(self):
         heard = self.heard()
@@ -322,11 +324,10 @@ class VolumeRules(unittest.TestCase):
         self.assertGreater(self.heard(), heard + 1.0, "the tap did not reach the page. " + self.why())
         self.assertEqual(self.observer.events(down - EVENT_MARGIN_S, up + 1.0), [], B_RULE + ". " + self.why())
 
-    # Known: #286. At 100% the flyout's volume-up press does nothing and its volume-down press leaves Windows at 98%,
-    # which the page then makes the listener's lower level. Like (b) this needs the runner's shell to act on them.
-    # The taps come within a few seconds of the first sound, before the first drain step gives the return to 50%
-    # room for a step of its own.
-    @live.known(286, C_RULE)
+    # At 100% Windows and full gain the music is at the level, so a tap raises nothing and lowers nothing (R5): no
+    # Windows Volume key press, which at 100% left Windows at 98% with the old keys and set a lower level, and no level
+    # moved by the taps. The taps come within a few seconds of the first sound, before the first drain step gives the
+    # return to 50% room for a step of its own.
     @start(windows=100)
     def test_c_at_full_windows_and_full_gain_taps_change_nothing(self):
         level, heard = self.level(), self.heard()
@@ -449,9 +450,9 @@ class VolumeRules(unittest.TestCase):
 
     # ---- (h) left Ctrl that is not a volume gesture ----
 
-    # Known: #286. The keys see no mouse, so left Ctrl held for the wheel is a hold, and Windows goes down 2 points
-    # every 75 ms from 300 ms on.
-    @live.known(286, H1_RULE)
+    # Left Ctrl held while the mouse wheel turns is a shortcut, not a volume gesture: the wheel cancels the tap and no
+    # hold starts while the key stays down (dev/SPEC.md section 10), so Windows does not go down and nothing rises. The
+    # old keys heard no mouse and lowered Windows 2 points every 75 ms from 300 ms on.
     @start(windows=50, gain=-12)
     def test_h1_left_ctrl_with_the_mouse_wheel_does_not_lower(self):
         window = live.open_front_window("e2e neutral window", administrator=False)
@@ -460,7 +461,7 @@ class VolumeRules(unittest.TestCase):
         self.assertEqual(self.mouse.owner_at(x, y), window.pid, "the wheel would not turn over the neutral window")
         heard, before = self.heard(), self.ear.windows()["scalar"]
         # Timed with plain sleeps, as a short hold() is: a read of the page here could push the first wheel past
-        # the 0.5 s at which the keys of #286 would take the press for a hold.
+        # the 0.5 s at which the keys take the press for a hold.
         down = e2e.clock()
         self.keyboard.down("LCTRL")
         time.sleep(0.1)
@@ -476,9 +477,9 @@ class VolumeRules(unittest.TestCase):
         self.assertGreaterEqual(now, heard - 0.1, "left Ctrl with the mouse wheel made it quieter. " + self.why())
         self.assertLessEqual(now, heard + 0.05, "left Ctrl with the mouse wheel counted as a tap. " + self.why())
 
-    # Known: #286. Today a hold starts at 300 ms, so a 0.4 s press takes Windows down 4 points and sends no tap; the
-    # design of #280 starts a hold at 500 ms.
-    @live.known(286, H2_RULE)
+    # A 0.4 s press of the volume key is a tap, because a hold starts at 500 ms (keys.py LOWER_AFTER_MS, the owner
+    # 2026-12-30): it raises as a tap does and never lowers Windows. The old keys started a hold at 300 ms, so that
+    # press took Windows down 4 points and sent no tap.
     @start(windows=50, gain=-12)
     def test_h2_a_slow_tap_of_left_ctrl_is_a_tap_and_does_not_lower(self):
         heard, before = self.heard(), self.ear.windows()["scalar"]
