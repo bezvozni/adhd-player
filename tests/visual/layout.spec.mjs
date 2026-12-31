@@ -52,11 +52,15 @@ const WAITING = 'waiting for the first track';
 const KNOWN = [
   { claim: 'the window has no large empty area', issue: 382, when: ({ layout }) => layout === 'list',
     fixed: (name) => /^(400|560|340)×/.test(name) },
-  { claim: 'the window has no large empty area', issue: 383,
-    when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.algo && empty.box.top >= regions.algo.top - LIMITS.margin,
-    fixed: (name, state) => state !== WAITING && /^(1400×900|1920×1040|2560×1400)$/.test(name) },
+  { claim: 'the window has no large empty area', issue: 403,
+    when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.cards && empty.box.bottom <= regions.cards.bottom,
+    fixed: (name, state) => name === '2560×1400' && /long title/.test(state) },
   { claim: 'the window has no large empty area', issue: 385, when: ({ layout }, state) => layout === 'timeline' && state === WAITING,
     fixed: (name, state) => state === WAITING && !/^(400|560|340)×/.test(name) },
+  // In a short window the panel under the timeline hides its columns and leaves its room empty (seen at drawn sizes only).
+  { claim: 'the window has no large empty area', issue: 384,
+    when: ({ layout, empty, regions, size }, state) => layout === 'timeline' && state !== WAITING && size.height < 640 && !!regions.algo && empty.box.top >= regions.algo.top - LIMITS.margin,
+    fixed: () => false },
   { claim: 'no text is cut off without an ellipsis', issue: 384, when: ({ cut }) => cut.every((c) => c.panel),
     fixed: (name, state) => name === '800×560' && !/long title/.test(state) },
 ];
