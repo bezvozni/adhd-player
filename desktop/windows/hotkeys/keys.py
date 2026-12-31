@@ -317,7 +317,9 @@ class Keys:
         self.replies = collections.deque()      # (what, outcome, ms) from the sending threads, taken on the next tick
         self.clock = clock or (lambda: time.monotonic() * 1000)
         self.said_until = 0                     # when the label with the answer to a tap goes
-        self.dropped = {}                       # player key -> why its press will end without a tap (#440)
+        # player key -> why its press will end without a tap (#440). Only the skip key's reason is logged; the volume
+        # key's (a shortcut, the mouse) are kept the same way in case it logs one day.
+        self.dropped = {}
 
     def key_down(self, vk, now, handed=False):
         since = now - self.last_down.get(vk, -REPEAT_GAP_MS)

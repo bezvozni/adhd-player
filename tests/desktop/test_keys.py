@@ -781,7 +781,6 @@ class TapLog(unittest.TestCase):
         r.run(60)
         self.assertEqual((r.sent, self.commands(r)), ([], []))
 
-
     def test_a_skip_press_that_ends_without_a_tap_says_why(self):
         # #440: the listener pressed the skip key and nothing happened. Every press the keys heard and carried out
         # leaves a "tap skip" line; one that ends without a tap leaves one with why, so a press with no line at all
@@ -819,6 +818,14 @@ class TapLog(unittest.TestCase):
         r.up(Q)
         self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
                          "the volume key's Ctrl+C leaves no line")
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.down(P)
+        r.run(K.ASSIGN_AFTER_MS + 100)                  # the reassign prompt opens
+        r.up(P)
+        r.up(Q)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
+                         "a release while the reassign prompt shows leaves no line")
 
 
 class KeysLogFile(unittest.TestCase):
