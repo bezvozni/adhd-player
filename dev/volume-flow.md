@@ -169,11 +169,16 @@ reach, and a COM error is rarer still.
 
 ## The scale
 
-Along the bottom edge, 36 px, no labels (the owner: the principle must be visible and it must look like a real
-scale): a ruler with a tick every 5% (longer every 10%, the 50% Windows returns to in blue) over two rounded bars on
-one axis. Lower, blue = Windows 0-100%. Upper = the player's own, stretched over exactly the Windows part: dim amber =
-its room, bright amber = what is heard. White pointer = the listener's level. It is drawn from the owner's state, not
-draggable, and hidden while Windows is unknown.
+Along the bottom edge, no labels (the owner: the principle must be visible at a glance). Since 2026-12-31 (#329: the
+owner found the old 36 px ruler with two stacked bars heavy, dated and hard to read) it is one light 4 px line in a
+16 px strip, the mirror of the playback line at the top, on one axis: the Windows volume, 0-100% of the width. Bright
+amber = what is heard (Windows x the player's gain); muted blue from there on = the rest of the Windows volume, which
+the gain holds back; a faint track up to 100%. A short light tick standing on the line = the listener's level; a
+light-blue dot under the line = the 50% Windows returns to. So the drain shortens the amber, the return to 50% moves
+the end of the blue toward the dot while the amber stays, and a tap moves the amber a third of the way to the tick.
+It is drawn from the owner's state, not draggable, and hidden while Windows is unknown. The visual claim "the volume
+scale is a light line along the bottom edge" (tests/visual/support/truth.mjs) keeps it at most 16 px tall, flush with
+the edge, with the 50% mark at the middle. The requirements of the scale are on #24.
 
 ## Parameters (volume/flow.py)
 
