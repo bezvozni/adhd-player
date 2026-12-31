@@ -238,9 +238,13 @@ handler does, so time before that (the connection, the thread start) shows only 
   listening time. While it plays on, the window keeps showing it and its position; when the next track is not there
   at once, the status line says "Next track is not ready yet" (with nothing prepared at once, with a named track
   whose audio has not started after 1.5 s), and the page asks the worker, again every second while its answer
-  brings no track. Further skips (the same keys, and a quick double tap of right Ctrl) add nothing until the next
-  track sounds, whether it is named yet or not: a track named for the skip, which the window shows as the next one,
-  is never left unheard (H1), and one whose audio never starts is given up as below (issue #98). The Like key rates
+  brings no track. A further press of the skip key is kept until the next track sounds, whether it is named yet or
+  not, and then skips it: a track named for the skip, which the window shows as the next one, is never left unheard
+  (H1), and no press is lost (#479; it used to be dropped, and the listener had to press again). A quick second tap
+  takes the kept press back, a pause or another window drops it, and a press kept for over 30 s is dropped
+  (`LATER_SKIP_MS`); its worker log line says `later`, and the skip it makes says `skip` (`test_player.cjs`
+  `testSkipKeepsTheTrackUntilTheNextSounds`, the playback guard's "never skipped" claim). A track whose audio never
+  starts is given up as below (issue #98). The Like key rates
   nothing meanwhile. When the skipped track runs out, its file fails or something outside the player pauses it first,
   the silence begins there and the window shows the wait above, its clock counting from then, or the named track
   with "Waiting for audio…". The skipped track is not reported again then: not as `end` when it runs out, nor as

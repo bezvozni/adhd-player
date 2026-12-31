@@ -456,6 +456,7 @@ let q=[], cur=null, maxPos=0, picked=new Set();
 let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
 let trackLeft=false;  // a pause or another window took that wait over: cur is the track the listener left; see takeOverTrackWait()
 let handoff=null;     // a skip whose next track has not sounded: {track,audio,kind} of the track left, still heard; handOff()
+const laterSkips=[], LATER_SKIP_MS=30000;   // skip presses kept for a track that has not sounded yet (#479)
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
 const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest');
 // The owner 2026-12-08: the lab and diagnostics are not part of the player window; open the page with ?dev to see them.
@@ -1090,6 +1091,7 @@ function resumePlayback(){
 function begun(){
   if(emergencyPaused){ X?.pause(); return }
   if(handoff) switchOver();
+  if(laterSkips.length) setTimeout(takeLaterSkip,0);
   clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
@@ -1602,8 +1604,9 @@ function endTrackWait(){
    next track's audio was silence. Now the track the listener left goes on sounding (handoff) until the next track
    fires 'playing', and stops in that same moment (switchOver). The skip has already been reported, so its listening
    clock stops at the skip. While it sounds the window keeps showing it, and when the next track is not there at once
-   the status line says so. Further skips add nothing until the next track sounds, so a track named for the skip, which
-   the window shows as the next one, is never left unheard; one whose audio never starts is given up (issue #98). If
+   the status line says so. A further skip press is kept until the next track sounds and then skips it (#479), so a
+   track named for the skip, which the window shows as the next one, is never left unheard and no press is lost; one
+   whose audio never starts is given up (issue #98). If
    the track left runs out first, its file fails, or something outside the player pauses it, the silence begins there,
    and the window shows the wait (counted from then) or the named track as after any other leave; a pause or another
    window stops it too. A quick second tap of right Ctrl (restoreAltx) cancels the switch, and the track goes on where
@@ -1646,6 +1649,7 @@ function leftStopped(){
 // A pause or another window stops the track left too. A named track is then the one on show, and Resume plays it;
 // with none named the pause takes the wait over as before (takeOverTrackWait).
 function dropHandoff(){
+  laterSkips.length=0;
   const h=handoff; if(!h) return;
   handoff=null; h.audio.pause();
   if(!trackWait) showTrack();
@@ -1750,6 +1754,7 @@ function commitAltx(beacon=false){
 }
 function restoreAltx(){
   const g=altxGesture; if(!g) return;
+  laterSkips.length=0;   // the skip is taken back, and with it the presses that waited for its track (#479)
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
   const s=g.snapshot, going=handoff?.track===s.cur;   // going: the track never stopped sounding (issue #100)
@@ -1785,6 +1790,13 @@ function restoreAltx(){
 // (an older worker) keeps the old rule, a second altx within 200 ms. Every skip key command leaves one worker log
 // line (keyRecord).
 const ALTX_AGAIN_MS=200;
+// Presses that came while a skip still waited for its track to sound (#479), each taken once that track has sounded.
+// A press older than LATER_SKIP_MS is dropped: the listener has stopped waiting for it.
+function takeLaterSkip(){
+  while(laterSkips.length&&performance.now()-laterSkips[0].t>LATER_SKIP_MS) laterSkips.shift();
+  if(!laterSkips.length||handoff||!started||emergencyPaused) return;
+  altx(laterSkips.shift().c);
+}
 let lastKeyAt=null;
 function keyRecord(c,did){
   const at=Number.isFinite(c?.at)?c.at:null, gap=at!==null&&lastKeyAt!==null?at-lastKeyAt:null;
@@ -1803,7 +1815,16 @@ function altx(c={}){
     commitAltx();   // a later press is a skip of its own
   }
   if(!cur) return keyRecord(c,'empty');
-  if(handoff) return keyRecord(c,'waiting');   // a skip already waits for the next track to sound (issue #100)
+  // A skip already waits for the next track to sound (issue #100): the press skips that track once it sounds, so the
+  // track on show still plays and no press is lost (#479).
+  // A quick second tap takes the kept press back, as it would take a skip back.
+  if(handoff){
+    const kept=laterSkips.at(-1), now=performance.now();
+    const again=kept&&(Number.isFinite(c.at)&&Number.isFinite(kept.c.at)?Math.abs(c.at-kept.c.at)<ALTX_AGAIN_MS:
+      !Number.isFinite(c.got)&&now-kept.t<ALTX_AGAIN_MS);
+    if(again){ laterSkips.pop(); return keyRecord(c,'restore') }
+    laterSkips.push({c,t:now}); return keyRecord(c,'later');
+  }
   const oldEvent=eventData('early',true);
   oldEvent.manual_switch=true;
   notice('');

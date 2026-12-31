@@ -10,7 +10,8 @@
 //   - a playing track stalls, or the music goes silent after the first start (a gap over 150 ms);
 //   - a skip to a track whose file the page holds takes over 0.5 s to sound, any skip over 2.5 s, or a skip never
 //     sounds;
-//   - the first track sounds more than 3 s after the worker first named it.
+//   - the first track sounds more than 3 s after the worker first named it;
+//   - a press ends in no skip, as when one came while a skip still waited for its track (#479).
 // usage: node playback/guard.mjs [minutes] [seed ...]   (from tests/visual; defaults: 3 minutes, seeds 11 and 4)
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
@@ -144,10 +145,10 @@ async function run(media, seed) {
       // It has sounded once the page's current element advances and is none of the tracks heard or named at that
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
       const c = window.__cmd; window.__cmd = null;
-      if (c && skip) skip.presses++;
+      if (c && skip) skip.presses += c.n;
       else if (c) {
         let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
-        skip = { t: c.t, presses: 1, early: firstSound == null, held: new Set(held),
+        skip = { t: c.t, presses: c.n, early: firstSound == null, held: new Set(held),
           from: new Set([c.from, ...heard.map((el) => el.__id)].filter(Boolean)) };
       }
       heard = sounding;
@@ -164,7 +165,15 @@ async function run(media, seed) {
   await page.waitForFunction(() => typeof command === 'function' && typeof B === 'object');
   await page.evaluate(() => {
     const real = command;
-    command = function (c) { if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = { t: performance.now(), from: cur?.videoId }; return real.apply(this, arguments) };
+    // Two presses can reach the page within one 50 ms look: the skip counts from the first, and the second joins it.
+    command = function (c) {
+      if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
+      if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = window.__cmd ? { ...window.__cmd, n: window.__cmd.n + 1 } : { t: performance.now(), from: cur?.videoId, n: 1 };
+      return real.apply(this, arguments);
+    };
+    // What the page did with each press, from its own worker log line (#479): every press must end in a skip.
+    const record = keyRecord;
+    keyRecord = function (c, did) { window.__guard.push({ k: 'key', did, t: performance.now() }); return record.apply(this, arguments) };
     // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
     const undo = restoreAltx;
     restoreAltx = function () { window.__guard.push({ k: 'undo', t: performance.now() }); return undo.apply(this, arguments) };
@@ -209,6 +218,11 @@ async function run(media, seed) {
   else if (firstNamed !== null && origin + first.t - firstNamed > LIMITS.firstAfterNamedMs)
     failures.push(`the first track sounded ${Math.round(origin + first.t - firstNamed)} ms after the worker named it`);
   for (const e of of('undo')) failures.push('a skip was undone, although no two presses came within 200 ms');
+  // A press kept while a skip waits for its track (did 'later') skips once that track sounds, with a 'skip' line of its
+  // own; one that comes before any track is named ('empty') has nothing to skip. Any other press was lost (#479).
+  const did = (d) => of('key').filter((e) => e.did === d).length;
+  const lost = of('press').length - did('empty') - did('skip');
+  if (lost > 0) failures.push(`${lost} press${lost > 1 ? 'es' : ''} never skipped (${of('key').map((e) => e.did).join(' ')})`);
   for (const message of errors) failures.push(`page error: ${message}`);
   // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
   const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
