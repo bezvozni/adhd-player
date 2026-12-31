@@ -3,17 +3,19 @@
 `.github/workflows/windows-exe.yml` builds and smoke-tests the exe on a pull request only when the pull request
 touches one of its `on.pull_request.paths`. The exe packs every file that `desktop/windows/exe/build.py`
 `tracked_files()` returns, so a folder of that payload that no filter matches can change what the exe runs and still
-merge without the exe build; the breakage shows only on main, in the exe every installed player then downloads. This
-test lists today's uncovered parts of the payload in KNOWN_GAPS (they should be covered; the list may only shrink) or
-NOT_NEEDED (their change cannot change the exe or what it runs), and fails on any new one.
+merge without the exe build. Such a change publishes no new exe (only a change under desktop/windows/exe/ or to
+windows-exe.yml does, AGENTS.md section 4): updates.py brings it to the installed players, and the exe build on main,
+which runs on every push, is the first place its breakage shows. This test lists today's uncovered parts of the
+payload in KNOWN_GAPS (they should be covered; the list may only shrink) or NOT_NEEDED (packed, but they do not
+change what the exe runs), and fails on any new one.
 
 `.github/workflows/exe-live.yml` runs the live tests of the exe on a Windows runner (tests/exe/README.md). Its
 pull_request paths must cover LIVE_REQUIRED, the files the live tests exercise directly; LIVE_KNOWN_GAPS lists
 today's misses and may only shrink.
 
-This test edits no workflow and must not ask for an edit outside the exe batch: any change to windows-exe.yml, a
-comment included, publishes a new exe to every installed player (AGENTS.md section 4), so the KNOWN_GAPS filters go
-in with the next exe change.
+This test edits no workflow and never asks for a windows-exe.yml edit on its own: any change to that file, a comment
+included, publishes a new exe release that the installed players take (AGENTS.md section 4), so the KNOWN_GAPS
+filters go in together with the next change to the exe (stage 7, shell and updates, of the module plan in #14).
 
 The workflows are read without PyYAML (it is not in requirements.txt): `pull_request_paths()` reads only the
 `on: pull_request: paths:` list, in block or flow form, and fails with a message when it cannot. Patterns are matched
@@ -36,10 +38,11 @@ LIVE_WORKFLOW = ".github/workflows/exe-live.yml"
 
 # Units of the exe payload that no pull_request path of windows-exe.yml matches today, and that should be covered:
 # code or data the exe runs or ships. A unit is a top-level folder with "/" or the name of a file in the root.
-# This list may only shrink: when a filter for one lands in windows-exe.yml (in the exe batch), delete its line.
+# This list may only shrink: when a filter for one lands in windows-exe.yml (with the next change to the exe), delete
+# its line.
 KNOWN_GAPS = {
-    "volume/": "the volume module, the single owner of the Windows volume (docs/adr/0009) that the worker takes "
-               "over (#280)",
+    "volume/": "the volume module (docs/adr/0009, #280): shipped Python that the worker imports once its volume "
+               "owner lands (volume/owner.py, #285)",
     "selection/": "today the offline selection bench; the module plan (#14) moves the live selection code into this "
                   "package",
     "ui/": "the page's script blocks that player.html loads (ui/README.md); the exe's window shows them",
@@ -47,8 +50,14 @@ KNOWN_GAPS = {
     "jev_recording_v1.json": "the default task that jev_tasks.py (shipped, matched by *.py) reads",
 }
 
-# Units of the payload that no filter matches, each with the reason why its change cannot change the built exe or
-# what it runs. A new entry needs that reason; when unsure, a unit belongs in KNOWN_GAPS instead.
+# Units of the payload that no filter matches and that do not change what the exe runs: build.py packs them into the
+# exe, but neither the shell nor the worker reads them. Each entry gives that reason; when unsure, a unit belongs in
+# KNOWN_GAPS instead. Their only risk to the exe build is size: windows-exe.yml fails an exe over 5 MB, and a pull
+# request that grows only these units does not run that build, so the build on main would fail first. That needs
+# nothing more here: the exe is about 1.5 MB (tests/desktop/test_windows_exe.py) and these units together deflate to
+# under 0.2 MB (2026-12-31), so it takes some 3.5 MB of compressed data, which means media, and AGENTS.md sections 7
+# and 8 keep media out of git; a size check that fails on main stops the job before its publish step, so no player gets
+# that exe; and a docs/** or dev/** filter would run the Windows build on every pull request that edits a note.
 NOT_NEEDED = {
     ".gitignore": "read only by git; the exe's folder is not a git checkout and nothing the exe runs reads it",
     "AGENTS.md": "instructions for agents; nothing the exe runs reads it",
@@ -78,15 +87,16 @@ LIVE_REQUIRED = {
                         "(test_volume_live)",
     "updates.py": "the worker starts updates.watch(); e2e.py relies on the runner's worker never applying a new main",
     "player.html": "the page that test_volume_e2e_live plays in Edge, with its volume flow",
-    "volume/": "the volume rules (docs/adr/0009) that test_volume_e2e_live checks end to end",
+    "volume/": "the volume module's home (docs/adr/0009): no worker module imports it yet, but the worker's volume "
+               "owner goes here (volume/owner.py, #285), and test_volume_e2e_live exercises the module end to end once "
+               "the worker uses it",
     "tests/exe/": "the live tests themselves and their harness",
     LIVE_WORKFLOW: "the workflow that builds the exe and runs the live tests",
 }
 
 # Entries of LIVE_REQUIRED that exe-live.yml's pull_request paths do not cover today. This list may only shrink:
 # when a filter for one lands in exe-live.yml (push paths too), delete its line.
-# "volume/**" and "player.html" are already in exe-live.yml on main (#297); open PR #328 shows the same two lines in
-# its diff only because its base is older, so neither is listed here and nothing needs deleting when it merges.
+# "volume/**" and "player.html" are not listed: exe-live.yml on main has had both since #297.
 LIVE_KNOWN_GAPS = {
     "music.py": "no *.py or music.py filter in exe-live.yml",
     "updates.py": "no *.py or updates.py filter in exe-live.yml",
@@ -330,9 +340,10 @@ def payload_problems(gaps, known, not_needed):
         problems.append(
             f"{unit} is in the exe payload (desktop/windows/exe/build.py tracked_files()), but no pull_request path of "
             f"{EXE_WORKFLOW} matches {_examples(gaps[unit])}: a pull request that changes it merges without the exe "
-            f"build. Add a filter for it to {EXE_WORKFLOW} in the exe batch (any change to that workflow publishes a "
-            f"new exe), or list it in {THIS_FILE}: KNOWN_GAPS if it is code or data the exe runs or ships, NOT_NEEDED "
-            "with the reason its change cannot change the exe or what it runs.")
+            f"build. Add a filter for it to {EXE_WORKFLOW} together with the next change to the exe (any change to "
+            "that workflow publishes a new exe release that the installed players take; stage 7 of the module plan in "
+            f"#14), or list the unit in {THIS_FILE} with a reason: KNOWN_GAPS if it is code or data the exe runs, "
+            "NOT_NEEDED if it is packed but neither the shell nor the worker reads it.")
     for unit in sorted(set(known) - set(gaps)):
         problems.append(f"{unit} is in KNOWN_GAPS in {THIS_FILE}, but {EXE_WORKFLOW} now covers it (or it is no longer "
                         "in the exe payload): delete it from KNOWN_GAPS.")
@@ -563,8 +574,9 @@ class PayloadGaps(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("newmod/ is in the exe payload", problems[0])
         self.assertIn("newmod/x.py", problems[0])
-        self.assertIn(f"Add a filter for it to {EXE_WORKFLOW} in the exe batch", problems[0])
+        self.assertIn(f"Add a filter for it to {EXE_WORKFLOW} together with the next change to the exe", problems[0])
         self.assertIn("KNOWN_GAPS", problems[0])
+        self.assertIn("NOT_NEEDED", problems[0])
 
     def test_a_known_gap_that_got_a_filter_must_be_deleted(self):
         gaps = uncovered_units(self.FILES, self.PATTERNS + ["volume/**"])
