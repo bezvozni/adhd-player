@@ -47,6 +47,7 @@ import local_audio
 import music
 import page_bus
 import player
+import recommendation_archive
 import resource_usage
 import start_timing
 import track_media
@@ -264,6 +265,14 @@ def get_next(h, qs):
     return h._json(tracks)
 
 
+def _archive_stall(con):
+    """drive_archive.stalled (issue #430); an alarm that cannot be read never costs the rest of the usage answer."""
+    try:
+        return recommendation_archive.stall(con)
+    except Exception:
+        return None
+
+
 def get_jev_usage(h, qs):
     try:
         with _read_only_db() as con:
@@ -273,7 +282,8 @@ def get_jev_usage(h, qs):
             usage['drive_tracks'] = drive['tracks']
             usage['drive_archive'] = dict(drive, auth=drive_audio.auth_state(),
                                           reconnecting=bool(drive_audio.AUTH.get('reconnecting')),
-                                          needs_client=bool(drive_audio.AUTH.get('client_required')))
+                                          needs_client=bool(drive_audio.AUTH.get('client_required')),
+                                          stalled=_archive_stall(con))
             usage['ffmpeg'] = ffmpeg_tool.status()
     except sqlite3.Error:
         return h._send(503, '{"error":"usage unavailable"}')

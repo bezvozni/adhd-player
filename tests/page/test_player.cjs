@@ -1229,6 +1229,17 @@ async function testJevUsageRefresh(){
   await driveRow({tracks:3,auth:'ok'});
   assert.equal(label.get('drive-tracks').textContent,'Drive · 3 tracks');
   assert.equal(label.get('drive-tracks').dataset.state,undefined);
+  // Issue #430: no new recording for days while recordings wait is said in the row, not hidden behind the count.
+  await driveRow({tracks:54778,auth:'ok',mbps:0,tracks_per_second:0,window_seconds:60,
+                  stalled:{days:24,since:Date.UTC(2026,11,7,12)/1000,error:'RouteAcquisitionUnknown'}});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks · новых нет 24 дн.');
+  assert.equal(label.get('drive-tracks').dataset.state,'stalled');
+  assert.match(label.get('drive-tracks').title,/since \S*2026\S*, while recordings wait.*last error: RouteAcquisitionUnknown/);
+  await driveRow({tracks:54778,auth:'ok',stalled:null});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks','A recording arrived: the row is plain again');
+  assert.equal(label.get('drive-tracks').dataset.state,undefined);
+  await driveRow({tracks:3,auth:'expired',stalled:{days:2,since:0,error:null}});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново','An expired login is said first');
   player.run(`
     renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
       quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
