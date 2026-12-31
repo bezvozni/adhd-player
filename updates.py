@@ -31,7 +31,7 @@ when the old worker exited, whether the helper started the new one, when that on
                                 loaded_sha, history, last_restart, settings}
   POST /api/update {action: check|apply}
 """
-import importlib.util, io, json, os, subprocess, sys, threading, time, zipfile
+import importlib.util, io, json, os, subprocess, sys, tempfile, threading, time, zipfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -164,8 +164,9 @@ def page_snapshot():
 #              (stage 4 of #330) and the exe batch (stage 6); the tray's manual exe update still works.
 # The owner 2026-12-31 (#444): a tray checkbox «Агрессивные обновления».
 #   aggressive every update applies as soon as it is seen, mid-track too: a check every AGGRESSIVE_EVERY seconds, a
-#              page-only change at once whatever auto_web says, a worker change at once with a restart, and the exe
-#              swaps to a new release at once (the shell reads it from settings in /api/update). Off: as above.
+#              page-only change at once whatever auto_web says, a worker change at once with a restart; a restart that
+#              failed keeps its back-off. The exe's own swap waits for its shell to read the setting (#444).
+#              Off: as above.
 DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False, "aggressive": False}
 SETTINGS = HERE / "state" / "update-settings.json"
 
@@ -180,13 +181,32 @@ def settings():
     return {k: bool(saved.get(k, v)) for k, v in DEFAULTS.items()}
 
 
+_settings_lock = threading.Lock()
+
+
 def save_settings(change):
-    now = settings()
-    now.update({k: bool(v) for k, v in (change or {}).items() if k in DEFAULTS})
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    part = SETTINGS.with_name(SETTINGS.name + ".part")   # whole or not at all: the loop reads it at every look
-    part.write_text(json.dumps(now, indent=1), encoding="utf-8")
-    os.replace(part, SETTINGS)
+    """Whole or not at all, since the loop reads the file at every look: written beside it, then moved over it. Two
+    saves at once (two tray clicks) keep both changes; on Windows a reader holding the file open makes the move fail
+    for a moment, so it is tried a few times."""
+    with _settings_lock:
+        now = settings()
+        now.update({k: bool(v) for k, v in (change or {}).items() if k in DEFAULTS})
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        fd, part = tempfile.mkstemp(dir=SETTINGS.parent, prefix=SETTINGS.name + ".", suffix=".part")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(now, indent=1))
+            for attempt in range(6):
+                try:
+                    os.replace(part, SETTINGS)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.05)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
     return now
 
 
@@ -364,6 +384,12 @@ def status(root=HERE):
     out["loaded_sha"] = _loaded["sha"]
     out["versions"] = versions()
     return out
+
+
+def _backing_off(now=None):
+    """A restart that failed waits for restart_at: a newer worker update does not restart before it either (U25)."""
+    now = time.time() if now is None else now
+    return _state["restart_due"] and now < _state["restart_at"]
 
 
 def _page_sha():
@@ -562,10 +588,10 @@ def auto(root=HERE):
             return
         if not _state["restart"]:
             go = "auto_web" if s["auto_web"] else "aggressive" if s["aggressive"] else ""
-        elif s["aggressive"] and _clock["started"] is not None:   # U25: now, mid-track too
+        elif s["aggressive"] and _clock["started"] is not None and not _backing_off():   # U25: now, mid-track too
             go = "aggressive_worker"
             _state.update(waiting=False, pressed=False)
-        elif s["aggressive"]:   # not before the server listens (#368): after_silence() takes it then
+        elif s["aggressive"]:   # not before the server listens (#368), nor in a failed restart's back-off: after_silence()
             go = ""
             _state["waiting"] = True
         else:
@@ -665,7 +691,7 @@ def after_silence(root=HERE):
         still, why = booting, "boot"   # a page that starts to sound while the update downloads stops it before the write
     elif quiet(now):
         still, why = quiet, "quiet"
-    elif aggressive and _clock["started"] is not None:   # U25: the moments above keep their names (worker_moment)
+    elif aggressive and _clock["started"] is not None and not _backing_off(now):   # U25: boot and quiet keep their names
         still, why = None, "aggressive"
     else:
         return

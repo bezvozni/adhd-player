@@ -144,6 +144,43 @@ class GitUpdates(unittest.TestCase):
         self.assertTrue(updates.save_settings({"aggressive": True})["aggressive"])
         self.assertTrue(updates.settings()["aggressive"])
 
+    def test_two_saves_at_once_keep_both_changes(self):
+        keys = ["auto_core", "auto_exe", "aggressive"]
+        threads = [threading.Thread(target=updates.save_settings, args=({key: True},)) for key in keys]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertTrue(all(updates.settings()[key] for key in keys))
+        self.assertEqual([p.name for p in updates.SETTINGS.parent.glob("*.part")], [])
+
+    def test_a_move_refused_for_a_moment_is_tried_again(self):
+        real, refused = os.replace, []
+
+        def replace(src, dst):
+            if not refused:
+                refused.append(dst)
+                raise PermissionError("in use")   # a reader on Windows holds the file open
+            return real(src, dst)
+        with mock.patch.object(updates.os, "replace", replace):
+            updates.save_settings({"aggressive": True})
+        self.assertEqual(len(refused), 1)
+        self.assertTrue(updates.settings()["aggressive"])
+
+    def test_a_docs_only_update_moves_the_page_version_and_its_time(self):
+        updates._loaded.update(sha="aaaaaaa", at=100.0)
+        self.addCleanup(updates._loaded.update, sha="", at=0.0)
+        (self.dev / "README.md").write_text("v1")
+        sh(self.dev, "add", "README.md")
+        self.push("README.md", "v2", "docs")   # nothing the page or the worker loads
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        page = updates.status()["versions"]["page"]
+        new = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=self.root, capture_output=True, text=True,
+                             check=True).stdout.strip()
+        self.assertEqual(page["sha"], new)
+        self.assertGreater(page["at"], 100.0)
+
     def test_an_unknown_commit_is_not_shown_as_the_page_version(self):
         updates._loaded.update(sha="aaaaaaa", at=100.0)
         self.addCleanup(updates._loaded.update, sha="", at=0.0)
@@ -977,6 +1014,25 @@ class AggressiveUpdates(TokenHarness):
         self.poll()
         self.look(updates.LOOK + 1)
         self.assertEqual(len(starts), 2, "no need to wait for silence")
+
+    def test_a_newer_worker_update_waits_for_a_failed_restart_s_back_off(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            raise OSError("no python")
+        updates.restart_worker.side_effect = restart_worker
+        self.poll()
+        self.look()                                   # written, and the helper fails: back-off RETRY_FIRST
+        self.assertEqual(len(starts), 1)
+        updates._state.update(behind=1, latest_sha=B, restart=True, waiting=False)   # a check found a newer one
+        updates.auto(self.root)
+        self.poll()
+        self.look()
+        self.assertEqual(len(starts), 1, "no restart before the back-off ends, newer commit or not")
+        self.poll()
+        self.look(updates.RETRY_FIRST)
+        self.assertEqual(len(starts), 2)
 
     def test_off_nothing_applies_mid_track(self):
         updates.save_settings({"aggressive": False})
