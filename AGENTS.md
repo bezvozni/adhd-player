@@ -370,7 +370,6 @@ Read the listed files before you change an area. A rule with a date is the owner
   (`tests/visual/playback/guard.mjs`, check `Playback guard`), with the page contracts, the Python suite and Visual.
   Never weaken a limit of the guard, skip it or mark it known to get a change in: fix the change instead, and ask
   the owner if the limit itself seems wrong. dev/SPEC.md H10.
-
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the
   database path live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`,

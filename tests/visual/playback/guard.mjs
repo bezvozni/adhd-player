@@ -2,7 +2,8 @@
 // the real page (player.html and ui/ of this checkout) in real Chromium, talking over real sockets to a stand-in
 // worker that is as slow as the owner's busy one: one connection per request (Connection: close, as the worker's
 // HTTP/1.0), /api/next 8-25 s, /api/event 7-13 s, /api/stats 3-5 s, audio sent slowly after a first-byte delay, and
-// Range answers capped at 1 MiB. The audio is synthetic Opus made with ffmpeg. Random skips, quick bursts of skips
+// Range answers capped at 1 MiB. The audio is synthetic Opus made with ffmpeg. Random skips (the skip key's `altx`, as
+// keys.py sends it), quick bursts of skips
 // and natural track ends, for MINUTES minutes per seed. It measures from inside the page, every 50 ms, the time from
 // each skip to the next track sounding, every silence after the first start and every stall of the playing track,
 // and fails when playback breaks:
@@ -111,8 +112,16 @@ async function run(media, seed) {
     window.Audio = function (...a) { const el = new Real(...a); made.push(el); return el };
     window.Audio.prototype = Real.prototype;
     const log = window.__guard = [];
-    let last = new Map(), silentSince = null, firstSound = null, skip = null, stallOn = null;
+    let last = new Map(), silentSince = null, firstSound = null, skip = null, stallOn = null, heard = [];
     const idOf = (el) => { try { for (const [id, a] of B.local.files) if (a === el) return id } catch {} return el.__id ?? null };
+    const current = () => { try { return B.local.audio } catch { return undefined } };
+    // What is still open when the run ends counts too: a silence or stall that never ended, a skip that never sounded.
+    window.__guardClose = () => {
+      const t = performance.now();
+      if (silentSince != null && t - silentSince > 150) log.push({ k: 'silence', t, ms: Math.round(t - silentSince), open: true });
+      if (stallOn != null && t - stallOn > 150) log.push({ k: 'stall', t, ms: Math.round(t - stallOn), open: true });
+      if (skip) log.push({ k: 'skip-open', t, ms: Math.round(t - skip.t), presses: skip.presses, early: skip.early });
+    };
     setInterval(() => {
       const t = performance.now(), now = new Map(), sounding = [];
       for (const el of made) {
@@ -126,25 +135,36 @@ async function run(media, seed) {
         if (!sounding.length) silentSince ??= t;
         else if (silentSince != null) { const ms = t - silentSince; if (ms > 150) log.push({ k: 'silence', t, ms: Math.round(ms) }); silentSince = null }
       }
-      try {   // a stall: the current track is meant to play and does not advance
-        const a = B.local.audio;
+      const a = current();
+      {   // a stall: the current track is meant to play and does not advance
         if (a && !a.paused && a.currentTime > 0.2 && !(a.duration - a.currentTime < 0.5) && !sounding.includes(a)) stallOn ??= t;
         else if (stallOn != null) { const ms = t - stallOn; if (ms > 150) log.push({ k: 'stall', t, ms: Math.round(ms), id: a?.__id }); stallOn = null }
-      } catch {}
-      const c = window.__cmd; if (c) { skip = { ...c, early: firstSound == null }; window.__cmd = null }
-      const next = skip && sounding.find((el) => el.__id && el.__id !== skip.from);
-      if (next) { log.push({ k: 'skip', t, ms: Math.round(t - skip.t), id: next.__id, held: !!next.held, early: skip.early }); skip = null }
-      else if (skip && t - skip.t > 60000) { log.push({ k: 'skip-lost', t, early: skip.early }); skip = null }
+      }
+      // A skip is measured from its first press: presses during a pending skip join it rather than restart the clock.
+      // It has sounded once the page's current element advances and is none of the tracks heard or named at that
+      // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
+      const c = window.__cmd; window.__cmd = null;
+      if (c && skip) skip.presses++;
+      else if (c) {
+        let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
+        skip = { t: c.t, presses: 1, early: firstSound == null, held: new Set(held),
+          from: new Set([c.from, ...heard.map((el) => el.__id)].filter(Boolean)) };
+      }
+      heard = sounding;
+      const next = skip && (a === undefined ? sounding : [a]).find((el) => el && sounding.includes(el) && el.__id && !skip.from.has(el.__id));
+      if (next) { log.push({ k: 'skip', t, ms: Math.round(t - skip.t), id: next.__id, held: skip.held.has(next.__id), presses: skip.presses, early: skip.early }); skip = null }
+      else if (skip && t - skip.t > 60000) { log.push({ k: 'skip-lost', t, presses: skip.presses, early: skip.early }); skip = null }
     }, 50);
   });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('crash', () => errors.push('the page crashed'));
   await page.goto(ORIGIN + '/');
   await page.waitForFunction(() => typeof command === 'function' && typeof B === 'object');
   await page.evaluate(() => {
     const real = command;
-    command = function (c) { if (c?.cmd === 'next') window.__cmd = { t: performance.now(), from: cur?.videoId }; return real.apply(this, arguments) };
+    command = function (c) { if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = { t: performance.now(), from: cur?.videoId }; return real.apply(this, arguments) };
   });
   await page.evaluate(() => { const b = document.getElementById('startbtn'); if (b && !b.hidden) b.click() });
 
@@ -152,20 +172,23 @@ async function run(media, seed) {
   let presses = 0;
   while (Date.now() < end) {
     await sleep(rand() < 0.15 ? between(500, 1500) : between(2000, 25000));
-    if (rand() < 0.7) { await standin.press('next'); presses++ }
+    if (rand() < 0.7) { await standin.press('altx'); presses++ }
   }
   await sleep(20000);
-  const { log, origin } = await page.evaluate(() => ({ log: window.__guard, origin: performance.timeOrigin }));
+  const { log, origin } = await page.evaluate(() => { window.__guardClose(); return { log: window.__guard, origin: performance.timeOrigin } });
   await browser.close(); server.close();
 
   const of = (k) => log.filter((e) => e.k === k);
   const skips = of('skip'), first = of('first')[0];
   const failures = [];
-  for (const e of of('stall')) failures.push(`a playing track stalled for ${e.ms} ms`);
-  for (const e of of('silence')) failures.push(`the music went silent for ${e.ms} ms`);
+  const still = (e) => e.open ? ' and had not recovered when the run ended' : '';
+  for (const e of of('stall')) failures.push(`a playing track stalled for ${e.ms} ms${still(e)}`);
+  for (const e of of('silence')) failures.push(`the music went silent for ${e.ms} ms${still(e)}`);
   for (const e of skips.filter((s) => s.held && s.ms > LIMITS.heldSkipMs)) failures.push(`a skip to a held track took ${e.ms} ms`);
   for (const e of skips.filter((s) => !s.early && s.ms > LIMITS.anySkipMs)) failures.push(`a skip took ${e.ms} ms`);
   for (const e of of('skip-lost').filter((s) => !s.early)) failures.push('a skip never sounded');
+  for (const e of of('skip-open').filter((s) => !s.early && s.ms > LIMITS.anySkipMs))
+    failures.push(`a skip had not sounded ${e.ms} ms after its press when the run ended`);
   if (!first) failures.push('nothing ever sounded');
   else if (firstNamed !== null && origin + first.t - firstNamed > LIMITS.firstAfterNamedMs)
     failures.push(`the first track sounded ${Math.round(origin + first.t - firstNamed)} ms after the worker named it`);
@@ -175,7 +198,9 @@ async function run(media, seed) {
   const q = (p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null;
   return { presses, skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
     beforeFirstSound: skips.filter((s) => s.early).length,
-    skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures };
+    skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures,
+    // every skip in order, so a red run can be read: ms, h = to a file held at the press, xN = N presses in a burst
+    each: skips.map((s) => `${s.ms}${s.held ? 'h' : ''}${s.presses > 1 ? 'x' + s.presses : ''}${s.early ? 'e' : ''}`).join(' ') };
 }
 
 const media = makeMedia();

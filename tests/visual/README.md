@@ -167,7 +167,10 @@ Playwright test: it serves the stand-in worker over real sockets on the stand-in
 (one connection per request, `/api/next` 8-25 s, events 7-13 s, slow audio, Range answers capped at 1 MiB), plays
 synthetic Opus that ffmpeg makes at the start, and skips at random for three minutes per seed while the page is
 measured every 50 ms. It fails on a stall, a silence after the first start, a skip to a held file over 0.5 s, any
-skip over 2.5 s, a skip that never sounds, or a first track more than 3 s after the worker named it. Run it with
+skip over 2.5 s, a skip that never sounds, or a first track more than 3 s after the worker named it. A skip is timed
+from its first press (more presses before it sounds join it), and it has sounded only when the page's current track
+advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. Each run
+prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
 `node playback/guard.mjs [minutes] [seed ...]` (needs ffmpeg); CI runs `node playback/guard.mjs 3 11 4` in
 `playback.yml`. On the page before #381, where a skip waited for the next file to arrive whole, it failed with a
 51 s skip.
