@@ -765,9 +765,11 @@ class Owner:
         if new is None:
             self._input('device', now, None, None, None, False, 0.0)
         elif reading is not None:
-            self._input('device', now, new, reading[0], reading[1], reading[2], self.endpoint.inc_db)
+            self._input('device', now, new, reading[0], reading[1], reading[2], self.endpoint.inc_db,
+                        top_db=self.endpoint.top_db)
         else:
-            self._input('device', now, new, None, None, False, self.endpoint.inc_db)
+            self._input('device', now, new, None, None, False, self.endpoint.inc_db,
+                        top_db=self.endpoint.top_db)
 
     def _read(self, now, why):
         """One read() into flow.reading(); the volume events since the last read are answered by it."""
