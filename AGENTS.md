@@ -361,11 +361,11 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 Read the listed files before you change an area. A rule with a date is the owner's decision.
 
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
-  worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Both, the player folder and the database path
-  live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`, `updates.py` and
-  `desktop/__init__.py` keep copies of the address, because installed exes start or load them by path, and
-  `tests/repo/test_player_paths.py` fails when a copy differs or a new one appears. Only the newest active page gets
-  key commands.
+  worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the
+  database path live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`,
+  `updates.py` and `desktop/__init__.py` keep copies of the address, because installed exes start or load them by
+  path, and `tests/repo/test_player_paths.py` fails when a copy differs or a new one appears. Only the newest active
+  page gets key commands.
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
   `import music` at its own load time (`music.py` runs as `__main__`; `tests/repo/test_music_load_imports.py`).
