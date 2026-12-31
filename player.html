@@ -336,6 +336,7 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 .algo-bar>i[data-sign="-"]{background:#d99fa8}
 .algo-bar::after{content:"";position:absolute;left:50%;top:-1px;bottom:-1px;width:1px;background:#555}
 .algo-hit{color:#abc48e}.algo-miss{color:#d99fa8}
+#algo-panel [data-cut]{display:none!important}   /* a line or row that does not fit whole (ui/algo-panel.js fitRows) */
 /* Issue #382: the docked playlist left three quarters of the window empty under its cards, and showed none of the
    current track's media. There the room under the cards is the current track's stage: its media screens in one
    column (ui/track-screens.js) take all of it; while it has none, its cover (never larger than the picture, so it
@@ -354,7 +355,6 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 .list-stage>.track-artwork:not([hidden]) img[data-wide]{inline-size:min(100%,var(--stage-room,100dvh)*4/3,var(--sharp-width,100%));aspect-ratio:4/3;object-fit:cover;object-position:center}
 #player-shell:has(#track-current[data-screens]) .list-stage>.track-artwork,
 #player-shell:not(:has(#track-current[data-screens])) .list-stage>.track-screens{display:none!important}
-@container algo (max-height:110px){#algo-columns{display:none}}
 #bet-chart{display:block;width:100%;height:clamp(40px,max(64dvh,100dvh - 300px),100dvh - 160px);overflow:hidden}
 .chart-axis{stroke:#333;stroke-width:1}.chart-axis-label{fill:#aaa;font-size:10px}
 .bet-column{fill-opacity:.72}.bet-bar[data-phase="current"] .bet-column{fill-opacity:1}
