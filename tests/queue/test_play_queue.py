@@ -3,6 +3,7 @@ import concurrent.futures
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -894,6 +895,94 @@ class CommittedQueueTests(unittest.TestCase):
         self.assertEqual(len(chosen), 4)
         from_bad = [t for t in chosen if t['videoId'].startswith('sameSrc')]
         self.assertLessEqual(len(from_bad), 1, [t['videoId'] for t in chosen])
+
+    # Issue #86: policy() inserted its row on every call, so a request with nothing to write still asked for SQLite's
+    # write lock. While another connection held a write transaction it sat in the busy handler (120 s in the worker)
+    # with both Python locks held, and then failed with 'database is locked'.
+
+    def ready_files(self, count):
+        """count ready recordings with real files, under a music.HERE of this test's own."""
+        root = Path(self.tmp.name)
+        for name, value in (('HERE', str(root)), ('_dis_cache', dict(at=0.0, ids=set(), titles=set(), pairs=set()))):
+            patcher = patch.object(music, name, value)
+            patcher.start(); self.addCleanup(patcher.stop)
+        for index, track in enumerate(self.tracks[:count]):
+            path = root / 'cache' / 'audio' / str(index) / 'audio.m4a'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'x' * 2048)
+            self.con.execute("insert into local_audio(videoId,state,path,title,artists,updated) "
+                             "values(?,'ready',?,?,?,?)",
+                             (track['videoId'], str(path), track['title'], track['artists'], index))
+        self.con.commit()
+
+    def traced_db(self, seen, busy_s=None):
+        """music.db that notes each statement with whether a transaction was open as it ran, and waits busy_s for
+        another writer instead of the worker's 120 s."""
+        opened = music.db
+
+        def db():
+            con = opened()
+            if busy_s is not None:
+                con.execute('pragma busy_timeout=%d' % (busy_s * 1000))
+            con.set_trace_callback(lambda statement: seen.append((statement, con.in_transaction)))
+            return con
+        return patch.object(music, 'db', db)
+
+    def test_policy_on_an_existing_row_writes_nothing_and_opens_no_transaction(self):
+        play_queue.policy(self.con, self.now)
+        self.con.commit()
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        self.addCleanup(self.con.set_trace_callback, None)
+        plan = play_queue.policy(self.con, self.now)
+        self.assertFalse(self.con.in_transaction)
+        self.assertEqual([statement for statement in seen if _writes(statement)], [])
+        self.assertEqual(plan['queue_target'], play_queue.INITIAL_TARGET)
+
+    def test_a_new_database_still_gets_the_policy_row_covering_what_is_committed(self):
+        self.commit(self.tracks[:5], 5)
+        self.assertIsNone(self.con.execute('select 1 from queue_policy').fetchone())
+        self.assertEqual(play_queue.policy(self.con, self.now)['queue_target'], 5)
+        self.con.commit()
+        self.assertEqual(self.con.execute('select id,target from queue_policy').fetchall(), [(1, 5)])
+
+    def test_a_page_request_on_a_new_database_commits_the_policy_row_before_it_reads_the_pool(self):
+        self.ready_files(3)
+        seen = []
+        with self.traced_db(seen):
+            view = player.next_tracks(view=True, explore=True)
+        self.assertTrue(view['exploration'])
+        self.assertEqual(self.con.execute('select id,target from queue_policy').fetchall(),
+                         [(1, play_queue.INITIAL_TARGET)])
+        self.assertEqual(len([s for s, _ in seen if 'into queue_policy' in s]), 1)
+        pool_reads = [pending for statement, pending in seen
+                      if statement.startswith('select count(*) from pool')]
+        self.assertEqual(pool_reads, [False])   # the write is committed; the pool read holds no write lock
+
+    def test_a_page_request_answers_while_another_connection_holds_the_write_lock(self):
+        self.ready_files(3)
+        # The first request on a new database writes the policy row and the tables it makes on demand (temb); every
+        # later one finds them, which is the case here.
+        self.assertEqual(len(player.next_tracks(view=True, explore=True)['exploration']), 3)
+        busy_s = 4   # a request that asked for the write lock would wait all of it, then fail
+        seen = []
+        self.con.execute('begin immediate')   # another writer's open transaction, such as the collector's (#85)
+        try:
+            with self.traced_db(seen, busy_s):
+                began = time.monotonic()
+                view = player.next_tracks(view=True, explore=True)
+                spent = time.monotonic() - began
+        finally:
+            self.con.rollback()
+        self.assertEqual([statement for statement, _ in seen if _writes(statement)], [])
+        self.assertLess(spent, busy_s)
+        self.assertEqual(len(view['exploration']), 3)
+
+
+def _writes(statement):
+    """Whether a statement asks for SQLite's write lock: what makes a request wait behind another writer."""
+    words = statement.split(None, 1)
+    return bool(words) and words[0].lower() in ('begin', 'insert', 'update', 'delete', 'replace')
 
 
 if __name__ == '__main__':

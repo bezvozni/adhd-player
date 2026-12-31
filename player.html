@@ -139,6 +139,68 @@
 .track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
 .track-row[data-inside] .track-details{block-size:100%}
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
+/* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
+   of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
+   colour from the track's name. Only plain colours and a blur filter. */
+#track-current[data-ambient]{background:#090909;contain:paint}   /* paint containment: the card holds its background also where it is not positioned (the playlist) */
+#track-current[data-ambient]>.track-ambient{display:block}
+.track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
+  background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
+/* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
+   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
+   shown as a small copy that the block has darkened itself. */
+.track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
+  transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
+.track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
+#track-current>.track-info{position:relative}
+/* #266 (the owner 2026-12-29): four screens in the corners of the card's media room, one large at a time, moving by
+   themselves (ui/track-screens.js): music video top left, live performance top right, lyrics bottom left, Genius notes
+   bottom right. Nothing in them takes the pointer; nothing scrolls (what does not fit is cut). */
+.track-screens{display:none;position:relative;flex:1 1 0;min-block-size:0;pointer-events:none}
+#track-current[data-screens] .track-screens{display:block}
+#track-current[data-screens] #track-current-artwork{display:none!important}
+.track-screen{position:absolute;overflow:clip;border-radius:6px;background:#090909a6;container:screen / size;
+  outline:1px solid color-mix(in srgb,var(--track-accent,#888) 28%,transparent);outline-offset:-1px}
+.track-screen[data-focus="true"]{outline-color:color-mix(in srgb,var(--track-accent,#888) 70%,transparent)}
+.track-screen[data-focus="false"] .screen-body{opacity:.7}
+.screen-body{position:absolute;inset:0}
+.screen-label{position:absolute;left:6px;top:5px;padding:0 4px;border-radius:3px;background:#090909b3;font-size:9px;
+  font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--track-accent,#bbb)}
+.screen-poster{position:absolute;inset:0;inline-size:100%;block-size:100%;object-fit:cover}
+.screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
+.track-screen[data-playing] .screen-frame{opacity:1}
+.track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
+.screen-caption{position:absolute;inset:auto 0 0;padding:3px 8px;background:#090909b3;font-size:10px;color:#ccc;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track-screen[data-focus="false"] .screen-caption{display:none}
+.screen-credit{position:absolute;right:7px;bottom:4px;font-size:9px;color:#8a8a8a}
+.lyrics{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:safe center;gap:3px;padding:22px 16px 16px;overflow:clip}
+.lyric-line{font-size:clamp(11px,6cqh,18px);line-height:1.25;color:#8a8a8a;overflow-wrap:anywhere}
+.lyric-line[data-past]{color:#666}
+.lyric-line[data-now]{font-size:clamp(14px,10cqh,34px);font-weight:600;color:#9a9a9a}
+.lyric-word[data-sung]{color:#f4f4f4}
+.lyric-word[data-now]{color:var(--track-accent,#fff)}
+.lyric-ru{font-size:clamp(11px,6.5cqh,21px);font-style:italic;color:#d8d8d8;overflow-wrap:anywhere}
+.lyrics[data-beside]{inset-inline-end:44%}
+.sheet{position:absolute;inset:22px 12px 14px;display:flex;gap:16px;overflow:clip}
+.lyrics[data-beside]+.sheet{inset-inline-start:58%}
+.sheet-column{flex:1 1 0;min-inline-size:0}
+.sheet-line{font-size:12px;line-height:18px;color:#8a8a8a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-line[data-now]{color:var(--track-accent,#fff);font-weight:600}
+.sheet-line[data-ru]{font-size:11px;line-height:16px;font-style:italic;color:#777}
+.lyrics-word{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  padding:16px 8px 8px;text-align:center}
+.rsvp{font-size:clamp(14px,26cqh,44px);font-weight:700;line-height:1.1;color:var(--track-accent,#fff);overflow-wrap:anywhere}
+.rsvp[data-upcoming]{color:#777}
+.lyrics-word .lyric-ru{font-size:clamp(10px,10cqh,15px);max-inline-size:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.genius{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:22px 16px 18px;overflow:clip}
+.genius-fragment{flex:none;font-size:clamp(11px,8cqh,22px);font-weight:600;color:var(--track-accent,#fff);display:-webkit-box;
+  -webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.genius-note{flex:none;font-size:clamp(11px,5.5cqh,15px);line-height:1.4;color:#ddd;display:-webkit-box;
+  -webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.track-screen[data-focus="false"] .genius{gap:3px;padding:18px 10px 8px}
+.track-screen[data-focus="false"] .genius-fragment{font-size:11px;-webkit-line-clamp:1}
+.track-screen[data-focus="false"] .genius-note{font-size:11px}
 .track-info{display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-block-size:100%}
 .track-secondary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:6px 10px;align-items:start}
 .track-info>*,.track-secondary>*{min-inline-size:0}
@@ -226,6 +288,33 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #player-shell[data-layout="list"] .queue-plot{margin-right:0}
 #player-shell[data-layout="list"] #track-list{flex-flow:column nowrap;padding:0;gap:6px;overflow:hidden}
 #player-shell[data-layout="list"] .track-row[data-inside]{position:static;inline-size:auto}
+/* Issue #112: in the playlist a card is rows read from the top: the title with the artist after it (on the title's
+   last line, or on a line of its own when there is no room), then the clock with the status and the notice (the
+   length, in a waiting card), then the explanation, then the parts of the bet. Rows wrap instead of being cut. The
+   card of the current track loses height as the track plays, and a row that no longer fits goes as a whole:
+   ui/queue-view.js measures where every row ends and marks the ones below the card's edge with data-room="none",
+   with every row after them (the title's line goes with the title, and a name the clamp shortens goes whole, so the
+   clamp's ellipsis never stays without its text; the title and the artist end 2 px below their text's box, where the
+   tails of g, j, p, y are drawn). So no text is shown cut, and the title stays until the card is lower than the
+   title. The title and the artist share two lines at most: a longer name ends with an ellipsis, so a long classical
+   or video title never fills the card on its own. The parts of the bet follow the explanation with no gap, so they
+   fit a full 84 px card in a 400 px window; in a wider one the title's font grows and they go whole. While the
+   status has text, the card stops sliding out where the status row ends (#113, also in ui/queue-view.js). The card
+   has no padding of its own here (7 px sit above the first row), so the whole height belongs to the rows and a card
+   can slide out to nothing. */
+#player-shell[data-layout="list"] .track-row[data-inside]{padding-block:0}
+#player-shell[data-layout="list"] .track-row .track-info{flex-direction:column;align-items:stretch;justify-content:flex-start;gap:0;padding-block-start:7px}
+#player-shell[data-layout="list"] .track-row :is(.track-reasons,.track-reasons:empty + .track-components){margin-block-start:3px}
+#player-shell[data-layout="list"] .track-row :is(.track-secondary,.track-meta){display:contents}
+#player-shell[data-layout="list"] .track-row :is(.track-artwork,.track-stake,.track-media,.track-origins,.track-artist:empty,.track-reasons:empty,.track-components:empty){display:none}
+#player-shell[data-layout="list"] .track-row .track-identity{display:block;flex:none}
+#player-shell[data-layout="list"] .track-row .track-line{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:clip}
+#player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist,.track-reasons,.track-components){
+  display:block;-webkit-line-clamp:none;overflow:visible;white-space:normal;overflow-wrap:anywhere}
+#player-shell[data-layout="list"] .track-row :is(.track-title,.track-artist){display:inline}
+#player-shell[data-layout="list"] .track-row .track-artist{margin-inline-start:10px}
+#player-shell[data-layout="list"] .track-row .position{display:block;margin:3px 0 0;overflow:visible;white-space:normal}
+#player-shell[data-layout="list"] .track-row :is([data-room="none"],.track-line:has(> .track-title[data-room="none"])){visibility:hidden}
 html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the layout adapts instead */
 /* M73 (The owner 2026-12-08): «там в плеере есть пустое место. размести там подробную динамическую информацию о работе
    алгоритма… я хочу хотя бы видеть как он работает». The room under the timeline shows how the current track was
@@ -262,7 +351,8 @@ summary{cursor:pointer}details p{margin:8px 0 3px}table{border-collapse:collapse
 th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow-wrap:anywhere}
 #wlog{font:9px/1.5 Consolas,monospace;overflow-wrap:anywhere}#platform-feedback{line-height:1.7}[hidden]{display:none!important}
 /* No CSS animation or transition anywhere. The only motion is made in the code with element.animate(): the page flip
-   of the track title and the Alt+X fade and slide of the queue, both left out under prefers-reduced-motion. */
+   of the track title, the Alt+X fade and slide of the queue, the card's cover fading in and its media screens
+   gliding to their places, all left out under prefers-reduced-motion. */
 *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 .bet-segment{fill-opacity:.3;stroke-opacity:.55}.bet-segment[data-phase="current"]{fill-opacity:.55}.bet-segment[data-duration="unknown"]{stroke-dasharray:3 3}
 /* Platform styles */
@@ -299,12 +389,14 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <ol id="track-list" role="list">
 <!-- The track card: the current track's is this markup; buildTrackCard() makes the same one for every other track. -->
 <li id="track-current" class="track-row" data-inside>
+<div id="track-ambient" class="track-ambient" aria-hidden="true"></div>
 <div class="track-info">
 <div class="track-identity">
 <div id="track-line" class="track-line"><strong id="title" class="track-title">…</strong><span id="artist" class="track-artist"></span></div>
 <div class="position"><span id="elapsed">0:00</span> / <span id="duration">—</span><small id="status"></small><small id="notice"></small></div>
 </div>
 <div id="track-current-artwork" class="track-artwork" hidden></div>
+<div id="track-screens" class="track-screens" aria-label="Media about the track"></div>
 <div class="track-secondary">
 <div id="track-current-meta" class="track-meta"><div id="track-current-stake" class="track-stake"></div><div id="track-current-reasons" class="track-reasons"></div><div id="track-current-components" class="track-components"></div></div>
 <div id="track-current-media" class="track-media"></div>
@@ -352,13 +444,16 @@ const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest
 const DEV_PANELS=new URL(location.search,'http://localhost/').searchParams.has('dev');
 const PID=LIVE.prev?.PID??Math.random().toString(36).slice(2); let started=false, gate=null, dwell=0, lastPos=null, halfskip=false;  // dwell: seconds really listened
 addEventListener('pagehide',()=>{
-  commitAltx(true);
+  commitAltx(true); closeSilence('closed');
   if(!GUEST&&!emergencyPaused&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
   navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID}));
 });
 const replacedNode=document.createElement('div');
 const $=id=>LIVE.alive()?document.getElementById(id):replacedNode;  // a replaced generation writes nowhere
-const status=t=>$('status').textContent=t;
+// The playlist fits its cards' rows again at once, so a status that wraps its row is never shown cut (#112), and
+// the card of the current track keeps room for the status while it has text (#113).
+const status=t=>{ $('status').textContent=t; updateListProgress() };
+const notice=t=>{ $('notice').textContent=t; updateListProgress() };
 const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const attr=s=>esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const platformName=p=>({youtube:'YouTube Music',soundcloud:'SoundCloud',spotify:'Spotify',tiktok:'TikTok'}[p]||p||'Unknown');
@@ -542,7 +637,7 @@ function refreshSingleNext(tracks, options, announced){
     return true;
   })].slice(0,selection.discovery_reserve??Infinity);
 }
-let refillPending=null, refillRequest='', settledTrack=null;
+let refillPending=null, refillRequest='', settledTrack=null, refillTiming=null;
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
 // the audio element and the worker are shared with the newer page, so retired code stops at every point where it
@@ -555,10 +650,13 @@ function refill(){
   const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
+  const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
   refillPending=(async()=>{
     if(eventDelivery) await eventDelivery;
+    timing.asked=performance.now(); silenceWaited('event',timing.began,timing.asked);
     if(!LIVE.alive()) return;
-    const data=await api(request);
+    let data;
+    try{ data=await api(request) }finally{ timing.answered=performance.now(); silenceWaited('next',timing.asked,timing.answered) }
     if(!LIVE.alive()) return;
     const announced=selection?.single_next?visibleQueue()[0]:null;
     if(!Array.isArray(data)) selection=data;
@@ -571,7 +669,7 @@ function refill(){
     else if(exploration&&(!queueVisible()||!data.tracks?.length)) q=[];
     else appendQueue(data.tracks??data);
     primeQueue(); showQueue();
-  })().finally(()=>{ refillPending=null });
+  })().finally(()=>{ refillPending=null; if(refillTiming===timing) refillTiming=null });
   return refillPending;
 }
 if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
@@ -718,6 +816,11 @@ const BLOCK_HOSTS={
   'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
+  'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
+    reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>visibleQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+    position:()=>shownTrack()&&X?X.pos():0, playing:()=>$('player-shell').dataset.playing==='true',
+    reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};
 let blockMounting=null;   // the block whose new version mountBlock() is drawing: its errors go back to mountBlock()
@@ -778,6 +881,11 @@ if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(play
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=()=>checkBlocks(true);   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
+function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track-screens','render') }
+function refreshTrackScreens(){ return callBlock('track-screens','refresh') }
+function tickTrackScreens(){ callBlock('track-screens','tick') }
+addEventListener('message',event=>callBlock('track-screens','heard',event));   // what the /video frames report
+whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshTrackScreens(); setInterval(refreshTrackScreens,500); setInterval(tickTrackScreens,150) } });
 function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});
@@ -818,6 +926,7 @@ function render(){
   }
   showQueueLine();
   renderChart();
+  renderTrackStage();
   finishAltxTransition();
   const progress=downloadState??S;
   const downloads=queueVisible()?progress?.download_progress||[]:[];
@@ -841,7 +950,7 @@ let emergencyPaused=false, emergencyResume=false;
 $('startbtn').onclick=()=>resumePlayback();
 function emergencyPause(){
   emergencyPaused=true;
-  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait();
+  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait(); closeSilence('paused');
   X?.pause();
   started=false;
   for(const audio of B.local.files.values()) audio.pause();
@@ -857,7 +966,12 @@ function resumePlayback(){
   emergencyResume=emergencyPaused&&started_&&same;
   emergencyPaused=false; showQueueLine();
   $('startbtn').textContent='Play music';
-  if(same) return X.play();
+  if(same){
+    // The track was named and never sounded: hearing it now is a start of its own (issue #287).
+    if(!started_&&openSilence('resume')){ nameSilence(); loadSilence(X.audio,cur) }
+    return X.play();
+  }
+  openSilence('resume');
   return play();
 }
 function begun(){
@@ -865,6 +979,7 @@ function begun(){
   clearTimeout(gate); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
+  closeSilence('playing');   // before the next line: an undo plays its track again with started already set
   if(started) return;
   started_=true; started=true; showQueueLine(); if(!emergencyResume) ev('start'); emergencyResume=false;
   // How long from opening the page to the first sound (The owner wants a faster start): one line in worker.log per page.
@@ -873,7 +988,72 @@ function begun(){
 }
 let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
-function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); $('notice').textContent='Could not play “'+cur?.title+'” · '+code+' · Skipping'; ev('unplayable:'+code); X?.pause(); play() }
+function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
+/* ---- the silence before each track start (issue #287) ----
+   One record per silence. It opens when the listener leaves a track (or the page opens) and closes when the next track
+   sounds, or when a pause, another window or closing the page ends it first. It says where the time went: the event
+   chain (event_ms), the worker naming a track (next_ms, worker_ms, pending), the audio (load_ms, audio_ms, preloaded,
+   ready), and the failures, skips and "No track ready" answers on the way. It goes to the worker as a beacon, never
+   through api() or the event chain, so measuring delays nothing; the worker joins its own timings and writes one line
+   (start_timing.py, dev/SPEC.md 2.1). Nothing is recorded for a guest or a layout check. */
+let silence=GUEST||PREVIEW||LIVE.prev?null:newSilence('first');   // the first silence began when the page opened
+function newSilence(cause){
+  const now=performance.now(), since=cause==='first'?0:now;   // performance.now() counts from the page opening
+  return {cause,since,left_at:Date.now()-(now-since),unnamed:true,namedAt:null,v:'',waitFrom:null,worker:0,event:0,next:0,
+    next_calls:0,load:null,tries:0,empty:0,failed:0,fail:'',skips:0};
+}
+// True when a new silence opened. During an open one the listener still waits: a skip or a failure is counted in it.
+function openSilence(cause,code){
+  if(GUEST||PREVIEW||!LIVE.alive()) return false;
+  const opened=!silence;
+  if(opened) silence=newSilence(cause);
+  const s=silence, skip=cause==='early'||cause==='alt_x';
+  if(cause==='unplayable'){ s.failed++; s.fail=String(code??'') }
+  if(!opened&&skip) s.skips++;
+  if(!opened&&(skip||cause==='unplayable')){ s.unnamed=true; s.load=null }   // the next track is still to be named
+  return opened;
+}
+// play() asks the worker to name a track; the wait lasts through "No track ready" and its retries.
+function waitSilence(){ const s=silence; if(s&&s.waitFrom===null) s.waitFrom=performance.now() }
+function nameSilence(){
+  const s=silence; if(!s||!cur) return;
+  const now=performance.now();
+  if(s.waitFrom!==null){ s.worker+=now-s.waitFrom; s.waitFrom=null }
+  s.unnamed=false; s.namedAt=now; s.v=cur.videoId; s.tries++; s.load=null;
+}
+// a: the track's audio element as it was before load() primes it. "Preloaded" means it existed before the silence:
+// refill() primes the new tracks just before play() loads one, so an element made for that start reads as not preloaded.
+function loadSilence(a,t){
+  const s=silence; if(!s) return;
+  const now=performance.now(), primed=Number.isFinite(a?.primedAt);
+  Object.assign(s,{load:now,preloaded:primed&&a.primedAt<=s.since,ready:a?.readyState??0,primed:primed?now-a.primedAt:0,
+    storage:t?.audio_storage||'local',seek:t?.start_fraction>0});
+}
+// What the event chain and /api/next took while the page waited for a track to be named.
+function silenceWaited(kind,from,to){
+  const s=silence; if(!s||!s.unnamed||to<s.since) return;
+  s[kind]+=to-Math.max(from,s.since);
+  if(kind==='next') s.next_calls++;
+}
+function closeSilence(ended){
+  const s=silence; if(!s||!LIVE.alive()) return;
+  silence=null;
+  const now=performance.now(), r=refillTiming, playing=ended==='playing', loaded=s.load!==null;
+  let pending;   // a request still unanswered when the silence ended without a track
+  if(s.unnamed&&r&&r.answered===null){
+    if(r.asked===null){ pending='event'; s.event+=now-Math.max(r.began,s.since) }
+    else{ pending='next'; s.next+=now-Math.max(r.asked,s.since); s.next_calls++ }
+  }
+  if(s.waitFrom!==null) s.worker+=now-s.waitFrom;
+  const ms=n=>Math.max(0,Math.round(n));
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,cause:s.cause,ended,
+    v:(playing?cur?.videoId:s.unnamed?'':s.v)||undefined,silence_ms:ms(now-s.since),page_ms:ms(now),left_at:Math.round(s.left_at),
+    named_ms:s.namedAt===null?undefined:ms(s.namedAt-s.since),worker_ms:ms(s.worker),event_ms:ms(s.event),next_ms:ms(s.next),
+    next_calls:s.next_calls,pending,load_ms:loaded?ms(s.load-s.since):undefined,audio_ms:loaded&&playing?ms(now-s.load):undefined,
+    preloaded:loaded?s.preloaded:undefined,ready:loaded?s.ready:undefined,primed_ms:loaded?ms(s.primed):undefined,
+    storage:loaded?s.storage:undefined,seek:loaded?s.seek:undefined,
+    tries:s.tries,empty:s.empty,failed:s.failed,fail:s.fail||undefined,skips:s.skips}));
+}
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
@@ -933,7 +1113,7 @@ B.local={audio:null, files:new Map(), generation:0,
     for(const [id,a] of this.files){ if(!wanted.has(id)){ a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id) } }
     for(const t of tracks.filter(Boolean)){
       if(!t.audio_url||this.files.has(t.videoId)) continue;
-      const a=new Audio(); a.preload='auto'; a.src=t.audio_url; a.volume=gainLinear();
+      const a=new Audio(); a.preload='auto'; a.src=t.audio_url; a.volume=gainLinear(); a.primedAt=performance.now();
       this.wire(a,t.videoId);
       this.files.set(t.videoId,a); a.load();
     }
@@ -961,6 +1141,7 @@ B.local={audio:null, files:new Map(), generation:0,
       a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file') });
   },
   load(t){ if(!LIVE.alive()) return;
+    loadSilence(this.files.get(t.videoId),t);
     this.prime([t,...q.slice(0,5),...(exploration||[])]);
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
     if(this.audio&&this.audio!==a) this.audio.pause(); this.audio=a;
@@ -1052,6 +1233,8 @@ function flipTrack(back=false){
     {transform:`perspective(900px) rotateY(${turn})`,transformOrigin:back?'right center':'left center',opacity:.15},
     {transform:'perspective(900px) rotateY(0deg)',transformOrigin:back?'right center':'left center',opacity:1}],
     {duration:280,easing:'cubic-bezier(.2,.7,.3,1)'})||null;
+  // The turned line measures larger than it lies: the playlist fits the card's rows again once it is flat (#112).
+  pageFlip?.finished?.then(()=>updateListProgress(),()=>{});
 }
 function nameTrack(){
   $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
@@ -1127,8 +1310,9 @@ function endTrackWait(){
 async function play(){
   if(emergencyPaused||!LIVE.alive()) return;
   const version=++playVersion; stopRetry();
+  openSilence('retry');   // every caller has opened one: this is the fallback
   if(!q.length&&!exploratoryChoice(cur)){
-    beginTrackWait(version);
+    beginTrackWait(version); waitSilence();
     try{ await refill() }catch(error){
       if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
@@ -1147,9 +1331,11 @@ async function play(){
     document.title=APP_NAME;
     if('mediaSession' in navigator) navigator.mediaSession.metadata=null;
     status(GUEST?'Waiting for a playable guest track…':'Downloading the next tracks…'); showQueue();
+    if(silence) silence.empty++;
     retryPlay(); return;
   }
   picked.add(queueKey(cur));
+  nameSilence();
   showTrack();
   started=false; started_=false;
   if(PREVIEW){ showQueue(); return }
@@ -1162,6 +1348,7 @@ async function play(){
 function nextTrack(kind,tentative=false){
   if(emergencyPaused) return;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
+  openSilence(tentative?'alt_x':kind);
   // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
   X?.pause(); return play(); }
 let altxGesture=null;
@@ -1204,6 +1391,7 @@ function restoreAltx(){
   cancelAltxTransition();
   // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
   ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait(); X?.pause();
+  openSilence('undo');
   const s=g.snapshot;
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
@@ -1215,6 +1403,7 @@ function restoreAltx(){
   W=s.why; showTrack(true);
   primeQueue(); showQueue();
   if(X===B.local){ X.audio=s.audio; audibleTime=s.audibleTime }
+  nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
   status('Previous track restored · Jumped ahead 30% of the remaining time');
 }
@@ -1224,7 +1413,7 @@ function altx(){
   if(!cur) return;
   const oldEvent=eventData('early',true);
   oldEvent.manual_switch=true;
-  $('notice').textContent='';
+  notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
   altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null};
@@ -1234,7 +1423,7 @@ function altx(){
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft) return;   // no track is on show: the one that was left is not started again
-  if(!started||X?.audio?.paused){ started=false; X?.play(); return } $('notice').textContent=''; ev('like'); callBlock('algo-panel','recheckSoon'); refill();
+  if(!started||X?.audio?.paused){ started=false; X?.play(); return } notice(''); ev('like'); callBlock('algo-panel','recheckSoon'); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
   startClocks();
@@ -1270,7 +1459,7 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
-  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait();
+  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait(); closeSilence('yielded');
   X?.pause();
   $('startbtn').hidden=!X?.audio;
   status('Playing in another window · This window is paused');
@@ -1285,7 +1474,11 @@ function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resu
       else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
 LIVE.command=command;
 LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads the running generation
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID);
+// Each poll says whether this page's music sounds (issue #108): while it does, an update the listener asked for that
+// restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
+// poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
+function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':''));
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
@@ -1453,7 +1646,8 @@ LIVE.handover=()=>{
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
-    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
+    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
+    silence:silence&&{...silence},   // a copy: the older code that is still finishing must not change it
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
@@ -1465,6 +1659,11 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
+  // that change does not hand it over: this page then logs its next track start.
+  firstSoundLogged=!!s.firstSoundLogged;
+  // The silence the listener hears goes on across the swap; a page from before issue #287 hands none over.
+  silence=s.silence&&!GUEST&&!PREVIEW?{...s.silence}:null;
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;
@@ -1496,7 +1695,7 @@ function liveAdopt(s){
   }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
   if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }
-  const resume=()=>{ if(waiting) play() };
+  const resume=()=>{ if(waiting){ openSilence('swap'); play() } };
   // Another window took over while the old page asked (#93): ask again, and wait for the track only if it did not.
   if(s.yielding) yieldToActivePage().then(gaveWay=>{ if(!gaveWay) resume() },resume);
   else resume();

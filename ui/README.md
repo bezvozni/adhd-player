@@ -39,6 +39,8 @@ the dev server in `dev/vite/`.
 | `usage-rows.js` | Status rows: the Drive archive, ffmpeg when it needs the listener, Jev and Codex usage in the queue's top line; the player's resources in the diagnostics (`?dev`) |
 | `selection-lab.js` | The selection lab in the diagnostics (`?dev`) |
 | `queue-view.js` | The queue: the timeline chart with its track cards, and the vertical list of the same queue |
+| `track-stage.js` | The current track's card behind its text: the track's own background, from its cover or its name (#264) |
+| `track-screens.js` | The current track's media screens: music video, live performance, lyrics, Genius notes (#266) |
 
 ## Moving the next part out
 
