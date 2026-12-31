@@ -13,7 +13,9 @@ gain, so what is heard stays the same. This manufactures explicit positive feedb
 - The player is never louder than the listener's level (2026-12-04).
 - The listener sets the level with the Windows volume, and only while the player's music sounds (2026-12-29, #104).
   A raise never lowers the level; a lowering by hand sets a lower level (2026-12-30, #104).
-- A tap of the volume key adds a third of what is left up to the level and never sets it (2026-12-08).
+- A tap of the volume key raises what is heard by a third of what is left up to the level or by 2 dB, whichever is
+  more, as far as a gain of 0 dB and Windows at 100% allow; what it puts over the level becomes the new level
+  (2026-12-31, #354; from 2026-12-08 until then a tap added only the third and never set the level).
 - Holding the volume key lowers Windows; the hold starts after 500 ms (2026-12-30, #286).
 - Windows returns to 50% (`WINDOWS_HOME`) unheard (2026-12-08).
 - No volume slider in the window; the scale only shows (dev/SPEC.md H6, #266).
@@ -50,8 +52,9 @@ for equality only, since the keys take them from the wall clock); `volcancel {ho
 ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
 and to the page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
 Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really did (the
-flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), `no_room` or
-`windows_unknown`. `no_room`: the music sounds under the level but nothing the owner could see rose, because the gain
+flow's `tap_said`): `raised`, `silent`, `no_level` (no level known for this output yet), `no_room` or
+`windows_unknown` (`at_level` comes only from a worker before #354). `no_room`: the music sounds but nothing the owner
+could see rose, because the gain
 is at 0 dB and Windows could take nothing (at 100%, the music on another output, or what is left for it less than one
 step of the sound card, so further taps say the same) or its set did not land (failed or overtaken by the listener's
 hand) or was never seen to land. A set nobody saw land (its read-back failed too) may still have raised Windows by
@@ -133,7 +136,7 @@ reach, and a COM error is rarer still.
   the hello's `follow()`. The new generation's lead entry takes the flow's own levels, raise times and drain time,
   not the store's: the page writes the store one latency after each state and stops at the leaving, so a level the
   flow set just before the swap (a hold or a raise by hand that settled by quiet, a first look) would be lost, and the
-  next tap would raise over the level the listener had just chosen
+  next tap would aim at the level the listener had just left
   (`test_a_level_the_flow_set_just_before_the_swap_is_kept`). With no hello within 1 s, or a request only an older
   page makes (`GET` or `POST /api/volume`, `GET /api/volume-wait`), the owner follows; after such a request the next
   lead entry takes the store again, because an older page writes its own level there. A tap that comes after the
@@ -174,7 +177,8 @@ owner found the old 36 px ruler with two stacked bars heavy, dated and hard to r
 amber = what is heard (Windows x the player's gain); muted blue from there on = the rest of the Windows volume, which
 the gain holds back; a faint track up to 100%. A short light tick standing on the line = the listener's level; a
 light-blue dot under the line = the 50% Windows returns to. So the drain shortens the amber, the return to 50% moves
-the end of the blue toward the dot while the amber stays, and a tap moves the amber a third of the way to the tick.
+the end of the blue toward the dot while the amber stays, and a tap moves the amber a third of the way to the tick or
+2 dB, whichever is more, taking the tick along when it goes past it.
 It is drawn from the owner's state, not draggable, and hidden while Windows is unknown. The visual claim "the volume
 scale is a light line along the bottom edge" (tests/visual/support/truth.mjs) keeps it at most 16 px tall, flush with
 the edge, with the 50% mark at the middle. The requirements of the scale are on #24.
@@ -189,8 +193,9 @@ the edge, with the 50% mark at the middle. The requirements of the scale are on 
   within 1 point of 50% or below 2% (silence). Down: Windows first, then the gain up by what Windows gave, as far as
   the gain's room to 0 dB allows. Up: the gain down first, Windows once the page plays it. A page that does not play a
   step in 2 s makes the return rest 30 s.
-- Tap: +1/3 of what is left up to the level (linear), the gain first, Windows for the rest; nothing within 0.05 dB of
-  the level (`AT_LEVEL_DB`). Its like is what rose: the gain's part and the Windows part as far as its set landed;
+- Tap: +1/3 of what is left up to the level (linear) or +2 dB (`TAP_MIN_DB`), whichever is more, the gain first,
+  Windows for the rest, never above a gain of 0 dB and Windows at 100%; no third within 0.05 dB of the level
+  (`AT_LEVEL_DB`), and what goes over the level becomes the level, at the tap's planned height. Its like is what rose: the gain's part and the Windows part as far as its set landed;
   nothing to raise (0.01 dB or less) answers `no_room` with no like.
 
 ## Diagnosis

@@ -875,11 +875,16 @@ def heard_db(windows_db, volume):
     return windows_db + 20 * math.log10(volume) if volume > 0 else float("-inf")
 
 
+TAP_MIN_DB = 2.0       # volume/flow.py's: every tap is at least this much louder (#354)
+
+
 def after_tap(heard, level):
-    """Where one volume-key tap takes what is heard (the Alt+C rule, the owner 2026-12-08; R5 of #280): a third of
-    what is left up to the listener's level, in linear terms, and never above it."""
+    """Where one volume-key tap takes what is heard, while the gain has room (R5 of #280): a third of what is left up to
+    the listener's level, in linear terms (the Alt+C rule, the owner 2026-12-08), or TAP_MIN_DB, whichever is more
+    (#354); what goes over the level becomes the level."""
     r = 10 ** ((heard - level) / 20)
-    return min(level, level + 20 * math.log10(r + (1 - r) / 3))
+    third = min(level - heard, level + 20 * math.log10(r + (1 - r) / 3) - heard)
+    return heard + max(third, TAP_MIN_DB)
 
 
 class Timeline:

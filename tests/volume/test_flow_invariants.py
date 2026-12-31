@@ -14,7 +14,11 @@ endpoint does compare-and-set with several tapers and grids, and a fake page pla
   listener.
 - I2: the gain stays within [-40, 0] dB, and it is known exactly while the flow leads.
 - I3: the listener's level changes only when a gesture the listener made settles with music sounded and a net change
-  over its threshold (owner 2026-12-29 and 2026-12-30, #104), at the first look, at adopt and at a device change. A
+  over its threshold (owner 2026-12-29 and 2026-12-30, #104), at the first look, at adopt, at a device change, and at
+  a tap that plans heard over it (R5, #354): the tap's planned heard becomes the level when that is higher, and an
+  open gesture sets at least that, until the hand changes Windows again while the music sounds. Every tap that raises
+  adds a third of what is left up to the level or TAP_MIN_DB, whichever is more, as far as the gain's room to 0 dB and
+  what Windows can take allow (tap_plan, checked at every key_up). A
   gesture opens or goes on only at a change the listener made (a hand on the Windows volume the flow has not read yet,
   by the rig's own record of the listener's moves; a compare-and-set the listener overtook; a held key), never at the
   read-back of the flow's own step or tap, even when the listener moved Windows before that read-back. The rig
@@ -118,10 +122,14 @@ def close(a, b, tol=TOL):
 
 
 def tap_plan(heard, level, gain):
-    """R5 written out from the contract: how much a tap raises, and how much of it the gain takes."""
-    r = 10 ** ((heard - level) / 20)
-    target = level + 20 * math.log10(r + (1 - r) / 3)
-    up = min(level - heard, target - heard)
+    """R5 written out from the contract: how much a tap raises, and how much of it the gain takes. A third of what is
+    left up to the level, or TAP_MIN_DB, whichever is more (#354); within AT_LEVEL_DB of the level there is no third."""
+    third = 0.0
+    if heard < level - AT_LEVEL:
+        r = 10 ** ((heard - level) / 20)
+        target = level + 20 * math.log10(r + (1 - r) / 3)
+        third = min(level - heard, target - heard)
+    up = max(third, TAP_MIN)
     to_gain = min(up, -gain)
     return up, to_gain, up - to_gain
 
@@ -286,7 +294,7 @@ class FakePage:
 CONTRACT = {
     "WINDOWS_HOME": 50.0, "HOME_BAND_PCT": 1.0, "SILENT_PCT": 2.0, "GAIN_FLOOR_DB": -40.0, "GAIN_CEIL_DB": 0.0,
     "DRAIN_DB": 20 * math.log10(0.995), "DRAIN_MIN_MS": 10_000, "DRAIN_MAX_MS": 120_000, "RAISE_WINDOW_MS": 600_000,
-    "SETTLE_MS": 4_000, "RAISE_DB": 0.5, "LOWER_DB": 0.05, "AT_LEVEL_DB": 0.05, "MOVE_STEP_DB": 0.5,
+    "SETTLE_MS": 4_000, "RAISE_DB": 0.5, "LOWER_DB": 0.05, "AT_LEVEL_DB": 0.05, "TAP_MIN_DB": 2.0, "MOVE_STEP_DB": 0.5,
     "MOVE_EVERY_MS": 2_000, "MAX_STUCK": 5, "MAX_INC_FOR_RETURN_DB": 1.0, "ACK_MARGIN_MS": 150,
     "ACK_TIMEOUT_MS": 2_000, "REST_MS": 30_000, "HOLD_STEP_PCT": 2.0, "HOLD_EVERY_MS": 75, "HOLD_LEASE_MS": 150,
     "SOUNDING_STALE_MS": 15_000, "EPS_DB": 0.01,
@@ -299,6 +307,7 @@ SETTLE = CONTRACT["SETTLE_MS"]
 RAISE = CONTRACT["RAISE_DB"]
 LOWER = CONTRACT["LOWER_DB"]
 AT_LEVEL = CONTRACT["AT_LEVEL_DB"]
+TAP_MIN = CONTRACT["TAP_MIN_DB"]
 MOVE_EVERY = CONTRACT["MOVE_EVERY_MS"]
 ACK_MARGIN = CONTRACT["ACK_MARGIN_MS"]
 HOLD_EVERY = CONTRACT["HOLD_EVERY_MS"]
@@ -349,9 +358,17 @@ class Snap:
         return self.eff
 
 
-def gesture_levels(level, rec):
+def gesture_levels(level, rec, tapped=None):
     """R3 from the contract: the levels a gesture may set when it settles, from its record (net change, heard) of its
-    last change while the music sounded. Two candidates when the net sits on a threshold within float noise."""
+    last change while the music sounded. Two candidates when the net sits on a threshold within float noise. tapped:
+    what a tap inside the gesture, after that change, put over the level; the gesture sets at least that (R5, #354)."""
+    options = _gesture_levels(level, rec)
+    if tapped is None:
+        return options
+    return [tapped if v is None else max(v, tapped) for v in options]
+
+
+def _gesture_levels(level, rec):
     if rec is None:
         return [level]
     net, heard = rec
@@ -377,9 +394,9 @@ def rounding(action, db, pct, pre):
     return CONTRACT["MAX_INC_FOR_RETURN_DB"]
 
 
-def ceiling(level, rec):
+def ceiling(level, rec, tapped=None):
     """What the silence clamp holds heard to: the highest level the open gesture may set (None: no level yet)."""
-    options = [v for v in gesture_levels(level, rec) if v is not None]
+    options = [v for v in gesture_levels(level, rec, tapped) if v is not None]
     return max(options) if options else None
 
 
@@ -442,6 +459,7 @@ class Rig:
         self.learned = False
         self.g_rec = None          # the open gesture's last sounded change: (net dB, heard dB right after it)
         self.g_maybe = None        # its last change during a page swap, waiting for the first report (same shape)
+        self.g_tap = None          # what a tap inside it, after its last sounded change, put over the level (#354)
         self.unread_hand = False   # the listener moved Windows and the flow has not read it yet
         self.awaiting = None       # a set that came back 'unknown' and waits for its read-back
         self.cur_readback = None   # the set the current reading is the read-back of
@@ -516,6 +534,19 @@ class Rig:
         if self.swap is None or not self.may_sound(muted, W, pct):
             return None
         return self.swap if self.g_maybe is None else max(self.swap, self.g_maybe[1])
+
+    def tap_floor(self, snap):
+        """What a tap inside the open gesture put over the level (#354), while that gesture is open."""
+        return self.g_tap if snap.gesture is not None else None
+
+    def tap_planned(self, pre, post, actions):
+        """Where a tap planned heard: Windows where it plans from, its Windows part and the gain after it."""
+        W = pre.W
+        if (isinstance(self.awaiting, flow.SetWindows) and self.awaiting.kind in ("step_up", "tap")
+                and W is not None):
+            W = max(W, self.awaiting.target_db)
+        sets = [a for a in actions if isinstance(a, flow.SetWindows)]
+        return W + (sets[0].target_db - sets[0].basis_db if sets else 0.0) + post.gain
 
     def clamp_rec(self, open_gesture):
         """The record the clamps judge an open gesture by: its last sounded change, or with none its last change during
@@ -801,7 +832,7 @@ class Rig:
     def check_call(self, name, args, pre, post, actions, said):
         self.check_actions(name, pre, post, actions, said)
         self.check_gain(post)
-        if name not in ("tick", "adopt", "device", "follow") and not same_levels(pre.levels, post.levels):
+        if name not in ("tick", "adopt", "device", "follow", "key_up") and not same_levels(pre.levels, post.levels):
             self.fail("I3", f"{name} changed the levels {pre.levels} -> {post.levels}")
         if name not in ("tick", "adopt", "follow", "device") and any(
                 isinstance(a, flow.Like) and a.source == "hand" for a in actions):
@@ -933,10 +964,10 @@ class Rig:
         if post.gesture is not None and post.gesture["heard"] is not None and post.gesture["maybe"] is not None:
             self.fail("R3", "a gesture holds a sounded change and one waiting for a page swap's first report at once")
         if post.gesture is None or not post.lead:
-            self.g_rec = self.g_maybe = None
+            self.g_rec = self.g_maybe = self.g_tap = None
             return
         if pre.gesture is None:
-            self.g_rec = self.g_maybe = None
+            self.g_rec = self.g_maybe = self.g_tap = None
         base = pre.W if pre.W is not None else (self.cur_gap[0] if self.late else None)
         if not self.listener_change(name, args) or base is None or post.W is None or abs(post.W - base) <= EPS:
             return
@@ -945,16 +976,19 @@ class Rig:
         rec = (post.W - post.gesture["start_db"], post.W + pre.gain if self.late else post.heard)
         if pre.sounding and not muted:
             self.g_rec = rec
+            self.g_tap = None                   # the hand after a tap sets its own level (#354)
         elif not muted and self.swap is not None:
             # During an in-place page swap, before the new page's first report, nobody knows whether the music sounds:
             # the change waits for that report (the eighth review of #282).
             self.g_maybe = rec
+            if self.g_tap is not None:
+                self.fail("R5", "a change during a page swap in the gesture of an audible tap")
 
     def check_early_settle(self, name, pre, post, actions):
         """R3: a change of lead settles an open gesture at once by its record."""
         if not self.check_settle_likes(name, pre, actions):
             return
-        options = gesture_levels(pre.level, self.g_rec)
+        options = gesture_levels(pre.level, self.g_rec, self.g_tap)
         got = post.levels.get(pre.key)
         if not any((o is None and got is None) or (o is not None and close(got, o, 1e-9)) for o in options):
             self.fail("I3", f"{name} settled the open gesture to the level {got}, expected one of {options}")
@@ -1049,6 +1083,8 @@ class Rig:
             # The record of its last change while the music sounded decides, not Windows at the settle: a raise that
             # went on in silence counts only up to that change, and what was heard then is the level.
             net, heard = rec if rec is not None else (0.0, None)
+            # R5 (#354): a tap inside the gesture after its last sounded change: the gesture sets at least that.
+            tapped = self.g_tap
             # On a threshold within float noise either reading is the contract's: a like is checked like any other.
             near_raise = rec is not None and abs(net - RAISE) < 1e-6
             if rec is not None and (net >= RAISE + 1e-6 or (near_raise and hand)):
@@ -1056,16 +1092,20 @@ class Rig:
                     self.fail("I3", f"a sounded net raise of {net:.3f} dB heard at {heard:.3f} dB must give one hand "
                                     f"like, got {hand}")
                 exp = heard if old is None else max(old, heard)
+                exp = exp if tapped is None else max(exp, tapped)
                 if new is None or not close(new, exp, 1e-9):
-                    self.fail("I3", f"after a raise the level is max(old {old}, heard {heard:.3f}), got {new}")
+                    self.fail("I3", f"after a raise the level is max(old {old}, heard {heard:.3f}, tap {tapped}), "
+                                    f"got {new}")
                 if self.now not in post.raise_times:
                     self.fail("I3", "a settled hand raise is not in raise_times")
                 settled_over = True
             elif hand:
                 self.fail("I3", f"a hand like for a gesture with record {rec}")
             elif rec is not None and net <= -LOWER - 1e-6:
-                if new is None or not close(new, heard, 1e-9):
-                    self.fail("I3", f"after a lowering the level is what was heard, {heard:.3f}, got {new}")
+                exp = heard if tapped is None else max(heard, tapped)
+                if new is None or not close(new, exp, 1e-9):
+                    self.fail("I3", f"after a lowering the level is what was heard, {heard:.3f} (or a tap after it, "
+                                    f"{tapped}), got {new}")
                 settled_over = True
             elif near_raise or (rec is not None and abs(net + LOWER) < 1e-6):
                 settled_over = True
@@ -1083,7 +1123,7 @@ class Rig:
         # failed read left Windows unknown it clamps with the last Windows known, but only while the flow knows the
         # music is silent (not sounding, or muted): music that may sound is not clamped (the sixth review of #282).
         # During an in-place page swap, while the music may sound, heard just before follow() stays.
-        ceil = ceiling(post.level, self.clamp_rec(post.gesture is not None))
+        ceil = ceiling(post.level, self.clamp_rec(post.gesture is not None), self.tap_floor(post))
         swap = self.swap_kept(post.muted, post.W, post.pct)
         W = post.W
         if W is None and self.gap is not None and (not post.sounding or post.muted):
@@ -1099,7 +1139,7 @@ class Rig:
             # no return step (R2, R4).
             options = [pre.gain] + ([min(0.0, pre.gain + restore)] if restore else [])
             if ceil is not None and W is not None:
-                ceils = [v for v in gesture_levels(post.level, self.clamp_rec(post.gesture is not None))
+                ceils = [v for v in gesture_levels(post.level, self.clamp_rec(post.gesture is not None), self.tap_floor(post))
                          if v is not None] or [ceil]
                 if swap is not None:
                     ceils = [max(c, swap) for c in ceils]
@@ -1109,7 +1149,7 @@ class Rig:
                                 f"{[round(g, 4) for g in options]})")
 
     def check_page(self, args, pre, post, actions, said):
-        ceil = ceiling(pre.level, self.clamp_rec(pre.gesture is not None))
+        ceil = ceiling(pre.level, self.clamp_rec(pre.gesture is not None), self.tap_floor(pre))
         # The first report after an in-place page swap's lead entry: the music may have played on, so heard just
         # before follow() stays while it may sound (the seventh review of #282).
         swap = self.swap_kept(pre.muted, pre.W, pre.pct)
@@ -1153,7 +1193,7 @@ class Rig:
             else:
                 silent = not pre.sounding or muted
             options = [pre.gain]
-            ceils = [v for v in gesture_levels(pre.level, self.clamp_rec(pre.gesture is not None))
+            ceils = [v for v in gesture_levels(pre.level, self.clamp_rec(pre.gesture is not None), self.tap_floor(pre))
                      if v is not None]
             swap = self.swap_kept(muted, pre.W, pre.pct)
             if swap is not None:
@@ -1199,7 +1239,7 @@ class Rig:
         the next tick would clamp it (the eleventh review of #282); anything else leaves the gain."""
         if not (pre.W is not None and db > pre.W + EPS + 1e-9 and post.lead and not post.audible):
             return [gain]
-        ceils = [v for v in gesture_levels(post.level, self.clamp_rec(post.gesture is not None)) if v is not None]
+        ceils = [v for v in gesture_levels(post.level, self.clamp_rec(post.gesture is not None), self.tap_floor(post)) if v is not None]
         swap = self.swap_kept(post.muted, post.W, post.pct)
         if swap is not None:
             ceils = [max(c, swap) for c in ceils]
@@ -1223,7 +1263,7 @@ class Rig:
             return
         if not finite(db) or pre.W is None or not (db > pre.W + EPS + 1e-9 and post.lead and not post.audible):
             return
-        ceils = [v for v in gesture_levels(post.level, self.clamp_rec(post.gesture is not None)) if v is not None]
+        ceils = [v for v in gesture_levels(post.level, self.clamp_rec(post.gesture is not None), self.tap_floor(post)) if v is not None]
         if not ceils:
             return
         swap = self.swap_kept(post.muted, post.W, post.pct)
@@ -1270,7 +1310,7 @@ class Rig:
         if not post.lead:
             return
         rec = self.clamp_rec(post.gesture is not None)
-        ceils = [v for v in gesture_levels(post.level, rec) if v is not None]
+        ceils = [v for v in gesture_levels(post.level, rec, self.tap_floor(post)) if v is not None]
         may = (post.sounding or self.swap is not None) and self.may_sound(post.muted, post.W, post.pct)
         if ceils and self.cur_gap is not None and pre.gain is not None and (not self.cur_gap[3] or may):
             planned = self.cur_gap[2] if self.cur_gap[1] else self.cur_gap[0]
@@ -1289,7 +1329,7 @@ class Rig:
         # the music sounded was lost (the sixth review of #282). Then a '' level moves to the new device.
         settles = [None]
         if self.check_settle_likes("device", pre, actions):
-            settles = gesture_levels(pre.level, self.g_rec)
+            settles = gesture_levels(pre.level, self.g_rec, self.g_tap)
         options = []
         for level in settles:
             exp = dict(pre.levels)
@@ -1429,10 +1469,17 @@ class Rig:
             self.fail("R5", f"key_up said {said!r}, yet tap_said is {self.flow.tap_said!r}")
         if self.tap_wait is not None:
             self.tap_wait["last"] = False       # this tap answers for itself
-        levels = gesture_levels(pre.level, self.g_rec if pre.gesture is not None else None)
+        levels = gesture_levels(pre.level, self.g_rec if pre.gesture is not None else None, self.tap_floor(pre))
         errors = [self.tap_error(level, pre, post, actions, said) for level in levels]
         if all(errors):
             self.fail("R5", errors[0])
+        if said == "raised" and post.gesture is not None:
+            # R5 (#354): what the tap put over the level is the least level the open gesture sets, until the hand
+            # changes Windows again while the music sounds.
+            level = levels[errors.index(None)]
+            planned = self.tap_planned(pre, post, actions)
+            if planned > level + EPS:
+                self.g_tap = planned
         sets = [a for a in actions if isinstance(a, flow.SetWindows)]
         if said == "raised" and sets:
             # The like waits for the set's result (check_tap_result).
@@ -1461,7 +1508,7 @@ class Rig:
         gain = self.tap_gain(pre) if pre.gain is not None else None
         heard = W + gain if W is not None and gain is not None else None
         options = raised = None
-        if pre.lead and pre.audible and level is not None and heard < level - AT_LEVEL + 1e-6:
+        if pre.lead and pre.audible and level is not None:
             up, to_gain, to_windows = tap_plan(heard, level, gain)
             if not post.routed or pre.pct >= 100 or self.awaiting is not None:
                 # No Windows part for audio elsewhere, at 100%, or while a set still waits for its read-back.
@@ -1479,20 +1526,19 @@ class Rig:
             expect = {"windows_unknown" if unknown and pre.sounding and not pre.muted else "silent"}
         elif level is None:
             expect = {"no_level"}
-        elif heard >= level - AT_LEVEL + 1e-6:
-            expect = {"at_level"}
         else:
-            # A tap with nothing to raise (the gain at 0 dB and no Windows part) says so (the second review of #285).
+            # A tap with nothing to raise (the gain at 0 dB and no Windows part) says so (the second review of #285);
+            # at or over the level it is TAP_MIN_DB louder like anywhere else (#354).
             expect = {"raised" if r > EPS + 1e-9 else "no_room" for r in raised}
             if any(abs(r - EPS) < 1e-6 for r in raised):
                 expect |= {"raised", "no_room"}
-            if abs(heard - (level - AT_LEVEL)) < 1e-6:
-                expect.add("at_level")
         if said not in expect:
             return f"key_up said {said}, the contract says {sorted(expect)} (heard {heard}, level {level})"
         if said != "raised":
             if sets or likes or not close(post.gain, pre.gain, 1e-9) and post.gain is not None:
                 return f"a tap that said {said} changed something"
+            if not same_levels(pre.levels, post.levels):
+                return f"a tap that said {said} changed the levels {pre.levels} -> {post.levels}"
             if post.raise_times != pre.raise_times:
                 return f"a tap that said {said} counted as a raise"
             if post.pending != pre.pending:
@@ -1505,12 +1551,22 @@ class Rig:
         got = sets[0].target_db - sets[0].basis_db if sets else 0.0
         if not any(abs(got - (o if o > EPS else 0.0)) <= 1e-6 or (abs(o - EPS) < 1e-6) for o in options):
             return f"tap Windows part {got:.4f} dB, expected one of {options}"
+        # R5 (#354): what the tap planned over the level it raised toward becomes the stored level when it is higher
+        # than that; nothing else changes a level. Within float noise of EPS either reading is the contract's.
+        planned = W + got + post.gain
+        exp = [dict(pre.levels)]
+        if planned > level + EPS - 1e-9 and (pre.level is None or planned > pre.level):
+            over = dict(pre.levels)
+            over[pre.key] = planned
+            exp = [over] + (exp if abs(planned - level - EPS) < 1e-9 or abs(planned - (pre.level or 0)) < 1e-9
+                            else [])
+        if not any(same_levels(e, post.levels) for e in exp):
+            return f"a tap planned heard to {planned:.4f} dB over the level {level}: levels {pre.levels} -> " \
+                   f"{post.levels}, expected one of {exp}"
         if sets:
             # Its like comes with the set's result, by what landed (the eleventh review of #282).
             if likes or post.raise_times != pre.raise_times:
                 return f"a tap with a Windows part liked before its set's result: {likes}, {post.raise_times}"
-            if W + got + post.gain > level + TOL:
-                return f"a tap planned to {W + got + post.gain:.4f} dB, over the level {level:.4f} it raises toward"
             return None
         if len(likes) != 1 or likes[0].source != "key" or not close(likes[0].net_db, to_gain, 1e-6):
             return f"a tap gives one key like of what it raised, {to_gain:.4f} dB (planned {up:.4f}), got {likes}"
@@ -1518,8 +1574,6 @@ class Rig:
         if not (close(like.windows_db, W, 1e-6) and close(like.gain_db, post.gain, 1e-6)
                 and close(like.heard_db, W + post.gain, 1e-6)):
             return f"the key like must carry the values after the tap, got {like}"
-        if like.heard_db > level + TOL:
-            return f"a tap planned to {like.heard_db:.4f} dB, over the level {level:.4f} it raises toward"
         if self.now not in post.raise_times:
             return "an effective tap is a raise"
         return None
@@ -2061,7 +2115,7 @@ class Scenarios(unittest.TestCase):
         self.assertAlmostEqual(rig.ep.db, -17.150850, places=5)
         self.assertAlmostEqual(rig.flow.heard_db, -17.150850, places=5)
         self.assertAlmostEqual(like.heard_db, -17.150850, places=5)
-        self.assertEqual(rig.flow.level_db, -10.0, "a tap never sets the level")
+        self.assertEqual(rig.flow.level_db, -10.0, "a tap that stays under the level leaves it")
 
     def test_tap_snaps_the_windows_part_down_to_the_grid(self):
         # Windows -20.25 dB on a 0.75 dB grid, gain -6, level -10: up = 9.039632, the gain takes 6.0 and the
@@ -2079,12 +2133,16 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(rig.tap(), "no_level")
         rig.advance(250)
         self.assertAlmostEqual(rig.flow.level_db, rig.flow.heard_db, places=9, msg="first look: level = heard")
-        self.assertEqual(rig.tap(), "at_level")
+        # At the level a tap is TAP_MIN_DB louder, and that is the new level (#354).
+        level = rig.flow.level_db
+        self.assertEqual(rig.tap(), "raised")
+        self.assertAlmostEqual(rig.flow.level_db, level + TAP_MIN, places=9)
+        self.assertAlmostEqual(rig.flow.heard_db, rig.flow.level_db, places=9)
         rig.failing_reads = False
         rig.top("reading (failed)", "reading", None, None, False, rig.now)
         self.assertEqual(rig.tap(), "windows_unknown", "the music sounds, but Windows is unknown")
         rig.top("reading", "reading", rig.ep.db, rig.ep.pct, rig.ep.muted, rig.now)
-        self.assertEqual(rig.tap(), "at_level")
+        self.assertEqual(rig.tap(), "raised")
         rig.play(False)
         self.assertEqual(rig.tap(), "silent")
         rig.top("reading (failed)", "reading", None, None, False, rig.now)

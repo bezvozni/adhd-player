@@ -951,7 +951,8 @@ class Return(unittest.TestCase):
 
 
 class Tap(unittest.TestCase):
-    """R5: a tap adds a third of what is left up to the level, the gain first; it never sets the level."""
+    """R5: a tap adds a third of what is left up to the level or TAP_MIN_DB, whichever is more, the gain first; what it
+    puts over the level becomes the new level (#354)."""
 
     def test_a_third_of_what_is_left_the_gain_first(self):
         # From the page tests: 40% of the level plus a third of the remaining 60% is 60%, on a linear scale.
@@ -965,7 +966,7 @@ class Tap(unittest.TestCase):
         self.assertEqual(plain(actions), [F.Publish(), F.Like('key', moment_at(1_000), up, -20.0, gain + up,
                                                                -20.0 + (gain + up))])
         self.assertEqual(flow.windows_db, -20.0)
-        self.assertEqual(flow.level_db, -20.0, 'a tap never sets the level')
+        self.assertEqual(flow.level_db, -20.0, 'a tap that stays under the level leaves it')
         self.assertEqual(flow.raise_times, [T0 + 1_000])
 
     def test_windows_takes_what_the_gain_cannot_hold_after_the_gain_is_published(self):
@@ -992,10 +993,11 @@ class Tap(unittest.TestCase):
         done = flow.set_result(of(F.SetWindows, actions)[0], 'moved', -24.0, pct_of(-24.0), T0 + 1_010)
         self.assertEqual(of(F.Like, done), [F.Like('key', moment_at(1_000), 2.0, -24.0, 0.0, -24.0)])
         self.assertEqual(logs('like', done)[0]['net_db'], 2.0)
-        # Less than one increment left for Windows, with the gain at 0 dB: nothing to raise, and said so.
-        flow = leading(gain=0.0, level=-25.5, db=-26.0, pct=40.0, inc=1.0)
+        # Less than one increment for Windows (a 2 dB tap on a 3 dB endpoint), with the gain at 0 dB: nothing to
+        # raise, and said so.
+        flow = leading(gain=0.0, level=-25.5, db=-26.0, pct=40.0, inc=3.0)
         self.assertEqual(flow.key_up(T0 + 1_000), ([], 'no_room'))
-        self.assertEqual((flow.gain_db, flow.raise_times), (0.0, []))
+        self.assertEqual((flow.gain_db, flow.raise_times, flow.level_db), (0.0, [], -25.5))
 
     def test_a_taps_like_and_its_answer_are_what_its_windows_part_really_raised(self):
         # The eleventh review of #282 (probe11 T1): the gain at 0 dB and the level 6 dB over heard at 40%, so the whole
@@ -1068,22 +1070,13 @@ class Tap(unittest.TestCase):
 
     def test_a_tap_whose_windows_part_is_a_hundredth_or_less_sends_no_set(self):
         # The eleventh review of #282: a Windows part of 0.01 dB or less counts as none, so no set goes out for it. With
-        # the gain's room the tap raises that alone. With the gain at 0 dB (on an endpoint with a 0.01 dB increment, so
-        # a tap more than AT_LEVEL_DB under the level can have so small a part), it has nothing to raise and says so.
-        def level_for(up, heard):
-            """The level over heard where a third of what is left up to it is `up` (R5 solved for the level)."""
-            return heard + 20 * math.log10(3 * 10 ** (up / 20) - 2)
-
-        flow = leading(gain=-0.3, level=level_for(0.308, -20.3), db=-20.0, pct=pct_of(-20.0))
-        self.assertAlmostEqual(tap_up(-20.3, flow.level_db), 0.308, places=9)     # the gain 0.3, Windows 0.008
+        # the gain's room the tap raises that alone: here the gain takes 1.992 of the 2 dB tap (#354), Windows 0.008.
+        flow = leading(gain=-1.992, level=-21.5, db=-20.0, pct=pct_of(-20.0))
+        self.assertLess(tap_up(-21.992, flow.level_db), F.TAP_MIN_DB)
         actions, said = flow.key_up(T0 + 1_000)
         self.assertEqual((said, of(F.SetWindows, actions)), ('raised', []))
-        self.assertEqual(of(F.Like, actions), [F.Like('key', moment_at(1_000), 0.3, -20.0, 0.0, -20.0)])
-        flow = leading(gain=0.0, level=level_for(0.018, -20.0), db=-20.0, pct=pct_of(-20.0), inc=0.01)
-        self.assertGreater(flow.level_db + 20.0, F.AT_LEVEL_DB)
-        self.assertAlmostEqual(tap_up(-20.0, flow.level_db), 0.018, places=9)     # snapped down to 0.01
-        self.assertEqual(flow.key_up(T0 + 1_000), ([], 'no_room'))
-        self.assertEqual((flow.gain_db, flow.raise_times, flow.tap_said), (0.0, [], 'no_room'))
+        self.assertEqual(of(F.Like, actions), [F.Like('key', moment_at(1_000), 1.992, -20.0, 0.0, -20.0)])
+        self.assertEqual(flow.level_db, -20.0, 'the level rises to what the tap raised, not what it planned')
         # The same hundredth on the gain's side: a gain part of 0.008 dB, with Windows at 100% for the rest, is nothing.
         flow = leading(gain=-0.008, level=-1.0, db=-3.0, pct=100.0)
         self.assertEqual(flow.key_up(T0 + 1_000), ([], 'no_room'))
@@ -1134,12 +1127,45 @@ class Tap(unittest.TestCase):
                     self.assertEqual(logs('like', actions)[0]['net_db'], raised)
                     self.assertEqual((flow.gain_db, flow.raise_times), (0.0, [T0 + 1_000]))
 
-    def test_at_the_level_nothing(self):
-        self.assertEqual(leading().key_up(T0 + 1), ([], 'at_level'))
-        flow = leading(gain=-6.04)
-        self.assertEqual(flow.key_up(T0 + 1), ([], 'at_level'))
-        self.assertEqual((flow.gain_db, flow.raise_times), (-6.04, []))
-        self.assertEqual(leading(gain=-6.06).key_up(T0 + 1)[1], 'raised')
+    def test_at_the_level_a_tap_raises_it_by_tap_min_db(self):
+        # #354: at the level a tap did nothing («Это твой уровень»), though the gain had 6 dB of room. Now it is
+        # TAP_MIN_DB louder, and that is the listener's new level, so neither the clamp nor a pause takes it back.
+        for gain in (-6.0, -6.04, -6.06):
+            with self.subTest(gain=gain):
+                flow = leading(gain=gain)
+                heard = flow.heard_db
+                actions, said = flow.key_up(T0 + 1)
+                self.assertEqual(said, 'raised')
+                self.assertAlmostEqual(flow.heard_db, heard + F.TAP_MIN_DB, places=12)
+                self.assertEqual(flow.level_db, flow.heard_db)
+                self.assertEqual(logs('level', actions), [{'from_db': -16.0, 'to_db': flow.heard_db}])
+                self.assertEqual(of(F.Like, actions), [F.Like('key', moment_at(1), F.TAP_MIN_DB, -10.0, gain + 2.0,
+                                                               flow.heard_db)])
+                flow.page(False, {**MOMENT, 'playing': False}, flow.gain_db, True, T0 + 1_000)
+                flow.tick(T0 + 1_250)
+                self.assertEqual(flow.heard_db, flow.level_db, 'the silence clamp keeps the tap')
+
+    def test_from_the_live_state_every_tap_is_louder_until_the_system_maximum(self):
+        # The live log of 2026-12-31 (#354): the level -3.765 dB, the gain -0.352 dB, Windows 79.112% (-3.5 dB). Each
+        # tap now raises 2 dB until the gain is at 0 dB and Windows at 100%; then it says no_room, «Громче некуда».
+        flow = leading(gain=-0.352, level=-3.765, db=-3.5, pct=79.112)
+        heard = [flow.heard_db]
+        said = []
+        for n in range(4):
+            now = T0 + 1_000 * (n + 1)
+            actions, s_ = flow.key_up(now)
+            said.append(s_)
+            for action in of(F.SetWindows, actions):
+                top = min(0.0, action.target_db)                 # this endpoint's top is 0 dB, at 100%
+                flow.set_result(action, 'moved', top, 100.0 if top >= 0.0 else pct_of(top), now + 10)
+            heard.append(flow.heard_db)
+            self.assertLessEqual(flow.heard_db, flow.level_db + 1e-9)
+        self.assertEqual(said, ['raised', 'raised', 'no_room', 'no_room'])
+        self.assertAlmostEqual(heard[1] - heard[0], F.TAP_MIN_DB, places=9)
+        self.assertEqual((flow.gain_db, flow.windows_db, flow.windows_pct, flow.heard_db), (0.0, 0.0, 100.0, 0.0))
+        # The second tap asked Windows 0.148 dB past its top; the level is what the tap planned, a ceiling the music
+        # stays under.
+        self.assertAlmostEqual(flow.level_db, heard[0] + 2 * F.TAP_MIN_DB, places=9)
 
     def test_nothing_while_silent(self):
         paused_unknown = leading(gain=-10.0, sounding=False)
@@ -1213,24 +1239,40 @@ class Tap(unittest.TestCase):
         # The review of #282 (P4): the listener lowers Windows 3 dB while the music plays, then taps half a second
         # later. The lowering will set the level to what they hear, so the tap is at the level: planned against the
         # old level it would raise heard over the new one, and the next silence would take the tap back.
+        # Since #354 the tap raises TAP_MIN_DB from that lower level, and the gesture settles at what the tap made.
         flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
         flow.reading(-13.0, 49.5, False, T0 + 1_000)               # heard -19 (inside the home band: no return)
-        self.assertEqual(flow.key_up(T0 + 1_500), ([], 'at_level'))
+        actions, said = flow.key_up(T0 + 1_500)
+        self.assertEqual((said, flow.gain_db, flow.heard_db), ('raised', -4.0, -17.0))
+        self.assertEqual(logs('level', actions), [], 'the stored level is higher still; the gesture keeps the tap')
         done = flow.tick(T0 + 5_000)
-        self.assertEqual(logs('level', done), [{'from_db': -16.0, 'to_db': -19.0}])
-        self.assertEqual((flow.level_db, flow.heard_db), (-19.0, -19.0))
-        flow.page(False, {**MOMENT, 'pos': 170.0, 'playing': False}, -6.0, True, T0 + 7_000)    # the track ends
+        self.assertEqual(logs('level', done), [{'from_db': -16.0, 'to_db': -17.0}])
+        self.assertEqual((flow.level_db, flow.heard_db), (-17.0, -17.0))
+        flow.page(False, {**MOMENT, 'pos': 170.0, 'playing': False}, -4.0, True, T0 + 7_000)    # the track ends
         flow.tick(T0 + 7_250)
-        flow.page(True, {**MOMENT, 'videoId': 'track-b', 'pos': 0.0}, -6.0, True, T0 + 7_500)
-        self.assertEqual((flow.level_db, flow.heard_db), (-19.0, -19.0), 'the gap between tracks takes nothing back')
+        flow.page(True, {**MOMENT, 'videoId': 'track-b', 'pos': 0.0}, -4.0, True, T0 + 7_500)
+        self.assertEqual((flow.level_db, flow.heard_db), (-17.0, -17.0), 'the gap between tracks takes nothing back')
+
+    def test_a_hand_lowering_after_a_tap_in_the_same_gesture_still_sets_the_lower_level(self):
+        # #354: what a tap sets inside an open gesture holds only until the hand changes Windows again while the music
+        # sounds; a lowering after the tap sets the lower level.
+        flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
+        flow.reading(-13.0, 49.5, False, T0 + 1_000)               # heard -19
+        flow.key_up(T0 + 1_500)                                     # heard -17, the gesture's least level
+        flow.reading(-14.5, 49.2, False, T0 + 2_000)               # the hand again: heard -18.5
+        done = flow.tick(T0 + 6_500)
+        self.assertEqual(logs('level', done), [{'from_db': -16.0, 'to_db': -18.5}])
+        self.assertEqual((flow.level_db, flow.heard_db), (-18.5, -18.5))
 
     def test_a_tap_right_after_a_hand_raise(self):
         # A raise over the level: heard is at the level the raise will set, so the tap is at the level.
+        # Since #354 the tap is TAP_MIN_DB over that, and the settle keeps it.
         flow = leading(gain=-6.0, level=-16.0, db=-10.0, pct=50.0)
         flow.reading(-8.0, 50.5, False, T0 + 1_000)                # heard -14
-        self.assertEqual(flow.key_up(T0 + 1_500), ([], 'at_level'))
+        self.assertEqual(flow.key_up(T0 + 1_500)[1], 'raised')
+        self.assertEqual((flow.level_db, flow.heard_db), (-12.0, -12.0))
         flow.tick(T0 + 5_000)
-        self.assertEqual((flow.level_db, flow.heard_db), (-14.0, -14.0))
+        self.assertEqual((flow.level_db, flow.heard_db), (-12.0, -12.0))
         # A raise that stays under a level the drain left behind: the raise keeps the old level (R3), so the tap
         # raises toward it, and neither the settle nor a pause takes the tap back.
         flow = leading(gain=-21.4, level=-8.51, db=db_of(50), pct=50.0)
@@ -1250,8 +1292,9 @@ class Tap(unittest.TestCase):
 
     def test_a_tap_while_a_raise_waits_for_its_read_back_plans_from_where_the_raise_put_windows(self):
         # The review of #282 (P1): an up step's set came back 'unknown', and heard is 0.04 dB under the level. Windows
-        # is where the step put it, so the tap is at the level; planned from the value read before the step it raised
-        # the gain, and the read-back left heard over the level.
+        # is where the step put it, so the tap plans from there; planned from the value read before the step it raised
+        # the gain too far, and the read-back left heard over the level. Since #354 the tap is TAP_MIN_DB over where
+        # the step put Windows, and that is the level the read-back keeps.
         for inc in (0.0, 1.0):
             with self.subTest(inc=inc):
                 flow = leading(gain=-6.0, level=-19.96, db=-14.0, pct=pct_of(-14.0), inc=inc)
@@ -1259,10 +1302,12 @@ class Tap(unittest.TestCase):
                 report(flow, T0 + 300)
                 step = of(F.SetWindows, flow.tick(T0 + 500))[0]
                 flow.set_result(step, 'unknown', None, None, T0 + 510)
-                self.assertEqual(flow.key_up(T0 + 600), ([], 'at_level'))
+                planned = step.target_db + flow.gain_db + F.TAP_MIN_DB
+                self.assertEqual(flow.key_up(T0 + 600)[1], 'raised')
                 flow.reading(step.target_db, pct_of(step.target_db), False, T0 + 700)     # its read-back
-                self.assertAlmostEqual(flow.heard_db, -20.0, places=12)
-                self.assertLessEqual(flow.heard_db, flow.level_db)
+                self.assertAlmostEqual(flow.heard_db, -18.0, places=12)
+                self.assertAlmostEqual(flow.heard_db, planned, places=12)
+                self.assertLessEqual(flow.heard_db, flow.level_db + 1e-12)
         # The gain was at 0 dB before the step, so the tap's raise needs Windows too; while the step waits for its
         # read-back the tap has no Windows part, and its gain part is planned from where the step put Windows. The
         # like is the 0.5 dB the gain took, not the 1.1 dB planned (the second review of #285).
@@ -1725,9 +1770,13 @@ class SetResults(unittest.TestCase):
         flow.set_result(tap, 'unknown', None, None, T0 + 1_010)
         flow.reading(None, None, False, T0 + 1_020)
         landed = db_of(math.ceil(pct_of(tap.target_db)))                 # whole percent, rounding up
-        self.assertGreater(landed - tap.target_db, 1.0)
+        self.assertGreater(landed - tap.target_db, 0.5)
+        # #354: nobody saw the tap's part land, so the level it planned stays (it may have landed), and the first
+        # known reading takes off all beyond it.
+        self.assertAlmostEqual(flow.level_db, tap.target_db, places=12)
         done = flow.reading(landed, pct_of(landed), False, T0 + 5_000)
-        self.assertAlmostEqual(flow.heard_db, db0 + 0.6, places=12)
+        self.assertAlmostEqual(flow.heard_db, tap.target_db, places=12)
+        self.assertLessEqual(flow.heard_db, flow.level_db + 1e-12)
         self.assertEqual((flow.gesture, logs('clamp', done)[0]['why']), (None, 'windows known'))
         db0 = db_of(30)
         flow = leading(gain=-6.0, level=db0 - 6.0, db=db0, pct=30.0)
@@ -1786,7 +1835,8 @@ class SetResults(unittest.TestCase):
                 self.assertEqual(of(F.Like, done), [F.Like('key', moment_at(1_000), tap.target_db - tap.basis_db,
                                                            tap.target_db, 0.0, tap.target_db)])
                 done = flow.tick(T0 + 5_100)
-                self.assertEqual((of(F.Like, done), flow.level_db), ([], db0 + 0.6))
+                self.assertEqual(of(F.Like, done), [])
+                self.assertAlmostEqual(flow.level_db, tap.target_db, places=12)   # #354: the 2 dB tap's level
         db0 = db_of(40)
         for inc, grid in ((0.03125, 1), (0.0, 2)):
             with self.subTest(kind='step_up', inc=inc, grid=grid):
@@ -3405,12 +3455,12 @@ class FlyoutRegressions(unittest.TestCase):
         self.assertLess(flow.heard_db, -6.0)
 
     def test_the_clipped_flyout_at_100_percent(self):
-        # At 100% Volume Up is clipped, so the flyout leaves Windows 2 points (0.3 dB) lower. The tap itself does
-        # nothing at the level. Draft PR #276 kept the level at 0 dB here because it applied RAISE_DB to lowerings;
+        # At 100% Volume Up is clipped, so the flyout leaves Windows 2 points (0.3 dB) lower. The tap itself has
+        # nothing to raise (#354: no_room, «Громче некуда»). Draft PR #276 kept the level at 0 dB here because it applied RAISE_DB to lowerings;
         # R3 (the owner 2026-12-30, #104) makes a net lowering of 0.05 dB or more the level, so the level follows the
         # 0.3 dB Windows really lost and never stays above what is heard. It is still no like and no raise.
         flow = self.start(100.0, 0.0, 0.0)
-        self.assertEqual(flow.key_up(T0 + 1_000), ([], 'at_level'))
+        self.assertEqual(flow.key_up(T0 + 1_000), ([], 'no_room'))
         done = flow.reading(db_of(98), 98.0, False, T0 + 1_200)
         done += flow.tick(T0 + 5_200)
         self.assertEqual(of(F.Like, done), [])

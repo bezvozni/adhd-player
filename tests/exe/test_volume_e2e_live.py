@@ -5,8 +5,8 @@ why it is built that way.
 
 The rules are the owner's: every automatic change is inaudible and the player is never louder than the listener's
 level (2026-12-04, dev/SPEC.md H3); the listener sets the level with the Windows volume, and a raise while the music
-plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a third of what is left and never
-sets it (2026-12-08); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
+plays never lowers it (2026-12-30, #104); a key tap raises by a third of what is left up to the level or by 2 dB,
+whichever is more, and what it puts over the level becomes the level (2026-12-08, #354); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
 numbers come from the design on #280.
 
 This file landed before the new volume module, so it ran against the page's own volume flow and the old keys first.
@@ -287,21 +287,24 @@ class VolumeRules(unittest.TestCase):
                 self.assertTrue(wanted - 0.25 <= heard <= wanted + 0.25, f"the first tap took what is heard to "
                                 f"{heard:.2f} dB, not a third of what is left up to the level ({wanted:.2f} dB). "
                                 + self.why())
-            self.assertGreater(heard, before + 0.2, f"tap {number} did not raise what is heard. " + self.why())
-            self.assertLessEqual(heard, level + 0.05, f"tap {number} went above the listener's level. " + self.why())
+            # Every tap is audible, at least 2 dB (#354); near the level that goes over it, and the level follows.
+            self.assertGreater(heard, before + e2e.TAP_MIN_DB - 0.25, f"tap {number} raised what is heard less than "
+                               f"{e2e.TAP_MIN_DB} dB. " + self.why())
+            self.assertLessEqual(heard, self.level() + 0.05, f"tap {number} went above the listener's level. "
+                                 + self.why())
 
     # After taps, a Windows change that comes back, 2 points up and back with the middle held a second so that any
     # reader sees it, leaves the level: its net is zero (R3 of #280: only a net raise of 0.5 dB or more, or a net
-    # lowering, sets it), and taps never set it (R5). The old keys made such a pair after every tap, a volume-up and a
+    # lowering, sets it). Taps may raise the level (R5, #354), so it is read after them. The old keys made such a pair after every tap, a volume-up and a
     # volume-down press for Windows' flyout less than a millisecond apart, and the page's own flow before #285 took a
     # change it read between them for the listener's hand. The keys press no Windows key since #286, so the case
     # makes the change itself.
     @start(windows=50, gain=-12)
     def test_a2_after_taps_a_windows_change_that_comes_back_leaves_the_level(self):
-        level = self.level()
         for _ in range(5):
             self.tap()
             self.wait(0.7)
+        level = self.level()
         begin = self.by_hand((52, 1.0), (50, 0))
         went = [e for e in self.observer.events(begin) if abs(e["scalar"] - 0.52) < 0.006]
         self.assertTrue(went and self.observer.wait_scalar(0.5, 2), "the change by hand did not reach Windows. "
@@ -324,7 +327,7 @@ class VolumeRules(unittest.TestCase):
         self.assertGreater(self.heard(), heard + 1.0, "the tap did not reach the page. " + self.why())
         self.assertEqual(self.observer.events(down - EVENT_MARGIN_S, up + 1.0), [], B_RULE + ". " + self.why())
 
-    # At 100% Windows and full gain the music is at the level, so a tap raises nothing and lowers nothing (R5): no
+    # At 100% Windows and full gain nothing can rise, so a tap raises nothing and lowers nothing (R5, no_room): no
     # Windows Volume key press, which at 100% left Windows at 98% with the old keys and set a lower level, and no level
     # moved by the taps. The taps come within a few seconds of the first sound, before the first drain step gives the
     # return to 50% room for a step of its own.
