@@ -1,12 +1,14 @@
 // The checks the prototype must pass on a real Windows desktop (a CI runner): the display shows over another window
-// and never takes the focus or a click, a XAML edit applies while it runs, and what it looked like (screenshots).
-// C# 5 only.
+// and never takes the focus or a click, it follows a DPI change, a XAML edit applies while it runs, how smooth and
+// cheap its motion is, and what it looked like (screenshots). C# 5 only.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -29,6 +31,8 @@ namespace AdhdPlayer.Native
 
         static void Note(string text) { lines.Add("NOTE " + text); }
 
+        static string F(double v) { return v.ToString("0.##", CultureInfo.InvariantCulture); }
+
         public static int Run(string dir)
         {
             Directory.CreateDirectory(dir);
@@ -39,6 +43,9 @@ namespace AdhdPlayer.Native
 
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Note(".NET " + Environment.Version + ", Windows " + Environment.OSVersion.Version + ", render tier " + (RenderCapability.Tier >> 16));
+            bool follows;
+            AppContext.TryGetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", out follows);
+            Check("WPF is told to follow DPI changes, with no .config file", !follows, "DoNotScaleForDpiChanges=" + follows);
 
             // The window under the display: a normal window that has the focus, as a browser or an editor would.
             var below = new Window
@@ -64,77 +71,123 @@ namespace AdhdPlayer.Native
             glide.Step(state, 0);
             var watcher = Program.Watch(look, delegate { osd.Swap(); look.Root.UpdateLayout(); look.Show(glide, "Громче"); });
             GC.KeepAlive(watcher);
+            Func<IntPtr> belowHandle = () => new WindowInteropHelper(below).Handle;
+            Func<IntPtr> osdHandle = () => new WindowInteropHelper(osd).Handle;
+            Func<Matrix> device = () => PresentationSource.FromVisual(osd).CompositionTarget.TransformToDevice;
 
-            var steps = new Queue<Action>();
-            steps.Enqueue(delegate
+            // Each step runs after the delay before it, in order.
+            var steps = new Queue<KeyValuePair<int, Action>>();
+            Action<int, Action> then = (ms, step) => steps.Enqueue(new KeyValuePair<int, Action>(ms, step));
+
+            then(900, delegate
             {
-                IntPtr belowHandle = new WindowInteropHelper(below).Handle;
-                Check("the window below has the focus before the display shows", Win.GetForegroundWindow() == belowHandle, "");
+                Check("the window below has the focus before the display shows", Win.GetForegroundWindow() == belowHandle(), "");
                 osd.Opacity = 1;
                 osd.Show();
                 look.Show(glide, "Громче");
                 Win.ToTop(osd);
             });
-            steps.Enqueue(delegate
+            then(900, delegate
             {
-                IntPtr belowHandle = new WindowInteropHelper(below).Handle, osdHandle = new WindowInteropHelper(osd).Handle;
-                Check("the display did not take the focus", Win.GetForegroundWindow() == belowHandle,
-                      "foreground " + Win.GetForegroundWindow() + ", below " + belowHandle + ", display " + osdHandle);
-                int ex = Win.GetWindowLong(osdHandle, Win.GWL_EXSTYLE);
+                Check("the display did not take the focus", Win.GetForegroundWindow() == belowHandle(),
+                      "foreground " + Win.GetForegroundWindow() + ", below " + belowHandle() + ", display " + osdHandle());
+                int ex = Win.GetWindowLong(osdHandle(), Win.GWL_EXSTYLE);
                 Check("the display passes clicks through", (ex & Win.WS_EX_TRANSPARENT) != 0, "exstyle 0x" + ex.ToString("x"));
                 Check("the display never activates", (ex & Win.WS_EX_NOACTIVATE) != 0, "");
                 Check("the display has no taskbar button or Alt+Tab entry", (ex & Win.WS_EX_TOOLWINDOW) != 0, "");
                 Check("the display is topmost", (ex & Win.WS_EX_TOPMOST) != 0, "");
                 Check("the display is per-pixel transparent", (ex & Win.WS_EX_LAYERED) != 0, "");
+                Check("the display is per-monitor DPI aware (v2) with no manifest",
+                      Win.AreDpiAwarenessContextsEqual(Win.GetWindowDpiAwarenessContext(osdHandle()), Win.PER_MONITOR_AWARE_V2), "");
 
-                var device = PresentationSource.FromVisual(osd).CompositionTarget.TransformToDevice;
+                var m = device();
                 var centre = new Win.POINT
                 {
-                    X = (int)Math.Round((osd.Left + osd.ActualWidth / 2) * device.M11),
-                    Y = (int)Math.Round((osd.Top + osd.ActualHeight / 2) * device.M22),
+                    X = (int)Math.Round((osd.Left + osd.ActualWidth / 2) * m.M11),
+                    Y = (int)Math.Round((osd.Top + osd.ActualHeight / 2) * m.M22),
                 };
                 IntPtr hit = Win.GetAncestor(Win.WindowFromPoint(centre), 2 /* GA_ROOT */);
-                Check("a click on the display lands in the window below", hit == belowHandle,
+                Check("a click on the display lands in the window below", hit == belowHandle(),
                       "at " + centre.X + "," + centre.Y + " the window is " + hit);
-                Note("display at " + osd.Left + "," + osd.Top + " size " + osd.ActualWidth + "x" + osd.ActualHeight + " DIP, scale " + device.M11);
-                Shot(osd, device, 40, Path.Combine(dir, "osd-on-desktop.png"));
+                Note("display at " + F(osd.Left) + "," + F(osd.Top) + " size " + F(osd.ActualWidth) + "x" + F(osd.ActualHeight) + " DIP, scale " + F(m.M11));
+                Shot(osd, m, 40, Path.Combine(dir, "osd-on-desktop.png"));
+                Screen(Path.Combine(dir, "desktop-full.png"));
                 Program.Save(look.Root, 2, Path.Combine(dir, "osd-2x.png"));
+
+                // A move to a 150 % monitor, as Windows announces it: WM_DPICHANGED with the new DPI and a suggested rectangle.
+                Win.RECT r;
+                Win.GetWindowRect(osdHandle(), out r);
+                var suggested = new Win.RECT { Left = r.Left, Top = r.Top, Right = r.Left + (r.Right - r.Left) * 3 / 2, Bottom = r.Top + (r.Bottom - r.Top) * 3 / 2 };
+                Win.SendMessage(osdHandle(), 0x02E0 /* WM_DPICHANGED */, new IntPtr((144 << 16) | 144), ref suggested);
+            });
+            then(900, delegate
+            {
+                var dpi = VisualTreeHelper.GetDpi(osd);
+                Win.RECT r;
+                Win.GetWindowRect(osdHandle(), out r);
+                double width = r.Right - r.Left;
+                Check("on a 150 % monitor the display draws at 150 %", Math.Abs(dpi.DpiScaleX - 1.5) < 0.01, "scale " + F(dpi.DpiScaleX));
+                Check("on a 150 % monitor the display is 1.5 times as many pixels wide", Math.Abs(width - osd.ActualWidth * 1.5) <= 2,
+                      F(width) + " px for " + F(osd.ActualWidth) + " DIP");
+                Shot(osd, device(), 40, Path.Combine(dir, "osd-at-150.png"));
+                Win.GetWindowRect(osdHandle(), out r);
+                var back = new Win.RECT { Left = r.Left, Top = r.Top, Right = r.Left + (r.Right - r.Left) * 2 / 3, Bottom = r.Top + (r.Bottom - r.Top) * 2 / 3 };
+                Win.SendMessage(osdHandle(), 0x02E0, new IntPtr((96 << 16) | 96), ref back);
+                osd.Place();
 
                 // Live edit: the heard colour changes in the file; the running display takes it without a restart.
                 var text = File.ReadAllText(Path.Combine(edit, "osd.xaml"), Encoding.UTF8);
                 Check("the look names its heard colour", text.Contains("#FFAD74"), "");
                 File.WriteAllText(Path.Combine(edit, "osd.xaml"), text.Replace("#FFAD74", "#7CD992"), new UTF8Encoding(false));
             });
-            steps.Enqueue(delegate { });   // the watcher's reload comes on this dispatcher
-            steps.Enqueue(delegate
+            then(1200, delegate
             {
                 var heard = look.Root.FindName("Heard") as Border;
                 var brush = heard == null ? null : heard.Background as SolidColorBrush;
                 Check("a saved XAML edit applies while it runs", brush != null && brush.Color == Color.FromRgb(0x7c, 0xd9, 0x92),
                       brush == null ? "no Heard border" : "Heard is " + brush.Color);
                 Check("the display still shows the edited look", osd.Content == look.Root, "");
-                var device = PresentationSource.FromVisual(osd).CompositionTarget.TransformToDevice;
-                Shot(osd, device, 40, Path.Combine(dir, "osd-after-edit.png"));
+                Check("back on a 100 % monitor", Math.Abs(VisualTreeHelper.GetDpi(osd).DpiScaleX - 1) < 0.01, "");
+                Shot(osd, device(), 40, Path.Combine(dir, "osd-after-edit.png"));
                 // A broken edit keeps the look that was there.
                 File.WriteAllText(Path.Combine(edit, "osd.xaml"), "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Broken", new UTF8Encoding(false));
             });
-            steps.Enqueue(delegate { });
-            steps.Enqueue(delegate
+            Perf perf = null;
+            then(1200, delegate
             {
                 Check("a broken XAML edit keeps the look that was there", osd.Content == look.Root && look.Error != null,
                       look.Error == null ? "no error recorded" : look.Error.GetType().Name);
-                Check("the display still did not take the focus", Win.GetForegroundWindow() == new WindowInteropHelper(below).Handle, "");
+                perf = new Perf(look, state);   // five seconds of the scale moving all the time
+            });
+            then(5200, delegate
+            {
+                perf.Stop();
+                Note(perf.Report());
+                Check("the moving display keeps at least 30 frames a second", perf.MedianMs < 34, "median " + F(perf.MedianMs) + " ms");
+                Check("the moving display costs under half a core", perf.CpuShare < 0.5, F(perf.CpuShare * 100) + " %");
+                Check("the display still did not take the focus", Win.GetForegroundWindow() == belowHandle(), "");
                 app.Shutdown();
             });
 
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
-            timer.Tick += delegate
+            var timer = new DispatcherTimer();
+            Action next = null;
+            next = delegate
             {
-                if (steps.Count == 0) { timer.Stop(); return; }
-                try { steps.Dequeue()(); }
-                catch (Exception e) { Check("step ran", false, e.ToString()); app.Shutdown(); }
+                if (steps.Count == 0) return;
+                var step = steps.Dequeue();
+                timer.Interval = TimeSpan.FromMilliseconds(step.Key);
+                EventHandler tick = null;
+                tick = delegate
+                {
+                    timer.Stop();
+                    timer.Tick -= tick;
+                    try { step.Value(); next(); }
+                    catch (Exception e) { Check("step ran", false, e.ToString()); app.Shutdown(); }
+                };
+                timer.Tick += tick;
+                timer.Start();
             };
-            timer.Start();
+            next();
             app.Run();
 
             Check("all steps ran", steps.Count == 0, steps.Count + " left");
@@ -143,11 +196,67 @@ namespace AdhdPlayer.Native
             return failed == 0 ? 0 : 2;
         }
 
-        // What is really on the screen around the display: Windows composes the layered window over the one below.
-        static void Shot(Window w, Matrix device, int margin, string path)
+        // The scale moving on every frame (the gain swinging), with the frame times WPF reports and the CPU it costs.
+        sealed class Perf
         {
-            int x = (int)Math.Round(w.Left * device.M11) - margin, y = (int)Math.Round(w.Top * device.M22) - margin;
-            int width = (int)Math.Round(w.ActualWidth * device.M11) + 2 * margin, height = (int)Math.Round(w.ActualHeight * device.M22) + 2 * margin;
+            readonly List<double> gaps = new List<double>();
+            readonly Look look;
+            readonly VolumeState state;
+            readonly Glide glide = new Glide();
+            readonly Stopwatch clock = Stopwatch.StartNew();
+            readonly TimeSpan cpu0 = Process.GetCurrentProcess().TotalProcessorTime;
+            double last = -1;
+            public double MedianMs, P95Ms, CpuShare;
+
+            public Perf(Look look, VolumeState state)
+            {
+                this.look = look;
+                this.state = state.Copy();
+                CompositionTarget.Rendering += Frame;
+            }
+
+            void Frame(object sender, EventArgs e)
+            {
+                double t = ((RenderingEventArgs)e).RenderingTime.TotalMilliseconds;
+                if (last >= 0 && t > last) gaps.Add(t - last);
+                last = t;
+                state.GainDb = -12 + 9 * Math.Sin(clock.Elapsed.TotalMilliseconds / 400.0);
+                glide.Step(state, 16);
+                look.Show(glide, "Громче");
+            }
+
+            public void Stop()
+            {
+                CompositionTarget.Rendering -= Frame;
+                double seconds = clock.Elapsed.TotalSeconds;
+                CpuShare = (Process.GetCurrentProcess().TotalProcessorTime - cpu0).TotalSeconds / seconds;
+                var sorted = gaps.OrderBy(g => g).ToList();
+                MedianMs = sorted.Count == 0 ? double.NaN : sorted[sorted.Count / 2];
+                P95Ms = sorted.Count == 0 ? double.NaN : sorted[(int)(sorted.Count * 0.95)];
+            }
+
+            public string Report()
+            {
+                return string.Format(CultureInfo.InvariantCulture, "motion for 5 s: {0} frames, median {1:0.0} ms, p95 {2:0.0} ms, CPU {3:0.0} % of one core ({4} cores)",
+                                     gaps.Count + 1, MedianMs, P95Ms, CpuShare * 100, Environment.ProcessorCount);
+            }
+        }
+
+        // What is really on the screen around the display: Windows composes the layered window over the one below.
+        static void Shot(Window w, Matrix unused, int margin, string path)
+        {
+            Win.RECT r;
+            Win.GetWindowRect(new WindowInteropHelper(w).Handle, out r);
+            Capture(r.Left - margin, r.Top - margin, r.Right - r.Left + 2 * margin, r.Bottom - r.Top + 2 * margin, path);
+        }
+
+        static void Screen(string path)
+        {
+            Capture(0, 0, GetSystemMetrics(0), GetSystemMetrics(1), path);
+        }
+
+        static void Capture(int x, int y, int width, int height, string path)
+        {
             using (var bitmap = new Drawing.Bitmap(width, height))
             {
                 using (var g = Drawing.Graphics.FromImage(bitmap))
@@ -161,9 +270,9 @@ namespace AdhdPlayer.Native
             }
         }
 
-        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
-        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
-        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
-        static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int op);
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+        [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int op);
     }
 }

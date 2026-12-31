@@ -7,7 +7,7 @@ cd /d "%~dp0"
 set FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 set TARGET=winexe
 if /i "%1"=="exe" set TARGET=exe
-"%FW%\csc.exe" /nologo /langversion:5 /target:%TARGET% /platform:x64 /optimize+ /out:VolumeScale.exe /win32manifest:app.manifest ^
+"%FW%\csc.exe" /nologo /langversion:5 /target:%TARGET% /platform:x64 /optimize+ /out:VolumeScale.exe ^
   /reference:"%FW%\WPF\PresentationFramework.dll" /reference:"%FW%\WPF\PresentationCore.dll" ^
   /reference:"%FW%\WPF\WindowsBase.dll" /reference:"%FW%\System.Xaml.dll" ^
   /reference:System.Core.dll /reference:System.Xml.dll /reference:System.Web.Extensions.dll /reference:System.Drawing.dll ^

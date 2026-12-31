@@ -54,6 +54,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
+
 namespace AdhdPlayer.Native
 {
     // What the volume owner publishes (volume/owner.py _publish), the fields the scale needs.
@@ -61,7 +63,7 @@ namespace AdhdPlayer.Native
     {
         public double WindowsPct = double.NaN;
         public double WindowsDb = double.NaN;
-        public double GainDb;
+        public double GainDb = double.NaN;     // null while the owner follows (no lead): then only the Windows part shows
         public double LevelDb = double.NaN;
         public bool Muted;
         public bool Sounding;
@@ -85,7 +87,7 @@ namespace AdhdPlayer.Native
         {
             windows = Clamp(WindowsPct / 100.0);
             double per = pageFormula ? 20.0 : Taper;
-            heard = Clamp(WindowsPct / 100.0 * Math.Pow(10, Math.Min(0, GainDb) / per));
+            heard = double.IsNaN(GainDb) ? double.NaN : Clamp(WindowsPct / 100.0 * Math.Pow(10, Math.Min(0, GainDb) / per));
             level = double.IsNaN(LevelDb) || !Known ? double.NaN : Clamp(WindowsPct / 100.0 * Math.Pow(10, (LevelDb - WindowsDb) / per));
         }
 
@@ -95,7 +97,7 @@ namespace AdhdPlayer.Native
     // The values on screen glide to the state's: an exponential approach, the same for every frame rate.
     sealed class Glide
     {
-        public double Windows, Heard, Level = double.NaN;
+        public double Windows, Heard = double.NaN, Level = double.NaN;
         public bool Motion = true, PageFormula;
         const double TauMs = 90;
 
@@ -106,7 +108,8 @@ namespace AdhdPlayer.Native
             double windows, heard, level;
             s.Marks(PageFormula, out windows, out heard, out level);
             Windows = Toward(Windows, windows, k, ref moving);
-            Heard = Toward(Heard, heard, k, ref moving);
+            if (double.IsNaN(heard)) Heard = double.NaN;
+            else Heard = double.IsNaN(Heard) ? heard : Toward(Heard, heard, k, ref moving);
             if (double.IsNaN(level)) Level = double.NaN;
             else Level = double.IsNaN(Level) ? level : Toward(Level, level, k, ref moving);
             return moving;
@@ -257,7 +260,8 @@ namespace AdhdPlayer.Native
             double width = track.ActualWidth;
             if (width <= 0) { track.UpdateLayout(); width = track.ActualWidth; }
             windows.Width = Math.Round(g.Windows * width, 2);
-            heard.Width = Math.Round(g.Heard * width, 2);
+            heard.Visibility = double.IsNaN(g.Heard) ? Visibility.Collapsed : Visibility.Visible;
+            if (!double.IsNaN(g.Heard)) heard.Width = Math.Round(g.Heard * width, 2);
             if (home != null) Canvas.SetLeft(home, 0.5 * width - home.Width / 2);
             if (level != null)
             {
@@ -282,6 +286,13 @@ namespace AdhdPlayer.Native
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        public static readonly IntPtr PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+        [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref RECT l);
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 
         // The display is an indicator: it takes no click (WS_EX_TRANSPARENT passes the mouse to the window below), no
@@ -344,7 +355,7 @@ namespace AdhdPlayer.Native
         readonly Action<VolumeState, string> changed;   // the state, and a word for the display when a key did something
         Thread thread;
         int raises = -1;
-        bool holding;
+        double lastPct = double.NaN;
 
         public LiveSource(Action<VolumeState, string> changed) { this.changed = changed; }
 
@@ -395,19 +406,20 @@ namespace AdhdPlayer.Native
             s.WindowsPct = Num(d, "windowsPct");
             s.WindowsDb = Num(d, "windowsDb");
             s.GainDb = Num(d, "gainDb");
-            if (double.IsNaN(s.GainDb)) s.GainDb = 0;
             s.LevelDb = Num(d, "levelDb");
             s.Muted = Bool(d, "muted");
             s.Sounding = Bool(d, "sounding");
             s.Holding = Bool(d, "gesture");
             int now = Count(d, "raiseTimes");
-            // The state says that a raise happened (raiseTimes grew) and that the key is held (gesture), not the keys'
-            // own answer («Громче некуда», «Музыка не играет»): those come back only in the /api/cmd reply to keys.py.
+            // The state tells only part of what the keys did (the plan's first worker step publishes the keys' answer):
+            // a raise adds to raiseTimes; a hold or a hand change shows as Windows moving while a gesture is open.
+            // «Громче некуда», «Музыка не играет» and a tap that changed nothing come back only to keys.py today.
             string word = null;
             if (raises >= 0 && now > raises) word = "Громче";
-            if (s.Holding && !holding) word = "Тише";
+            else if (s.Holding && !double.IsNaN(lastPct) && !double.IsNaN(s.WindowsPct) && Math.Abs(s.WindowsPct - lastPct) > 0.01)
+                word = s.WindowsPct < lastPct ? "Тише" : "";
             raises = now;
-            holding = s.Holding;
+            lastPct = s.WindowsPct;
             changed(s, word);
         }
 
@@ -435,6 +447,11 @@ namespace AdhdPlayer.Native
         [STAThread]
         static int Main(string[] args)
         {
+            // Crisp on every monitor without a manifest or a .config beside the exe, as a second process of
+            // ADHDPlayer.exe would need (the shell itself stays DPI-unaware): per-monitor v2 for this process, and WPF
+            // told to follow DPI changes, both before any WPF window exists.
+            try { Win.SetProcessDpiAwarenessContext(Win.PER_MONITOR_AWARE_V2); } catch (EntryPointNotFoundException) { }
+            AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
             bool motion = Array.IndexOf(args, "--no-motion") < 0, pageFormula = Array.IndexOf(args, "--page-formula") >= 0;
             bool compare = Array.IndexOf(args, "--compare") >= 0;
             try
@@ -486,9 +503,8 @@ namespace AdhdPlayer.Native
                 new LiveSource((s, word) => osd.Dispatcher.BeginInvoke((Action)delegate
                 {
                     double now = clock.Elapsed.TotalMilliseconds;
-                    if (s == null) { state = new VolumeState(); presence.Hold(false, now); return; }
+                    if (s == null) { state = new VolumeState(); return; }
                     state = s;
-                    presence.Hold(s.Holding, now);
                     if (word != null) { presence.Poke(word, now); Win.ToTop(osd); }
                 })).Start();
             }
