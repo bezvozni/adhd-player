@@ -406,16 +406,19 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 ### 3.7 Ready reserve and preparation
 
-- The page prepares the current file, the next five and the options, and holds each one whole in memory: it fetches
-  them one at a time, in that order, with a request without Range, and plays each from a `blob:` URL (#346). A
+- The page prepares the current file, the next track on show, the next five and the options, and holds each one whole
+  in memory: it fetches them one at a time, in that order, with a request without Range, and plays each from a `blob:`
+  URL (#346). The current track and the next on show do not wait behind a later track's fetch: that one stops and is
+  fetched again later (#379). A fetch that began for one of those two is not stopped for another, so a top of the
+  queue that flips back and forth cannot keep restarting it. A
   paused preload element did not keep its bytes: Chromium suspends it after about 15 s idle and its media cache drops
   all but the first 32 KiB, while `readyState` still reads 4. Played, such a track sounded for a second, asked the
   worker for the rest and waited 12-23 s behind the page's own requests for one of the browser's six connections. A
-  held track starts with no request. A track to start that is not held yet waits for its bytes, fetched beside any
-  preload's fetch, and the track left by a skip sounds on meanwhile (2.3); a page replaced in place shows no Play
-  button for it and watches its start again (2.1). A file over 96 MiB, a file past 512 MiB held in all, or an answer
+  held track starts with no request. A track to start that is not held yet starts at once from the worker's address,
+  as before #346, and its whole-file fetch stops (#379): waiting for its bytes made a skip take seconds while the
+  worker was busy picking the next track. A file over 96 MiB, a file past 512 MiB held in all, or an answer
   that is not the whole file (not 200, or fewer bytes than its Content-Length), plays from the worker's address as before;
-  a failure there reads as before (H2), and a failed track is fetched afresh when it is chosen again. A track no
+  a failure there reads as before (H2), and a failed track gets a new element when it is chosen again and starts from the worker's address. A track no
   longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
   fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).
@@ -884,6 +887,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   clicked. While something is sung every second slot is the lyrics, and between them come a Genius note, when a line
   just sung has one, and the videos in turn. Large lyrics show the word being sung, the Russian line and the whole
   text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
+  Videos and their still pictures fill their screens edge to edge and never show black bars (the owner 2026-12-31): the
+  bars of each video, its own ones included, are measured on YouTube's still frames and cut off with what does not fit.
   Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
   0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
   without room (the docked playlist) or a track without media keeps its cover.
@@ -988,6 +993,16 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
   `testPollSaysWhetherMusicSounds`).
 - A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
+- A restart starts a detached helper, `updates.py restart <pid>`, and the worker exits. The helper runs while no worker
+  does, so it never leaves the player without one (#374): it waits up to 180 s for the old worker's process to end and
+  its `cache/worker.lock` to free, and starts nothing when the lock is still held after that (a worker runs); it holds
+  the lock itself while it installs packages (`sync_packages`); it starts `music.py ensure-worker` as the exe does,
+  with no std handle redirected (a hidden worker then writes its errors to `cache/worker.err` and keeps its child
+  processes' consoles hidden), and waits for `/api/ping` to answer with this folder and the new pid, trying a start
+  that exits with an error once more and never killing a slow one. A failure to look at the old worker or to open the
+  lock file starts the worker anyway. It logs to `cache/update/helper.log` and never imports `music`
+  (`test_update_helper.py`). A pid that Windows gave to another process after the old worker ended keeps the wait
+  going for the whole 180 s.
 
 ---
 

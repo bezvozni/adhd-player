@@ -11,7 +11,8 @@ Two kinds of player folder:
          folder, so the restart decision of that check fits what is written. The listener's data folders are never in
          the zip, so they are never touched.
 
-After an update the worker restarts itself (a detached helper waits for its lock to free and starts it again);
+After an update the worker restarts itself (a detached helper waits for its process to end and its lock to free, and
+starts it again; it never leaves the player without a worker, #374);
 player.html changes reach the open page by themselves (live UI, /api/ui-version). When the update changed the exe's
 package lock, that helper installs the packages before the worker starts (sync_packages).
 
@@ -476,10 +477,12 @@ def watch(root=HERE):
     threading.Thread(target=loop, daemon=True, name="updates").start()
 
 
-def sync_packages(python=None, root=HERE):
+def sync_packages(python=None, root=HERE, log=None):
     """The exe's own Python (docs/adr/0005): an update may have changed desktop/windows/runtime-lock.json. Bring the
     packages to it while no worker runs. Returns how many were installed. A failure is logged and the worker starts
-    with the packages it has; the exe tries again at its next start."""
+    with the packages it has; the exe tries again at its next start. log: where its lines go (the restart helper keeps
+    its own log and never imports music)."""
+    log = log or _log
     python = Path(python or sys.executable).parent
     lock = root / "desktop" / "windows" / "runtime-lock.json"
     installer = root / "desktop" / "windows" / "runtime_packages.py"
@@ -494,25 +497,169 @@ def sync_packages(python=None, root=HERE):
             return 0
         done = packages.sync(lock, python / "Lib" / "site-packages", marker)
         if done:
-            _log("packages installed: " + ", ".join(f"{item['name']} {item['version']}" for item in done))
+            log("packages installed: " + ", ".join(f"{item['name']} {item['version']}" for item in done))
         return len(done)
     except Exception as error:   # no network, a file in use: play with what is there
-        _log(f"packages not updated: {type(error).__name__}: {error}")
+        log(f"packages not updated: {type(error).__name__}: {error}")
         return 0
 
 
-def _restart_main(pid):
-    sys.path.insert(0, str(HERE))
+# ---------------- the restart helper (updates.py restart <pid>) ----------------
+# It runs while no worker does, so when it fails the player stays silent until the listener starts it again (#294).
+# It imports neither music nor anything that does: loading the player here could fail on the very update it applies.
+
+HELPER_WAIT = 180      # seconds it waits for the old worker's process to end and its lock to free
+START_WAIT = 300       # seconds it waits for the new worker to answer (its database preparation comes first, #89)
+PING = "http://127.0.0.1:8791/api/ping"
+
+
+def _helper_log(msg, root=HERE):
+    """cache/update/helper.log, a line per step; the previous log is kept as helper.log.old once it passes 256 KB."""
+    try:
+        folder = root / "cache" / "update"
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / "helper.log"
+        if log.exists() and log.stat().st_size > 256 * 1024:
+            os.replace(log, folder / "helper.log.old")
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{os.getpid()}] {msg}\n")
+    except OSError:
+        pass
+
+
+def _pid_alive(pid):
+    """Whether the process still runs. A pid that is no number (an older caller passed none) runs no longer."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel.OpenProcess(0x1000 | 0x00100000, False, pid)   # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5   # access denied: it runs; anything else: it is gone
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 0x102   # WAIT_TIMEOUT: still running
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")   # a zombie has ended
+    except (OSError, IndexError):
+        pass
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _ping():
+    """The worker's /api/ping answer, or None. No proxy: it is this machine."""
+    from urllib.request import ProxyHandler, build_opener
+    try:
+        with build_opener(ProxyHandler({})).open(PING, timeout=3) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+
+def _ours(answer, pid, root=HERE):
+    if not isinstance(answer, dict) or answer.get("pid") != pid:
+        return False
+    try:
+        return os.path.normcase(str(Path(answer.get("root", "")).resolve())) == os.path.normcase(str(root.resolve()))
+    except (OSError, ValueError):
+        return False
+
+
+def _start_worker(log, root=HERE, tries=2):
+    """Start music.py ensure-worker and wait until it answers /api/ping with this folder and its own pid. A start that
+    exits with an error is tried once more; one that exits cleanly found another worker running. A slow start is
+    never killed. Its std handles are not redirected, as the exe starts it: a hidden worker with no stdout writes its
+    errors to cache/worker.err and keeps its child processes' consoles hidden (worker._prepare_process,
+    desktop.hide_child_consoles), both of which a redirected handle would turn off."""
     import desktop
-    lock = HERE / "cache" / "worker.lock"
-    for _ in range(120):
-        if not desktop.is_locked(str(lock)):
-            break
-        time.sleep(0.5)
-    sync_packages()
     flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(HERE / "music.py"), "ensure-worker"], cwd=HERE,
-                     creationflags=flags, close_fds=True)
+    for attempt in range(1, tries + 1):
+        try:
+            child = subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(root / "music.py"), "ensure-worker"],
+                                     cwd=root, creationflags=flags, close_fds=True)
+        except OSError as error:   # pythonw missing or locked for a moment: that try failed
+            log(f"restart: the worker did not start (try {attempt}): {error}")
+            time.sleep(1)
+            continue
+        log(f"restart: started the worker (try {attempt}), pid {child.pid}")
+        end = time.monotonic() + START_WAIT
+        while time.monotonic() < end:
+            if _ours(_ping(), child.pid, root):
+                log("restart: the new worker answers")
+                return True
+            code = child.poll()
+            if code == 0:
+                running = desktop.is_locked(str(root / "cache" / "worker.lock"))
+                log("restart: another worker runs" if running else "restart: the worker ended at once without an error")
+                return running
+            if code is not None:
+                log(f"restart: the worker exited with {code} (see cache/worker.err)")
+                break
+            time.sleep(1)
+        else:
+            log(f"restart: the new worker has not answered in {START_WAIT} s; it is left running")
+            return False
+    return False
+
+
+def _restart_main(pid, root=HERE, log=None):
+    """The helper: wait for the old worker's process to end and its lock to free (HELPER_WAIT), hold the lock while the
+    packages install, then start the new worker and wait for it to answer. A lock still held after the wait means
+    another worker runs, so it starts nothing."""
+    log = log or (lambda msg: _helper_log(msg, root))
+    sys.path.insert(0, str(root))
+    import desktop
+    lock = root / "cache" / "worker.lock"
+    log(f"restart: waiting for worker {pid or '(none named)'}")
+    # A pid Windows gave to another process since the old worker ended keeps this wait going to its end: silence for
+    # HELPER_WAIT, never for good.
+    end = time.monotonic() + HELPER_WAIT
+    while time.monotonic() < end:
+        try:
+            if not (_pid_alive(pid) or desktop.is_locked(str(lock))):
+                break
+        except OSError as error:
+            log(f"restart: could not look at the old worker: {error}")
+            break
+        time.sleep(0.25)
+    try:
+        held = desktop.single_instance(str(lock))
+    except OSError as error:   # the lock file cannot be opened: start anyway, ensure-worker finds a running worker
+        log(f"restart: could not take the worker lock ({error}); starting the worker without the packages step")
+        return _start_worker(log, root)
+    if held is None:
+        log(f"restart: the worker lock is still held after {HELPER_WAIT} s: a worker runs, so none is started")
+        return False
+    try:
+        try:
+            if _pid_alive(pid):
+                log(f"restart: worker {pid} still runs after {HELPER_WAIT} s but holds no lock; going on")
+        except OSError:
+            pass
+        try:
+            sync_packages(root=root, log=log)
+        except Exception as error:   # it catches its own failures; anything else must not stop the start
+            log(f"restart: packages step failed: {type(error).__name__}: {error}")
+    finally:
+        try:
+            desktop.unlock_handle(held)   # Windows lets a closed file's lock go only after a while
+        except Exception:
+            pass
+        held.close()
+    return _start_worker(log, root)
 
 
 if __name__ == "__main__":

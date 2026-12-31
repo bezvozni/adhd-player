@@ -190,18 +190,17 @@ ALLOWED = {
     # for the scale through core's routes.
     "volume": EVERYONE,
     # Playback reports what was heard (start, listened, end, skip) to core, which records the play and the
-    # algorithms' learning as one record. audio_files: an inference, not a named link of the plan, to be confirmed in
-    # the module map's ADR (#332): the bytes playback serves are recordings that audio_files keep.
+    # algorithms' learning as one record. audio_files (confirmed by ADR-0010): the bytes playback serves are
+    # recordings that audio_files keep.
     "playback": EVERYONE | {"audio_files"},
     # The queue asks the algorithms rank(candidates) and passes them observe(event); it tells audio_files what to
     # prepare, and audio_files answer when it is ready.
     "queue": EVERYONE | {"algorithms", "audio_files"},
-    # The algorithms rank and learn; they start nothing. audio_analysis: an inference, not a named link of the plan, to
-    # be confirmed in the module map's ADR (#332): the measures audio_analysis owns (its tables intro_*,
-    # audio_features) are the evidence the ranking and the verdict read.
+    # The algorithms rank and learn; they start nothing. audio_analysis (confirmed by ADR-0010): the measures
+    # audio_analysis owns (its tables intro_*, audio_features) are the evidence the ranking and the verdict read.
     "algorithms": EVERYONE | {"audio_analysis"},
-    # audio_files: an inference, not a named link of the plan, to be confirmed in the module map's ADR (#332):
-    # audio_analysis decodes the recordings that audio_files keep, with their ffmpeg.
+    # audio_files (confirmed by ADR-0010): audio_analysis decodes the recordings that audio_files keep, with their
+    # ffmpeg.
     "audio_analysis": EVERYONE | {"audio_files"},
     # Integrations talk to the outside services; the other modules call them, not the other way round.
     "integrations": EVERYONE,
@@ -273,8 +272,9 @@ KNOWN_CROSSINGS = {
     ("data", "audio_analysis"),
     # The OS adapter (desktop/__init__.py) that the rest of the worker asks for desktop services by its own contract:
     # process flags (music.py, voice_audio.py, ffmpeg_tool.py), file locks (audio_staging.py), installed programs
-    # (ffmpeg_tool.py), the sign-in browser (spotify.py, ytm.py). Whether it stays the shell's service that every
-    # module may use (then add "shell" to those ALLOWED rows and delete these) is for the module map's ADR (#332).
+    # (ffmpeg_tool.py), the sign-in browser (spotify.py, ytm.py). Whether it becomes a service that every module may
+    # use, or each call moves into its owner, is decided at stage 7 (shell and updates), ADR-0010; until then these
+    # stay listed, since adding "shell" to those ALLOWED rows would also allow imports of updates.py.
     ("data", "shell"),
     ("audio_analysis", "shell"),
     ("audio_files", "shell"),

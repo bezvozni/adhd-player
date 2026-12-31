@@ -166,7 +166,7 @@
 .screen-body{position:absolute;inset:0}
 .screen-label{position:absolute;left:6px;top:5px;padding:0 4px;border-radius:3px;background:#090909b3;font-size:9px;
   font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--track-accent,#bbb)}
-.screen-poster{position:absolute;inset:0;inline-size:100%;block-size:100%;object-fit:cover}
+.screen-poster{position:absolute;max-inline-size:none}
 .screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
 .track-screen[data-playing] .screen-frame{opacity:1}
 .track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
@@ -599,7 +599,7 @@ function renderPlaybackProgress(pos,dur){
 function primeQueue(){
   if(!LIVE.alive()) return;
   const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
-  B.local.prime([cur,...q.slice(0,depth),...(exploration||[])]);
+  B.local.prime([cur,...visibleQueue().filter(t=>t.videoId!==cur?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[])]);   // the next on show first (#379)
 }
 // Keep the last few confirmed reactions in this window. A new listener can
 // change direction immediately even while the next server ranking is pending.
@@ -1154,11 +1154,12 @@ let audibleTime=null;
    track sounded for a second, asked the worker for the rest and waited behind the page's own requests for one of the
    browser's six connections to the worker: 12-23 s of silence. So the page fetches every track it prepares whole, one
    at a time in the order prime() names them, and plays it from a blob: URL. Once a track is held, starting it asks
-   nothing of the network. A track to start that is not held yet waits for its bytes (play() → wantPlay): the track
-   left by a skip sounds on meanwhile (#100), and the stuck-start watch (#98) still applies. A file over HOLD_MAX, or
-   one the worker does not answer whole, plays from the worker's address as before; a failure there reads as today.
-   Flags on the element, so they travel with it to a newer page generation: holdUrl (to fetch), held (src is the
-   blob), streaming (src is the worker's address), wantPlay (play once held). An element is given its src only once,
+   nothing of the network. A track to start that is not held yet plays at once from the worker's address, as before
+   #346, and its whole-file fetch stops: waiting for the bytes made a skip take seconds while the worker was busy
+   (#379). The next track on show is fetched right after the current one, so a skip usually finds it held. A file
+   over HOLD_MAX, or one the worker does not answer whole, plays from the worker's address too; a failure there reads
+   as today. Flags on the element, so they travel with it to a newer page generation: holdUrl (to fetch), held (src
+   is the blob), streaming (src is the worker's address). An element is given its src only once,
    so the playing track's source never changes (H9). Past HOLD_BUDGET held in all, a further file streams too. */
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
@@ -1181,19 +1182,30 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   },
   drop(id,a){
     this.fetching.get(id)?.abort(); this.fetching.delete(id);
-    a.wantPlay=false; a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id);
+    a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id);
     if(a.blobUrl){ URL.revokeObjectURL(a.blobUrl); a.blobUrl=null; a.held=false }
   },
-  // The next fetch: one at a time, in prime()'s order. The track to start does not wait behind a preload's fetch.
+  // The next fetch: one at a time, in prime()'s order. The current track and the next on show (the first two that
+  // prime() names) do not wait behind a later track's fetch: that one stops and comes again later (#379). A fetch that
+  // began for one of those two is never stopped for another (control.first), so a queue whose top flips back and
+  // forth cannot keep restarting them; only drop() and stream() end it.
   pump(){
-    if(!HOLD||!LIVE.alive()) return;
-    const due=this.order.filter(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming&&!this.fetching.has(id) });
-    const now=due.find(id=>this.files.get(id)===this.audio);
-    if(now) this.hold(now,this.files.get(now));   // beside at most a preload and an earlier skip's track
-    else if(due.length&&!this.fetching.size) this.hold(due[0],this.files.get(due[0]));
+    if(!HOLD||!LIVE.alive()||this.starting) return;
+    const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
+    if(!next||this.fetching.has(next)) return;
+    if(this.fetching.size&&!this.order.slice(0,2).includes(next)) return;
+    for(const [id,control] of this.fetching) if(!control.first){ control.abort(); this.fetching.delete(id) }
+    if(!this.fetching.size) this.hold(next,this.files.get(next));
+  },
+  // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379).
+  stream(a){
+    for(const [id,file] of this.files) if(file===a){ this.fetching.get(id)?.abort(); this.fetching.delete(id) }
+    a.streaming=true; a.src=a.holdUrl; a.load();
+    this.pump();
   },
   async hold(id,a){
     const control=new AbortController(); this.fetching.set(id,control);
+    control.first=this.order.slice(0,2).includes(id);
     let blob=null;
     try{
       const response=await fetch(a.holdUrl,{signal:control.signal});
@@ -1210,7 +1222,6 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     if(blob){ a.blobUrl=URL.createObjectURL(blob); a.held=true; a.heldBytes=blob.size; a.src=a.blobUrl }
     else{ a.streaming=true; a.src=a.holdUrl }   // as before #346: the worker's address, and its errors
     a.load();
-    if(a.wantPlay&&this.audio===a) this.play();
     this.pump();
   },
   // Listeners of one audio file. A newer page generation wires the same playing files again (liveAdopt).
@@ -1247,15 +1258,17 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     const before=this.files.get(t.videoId);
     loadSilence(before,t);
     if(HOLD&&before&&before!==handoff?.audio&&(before.preloadFailed||before.error)) this.drop(t.videoId,before);   // fetched afresh
-    this.prime([t,...q.slice(0,5),...(exploration||[])]);
+    this.starting=true;   // the track to start is not fetched only to stop at play()
+    try{ this.prime([t,...visibleQueue().filter(n=>n.videoId!==t.videoId).slice(0,1),...q.slice(0,5),...(exploration||[])]) }
+    finally{ this.starting=false }
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
-    if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio){ this.audio.wantPlay=false; this.audio.pause() }
+    if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause();
     this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
     if(!HOLD&&(a.preloadFailed||a.error)){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
     if(a.currentTime) a.currentTime=0;   // a seek even at 0 makes the element wait (#346)
-    this.applyStart(); this.play(); },
+    this.applyStart(); this.play(); this.pump(); },
   applyStart(){
     const s=this.startSeek;
     if(!s||s.applied||s.audio!==this.audio||s.track!==cur||!Number.isFinite(s.fraction)||s.fraction<=0||s.fraction>=1) return;
@@ -1266,8 +1279,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   play(){
     if(emergencyPaused) return;
     const a=this.audio; if(!a) return;
-    if(a.holdUrl&&!a.held&&!a.streaming){ a.wantPlay=true; this.pump(); return }   // it starts once its bytes are in
-    a.wantPlay=false;
+    if(a.holdUrl&&!a.held&&!a.streaming) this.stream(a);   // not held yet: it starts now, from the worker (#379)
     const generation=++this.generation; a.playGeneration=generation;
     a.play().catch(error=>{
       if(!LIVE.alive()||this.audio!==a||this.generation!==generation||error?.name==='AbortError') return;
@@ -1284,7 +1296,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   pause(){
     audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
     // The track left by a skip sounds on until the next one sounds or the listener stops it (issue #100).
-    ++this.generation; this.startSeek=null; if(this.audio) this.audio.wantPlay=false;
+    ++this.generation; this.startSeek=null;
     if(this.audio!==handoff?.audio) this.audio?.pause(); started=false; showQueueLine();
     $('player-shell').dataset.playing=handoff?'true':'false';
   },
@@ -1963,13 +1975,18 @@ function liveAdopt(s){
   Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});
   for(const [id,a] of B.local.files) B.local.wire(a,id);
   // The older page's fetches end with it (#93): this page fetches what is not held yet, the track to start first.
-  B.local.order=[...B.local.files.keys()]; B.local.pump();
+  B.local.order=[...B.local.files.keys()];   // primeQueue() orders them again
+  const waited=B.local.audio?.wantPlay?B.local.audio:null;   // an older page (#363) left it waiting for its bytes
+  for(const a of B.local.files.values()) a.wantPlay=false;
   adoptVolume(s);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
   else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
+  // A track the older page left waiting for its bytes starts now, from the worker (#379); then the fetches go on.
+  if(X&&waited&&!emergencyPaused&&waited.paused) B.local.play();
+  B.local.pump();
   // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, the
   // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
   // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the
@@ -1985,7 +2002,7 @@ function liveAdopt(s){
   if(emergencyPaused){
     $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
     status('Emergency pause · Resume when ready');
-  }else $('startbtn').hidden=waiting||!X?.audio?.paused||!!X?.audio?.wantPlay;   // the music comes by itself: nothing to press (a track waiting for its bytes too, #346)
+  }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
   if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }
   s.putBack?.forEach(key=>putBack.add(key));   // a page from before issue #98 hands none over

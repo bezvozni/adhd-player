@@ -3,7 +3,7 @@
 // baseline. `known` marks a claim that does not hold today and names its issue: the test then fails when the
 // claim starts to hold, so the mark goes away in the same change that fixes the page.
 import { test, expect, TRACKS } from './support/player.mjs';
-import { MEDIA } from './support/standin.mjs';
+import { MEDIA, SHAPES } from './support/standin.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
@@ -262,6 +262,57 @@ test.describe('media screens', () => {
     await show({ player, standin, page }, info, 'live', 76);
     await player.check('media-live', { hold: 76 });
   });
+
+  // The owner 2026-12-31: a video never shows black bars, whatever its shape and wherever its file has bars. Read from
+  // the picture: no edge of a video's screen is black, for the video and for its still, settled and half-way a glide.
+  // The stills come late here: a video waits for its measurement before it is shown. Without stills it counts as 16:9.
+  for (const [name, video] of [...Object.keys(SHAPES).map((shape) => [shape, { shape, slow: 2500 }]), ['without stills', { stills: false }]]) {
+    test('no black bars: ' + name, async ({ player, standin, page }, info) => {
+      test.skip(info.project.name === 'docked', 'the playlist card has no room for the screens');
+      if (video.stills === false) player.expectError(/Failed to load resource.* 404/);
+      const media = { ...MEDIA, clip: { ...MEDIA.clip, ...video }, live: { ...MEDIA.live, ...video } };
+      await show({ player, standin, page }, info, 'live', 83, media);
+      await page.addStyleTag({ content: `.screen-label,.screen-caption{visibility:hidden!important}.track-screen{outline:0!important;border-radius:0!important}
+        .screen-body{opacity:1!important}.screen-poster{filter:none!important}` });
+      const blackEdges = async (what) => {
+        const found = [];
+        for (const name of ['clip', 'live']) {
+          const picture = (await page.locator(`.track-screen[data-screen="${name}"]`).screenshot()).toString('base64');
+          found.push(...await page.evaluate(async ([data, name]) => {
+            const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+            const canvas = document.createElement('canvas'), w = canvas.width = image.width, h = canvas.height = image.height;
+            const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+            const { data: px } = context.getImageData(0, 0, w, h), black = (x, y) => Math.max(...px.slice((y * w + x) * 4, (y * w + x) * 4 + 3)) <= 16;
+            const share = (n, at) => Array.from({ length: n }, (_, i) => black(...at(i))).filter(Boolean).length / n;
+            // 2 px in from the edge: the screen's own edge may fall between two pixels of the picture.
+            return Object.entries({ top: share(w, (i) => [i, 2]), bottom: share(w, (i) => [i, h - 3]), left: share(h, (i) => [2, i]), right: share(h, (i) => [w - 3, i]) })
+              .filter(([, dark]) => dark > 0.5).map(([side]) => name + ' ' + side);
+          }, [picture, name]));
+        }
+        expect(found, what).toEqual([]);
+      };
+      const settled = () => page.evaluate(() => Promise.all(document.querySelector('#track-screens').getAnimations({ subtree: true }).map((a) => a.finished)));
+      await settled();
+      await blackEdges('the videos');
+      // Half-way a glide: the next slot makes the clip large and the live video small.
+      await page.evaluate(() => {
+        const real = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+          const made = real.apply(this, args);
+          if (this.closest('#track-screens')) { made.pause(); made.currentTime = args[1].duration / 2 }
+          return made;
+        };
+      });
+      // Held there, or the card would grow narrower under the frozen glide.
+      await player.holdAt(84.5);
+      await expect(page.locator('.track-screen[data-screen="clip"]')).toHaveAttribute('data-focus', 'true');
+      await blackEdges('the videos half-way a glide');
+      await page.addStyleTag({ content: '.screen-frame{visibility:hidden!important}' });
+      await blackEdges('the still pictures half-way a glide');
+      await page.evaluate(() => document.querySelector('#track-screens').getAnimations({ subtree: true }).forEach((a) => a.finish()));
+      await blackEdges('the still pictures');
+    });
+  }
 
   test('a Genius note is large while its line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'genius', 64);

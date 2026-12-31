@@ -2680,7 +2680,7 @@ async function testTrackCardMediaScreens(){
   assert.equal(words().filter(each=>each.dataset.sung==='').length,1);
   assert.equal(inside(node('lyrics'),'lyric-ru')[0].textContent,'раз два три');
   assert.deepEqual(inside(node('lyrics'),'sheet-line').map(each=>each.textContent),['one two three','four five','six seven']);
-  const moved=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>{ moved.push([name,options.duration]); return {} };
+  const moved=[], glides=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>{ moved.push([name,options.duration]); const glide={}; glides.push(glide); return glide };
   at.t=38; block.tick();
   assert.equal(block.shownFocus(),'live');
   assert.deepEqual(moved,[['clip',600],['live',600],['lyrics',600],['genius',600]],'The screens glide to their new places');
@@ -2689,6 +2689,26 @@ async function testTrackCardMediaScreens(){
   assert.equal(node('genius').dataset.focus,'false');
   assert.equal(inside(node('genius'),'genius-note')[0].textContent,'Дальше','The note of the line being sung, in Russian, small as well');
   assert(Number(inside(node('genius'),'genius-note')[0].style.webkitLineClamp)>=1,'cut to whole lines');
+
+  // No black bars (the owner 2026-12-31): the bars of a still are measured, and the rest covers the screen.
+  const still=(w,h,l,r,t,b)=>Array.from({length:w*h},(_,i)=>{ const x=i%w,y=Math.floor(i/w),on=x>=l&&x<w-r&&y>=t&&y<h-b?200:5; return [on,on,on,255] }).flat();
+  const barsOf=(...sides)=>plain(block.barsOf(still(80,60,...sides),80,60));
+  assert.deepEqual(barsOf(10,10,6,6),{x:.125,y:.1}); assert.deepEqual(barsOf(0,0,0,0),{x:0,y:0});
+  assert.deepEqual(barsOf(30,2,0,12),{x:.025,y:0},'Dark on one side only is the picture, not a bar');
+  assert.equal(barsOf(80,0,0,0),null,'A black frame says nothing');
+  const common=(...all)=>plain(block.commonBars(all));
+  assert.deepEqual(common(null,{x:.2,y:.125},{x:0,y:.125}),{x:0,y:.131},'A bar is there in every frame');
+  assert.deepEqual(common(null,null,null),{x:0,y:.125},'Unmeasured: a 16:9 video'); assert.deepEqual(common({x:.4,y:.45}),{x:0,y:.125},'A dark scene is not cut down to its one light');
+  const shaped=(shape,...all)=>plain(block.commonBars(all,shape)), near=(got,x,y)=>assert(Math.abs(got.x-x)<.001&&Math.abs(got.y-y)<.001,JSON.stringify(got));
+  near(shaped(9/16,{x:0,y:0}),.289,0);           // an upright video: blurred sides in its stills, black ones in the player
+  near(shaped(16/9,{x:.14,y:.125}),.146,.131);   // a 4:3 clip inside a 16:9 video
+  near(shaped(16/9,{x:.342,y:.125}),.348,.131);  // upright footage inside a 16:9 video
+  near(shaped(4/3,null,null,null),0,0); near(shaped(16/9,null),0,.125);
+  for(const bars of [{x:0,y:.125},{x:.14,y:.13},{x:0,y:0},{x:.29,y:0},{x:0,y:.22}]) for(const [w,h] of [[600,300],[300,90],[200,240],[1200,400]]){
+    const box=plain(block.coverBox(bars,w,h));
+    assert(box.x+box.w*bars.x<=0&&box.x+box.w*(1-bars.x)>=w&&box.y+box.h*bars.y<=0&&box.y+box.h*(1-bars.y)>=h,'covered: '+JSON.stringify([bars,w,h,box]));
+    assert(Math.min(box.w*(1-2*bars.x)-w,box.h*(1-2*bars.y)-h)<=6,'no larger than needed');
+  }
 
   // Videos: a frame from localhost, told to play only while the song is heard, shown once it plays, dropped on error.
   const frame=inside(node('clip'),'screen-frame')[0];
@@ -2699,7 +2719,9 @@ async function testTrackCardMediaScreens(){
   say('ready'); block.tick(); at.playing=false; block.tick(); block.tick();
   assert.deepEqual(sent,[['play',origin],['pause',origin]],'The video follows the song');
   say('playing','https://evil.example'); say('playing',origin,{}); assert.equal(node('clip').dataset.playing,undefined,'Only our own frame is heard');
-  say('playing'); assert.equal(node('clip').dataset.playing,'');
+  say('playing'); block.tick(); assert.equal(node('clip').dataset.playing,undefined,'It waits until its bars are measured');
+  at.now+=5001; block.tick(); assert.equal(node('clip').dataset.playing,undefined,'nor is it shown during a glide');
+  for(const glide of glides) glide.onfinish(); block.tick(); assert.equal(node('clip').dataset.playing,'','but not for stills that never come');
   say('error'); at.t=90; block.tick();
   assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
   assert.equal(inside(node('clip'),'screen-poster').length,1);
@@ -3399,7 +3421,7 @@ async function testVolumeMomentFollowsTheSkippedTrackThatPlaysOn(){
 }
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
-// plays it from a blob: URL, and starts a track only once its bytes are in.
+// plays it from a blob: URL. A track to start that is not held yet plays at once from the worker's address (#379).
 async function testTracksPlayFromMemory(){
   function page(){
     const fetches=[], made=[], revoked=[];
@@ -3429,16 +3451,13 @@ async function testTracksPlayFromMemory(){
     return p;
   }
 
-  // (1) The first track waits for its whole file, then plays from memory; the others follow one fetch at a time.
+  // (1) A track to start that is not held plays at once from the worker's address (#379); the others are fetched
+  // whole, one at a time.
   const p=page(); p.run('exploration=null');
   await p.run('play()'); await drain();
-  assert.deepEqual(p.asked(),['a'],'The track to start is fetched first, and alone');
-  assert.deepEqual(p.f('a'),{src:null,held:false,streaming:false,paused:true,wantPlay:true},'It does not start before its bytes are in');
-  p.tick(2000); assert.equal(p.dom.get('status').textContent,'Waiting for audio…');
-  await p.answer('a');
-  assert.deepEqual(p.f('a'),{src:'blob:held/1',held:true,streaming:false,paused:false,wantPlay:false},'Then it plays from memory');
+  assert.deepEqual(p.f('a'),{src:'/audio/a',held:false,streaming:true,paused:false,wantPlay:false},'It starts at once');
   assert.equal(p.run('started'),true); assert.equal(p.run('cur.videoId'),'a');
-  assert.deepEqual(p.open(),['b'],'The next prepared track is fetched after it, one at a time');
+  assert.deepEqual(p.asked(),['b'],'It is not fetched whole: the next prepared track is');
   await p.answer('b'); assert.deepEqual(p.open(),['c']);
   await p.answer('c'); assert.deepEqual(p.open(),['d']);
   await p.answer('d'); assert.deepEqual(p.open(),[]);
@@ -3450,97 +3469,133 @@ async function testTracksPlayFromMemory(){
   // (2) A skip to a held track asks nothing of the network and starts at once.
   p.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); var left=X.audio; command({cmd:'next'})"); await settle();
   assert.equal(p.run('cur.videoId'),'b');
-  assert.deepEqual(p.f('b'),{src:'blob:held/2',held:true,streaming:false,paused:false,wantPlay:false});
+  assert.deepEqual(p.f('b'),{src:'blob:held/1',held:true,streaming:false,paused:false,wantPlay:false});
   assert.equal(p.run('left.paused'),true,'The track left stops when the next one sounds');
-  assert.deepEqual(p.asked(),['a','b','c','d'],'No audio request at the skip');
+  assert.deepEqual(p.asked(),['b','c','d'],'No audio request at the skip');
   assert.equal(p.run('X.audio.currentTime'),0);
+  p.run('B.local.prime([cur])');
+  assert(!p.revoked.includes('blob:held/1'),'The playing track keeps its memory');
 
-  // (3) A skip to a track whose bytes are still on their way: the track left sounds on until they are in (#100).
+  // (3) A skip to a track whose bytes are still on their way starts it at once from the worker's address, and its
+  // whole-file fetch stops (#379): waiting for it made a skip take seconds while the worker was busy.
   const w=page(); w.run('exploration=null');
-  await w.run('play()'); await drain(); await w.answer('a');
+  await w.run('play()'); await drain();
   assert.deepEqual(w.open(),['b']);
   w.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); var left=X.audio; command({cmd:'next'})"); await settle();
   assert.equal(w.run('cur.videoId'),'b');
-  assert.equal(w.f('b').paused,true,'The next track does not start without its bytes');
-  assert.equal(w.f('b').wantPlay,true);
-  assert.equal(w.run('left.paused'),false,'The track left plays on meanwhile');
-  assert.deepEqual(w.open(),['b'],'and its fetch is not asked twice');
-  await w.answer('b');
-  assert.equal(w.f('b').paused,false); assert.equal(w.f('b').src,'blob:held/2');
-  assert.equal(w.run('left.paused'),true,'The track left stops once the next one sounds');
+  assert.deepEqual(w.f('b'),{src:'/audio/b',held:false,streaming:true,paused:false,wantPlay:false},'The skip switches at once');
+  assert.equal(w.run('left.paused'),true,'The track left stops as the next one sounds');
+  assert.equal(w.fetches.find(f=>f.url==='/audio/b').aborted,true,'Its whole-file fetch stops');
+  assert.deepEqual(w.open(),['c'],'and the next prepared track is fetched');
+  assert.equal(w.f('b').src,'/audio/b','A late answer does not change the playing track\'s source (H9)');
 
-  // (4) The track to start does not wait behind a preload's fetch: it is fetched beside it.
+  // (4) The next track on show does not wait behind a later track's fetch: that one stops and comes again later.
   const u=page(); u.run('exploration=null');
-  await u.run('play()'); await drain(); await u.answer('a');
-  assert.deepEqual(u.open(),['b']);
-  u.run("q=[tracks[2],tracks[1],tracks[3]]; var left=X.audio; command({cmd:'next'})"); await settle();
-  assert.equal(u.run('cur.videoId'),'c');
-  assert.deepEqual(u.open(),['b','c'],'The skipped-to track is fetched at once, beside the preload');
-  await u.answer('c'); assert.equal(u.f('c').paused,false);
+  await u.run('play()'); await drain(); await u.answer('b');
+  assert.deepEqual(u.open(),['c']);
+  u.run("q=[tracks[3],tracks[2]]; primeQueue()"); await drain();
+  assert.equal(u.fetches.find(f=>f.url==='/audio/c').aborted,true,'The later track\'s fetch gives way');
+  assert.deepEqual(u.open(),['d'],'to the next track on show');
+  await u.answer('d'); assert.deepEqual(u.open(),['c'],'which comes again after it');
+  u.run("exploration=[tracks[1]]; q=[tracks[3],tracks[2]]; primeQueue()"); await drain();
+  assert.deepEqual(u.open(),['c'],'A track further down does not stop a fetch');
 
   // (5) A track no longer prepared: its fetch stops and its memory is let go.
   u.run("q=[]; exploration=null; B.local.prime([cur])");
-  assert.equal(u.fetches.find(f=>f.url==='/audio/b').aborted,true,'A dropped track\'s fetch is aborted');
-  assert.equal(u.run("B.local.files.has('b')"),false);
-  u.run("B.local.prime([cur,tracks[3]])"); await drain(); await u.answer('d');
-  const heldD=u.f('d').src;
-  u.run("B.local.prime([cur])");
+  assert.equal(u.fetches.filter(f=>f.url==='/audio/c').at(-1).aborted,true,'A dropped track\'s fetch is aborted');
+  assert.equal(u.run("B.local.files.has('c')"),false);
+  const heldD=u.made.at(-1);
   assert(u.revoked.includes(heldD),'A dropped held track lets its memory go');
-  assert(!u.revoked.includes(u.f('c').src),'The playing track keeps its own');
 
   // (6) The worker does not answer the whole file: the track plays from the worker's address, as before #346, and a
   // failure there reads as before (H2). A file over the cap is not held either.
   const s=page(); s.run('exploration=null');
   await s.run('play()'); await drain();
-  await s.answer('a',3500000,{body:1000000});
-  assert.deepEqual(s.f('a'),{src:'/audio/a',held:false,streaming:true,paused:false,wantPlay:false},'A cut answer is not played from memory');
-  await s.answer('b',0,{status:503});
-  assert.equal(s.f('b').src,'/audio/b','A refused fetch leaves the track to the worker\'s address');
-  await s.answer('c',200*1024*1024);
-  assert.equal(s.f('c').src,'/audio/c','A file over the cap streams');
+  await s.answer('b',3500000,{body:1000000});
+  assert.deepEqual(s.f('b'),{src:'/audio/b',held:false,streaming:true,paused:true,wantPlay:false},'A cut answer is not played from memory');
+  await s.answer('c',0,{status:503});
+  assert.equal(s.f('c').src,'/audio/c','A refused fetch leaves the track to the worker\'s address');
+  await s.answer('d',200*1024*1024);
+  assert.equal(s.f('d').src,'/audio/d','A file over the cap streams');
   assert.equal(s.made.length,0);
-  // A track that failed is fetched afresh when it is chosen again.
-  s.run("B.local.files.get('d')||B.local.prime([cur,tracks[3]])"); await drain(); await s.answer('d');
-  s.run("B.local.files.get('d').preloadFailed=true; q=[tracks[3]]; var left=X.audio; command({cmd:'next'})"); await settle();
+  // A track that failed is made afresh when it is chosen again, and starts at once.
+  s.run("var failedD=B.local.files.get('d'); failedD.preloadFailed=true; q=[tracks[3]]; var left=X.audio; command({cmd:'next'})"); await settle();
   assert.equal(s.run('cur.videoId'),'d');
-  assert.equal(s.fetches.filter(f=>f.url==='/audio/d').length,2,'A failed track is fetched again when chosen');
-  await s.answer('d'); assert.equal(s.f('d').paused,false); assert.equal(s.f('d').held,true);
+  assert.equal(s.run("B.local.files.get('d')!==failedD"),true,'A failed track is made afresh when chosen');
+  assert.equal(s.f('d').paused,false);
 
   // (7) A newer page generation fetches what is not held yet; the older page's answer changes nothing.
   const r=page(); r.run('exploration=null');
   await r.run('play()'); await drain();
-  assert.equal(r.dom.get('startbtn').hidden,true);
+  assert.deepEqual(r.open(),['b']);
   r.run(`var handed=LIVE.handover(); poll=async()=>{}; liveAdopt(handed)`); await drain();
-  assert.equal(r.fetches.filter(f=>f.url==='/audio/a')[0].aborted,true,'The older page\'s fetch stops with it');
-  assert.equal(r.fetches.filter(f=>f.url==='/audio/a').length,2,'The newer page fetches the track to start itself');
-  assert.equal(r.dom.get('startbtn').hidden,true,'A track waiting for its bytes needs no Play button after the swap');
-  assert.equal(r.run('stuckTimer!==null'),true,'and its start is watched again (#98)');
-  r.fetches.filter(f=>f.url==='/audio/a')[1].answer(); await drain();
-  assert.equal(r.f('a').paused,false); const src=r.f('a').src;
-  r.fetches.filter(f=>f.url==='/audio/a')[0].answer(); await drain();
-  assert.equal(r.f('a').src,src,'The older fetch does not change the playing track\'s source (H9)');
-  r.run('LIVE.alive=()=>false'); await r.answer('b'); r.run('LIVE.alive=()=>true');
-  assert.equal(r.f('b').src,null,'A retired generation touches no element (#93)');
+  assert.equal(r.fetches.filter(f=>f.url==='/audio/b')[0].aborted,true,'The older page\'s fetch stops with it');
+  assert.equal(r.fetches.filter(f=>f.url==='/audio/b').length,2,'The newer page fetches it itself');
+  assert.equal(r.dom.get('startbtn').hidden,true,'The playing track needs no Play button after the swap');
+  assert.equal(r.f('a').src,'/audio/a','and keeps its source (H9)');
+  r.fetches.filter(f=>f.url==='/audio/b')[1].answer(); await drain();
+  assert.equal(r.f('b').held,true);
+  r.run('LIVE.alive=()=>false'); await r.answer('c'); r.run('LIVE.alive=()=>true');
+  assert.equal(r.f('c').src,null,'A retired generation touches no element (#93)');
 
-  // (8) An emergency pause while a track waits for its bytes: it stays paused when they come, and Resume plays it.
+  // (7b) An older page (#363) handed over a track waiting for its bytes: the newer page starts it at once (#379).
+  const h=page(); h.run('exploration=null');
+  await h.run('play()'); await drain();
+  h.run(`var waitingA=B.local.files.get('a'); waitingA.pause(); waitingA.streaming=false; waitingA.removeAttribute('src');
+    waitingA.wantPlay=true; var handed=LIVE.handover(); poll=async()=>{}; liveAdopt(handed)`); await drain();
+  assert.deepEqual(h.f('a'),{src:'/audio/a',held:false,streaming:true,paused:false,wantPlay:false},'It plays after the swap');
+  assert.equal(h.dom.get('startbtn').hidden,true,'with no Play button');
+  assert.equal(h.run('stuckTimer!==null'),true,'and its start is watched again (#98)');
+  assert.equal(h.fetches.filter(f=>f.url==='/audio/a').length,0,'It is not fetched only to be stopped');
+
+  // (7c) After a skip the new next track on show is fetched before the rest of the queue.
+  const n=page(); n.run('exploration=null');
+  await n.run('play()'); await drain(); await n.answer('b');
+  assert.deepEqual(n.open(),['c']);
+  n.run("q=[tracks[1],tracks[3],tracks[2]]; command({cmd:'next'})"); await settle();
+  assert.equal(n.run('cur.videoId'),'b');
+  assert.equal(n.fetches.filter(f=>f.url==='/audio/c').at(-1).aborted,true,'The fetch of a track further down gives way');
+  assert.deepEqual(n.open(),['d'],'to the new next track on show');
+  // A top that flips back and forth does not keep restarting the fetch that began for it.
+  n.run("q=[tracks[2],tracks[3]]; primeQueue()"); await drain();
+  n.run("q=[tracks[3],tracks[2]]; primeQueue()"); await drain();
+  n.run("q=[tracks[2],tracks[3]]; primeQueue()"); await drain();
+  assert.equal(n.fetches.filter(f=>f.url==='/audio/d').length,1,'The fetch of the next on show is not restarted');
+  assert.deepEqual(n.open(),['d']);
+  await n.answer('d'); assert.deepEqual(n.open(),['c'],'and the new next on show follows it');
+
+  // (8) An emergency pause: the bytes of a prepared track coming in start nothing, and Resume plays the track.
   const e=page(); e.run('exploration=null');
   await e.run('play()'); await drain();
   e.run('emergencyPause()');
-  await e.answer('a');
+  await e.answer('b');
   assert.equal(e.f('a').paused,true,'The bytes coming in do not start a paused player');
-  assert.equal(e.f('a').wantPlay,false);
+  assert.equal(e.f('b').paused,true);
   await e.run('resumePlayback()'); await drain();
-  assert.equal(e.f('a').paused,false,'Resume plays the held track');
+  assert.equal(e.f('a').paused,false,'Resume plays the track');
 
   // (9) Past 512 MiB held in all, a further file plays from the worker's address.
   const m=page(); m.run('exploration=null');
-  await m.run('play()'); await drain(); await m.answer('a',96*1024*1024);
+  await m.run('play()'); await drain();
   m.run(`var more=['e','f','g'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
     B.local.prime([cur,...q,...more])`);
-  for(const id of ['b','c','d','e']){ await drain(); await m.answer(id,96*1024*1024) }
-  await drain(); await m.answer('f',96*1024*1024);
-  assert.deepEqual(['a','b','c','d','e'].map(id=>m.f(id).held),[true,true,true,true,true]);
-  assert.equal(m.f('f').streaming,true,'The sixth file of 96 MiB is over the budget and streams');
+  for(const id of ['b','c','d','e','f']){ await drain(); await m.answer(id,96*1024*1024) }
+  await drain(); await m.answer('g',96*1024*1024);
+  assert.deepEqual(['b','c','d','e','f'].map(id=>m.f(id).held),[true,true,true,true,true]);
+  assert.equal(m.f('g').streaming,true,'The sixth file of 96 MiB is over the budget and streams');
+
+  // (10) One track on show, picked from the options: it is fetched right after the current track, before the queue
+  // and the other options (#379), so a skip finds it held.
+  const o=page();
+  o.run("selection={single_next:true,selection_trust:70,selection_depth:1,selection_metrics:{}}; q=[tracks[0]]; exploration=null");
+  await o.run('play()'); await drain();
+  o.run("exploration=[tracks[1],tracks[2],tracks[3]].map(t=>({...t})); previewNext={anchor:'q-a',videoId:'d'}; primeQueue()"); await drain();
+  assert.equal(o.run('visibleQueue()[0].videoId'),'d');
+  assert.deepEqual(o.asked(),['d'],'The track on show is fetched first');
+  await o.answer('d');
+  o.run("var left=X.audio; command({cmd:'next'})"); await settle();
+  assert.equal(o.run('cur.videoId'),'d'); assert.equal(o.f('d').held,true);
+  assert.equal(o.f('d').paused,false,'The skip finds it held and starts it at once');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
