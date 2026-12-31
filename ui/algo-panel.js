@@ -80,7 +80,9 @@ export function mount(host, saved){
     }
     $('algo-current').innerHTML=now;
 
-    const history=(stats?.bet_history||[]).slice(-8).reverse();
+    // Every row the worker sends (it sends the last 15 rated plays) and up to 20 sources: fitRows keeps the ones that
+    // fit whole, so a tall panel is filled and a short one shows the newest (#413).
+    const history=(stats?.bet_history||[]).slice(-15).reverse();
     $('algo-recent').innerHTML='<h2>Recent bets → what happened</h2>'+(history.length?
       '<table class="algo-table"><tr class="algo-head"><td></td><td>Bet</td><td>Heard</td></tr>'+history.map(t=>{
         const bet=stakePoints(t.bet_score), got=stakePoints(t.reward), close=bet!==null&&got!==null&&Math.abs(bet-got)<=25;
@@ -89,7 +91,7 @@ export function mount(host, saved){
       }).join('')+'</table>':'<p class="algo-line">'+(stats?'No rated plays yet.':'Loading…')+'</p>');
 
     const sources=[...(stats?.sources||[])].filter(r=>r.ready||r.liked||r.skipped||r.played)
-      .sort((a,b)=>(b.ready||0)-(a.ready||0)||(b.played||0)-(a.played||0)).slice(0,8);
+      .sort((a,b)=>(b.ready||0)-(a.ready||0)||(b.played||0)-(a.played||0)).slice(0,20);
     $('algo-sources').innerHTML='<h2>Sources feeding the picks</h2>'+(sources.length?
       '<table class="algo-table"><tr class="algo-head"><td></td><td title="Tracks ready to play">Ready</td><td>👍</td><td>👎</td></tr>'+sources.map(r=>{
         const title=sourceDisplayTitle(String(r.source||r.title||r.key||'Source')), platform=platformName(r.platform);
