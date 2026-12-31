@@ -6,16 +6,17 @@ touches one of its `on.pull_request.paths`. The exe packs every file that `deskt
 merge without the exe build. Such a change publishes no new exe (only a change under desktop/windows/exe/ or to
 windows-exe.yml does, AGENTS.md section 4): updates.py brings it to the installed players, and the exe build on main,
 which runs on every push, is the first place its breakage shows. This test lists today's uncovered parts of the
-payload in KNOWN_GAPS (they should be covered; a unit leaves the list when its filter lands) or NOT_NEEDED (packed, but they do not
-change what the exe runs), and fails on any new one.
+payload in KNOWN_GAPS (they should be covered; a unit leaves the list when its filter lands) or NOT_NEEDED (packed,
+but they do not change what the exe runs), and fails on any new one.
 
 `.github/workflows/exe-live.yml` runs the live tests of the exe on a Windows runner (tests/exe/README.md). Its
 pull_request paths must cover LIVE_REQUIRED, the files the live tests exercise directly; LIVE_KNOWN_GAPS lists
 today's misses, and an entry leaves it when its filter lands.
 
 This test edits no workflow and never asks for a windows-exe.yml edit on its own: any change to that file, a comment
-included, publishes a new exe release that the installed players take (AGENTS.md section 4), so the KNOWN_GAPS
-filters go in together with the next change to the exe (stage 7, shell and updates, of the module plan in #14).
+included, publishes a new exe release, which every installed player with exe updates on takes (AGENTS.md section 4),
+so the KNOWN_GAPS filters go in together with the next change to the exe (stage 7, shell and updates, of the
+module plan in #14).
 
 The workflows are read without PyYAML (it is not in requirements.txt): `pull_request_paths()` reads only the
 `on: pull_request: paths:` list, in block or flow form, and fails with a message when it cannot. Patterns are matched
@@ -40,7 +41,7 @@ LIVE_WORKFLOW = ".github/workflows/exe-live.yml"
 # code or data the exe runs or ships. A unit is a top-level folder with "/" or the name of a file in the root.
 # A unit leaves this list when a filter for it lands in windows-exe.yml (with the next change to the exe): delete its
 # line then. A new unit comes in only with its reason, when it cannot wait for that change; never edit windows-exe.yml
-# just to cover it, because any change to that workflow publishes a new exe to every installed player.
+# just to cover it, because any change to that workflow publishes a new exe release (AGENTS.md section 4).
 KNOWN_GAPS = {
     "volume/": "the volume module (docs/adr/0009, #280): shipped Python that the worker imports once its volume "
                "owner lands (volume/owner.py, #285)",
@@ -99,7 +100,7 @@ LIVE_REQUIRED = {
 
 # Entries of LIVE_REQUIRED that exe-live.yml's pull_request paths do not cover today. When a filter for one lands in
 # exe-live.yml (push paths too), delete its line. For a new entry prefer adding the filter: exe-live.yml publishes
-# nothing, unlike windows-exe.yml.
+# nothing, unlike windows-exe.yml. Closing the three below is #345.
 # "volume/**" and "player.html" are not listed: exe-live.yml on main has had both since #297.
 LIVE_KNOWN_GAPS = {
     "music.py": "no *.py or music.py filter in exe-live.yml",
@@ -346,8 +347,8 @@ def payload_problems(gaps, known, not_needed):
             f"{unit} is in the exe payload (desktop/windows/exe/build.py tracked_files()), but no pull_request path of "
             f"{EXE_WORKFLOW} matches {_examples(gaps[unit])}: a pull request that changes it merges without the exe "
             f"build. Add a filter for it to {EXE_WORKFLOW} together with the next change to the exe (any change to "
-            "that workflow publishes a new exe release that the installed players take; stage 7 of the module plan in "
-            f"#14), or list the unit in {THIS_FILE} with a reason: KNOWN_GAPS if it is code or data the exe runs, "
+            "that workflow publishes a new exe release, which installed players with exe updates on take; stage 7 of "
+            f"the module plan in #14), or list the unit in {THIS_FILE} with a reason: KNOWN_GAPS if it is code or data the exe runs, "
             "NOT_NEEDED if it is packed but neither the shell nor the worker reads it.")
     for unit in sorted(set(known) - set(gaps)):
         problems.append(f"{unit} is in KNOWN_GAPS in {THIS_FILE}, but {EXE_WORKFLOW} now covers it (or it is no longer "
