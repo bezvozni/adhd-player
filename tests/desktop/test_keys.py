@@ -1876,6 +1876,33 @@ class Sending(unittest.TestCase):
         self.settle(3)
         self.assertEqual(self.arrived[2:], [{"cmd": "volcancel", "hold": 2}])
 
+    def test_a_refused_tap_drops_no_volcancel(self):
+        """A tap goes on a thread of its own: refused while a voldown is still on its way, it leaves the volcancel
+        waiting, so the hold's line still counts that voldown's answer before its volcancel's."""
+        first, cancel = {"cmd": "voldown", "hold": 1, "n": 1}, {"cmd": "volcancel", "hold": 1}
+        self.arrived, started, go = [], threading.Event(), threading.Event()
+
+        def deliver(body):
+            self.arrived.append(body)
+            if body == first:
+                started.set()
+                go.wait(10)
+            return K.REFUSED
+        self.addCleanup(go.set)
+        send, replies, tapped = K.Sender(deliver), [], threading.Event()
+        send(first, reply=lambda outcome: replies.append(("voldown", outcome)))
+        self.assertTrue(started.wait(5))
+        send(cancel, reply=lambda outcome: replies.append(("volcancel", outcome)))
+        send({"cmd": "volup"}, reply=lambda outcome: tapped.set())
+        self.assertTrue(tapped.wait(5))
+        threading.Event().wait(0.05)
+        self.assertEqual(replies, [], "the tap's refusal dropped nothing")
+        go.set()
+        self.settle(3)
+        # The voldown's own refusal then drops the volcancel, which is told so after the voldown's answer.
+        self.assertEqual(replies, [("voldown", K.REFUSED), ("volcancel", K.REFUSED)])
+        self.assertNotIn(cancel, self.arrived)
+
     def test_a_timeout_drops_no_volcancel(self):
         """A worker that does not answer in time is still there, and its hold has to end: the volcancel waiting behind
         a voldown that timed out still goes. Only a refusal (no worker) drops it."""

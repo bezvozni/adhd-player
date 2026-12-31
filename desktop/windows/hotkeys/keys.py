@@ -762,19 +762,21 @@ class Sender:
             kept = [item for item in self.waiting if item[0].get("cmd") != "voldown"]
             self.waiting.clear()
             self.waiting.extend(kept)
+            for _, stale in dropped:            # told before the new command can go out and be answered
+                if stale:
+                    stale(DROPPED)
             self.waiting.append((body, reply))
             if self.thread is None:
                 self.thread = threading.Thread(target=self._in_order, daemon=True)
                 self.thread.start()
             self.ready.notify()
-        for _, stale in dropped:
-            if stale:
-                stale(DROPPED)
 
-    def _send(self, body, reply):
+    def _send(self, body, reply, in_order=False):
         outcome = self.deliver(body)
         dropped = []
-        if outcome is REFUSED:                  # no worker: nothing to cancel
+        # No worker: nothing to cancel. Only a refusal on the in-order thread drops them: everything sent there before
+        # a volcancel has been answered by then, while a tap's thread may be refused with a voldown still on its way.
+        if outcome is REFUSED and in_order:
             with self.ready:
                 dropped = [item for item in self.waiting if item[0].get("cmd") == "volcancel"]
                 kept = [item for item in self.waiting if item[0].get("cmd") != "volcancel"]
@@ -793,7 +795,7 @@ class Sender:
                     self.ready.wait()
                 body, reply = self.waiting.popleft()
             try:
-                self._send(body, reply)
+                self._send(body, reply, in_order=True)
             except Exception as error:      # pragma: no cover - post() catches what a request can raise
                 log(f"sending {body.get('cmd')} failed: {type(error).__name__}: {error}")
 
