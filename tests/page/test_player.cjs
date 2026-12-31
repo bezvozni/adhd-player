@@ -3399,7 +3399,7 @@ async function testVolumeMomentFollowsTheSkippedTrackThatPlaysOn(){
 }
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
-// plays it from a blob: URL, and starts a track only once its bytes are in.
+// plays it from a blob: URL. A track to start that is not held yet plays at once from the worker's address (#379).
 async function testTracksPlayFromMemory(){
   function page(){
     const fetches=[], made=[], revoked=[];
@@ -3515,6 +3515,23 @@ async function testTracksPlayFromMemory(){
   assert.equal(r.f('b').held,true);
   r.run('LIVE.alive=()=>false'); await r.answer('c'); r.run('LIVE.alive=()=>true');
   assert.equal(r.f('c').src,null,'A retired generation touches no element (#93)');
+
+  // (7b) An older page (#363) handed over a track waiting for its bytes: the newer page starts it at once (#379).
+  const h=page(); h.run('exploration=null');
+  await h.run('play()'); await drain();
+  h.run(`var waitingA=B.local.files.get('a'); waitingA.pause(); waitingA.streaming=false; waitingA.removeAttribute('src');
+    waitingA.wantPlay=true; var handed=LIVE.handover(); poll=async()=>{}; liveAdopt(handed)`); await drain();
+  assert.deepEqual(h.f('a'),{src:'/audio/a',held:false,streaming:true,paused:false,wantPlay:false},'It plays after the swap');
+  assert.equal(h.dom.get('startbtn').hidden,true,'with no Play button');
+
+  // (7c) After a skip the new next track on show is fetched before the rest of the queue.
+  const n=page(); n.run('exploration=null');
+  await n.run('play()'); await drain(); await n.answer('b');
+  assert.deepEqual(n.open(),['c']);
+  n.run("q=[tracks[1],tracks[3],tracks[2]]; command({cmd:'next'})"); await settle();
+  assert.equal(n.run('cur.videoId'),'b');
+  assert.equal(n.fetches.filter(f=>f.url==='/audio/c').at(-1).aborted,true,'The fetch of a track further down gives way');
+  assert.deepEqual(n.open(),['d'],'to the new next track on show');
 
   // (8) An emergency pause: the bytes of a prepared track coming in start nothing, and Resume plays the track.
   const e=page(); e.run('exploration=null');

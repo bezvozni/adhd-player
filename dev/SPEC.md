@@ -417,7 +417,7 @@ database starts with two tracks (README "Постоянная очередь"; `
   as before #346, and its whole-file fetch stops (#379): waiting for its bytes made a skip take seconds while the
   worker was busy picking the next track. A file over 96 MiB, a file past 512 MiB held in all, or an answer
   that is not the whole file (not 200, or fewer bytes than its Content-Length), plays from the worker's address as before;
-  a failure there reads as before (H2), and a failed track is made afresh when it is chosen again. A track no
+  a failure there reads as before (H2), and a failed track gets a new element when it is chosen again and starts from the worker's address. A track no
   longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
   fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).

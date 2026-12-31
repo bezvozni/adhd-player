@@ -1186,15 +1186,16 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     if(a.blobUrl){ URL.revokeObjectURL(a.blobUrl); a.blobUrl=null; a.held=false }
   },
   // The next fetch: one at a time, in prime()'s order. The current track and the next on show (the first two that
-  // prime() names) do not wait behind a later track's fetch: that one stops and comes again later (#379).
+  // prime() names) do not wait behind a later track's fetch: that one stops and comes again later (#379). A fetch of
+  // one of those two is never stopped for the other, so a reordered queue cannot keep restarting them.
   pump(){
     if(!HOLD||!LIVE.alive()||this.starting) return;
     const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
     if(!next||this.fetching.has(next)) return;
-    if(this.fetching.size&&this.order.indexOf(next)>1) return;
-    for(const control of this.fetching.values()) control.abort();
-    this.fetching.clear();
-    this.hold(next,this.files.get(next));
+    const first=this.order.slice(0,2);
+    if(this.fetching.size&&!first.includes(next)) return;
+    for(const [id,control] of this.fetching) if(!first.includes(id)){ control.abort(); this.fetching.delete(id) }
+    if(!this.fetching.size) this.hold(next,this.files.get(next));
   },
   // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379).
   stream(a){
@@ -1973,9 +1974,12 @@ function liveAdopt(s){
   Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});
   for(const [id,a] of B.local.files) B.local.wire(a,id);
   // The older page's fetches end with it (#93): this page fetches what is not held yet, the track to start first.
-  B.local.order=[...B.local.files.keys()]; B.local.pump();
+  B.local.order=[...B.local.files.keys()]; B.local.pump();   // primeQueue() orders them again
   adoptVolume(s);
   X=s.local?B.local:null;
+  // An older page (#363) left the track to start waiting for its bytes: it starts now, from the worker (#379).
+  const waited=B.local.audio;
+  if(X&&waited?.wantPlay){ waited.wantPlay=false; if(!emergencyPaused&&waited.paused) B.local.play() }
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
   else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
