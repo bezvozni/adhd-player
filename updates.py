@@ -311,6 +311,14 @@ def _no_constant(name):
     raise ValueError(f"{name} is no JSON number")
 
 
+def _finite(text):
+    """A float of a history line; one too big for a float (1e400) would come back as Infinity, which the exe rejects."""
+    number = float(text)
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError(f"{text} is no finite number")
+    return number
+
+
 def history(root=HERE):
     """The lines at the end of history.jsonl (its last HISTORY_TAIL bytes), oldest first; read again only when the
     file changed, since the exe asks every 10 seconds. A line that does not parse is left out."""
@@ -327,10 +335,10 @@ def history(root=HERE):
             lines = []
             for line in text:
                 try:   # a hand-edited line may be deeply nested (RecursionError) or hold NaN, which the exe rejects
-                    entry = json.loads(line, parse_constant=_no_constant)
+                    entry = json.loads(line, parse_constant=_no_constant, parse_float=_finite)
                 except Exception:
                     continue
-                if isinstance(entry, dict) and "event" in entry and isinstance(entry.get("at"), (int, float)):
+                if isinstance(entry, dict) and "event" in entry and type(entry.get("at")) in (int, float):
                     lines.append(entry)
             _tail.update(key=key, lines=lines)
         return list(_tail["lines"])

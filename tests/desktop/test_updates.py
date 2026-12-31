@@ -1056,7 +1056,7 @@ class History(TokenHarness):
         updates.serving(self.root)
         self.look()
         sound = self.lines()[-1]
-        self.assertEqual((sound["event"], sound["after"], sound["at"]), ("first_sound", 0.0, round(self.now - 10, 1)))
+        self.assertEqual((sound["event"], sound["after"], sound["at"]), ("first_sound", 0.0, round(self.now - updates.LOOK, 1)))
 
     def test_a_new_worker_records_its_own_first_sound(self):
         updates.serving(self.root)
@@ -1097,7 +1097,8 @@ class History(TokenHarness):
         path = self.root / "cache" / "update" / "history.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text('{"at": 1, "event": "applied"}\nnot json\n{"at": NaN, "event": "odd"}\n'
-                        + '[' * 5000 + '\n{"event": "no time"}\n', encoding="utf-8")
+                        + '[' * 5000 + '\n{"event": "no time"}\n{"at": 1e400, "event": "too big"}\n{"at": 2, "event": "x", "took": -1e999}\n'
+                        + '{"at": true, "event": "a flag"}\n', encoding="utf-8")
         self.assertEqual(self.events(), ["applied"])
         with mock.patch.object(updates, "HISTORY_MAX", 10):
             updates.record("serving", self.root)
