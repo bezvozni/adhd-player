@@ -890,7 +890,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   factors move into one line; then only the stake number; then nothing. Short wide strips keep one line; thin tall
   strips turn the text sideways; below 16 px nothing is shown (`test_player.cjs`; `dev/check_column_layout.py`).
 - Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
-  pixels at 1× and 2×.
+  pixels at 1× and 2×. The largest file the picture's host offers is asked for (YouTube `maxresdefault`, YouTube Music
+  544 px, SoundCloud 500 px), and the stored address when that one does not exist (`sharperArtwork`).
 - Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
   factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
 - Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
@@ -902,8 +903,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Black and grey palette (`background:#090909`), own CSS and SVG. Reduced motion disables all motion.
   No CSS gradients. Specific animations are agreed with the owner first; since 2026-12-29 the owner leaves most of the
   design to the agents.
-- The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a blurred, darkened copy of
-  its own cover tinted with a colour read from that cover; a track without a readable cover gets a colour from its
+- The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a darkened copy of
+  its own cover, blurred until none of its pixels can be seen, tinted with a colour read from that cover; a track without a readable cover gets a colour from its
   artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
   (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened
   so that the card's grey text keeps a contrast of at least 4.5:1.
@@ -915,6 +916,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
   Videos and their still pictures fill their screens edge to edge and never show black bars (the owner 2026-12-31): the
   bars of each video, its own ones included, are measured on YouTube's still frames and cut off with what does not fit.
+  Nothing is drawn larger than its source, in the pixels of the screen (the owner 2026-12-31, #408). A screen takes the
+  sharpest still YouTube has. YouTube's player is laid out at least 1280 px wide and scaled down to its screen, because
+  YouTube picks a stream by the size of its player. A video replaces its still once its stream is sharp enough for its
+  screen; after 8 s it is shown at the size it has, unless it has fewer than 360 lines and the still is sharper. A
+  screen whose source is too small becomes smaller in its corner, and its neighbours take the room.
   Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
   0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
   without room (the docked playlist) or a track without media keeps its cover.

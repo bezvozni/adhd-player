@@ -9,6 +9,9 @@
 // FADE_MS: how long a new cover fades in. Every animation is agreed with the owner first (dev/SPEC.md 11.5); the
 // owner agreed to this one on 2026-12-30.
 const FADE_MS=700;
+// COPY: the width of the cover's darkened copy, px. Stretched over the card, its pixels stay smaller than the 28 px blur
+// in a window up to 4000 px wide.
+const COPY=160;
 export function mount(host, saved){
   const {$}=host;
   // Colours read from covers, kept across a new version of this file: key -> colour.
@@ -68,12 +71,12 @@ export function mount(host, saved){
       if(node.style.setProperty) node.style.setProperty('--track-accent',color); else node.style['--track-accent']=color;
     }
   }
-  // Read the cover: its colour, and a small darkened copy to show instead of it (the blur hides how small it is). Only a
+  // Read the cover: its colour, and a small darkened copy to show instead of it (its pixels, stretched over the card, stay smaller than the blur, so none can be seen). Only a
   // cover served with CORS can be read; otherwise the picture itself is shown, as dark as a white one needs.
   function readCover(image){
     try{
-      const canvas=document.createElement('canvas'), width=32;
-      const height=Math.max(8,Math.min(64,Math.round(width*(image.naturalHeight/image.naturalWidth)||width)));
+      const canvas=document.createElement('canvas'), width=COPY;
+      const height=Math.max(COPY/4,Math.min(COPY*2,Math.round(width*(image.naturalHeight/image.naturalWidth)||width)));
       canvas.width=width; canvas.height=height;
       const context=canvas.getContext?.('2d',{willReadFrequently:true});
       if(!context) return null;

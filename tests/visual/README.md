@@ -47,6 +47,11 @@ the baselines on the pull request's branch, commits them there and runs the suit
 the new pictures in the diff before asking for review, the same as any other change. A commit made by a workflow
 starts no checks by itself; the workflow starts the `Visual` check for it.
 
+One claim is about sharpness (`support/sharp.mjs`, #408): no picture or video is drawn larger than its source. It
+counts the pixels of the screen, so a dense display needs twice as many, and judges a video by the stream that the
+stand-in for YouTube's player says it sends (`quality` of a video in `support/standin.mjs`). The size sweep below judges
+it too.
+
 ## When a claim does not hold
 
 A state whose window does not tell the truth today carries a `known` mark with the number of its issue:

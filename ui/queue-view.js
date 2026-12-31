@@ -70,6 +70,14 @@ export function mount(host){
       }catch{return []}
     }))];
   }
+  // The same picture in the largest size its host offers under a known name, or null: YouTube Music gives 60 or 120 px
+  // files in its searches and the same address at 544 px elsewhere. The caller falls back to the stored one.
+  function sharperArtwork(url){
+    const large=url.replace(/^(https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/)(?:\w*default|hq720)\.jpg$/,'$1maxresdefault.jpg')
+      .replace(/^(https:\/\/(?:lh3|yt3)\.(?:googleusercontent|ggpht)\.com\/.+)=w(\d+)-h\2(?=-|$)/,(all,start,size)=>size<544?start+'=w544-h544':all)
+      .replace(/^(https:\/\/i1\.sndcdn\.com\/.+)-(?:large|t300x300|badge|small|tiny|mini)\.(jpg|png)$/,'$1-t500x500.$2');
+    return large===url?null:large;
+  }
   function showTrackArtwork(gallery,urls,width,height){
     const count=width<156||height<220?0:Math.min(3,Math.floor(width/144));
     const density=Math.max(1,window.devicePixelRatio||1);
@@ -82,15 +90,19 @@ export function mount(host){
       const image=document.createElement('img');
       image.setAttribute('alt','');image.setAttribute('decoding','async');
       image.setAttribute('loading','lazy');image.setAttribute('referrerpolicy','no-referrer');
+      let large=sharperArtwork(url);
+      const stored=()=>{ if(!large) return false; large=null; image.setAttribute('src',url); return true };
       image.onerror=()=>{
+        if(stored()) return;
         image.hidden=true;
         gallery.hidden=[...gallery.children].every(child=>child.hidden);
       };
       image.onload=()=>{
+        if(large&&image.naturalWidth<=120&&stored()) return;   // YouTube's grey picture for a still that does not exist
         image.style.maxInlineSize=image.naturalWidth/density+'px';
         image.style.maxBlockSize=image.naturalHeight/density+'px';
       };
-      image.setAttribute('src',url);
+      image.setAttribute('src',large||url);
       gallery.appendChild(image);
     }
   }
@@ -544,6 +556,6 @@ export function mount(host){
     for(const [key,n] of chartNodes){ n.g.remove(); n.segment.remove(); n.row?.remove(); chartNodes.delete(key) }
     view.chartTimeline=null; view.listState=null;
   }
-  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, trackArtwork, trackCardShape, dispose,
+  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, sharperArtwork, trackArtwork, trackCardShape, dispose,
     remounted(){ fit() }};   // draw the queue again with the new code
 }
