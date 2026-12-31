@@ -127,6 +127,11 @@ class KeyLine(unittest.TestCase):
         values = dict(fields(lines[0]))
         self.assertEqual((values["to_worker_ms"], values["to_page_ms"], values["gap_ms"]), ("-", "40", "-"))
         self.assertEqual(post({"kind": "key", "cmd": "altx", "did": "maybe"})[0], 400, "an unknown outcome: no line")
+        # A press that came first and reached the page second keeps its negative gap: that is the evidence.
+        self.assertEqual(dict(fields(post({"kind": "key", "cmd": "altx", "did": "skip", "gap_ms": -800})[1][0]))["gap_ms"],
+                         "-800")
+        self.assertEqual(dict(fields(post({"kind": "key", "cmd": "altx", "did": "skip", "gap_ms": -2e8})[1][0]))["gap_ms"],
+                         "-")
         status, lines = post({"kind": "key", "cmd": "alt x\nplayer: start", "did": "waiting", "got": 10, "page": 4,
                               "at": True})
         values = dict(fields(lines[0]))

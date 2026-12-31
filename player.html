@@ -1709,7 +1709,7 @@ const ALTX_AGAIN_MS=200;
 let lastKeyAt=null;
 function keyRecord(c,did){
   const at=Number.isFinite(c?.at)?c.at:null, gap=at!==null&&lastKeyAt!==null?at-lastKeyAt:null;
-  if(at!==null) lastKeyAt=at;
+  if(at!==null) lastKeyAt=lastKeyAt===null?at:Math.max(lastKeyAt,at);   // the latest press, also when one came late
   if(GUEST||PREVIEW||!LIVE.alive()) return;
   navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:'altx',did,at,
     got:Number.isFinite(c?.got)?c.got:null,page:Date.now(),gap_ms:gap,v:cur?.videoId||''}));
