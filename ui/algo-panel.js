@@ -138,11 +138,13 @@ export function mount(host, saved){
         const top=sections[lower].node.getBoundingClientRect().top;
         for(let upper=lower-1;upper>=0;upper--){
           const above=sections[upper].node.getBoundingClientRect().bottom<=top+1;   // in the same column, above it
-          if(above&&shown[upper].length>SHARE_ROWS){ giver=shown[upper].at(-1); break }
+          if(above&&shown[upper].length>SHARE_ROWS){ giver={own:sections[upper].own,row:shown[upper].at(-1)}; break }
         }
       }
       if(!giver) break;
-      given.add(giver); fit();
+      // The row and every row after it in its section: a cut row below it must not slide up into the room it frees.
+      for(const el of giver.own.slice(giver.own.indexOf(giver.row))) given.add(el);
+      fit();
     }
     for(const {own} of sections){
       if(own.some(el=>!isCut(el)&&content(el))) continue;
