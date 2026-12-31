@@ -43,6 +43,7 @@ QUIET_FOR = 60         # quiet: no sound reported, and the worker awake and watc
 KEY_QUIET = 10         # quiet: no key command for this many seconds
 POLL_FRESH = 30        # quiet: every open page has polled within this (it polls at least every 25 s)
 SLEPT = 3              # a look this much later than LOOK means the computer slept: the quiet clock starts again
+RETRY_FIRST = 60       # a restart whose helper did not start is tried again after this, then after twice as long
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Never written by a token update, even if a future main ever held them.
 KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
@@ -52,9 +53,11 @@ _lock = threading.Lock()
 # pressed: because the listener pressed the button.
 _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
           "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0,
-          "queued": False, "restart_due": False}
+          "queued": False, "restart_due": False, "restart_error": "", "restart_at": 0.0, "restart_tries": 0}
 # queued: a press that came while a check ran, served when it ends; restart_due: the files are written but the helper
-# did not start, so the restart is tried again at the next quiet moment (#386).
+# did not start, so the restart is tried again at the player's start or a quiet moment, not before restart_at, each
+# failure doubling the wait from RETRY_FIRST up to EVERY (#386). restart_error is shown in place of a check's error but
+# kept apart from it: a check's error stops automatic updates (auto), a failed restart does not.
 # started: when the worker's server began to listen (serving()), so pages could reach it; until then no automatic
 # worker update applies. awake: since when the update loop has looked every LOOK seconds with no gap (a sleep starts it
 # again); looked: its last look.
@@ -220,8 +223,10 @@ def status():
     with _lock:
         out = dict(_state)
     out["settings"] = settings()
-    for inner in ("files", "queued"):
+    for inner in ("files", "queued", "restart_at", "restart_tries"):
         out.pop(inner, None)
+    restart_error = out.pop("restart_error", "")
+    out["error"] = out["error"] or restart_error   # the menu shows a restart still to retry
     return out
 
 
@@ -242,8 +247,6 @@ def check(root=HERE):
         found, error = {}, f"{type(e).__name__}: {e}"[:200]
         _log("check " + error)
     with _lock:
-        if not error and _state["restart_due"]:
-            error = _state["error"]   # the restart still to retry stays shown: the new files are not running yet
         _state.update(found, error=error, checked=int(time.time()), busy="")
         _state["restart"] = needs_restart(_state.get("files") or []) or "?" in (_state.get("files") or [])
         queued, _state["queued"] = _state["queued"], False
@@ -331,9 +334,9 @@ def after_silence(root=HERE):
     now = time.time()
     _look(now)
     with _lock:
-        due = _state["restart_due"] and not _state["busy"]
+        due = _state["restart_due"] and not _state["busy"] and now >= _state["restart_at"]
         if due and (boot_ready(now) or quiet(now)):
-            _state.update(restart_due=False, busy="restart", error="")
+            _state.update(restart_due=False, busy="restart", restart_error="")
         else:
             due = False
     if due:
@@ -439,7 +442,7 @@ def apply_now(root=HERE, restart=None, still=None):
 def _restart():
     """restart_worker, and when its helper does not start, an updater that goes on: busy is cleared, the error shown,
     and the restart tried again at the player's start or the next quiet moment (after_silence), since the new files
-    are written (#386). Until then a check keeps that error shown: the new files are not running yet."""
+    are written (#386). Until then status() shows the error: the new files are not running yet."""
     try:
         restart_worker()
     except Exception as e:
@@ -449,7 +452,9 @@ def _restart():
 def _restart_failed(e):
     error = f"restart: {type(e).__name__}: {e}"[:200]
     with _lock:
-        _state.update(busy="", restart_due=True, error=error)
+        tries = _state["restart_tries"] + 1
+        _state.update(busy="", restart_due=True, restart_error=error, restart_tries=tries,
+                      restart_at=time.time() + min(EVERY, RETRY_FIRST * 2 ** (tries - 1)))
     _log(error)
 
 

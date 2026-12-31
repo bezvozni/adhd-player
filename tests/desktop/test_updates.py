@@ -31,7 +31,7 @@ class GitUpdates(unittest.TestCase):
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
-                              queued=False, restart_due=False)
+                              queued=False, restart_due=False, restart_error="", restart_at=0.0, restart_tries=0)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -144,7 +144,7 @@ class TokenUpdates(unittest.TestCase):
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
-                     queued=False, restart_due=False)
+                     queued=False, restart_due=False, restart_error="", restart_at=0.0, restart_tries=0)
         updates._state.update(fresh)
         self.addCleanup(updates._state.update, fresh)
 
@@ -259,7 +259,7 @@ class TokenHarness(unittest.TestCase):
         # The last check found a commit that changes the worker's Python: the button restarts the worker.
         self.fresh = dict(mode="token", current=A[:7], latest=B[:7], latest_sha=B, behind=1, subjects=["faster start"],
                           files=["music.py"], restart=True, error="", busy="", waiting=False, pressed=False,
-                          queued=False, restart_due=False)
+                          queued=False, restart_due=False, restart_error="", restart_at=0.0, restart_tries=0)
         updates._state.update(self.fresh)
         self.addCleanup(updates._state.update, dict(self.fresh, latest="", latest_sha="", behind=0, subjects=[],
                                                     files=[], restart=False))
@@ -723,7 +723,60 @@ class NeverStops(TokenHarness):
         self.look()
         self.poll(playing=False)           # the window is open and its first track has not started yet
         self.look()
+        self.assertEqual(len(starts), 1, "not tried again at once")
+        self.poll(playing=False)
+        self.look(updates.RETRY_FIRST)
         self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def fail_restarts(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            raise OSError("no python")
+        updates.restart_worker.side_effect = restart_worker
+        return starts
+
+    def test_a_helper_that_keeps_failing_is_tried_ever_less_often(self):
+        starts = self.fail_restarts()
+        self.look()                        # the start: written, and the helper fails
+        for _ in range(4000 // updates.LOOK):   # no page open: quiet all the time
+            self.look()
+        waits = [b - a for a, b in zip(starts, starts[1:])]
+        first = updates.RETRY_FIRST
+        self.assertEqual([round(w / updates.LOOK) * updates.LOOK for w in waits[:5]],
+                         [first, 2 * first, 4 * first, 8 * first, updates.EVERY])
+        self.assertTrue(all(w <= updates.EVERY + updates.LOOK for w in waits))
+        self.assertTrue(updates.status()["restart_due"])
+        self.assertIn("restart: OSError", updates.status()["error"])
+
+    def test_a_restart_due_does_not_hold_page_updates_back(self):
+        self.fail_restarts()
+        self.look()
+        self.assertTrue(updates.status()["restart_due"])
+        self.done.clear()
+        C = "c" * 40
+        real = self.github
+
+        def github(path, token, raw=False):   # main moved on with a page-only commit
+            if path == "commits/main":
+                return {"sha": C, "commit": {"message": "new look"}}
+            if path == f"compare/{B}...{C}":
+                return {"ahead_by": 1, "commits": [{"commit": {"message": "new look"}}],
+                        "files": [{"filename": "player.html"}]}
+            if path == f"zipball/{C}" and raw:
+                self.done.append("download")
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as z:
+                    z.writestr(f"bezvozni-adhd-player-{C[:7]}/player.html", "C")
+                return buf.getvalue()
+            return real(path, token, raw)
+        updates.api.side_effect = github
+        (self.root / ".source-sha").write_text(B, encoding="utf-8")   # what the failed restart's update wrote
+        s = updates.check(self.root)
+        self.assertEqual(self.done, ["download", "write"], "auto_web applies it, and nothing restarts mid-way")
+        self.assertEqual((s["behind"], s["restart_due"]), (0, True))
+        self.assertIn("restart: OSError", s["error"], "the restart still to retry stays shown")
 
     def test_no_thread_for_the_helper_does_not_leave_it_busy(self):
         real = updates.threading.Thread.side_effect
