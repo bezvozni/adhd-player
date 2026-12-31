@@ -2690,6 +2690,21 @@ async function testTrackCardMediaScreens(){
   assert.equal(inside(node('genius'),'genius-note')[0].textContent,'Дальше','The note of the line being sung, in Russian, small as well');
   assert(Number(inside(node('genius'),'genius-note')[0].style.webkitLineClamp)>=1,'cut to whole lines');
 
+  // No black bars (the owner 2026-12-31): the bars of a still are measured, and the rest covers the screen.
+  const still=(w,h,l,r,t,b)=>Array.from({length:w*h},(_,i)=>{ const x=i%w,y=Math.floor(i/w),on=x>=l&&x<w-r&&y>=t&&y<h-b?200:5; return [on,on,on,255] }).flat();
+  const barsOf=(...sides)=>plain(block.barsOf(still(80,60,...sides),80,60));
+  assert.deepEqual(barsOf(10,10,6,6),{x:.125,y:.1}); assert.deepEqual(barsOf(0,0,0,0),{x:0,y:0});
+  assert.deepEqual(barsOf(30,2,0,12),{x:.025,y:0},'Dark on one side only is the picture, not a bar');
+  assert.equal(barsOf(80,0,0,0),null,'A black frame says nothing');
+  const common=(...all)=>plain(block.commonBars(all));
+  assert.deepEqual(common(null,{x:.2,y:.125},{x:0,y:.125}),{x:0,y:.131},'A bar is there in every frame');
+  assert.deepEqual(common(null,null,null),{x:0,y:.125},'Unmeasured: a 16:9 video'); assert.deepEqual(common({x:.4,y:.45}),{x:0,y:.125},'A dark scene is not cut down to its one light');
+  for(const bars of [{x:0,y:.125},{x:.14,y:.13},{x:0,y:0},{x:.29,y:0},{x:0,y:.22}]) for(const [w,h] of [[600,300],[300,90],[200,240],[1200,400]]){
+    const box=plain(block.coverBox(bars,w,h));
+    assert(box.x+box.w*bars.x<=0&&box.x+box.w*(1-bars.x)>=w&&box.y+box.h*bars.y<=0&&box.y+box.h*(1-bars.y)>=h,'covered: '+JSON.stringify([bars,w,h,box]));
+    assert(Math.min(box.w*(1-2*bars.x)-w,box.h*(1-2*bars.y)-h)<=6,'no larger than needed');
+  }
+
   // Videos: a frame from localhost, told to play only while the song is heard, shown once it plays, dropped on error.
   const frame=inside(node('clip'),'screen-frame')[0];
   assert.match(frame.getAttribute('src'),/^http:\/\/localhost(:\d+)?\/video\?v=clipclip001&start=\d+$/);

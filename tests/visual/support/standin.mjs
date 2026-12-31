@@ -87,15 +87,24 @@ export const MEDIA = {
     notes: [{ fragment: 'Amber lines across the winter glass', line: 0, text: 'Station lamps seen from a moving train.', ru: 'Огни станций из окна идущего поезда: они сливаются в линии.' },
       { fragment: 'North is only where we slow', line: 9, text: 'Home is wherever the train finally slows down.', ru: 'Север здесь не сторона света, а дом: место, где поезд наконец замедляет ход.' }] },
 };
-// A still scene in place of a video, and a player page that keeps the commands it is sent.
-const scene = (id) => id.includes('Live')
-  ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><rect width="480" height="270" fill="#1b1030"/>
+// A still scene in place of a video, and a player page that keeps the commands it is sent. `shape` is what a video's
+// file looks like: [width, height, the width and height of its picture], the rest of the file being black bars.
+export const SHAPES = { wide: [480, 270, 480, 270], pillars: [480, 270, 360, 270], cinema: [480, 270, 480, 200], old: [360, 270, 360, 270], upright: [270, 480, 270, 480] };
+const drawing = (id) => id.includes('Live')
+  ? `<rect width="480" height="270" fill="#1b1030"/>
 <path d="M90 0L10 270H190Z" fill="#7a4dd8" opacity=".5"/><path d="M390 0L290 270H470Z" fill="#d84d8e" opacity=".5"/><circle cx="240" cy="120" r="16" fill="#0a0612"/><rect x="224" y="136" width="32" height="70" fill="#0a0612"/>
-<path d="M0 270V225Q30 200 60 225T120 225T180 225T240 225T300 225T360 225T420 225T480 225V270Z" fill="#05030a"/></svg>`
-  : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><rect width="480" height="270" fill="#12283a"/><circle cx="350" cy="80" r="34" fill="#f0b45a"/>
-<path d="M0 200L120 110L210 180L320 90L480 200V270H0Z" fill="#0b1a26"/><path d="M0 235H480M0 250H480" stroke="#f0b45a" stroke-width="4"/></svg>`;
+<path d="M0 270V225Q30 200 60 225T120 225T180 225T240 225T300 225T360 225T420 225T480 225V270Z" fill="#2a1840"/>`
+  : `<rect width="480" height="270" fill="#12283a"/><circle cx="350" cy="80" r="34" fill="#f0b45a"/>
+<path d="M0 200L120 110L210 180L320 90L480 200V270H0Z" fill="#0b1a26"/><path d="M0 235H480M0 250H480" stroke="#f0b45a" stroke-width="4"/>`;
+const scene = ({ id, shape = 'wide' }) => {
+  const [width, height, w, h] = SHAPES[shape];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%"><rect width="${width}" height="${height}"/>
+<svg x="${(width - w) / 2}" y="${(height - h) / 2}" width="${w}" height="${h}" viewBox="0 0 480 270" preserveAspectRatio="xMidYMid slice">${drawing(id)}</svg></svg>`;
+};
+// YouTube's stills are 480x360 with the whole video fitted inside, on black.
+const stillOf = (video) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360"><rect width="480" height="360"/>${scene(video)}</svg>`;
 // It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to.
-const embedPage = (id) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(id)}
+const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
 <script>window.commands=[];onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
 const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
 if(m.event==='listening')say('onReady',null);if(m.func==='playVideo')say('onStateChange',1);if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
@@ -151,6 +160,7 @@ export class StandIn {
   holdAudio(videoId) { this.audio.set(videoId, 'hold'); return this }
   async releaseAudio(videoId) { this.audio.delete(videoId); await this.flush('audio', (route) => this.sendAudio(route)) }
   findMedia(videoId, media = MEDIA) { this.media.set(videoId, media); return this }   // clip, live, lyrics, Genius notes
+  video(id) { return [...this.media.values()].flatMap((m) => [m.clip, m.live]).find((v) => v?.id === id) }
   loseAudio(videoId) { this.audio.set(videoId, 'missing'); return this }
   setWindows(level) {
     this.windows = level == null ? null : { level };
@@ -269,11 +279,11 @@ export class StandIn {
   async answer(route) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     if (url.host === EMBED_HOST && path.startsWith('/embed/')) {
-      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: embedPage(path.slice(7)) });
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: embedPage(this.video(path.slice(7)) ?? { id: path.slice(7) }) });
     }
     if (url.host === COVER_HOST) {
-      const video = [...this.media.values()].flatMap((m) => [m.clip, m.live]).find((v) => v && path.includes('/' + v.id + '/'));
-      if (video) return route.fulfill({ contentType: 'image/svg+xml', body: scene(video.id) });
+      const video = this.video(path.split('/')[2]);
+      if (video) return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, body: stillOf(video) });
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
       return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
     }

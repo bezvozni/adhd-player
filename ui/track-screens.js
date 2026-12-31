@@ -11,7 +11,8 @@
 // an ellipsis, small or large. Videos are muted (the sound stays the
 // player's) and play in YouTube's own embedded player, inside /video (app/video.html): record labels' videos refuse a
 // page whose address is a bare IP, as the player's is, and that page is served from localhost. A video is shown once it
-// really plays; until then, and when it cannot, its still picture stays. Under reduced motion the focus stays put and
+// really plays; until then, and when it cannot, its still picture stays. Neither ever shows black bars (the owner
+// 2026-12-31): the bars of each video are measured on its still frames and left outside the screen. Under reduced motion the focus stays put and
 // videos show still pictures. The clip starts near the song's position and is not moved again after a seek.
 // The worker finds the media (/api/track-media, track_media/ in the worker); without it the card keeps its cover.
 // See ui/README.md for what a block is. host.cur() is the track on show, host.position() its position in seconds,
@@ -26,9 +27,17 @@ export function mount(host, saved){
   // The share of the stage the large screen takes: a video needs height, text needs width.
   const BIG={clip:[.56,.76],live:[.56,.76],lyrics:[.66,.56],genius:[.6,.56]};
   const GAP=6;
+  const GLIDE={duration:600,easing:'ease-in-out'};
   const ASK_EVERY=3000, MISSING_WAIT=60000;   // ms between asks while the worker is still looking; after a 404
   const ANSWER_WAIT=60000;                    // ms after which an unanswered question no longer holds up the next
   const VIDEO_ID=/^[A-Za-z0-9_-]{11}$/;
+  // YouTube's stills are 4:3 with the whole video fitted inside, as its player fits a video into a 4:3 frame. So one
+  // pair of numbers says where the bars are in both: the share of the width on each side, and of the height above and
+  // below. Until a video is measured it counts as 16:9 without bars of its own.
+  const FRAME=4/3, WIDE={x:0,y:.125};
+  const BAR_MAX=.3;                 // a wider dark edge is a dark scene, not a bar (an upright video has .29)
+  const BAR_EDGE=.006;              // the soft edge of a bar goes as well
+  const DARK=24;                    // the brightest channel (0-255) of a bar's pixel
 
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
@@ -127,7 +136,72 @@ export function mount(host, saved){
     if(!VIDEO_ID.test(String(id))) return null;
     return videoOrigin()+'/video?v='+id+'&start='+Math.max(0,Math.floor(start||0));
   }
-  function posterUrl(id){ return VIDEO_ID.test(String(id))?'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg':null }
+  // The bars of a still: rows and columns at the edges where at most 1% of the pixels are not black. A bar is the same
+  // on both sides, so the thinner side counts; a dark ground or a dark wall on one side is no bar. null: all black.
+  function barsOf(pixels,width,height){
+    const lit=(x,y)=>{ const at=(y*width+x)*4; return Math.max(pixels[at],pixels[at+1],pixels[at+2])>DARK };
+    const black=(length,each)=>{ let n=0; for(let i=0;i<length;i++) if(each(i)&&++n>length*.01) return false; return true };
+    let top=0, bottom=0, left=0, right=0;
+    while(top<height&&black(width,x=>lit(x,top))) top++;
+    if(top===height) return null;
+    while(black(width,x=>lit(x,height-1-bottom))) bottom++;
+    const rows=height-top-bottom;
+    while(left<width&&black(rows,y=>lit(left,top+y))) left++;
+    if(left===width) return null;
+    while(black(rows,y=>lit(width-1-right,top+y))) right++;
+    return {x:Math.min(left,right)/width,y:Math.min(top,bottom)/height};
+  }
+  // What stills of one video say together: a bar is there in all of them, a dark scene only in some.
+  function commonBars(all){
+    const seen=all.filter(Boolean);
+    if(!seen.length) return WIDE;
+    const side=(name,usual)=>{ const bar=Math.min(...seen.map(bars=>bars[name])); return bar>BAR_MAX?usual:bar>.01?bar+BAR_EDGE:0 };
+    return {x:side('x',WIDE.x),y:side('y',WIDE.y)};
+  }
+  // Where a 4:3 frame goes so that its part without bars covers a w x h screen; what does not fit is cut off.
+  function coverBox(bars,w,h){
+    const width=Math.ceil(Math.max(w/(1-2*bars.x),h*FRAME/(1-2*bars.y)))+2, height=Math.ceil(width/FRAME);
+    return {x:Math.round((w-width)/2),y:Math.round((h-height)/2),w:width,h:height};
+  }
+  function readBars(image){
+    try{
+      const canvas=document.createElement('canvas'), width=canvas.width=240, height=canvas.height=180;
+      const context=canvas.getContext?.('2d',{willReadFrequently:true});
+      if(!context) return null;
+      context.drawImage(image,0,0,width,height);
+      return barsOf(context.getImageData(0,0,width,height).data,width,height);
+    }catch{ return null }
+  }
+  function still(name,id,done){
+    const image=make('img');
+    image.crossOrigin='anonymous';   // i.ytimg.com allows it; without it the pixels cannot be read
+    image.setAttribute('alt',''); image.setAttribute('decoding','async'); image.setAttribute('referrerpolicy','no-referrer');
+    image.onload=()=>done(readBars(image)); image.onerror=()=>done(null);
+    image.setAttribute('src','https://i.ytimg.com/vi/'+id+'/'+name+'.jpg');
+    return image;
+  }
+  // Three frames from the video itself; its cover picture (hqdefault) may have another shape and is measured alone.
+  function measure(screen){
+    const seen=[];
+    for(const name of ['hq1','hq2','hq3']) still(name,screen.video.id,bars=>{
+      seen.push(bars);
+      if(seen.length===3){ screen.bars=commonBars(seen); fit(screen) }
+    });
+  }
+  // Put the still and the video of a screen in place; with `from`, its size before a glide, they glide along with it, so
+  // the screen stays covered on the way. A change that comes during the glide waits for its end.
+  function fit(screen,from=null){
+    if(!screen.rect) return;
+    for(const [node,bars] of [[screen.poster,screen.posterBars],[screen.frame,screen.bars]]){
+      if(!node||screen.glide&&!from&&node.style.width) continue;
+      const box=coverBox(bars,screen.rect.w,screen.rect.h);
+      Object.assign(node.style,{left:box.x+'px',top:box.y+'px',width:box.w+'px',height:box.h+'px'});
+      if(!from) continue;
+      const old=coverBox(bars,from.w,from.h);
+      node.animate?.([{transformOrigin:'0 0',transform:`translate(${old.x-box.x}px,${old.y-box.y}px) scale(${old.w/box.w})`},
+        {transformOrigin:'0 0',transform:'translate(0px,0px) scale(1)'}],GLIDE);
+    }
+  }
   function command(frame,what){
     try{ frame.contentWindow?.postMessage({video:what},videoOrigin()) }catch{}
   }
@@ -154,17 +228,18 @@ export function mount(host, saved){
   }
   function fillVideo(screen,part){
     screen.video=part; screen.body.textContent='';
-    const poster=make('img','screen-poster');
-    poster.setAttribute('alt',''); poster.setAttribute('decoding','async'); poster.setAttribute('referrerpolicy','no-referrer');
+    screen.bars=screen.posterBars=WIDE;
+    const poster=screen.poster=still('hqdefault',part.id,bars=>{ screen.posterBars=commonBars([bars]); fit(screen) });
+    poster.className='screen-poster';
     poster.onerror=()=>{ poster.hidden=true };
-    poster.setAttribute('src',posterUrl(part.id));
     screen.body.appendChild(poster);
+    measure(screen);
     const caption=make('div','screen-caption'); caption.textContent=part.title||'';
     screen.body.appendChild(caption);
     screen.frame=null;
   }
   // The player is made once the screen is big enough to see it, the window is shown, and motion is welcome.
-  function placeFrame(screen,rect,focused){
+  function placeFrame(screen,rect,from){
     const wanted=!screen.failed&&!host.reducedMotion()&&document.visibilityState!=='hidden'&&rect.w>=120&&rect.h>=50;
     if(wanted&&!screen.frame){
       const url=embedUrl(screen.video.id,screen.name==='clip'?host.position():0);
@@ -178,11 +253,7 @@ export function mount(host, saved){
         screen.body.insertBefore(frame,screen.body.children[1]||null);
       }
     }
-    if(!screen.frame) return;
-    // Large: the whole picture, centred. Small: the picture fills its corner and is cut at the edges.
-    const ratio=16/9, fill=focused?Math.min(rect.w/ratio,rect.h):Math.max(rect.w/ratio,rect.h);
-    const h=Math.round(fill), w=Math.round(fill*ratio);
-    Object.assign(screen.frame.style,{width:w+'px',height:h+'px',left:Math.round((rect.w-w)/2)+'px',top:Math.round((rect.h-h)/2)+'px'});
+    fit(screen,from);
   }
   function fillLyrics(screen,data){
     screen.lines=linesOf(data); screen.timed=timedOf(data);
@@ -329,7 +400,7 @@ export function mount(host, saved){
     const changed=!!shown&&!same(Object.keys(old),Object.keys(screens));
     shown={key,data,screens,focus:shown?.focus??null,size:shown?.size??null,changed};
   }
-  function hide(screen){ if(screen.video) dropFrame(screen); screen.node.remove(); screen.rect=null }
+  function hide(screen){ if(screen.video) dropFrame(screen); screen.node.remove(); screen.rect=screen.glide=null }
   // Put every screen in its place. A new focus or a new screen moves the others to their new places over 0.6 s.
   function place(t,force){
     const names=Object.keys(shown.screens), row=$('track-current');
@@ -353,10 +424,14 @@ export function mount(host, saved){
       Object.assign(screen.node.style,{left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'});
       const glide=animate&&before&&screen.node.animate?.([
         {left:before.x+'px',top:before.y+'px',width:before.w+'px',height:before.h+'px'},
-        {left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'}],{duration:600,easing:'ease-in-out'});
-      if(glide) glide.onfinish=()=>{ screen.drawn=null };   // text is measured again in the settled screen
+        {left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'}],GLIDE);
       screen.rect=rect; screen.drawn=null;
-      if(screen.video) placeFrame(screen,rect,focused);
+      if(glide){
+        screen.glide=glide;
+        // Text is measured again in the settled screen, and a picture takes its last size.
+        glide.onfinish=()=>{ screen.drawn=null; if(screen.glide===glide){ screen.glide=null; fit(screen) } };
+      }
+      if(screen.video) placeFrame(screen,rect,glide?before:null);
     }
     shown.focus=focus; shown.size=size; shown.changed=false;
   }
@@ -430,7 +505,7 @@ export function mount(host, saved){
   function dispose(){ disposed=true; clear() }
   return {render, refresh, tick:draw, heard, dispose, remounted(){ disposed=false; render() },
     state:()=>({media:Object.fromEntries(media)}),
-    focusAt, layout, lineAt, wordAt, embedUrl, present, noteAt:(t,data)=>noteAt(t,{notes:notesOf(data),lines:linesOf(data),
+    focusAt, layout, lineAt, wordAt, embedUrl, present, barsOf, commonBars, coverBox, noteAt:(t,data)=>noteAt(t,{notes:notesOf(data),lines:linesOf(data),
       timed:timedOf(data),about:String(data?.genius?.about_ru||data?.genius?.about||'').trim()}),
     shownFocus:()=>shown?.focus??null};
 }
