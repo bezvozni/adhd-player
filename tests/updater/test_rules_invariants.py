@@ -358,9 +358,10 @@ class SpacingWalk(unittest.TestCase):
         rnd = random.Random(4)
         for _ in range(3000):
             last = None if rnd.random() < 0.1 else T0 - rnd.uniform(0, 1200)
-            rollback, disk, aggressive = rnd.random() < 0.1, rnd.random() < 0.1, rnd.random() < 0.1
-            ok = r.restart_spaced(T0, last, rollback, disk, aggressive)
-            self.assertEqual(ok, rollback or disk or aggressive or last is None or T0 - last >= 600)
+            rollback, disk, aggressive = rnd.random() < 0.1, rnd.random() < 0.1, rnd.random() < 0.3
+            failed = rnd.random() < 0.5
+            ok = r.restart_spaced(T0, last, rollback, disk, aggressive, failed)
+            self.assertEqual(ok, rollback or disk or (aggressive and not failed) or last is None or T0 - last >= 600)
 
 
 class ExeWalk(unittest.TestCase):

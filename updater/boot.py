@@ -266,9 +266,10 @@ def auto_core(root):
 
 def boot(root, latest=source.latest, zipball=source.zipball, now=None):
     """Swap the newest main in before the worker starts. Returns {"result": ..., ...}: "git" (a checkout updates
-    through git), "off" (auto_core is off), "offline", "current", "packages" (left to the helper), "busy" (another
-    start is recovering or swapping), "swapped" or "error" (a failed swap is undone; if the undo fails too, the journal
-    is left for the next start's recovery). It holds LOCK and beats the heartbeat while it swaps."""
+    through git), "off" (auto_core and aggressive updates are off), "offline", "current", "packages" (left to the
+    helper), "busy" (another start is recovering or swapping), "swapped" or "error" (a failed swap is undone; if the
+    undo fails too, the journal is left for the next start's recovery). It holds LOCK and beats the heartbeat while it
+    swaps."""
     root = Path(root)
     try:
         if (root / ".git").exists():

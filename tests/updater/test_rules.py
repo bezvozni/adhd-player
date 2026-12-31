@@ -381,6 +381,8 @@ class U20U21Spacing(unittest.TestCase):
 
     def test_aggressive_updates_restart_without_the_spacing(self):
         self.assertTrue(r.restart_spaced(T, T - 1, aggressive=True))
+        self.assertFalse(r.restart_spaced(T, T - 1, aggressive=True, last_failed=True), "a failed commit is not retried every minute")
+        self.assertTrue(r.restart_spaced(T, T - 600, aggressive=True, last_failed=True))
 
     def test_one_period_one_action(self):
         self.assertEqual(r.next_action(True, True, True, True), "")
