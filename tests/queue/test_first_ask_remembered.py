@@ -1,5 +1,5 @@
 """A page's first ask for tracks answers at once from the options the worker offered last (#396): in single-track
-mode nothing is committed, and a full selection on a worker that had just started took 13-31 s of silence."""
+mode nothing is committed, and a full selection on a worker that had just started took 13-99 s of silence."""
 import json
 import tempfile
 import unittest
@@ -60,6 +60,20 @@ class FirstAskRememberedTests(unittest.TestCase):
         self.assertEqual(len(answer['tracks']), len(self.last['tracks']), 'the named next track stays named')
         self.assertTrue(all(t['audio_url'] for t in answer['tracks'] + answer['exploration']))
         self.assertEqual(player._options_file(), self.root / 'last-options.json', 'beside its database')
+        self.assertIn('remembered', player._timing.steps, 'the slow-answer line names the step')
+
+    def test_a_track_rejected_since_is_left_out(self):
+        offered = self.offered()
+        self.con.execute('insert into disliked(videoId) values(?)', (offered[0],))
+        self.con.execute('insert into unplayable(videoId) values(?)', (offered[1],))
+        self.con.commit()
+        music._dis_cache['at'] = 0.0
+        self.assertEqual(ids(self.first_ask()), offered[2:])
+
+    def test_an_answer_without_audio_leaves_no_options(self):
+        self.offered()
+        player._remember_options({'tracks': [], 'exploration': [{'videoId': 'x'}]})
+        self.assertFalse(player._options_file().exists())
 
     def test_a_skip_burst_does_not_carry_over(self):
         self.offered()

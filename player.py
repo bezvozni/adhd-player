@@ -377,17 +377,18 @@ def _eligible_committed(con, committed, current, unavailable):
 
 # The options the worker offered last, kept for a page's first ask (#396). In single-track mode nothing is committed,
 # so the quick view below has nothing to serve, and the first /api/next of a page ran a full selection: on a worker
-# that had just started that took 13-31 s of silence. The page's next ask runs a fresh selection as before.
+# that had just started that took 13-99 s of silence. The page's next ask runs a fresh selection as before.
 def _options_file():
     return Path(music.DB).with_name('last-options.json')   # beside its database: cache/ in the player
 
 
 def _remember_options(answer):
     offered = [t for t in answer.get('tracks', []) + answer.get('exploration', []) if t.get('audio_url')]
-    if not offered:
-        return
     try:
         path = _options_file()
+        if not offered:   # an answer without audio leaves nothing to start from: the next first ask selects
+            path.unlink(missing_ok=True)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         draft = path.with_name(path.name + '.tmp')
         draft.write_text(json.dumps({'at': time.time(), 'answer': answer}), encoding='utf-8')
@@ -410,23 +411,26 @@ def _remembered_options():
         with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
             con.execute('begin')
             unavailable = _blocked(con)
+            rejected = {r[0] for r in con.execute('select videoId from disliked union select videoId from unplayable')}
             committed = {t['queue_id'] for t in play_queue.read_snapshot(con)}
             files = {vid: p for vid, p in con.execute("select videoId,path from local_audio where state='ready'")}
             cloud = drive_audio.recordings(con)
             cloud_primary = drive_audio.primary(con)
+
+            def playable(t):
+                vid = t.get('videoId')
+                if not isinstance(vid, str) or vid in unavailable or vid in rejected or not t.get('audio_url'):
+                    return False
+                if not isinstance(t.get('queue_id', 0), int) or music.disliked(con, t):   # Alt+X'ed since
+                    return False
+                if vid in cloud:
+                    return drive_audio.available(cloud[vid])
+                return not cloud_primary and vid in files and local_audio.complete_path(files[vid]) is not None
+
+            planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
+                                for part in (planned, options))
     except sqlite3.Error:
         return None
-
-    def playable(t):
-        vid = t.get('videoId')
-        if not isinstance(vid, str) or vid in unavailable or not t.get('audio_url'):
-            return False
-        if vid in cloud:
-            return drive_audio.available(cloud[vid])
-        return not cloud_primary and vid in files and local_audio.complete_path(files[vid]) is not None
-
-    planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
-                        for part in (planned, options))
     # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered
     # as an option. Options get fresh ids, as a selection gives them. Nothing of a skip burst carries over: no start
     # part way in, the usual reserve.
