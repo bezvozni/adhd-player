@@ -208,6 +208,16 @@ handler does, so time before that (the connection, the thread start) shows only 
   ```
   player: stall stall_ms= ended= at_ms= after_ms= held= up_s= v=
   ```
+- Every skip key command the page gets leaves one line, sent the same way with `kind: 'key'` (issue #445;
+  `tests/desktop/test_start_timing.py` `KeyLine`, `test_player.cjs` `testSkipKeyJudgedByPressTimes`). `did`: `skip`,
+  `restore`, or why it was ignored (`waiting`: a skip still waits for its next track; `paused`; `empty`);
+  `to_worker_ms`: from the press to the worker, `-` from an older keys.py; `to_page_ms`: from the worker to the page;
+  `gap_ms`: from the press before. With keys.log (`tap skip`, and lines for presses that end without a tap) it shows
+  where a press the listener says did nothing was lost.
+
+  ```
+  player: key cmd= did= to_worker_ms= to_page_ms= gap_ms= up_s= v=
+  ```
 
   `ended`: `playing` (it played on) or `left` (a skip, a pause, its end or a failure came first); `at_ms`: where in the
   track it stood; `after_ms`: how long after its first sound; `held`: whether its whole file was in the page's memory
@@ -284,6 +294,12 @@ handler does, so time before that (the connection, the thread start) shows only 
 
 - First press: the next ready file plays at once. With none ready the track plays on until the next one sounds
   (2.1, issue #100). The old event is held for 200 ms.
+- "Within 200 ms" is measured between the key presses, never between the commands' arrival (issue #445): keys.py
+  sends the press time with `altx` (`at`, ms since the epoch), the worker adds its own receipt time (`got`), and a
+  busy worker that hands two presses 0.8 s apart to the page back to back, in either order, never undoes the skip.
+  A command the worker stamped without `at` (an older keys.py) never restores; a later press commits the gesture and
+  is a skip of its own, ignored while a skip still waits for its next track to sound
+  (`test_player.cjs` `testSkipKeyJudgedByPressTimes`).
 - Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
   `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records
   no skip, sends no preview start to platforms and adds nothing to the queue. The restored track is marked

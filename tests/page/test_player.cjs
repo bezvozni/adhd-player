@@ -3152,6 +3152,47 @@ async function testReplacedPageLogsFirstSoundOnce(){
 // /api/start-timing, never an api() call or a link of the event chain. It says where the time went.
 // Issue #371: a track that had sounded and then stood still waiting for its audio leaves one stall record, sent the
 // way start records go (the worker writes it as one "player: stall" line next to them). Seeks and short waits do not.
+// Issue #445: a quick second tap of the skip key restores the track left, judged by when the keys were pressed. A busy
+// worker that hands two presses 0.8 s apart to the page back to back must not undo the listener's skip, and a command
+// the worker stamped without a press time (an older keys.py) is a skip. Every skip key command leaves a key record.
+async function testSkipKeyJudgedByPressTimes(){
+  const watch=p=>p.run(`var keys=[], beacon=navigator.sendBeacon;
+    navigator.sendBeacon=(url,body)=>{ const b=JSON.parse(body); if(url==='/api/start-timing'&&b.kind==='key') keys.push(b); return beacon(url,body) }`);
+  const keys=p=>JSON.parse(p.run('JSON.stringify(keys)'));
+
+  const late=gestureHarness(); await late.start(); watch(late);
+  late.run("command({cmd:'altx',at:1000,got:3600})");
+  assert.equal(late.run('cur.videoId'),'b');
+  late.tick(10);
+  late.run("command({cmd:'altx',at:1800,got:3610})");
+  assert.notEqual(late.run('cur.videoId'),'a','Presses 0.8 s apart that arrive together are never an undo');
+  assert.equal(late.run('cur.videoId'),'c','The later press is a skip of its own once the first committed');
+  assert.deepEqual(keys(late).map(k=>k.did),['skip','skip']);
+  assert.equal(keys(late)[0].at,1000); assert.equal(keys(late)[0].got,3600); assert.equal(keys(late)[1].gap_ms,800);
+  assert.equal(typeof keys(late)[0].page,'number');
+
+  // The keys send each press on its own thread: the later press may reach the page first.
+  const swapped=gestureHarness(); await swapped.start(); watch(swapped);
+  swapped.run("command({cmd:'altx',at:1800,got:3600})"); swapped.tick(10);
+  swapped.run("command({cmd:'altx',at:1000,got:3610})");
+  assert.notEqual(swapped.run('cur.videoId'),'a','An earlier press that arrives second is no undo either');
+  assert.equal(keys(swapped)[1].gap_ms,-800);
+
+  const quick=gestureHarness(); await quick.start(); watch(quick);
+  quick.run("command({cmd:'altx',at:1000,got:1010})"); quick.tick(100);
+  quick.run("command({cmd:'altx',at:1120,got:1130})");
+  assert.equal(quick.run('cur.videoId'),'a','Two presses 120 ms apart restore the track left');
+  assert.deepEqual(keys(quick).map(k=>k.did),['skip','restore']);
+
+  const older=gestureHarness(); await older.start(); watch(older);
+  older.run("command({cmd:'altx',got:1010})"); older.tick(50);
+  older.run("command({cmd:'altx',got:1060})");
+  assert.notEqual(older.run('cur.videoId'),'a','A stamped command without a press time is a skip, never an undo');
+
+  const paused=gestureHarness(); await paused.start(); watch(paused);
+  paused.run("emergencyPause(); command({cmd:'altx',at:5,got:6})");
+  assert.deepEqual(keys(paused).map(k=>k.did),['paused']);
+}
 async function testStallAfterStartIsRecorded(){
   const p=gestureHarness();
   p.run(`var stalls=[], beacon=navigator.sendBeacon;
@@ -4083,6 +4124,7 @@ return vm.runInContext('pendingRefill',context);
   await testReplacedPageLogsFirstSoundOnce();
   await testSilenceBeforeEveryStart();
   await testStallAfterStartIsRecorded();
+  await testSkipKeyJudgedByPressTimes();
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();

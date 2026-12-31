@@ -328,7 +328,9 @@ def get_cmd(h, qs):
     pid = (qs.get("pid") or ["?"])[0]
     if (qs.get("playing") or [""])[0] == "1":
         page_bus.sounding(pid)
-    return h._json({"cmd": page_bus.poll_command(pid)})
+    command = page_bus.poll_command(pid)
+    stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
+    return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})
 
 
 def get_volume_wait(h, qs):
@@ -453,7 +455,13 @@ def post_cmd(h, body):
             return h._json({"error": str(error), "volume": "owner"}, 400)
         status, answer = owner.command(parsed)
         return h._json(answer, status)
-    if not page_bus.send(body.get("cmd")):
+    # When the keys pressed it (at) and when the worker got it (got), in ms since the epoch: the page judges a quick
+    # second tap by the press times, never by when the commands reach it (issue #445), and logs both delays.
+    stamps = {"got": int(time.time() * 1000)}
+    at = body.get("at")
+    if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at):
+        stamps["at"] = int(at)
+    if not page_bus.send(body.get("cmd"), stamps):
         return h._send(409, '{"error":"no player page open"}')
 
 
@@ -498,8 +506,10 @@ def post_start_timing(h, body):
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
     now, up = time.time(), time.monotonic() - WORKER_STARTED   # WORKER_STARTED is monotonic (#89)
     # A stall of a track that had sounded (issue #371) comes the same way, with kind 'stall'.
-    stalled = isinstance(body, dict) and body.get("kind") == "stall"
-    line = start_timing.stall(body, up) if stalled else start_timing.record(body, now, up)
+    # A skip key command the page got (issue #445) too, with kind 'key'.
+    kind = body.get("kind") if isinstance(body, dict) else None
+    line = (start_timing.stall(body, up) if kind == "stall" else start_timing.key(body, up) if kind == "key"
+            else start_timing.record(body, now, up))
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)
