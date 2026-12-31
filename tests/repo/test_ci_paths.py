@@ -87,7 +87,8 @@ LIVE_REQUIRED = {
     "page_bus.py": "which page is active and the keys' commands to it; test_volume_e2e_live waits on /api/alive for it",
     "volume_events.py": "Windows' volume and its change events behind /api/volume and /api/volume-wait "
                         "(test_volume_live)",
-    "updates.py": "the worker starts updates.watch(); e2e.py relies on the runner's worker never applying a new main",
+    "updates.py": "the worker starts updates.watch(); e2e.py relies on the runner's worker never applying a new main; "
+                  "test_update_restart_live runs its restart helper in the exe's folder (#406)",
     "ffmpeg_tool.py": "live.no_install() relies on it honouring MUSIC_NO_INSTALL, so the exe the tests start never "
                       "installs ffmpeg on the runner",
     "player.html": "the page that test_volume_e2e_live plays in Edge, with its volume flow",
@@ -99,11 +100,10 @@ LIVE_REQUIRED = {
 
 # Entries of LIVE_REQUIRED that exe-live.yml's pull_request paths do not cover today. When a filter for one lands in
 # exe-live.yml (push paths too), delete its line. For a new entry prefer adding the filter: exe-live.yml publishes
-# nothing, unlike windows-exe.yml. Closing the three below is #345.
+# nothing, unlike windows-exe.yml. Closing the two below is #345 (updates.py got its filter with #406).
 # "volume/**" and "player.html" are not listed: exe-live.yml on main has had both since #297.
 LIVE_KNOWN_GAPS = {
     "music.py": "no *.py or music.py filter in exe-live.yml",
-    "updates.py": "no *.py or updates.py filter in exe-live.yml",
     "ffmpeg_tool.py": "no *.py or ffmpeg_tool.py filter in exe-live.yml",
 }
 
