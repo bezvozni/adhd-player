@@ -472,6 +472,12 @@ database starts with two tracks (README "Постоянная очередь"; `
   longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
   fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).
+- A track end has no track left that plays on, as a skip has (2.3). A held file that sat paused for minutes took
+  0.2-0.7 s to sound after `play()` in the window (`worker.log` `audio_ms` at `cause=end`), so three seconds before the
+  current track ends the next track's held file plays muted and pauses at its start as soon as it sounds; the volume
+  owner does not count it as sounding. At the end it starts awake. If the end comes first, the file is simply
+  played, heard, from its start. A file that is not held does not wake, since that would start loading it (#452,
+  `test_player.cjs` `testTracksPlayFromMemory`).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
   file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's

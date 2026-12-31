@@ -3803,6 +3803,38 @@ async function testTracksPlayFromMemory(){
   o.run("var left=X.audio; command({cmd:'next'})"); await settle();
   assert.equal(o.run('cur.videoId'),'d'); assert.equal(o.f('d').held,true);
   assert.equal(o.f('d').paused,false,'The skip finds it held and starts it at once');
+
+  // (11) A track end goes into a next file that is awake (#452): a file paused for minutes took 0.2-0.7 s to sound.
+  // Three seconds before the end the next held file plays muted and pauses at its start once it sounds.
+  const wk=page(); wk.run('exploration=null');
+  await wk.run('play()'); await drain(); await wk.answer('b');
+  wk.run("var nb=B.local.files.get('b'), plays=[]; const realPlay=nb.play; nb.play=function(){ plays.push(this.muted); return realPlay.call(this) }");
+  wk.run('X.audio.currentTime=96; X.audio.listeners.timeupdate()');
+  assert.deepEqual(JSON.parse(wk.run('JSON.stringify(plays)')),[],'Not yet four seconds before the end');
+  wk.run('X.audio.currentTime=97.5; X.audio.listeners.timeupdate(); X.audio.listeners.timeupdate()');
+  assert.deepEqual(JSON.parse(wk.run('JSON.stringify(plays)')),[true],'Under three seconds before the end it plays once, muted');
+  assert.deepEqual(JSON.parse(wk.run('JSON.stringify([nb.paused,nb.muted,nb.currentTime,!!nb.warming])')),[true,false,0,false],'and waits at its start, unmuted');
+  assert.equal(wk.run('cur.videoId'),'a','The current track plays on');
+  assert.equal(wk.run('soundingTrack?.videoId'),'a','The volume owner hears only the current track');
+  wk.run('X.audio.currentTime=100; X.audio.listeners.ended()'); await settle();
+  assert.equal(wk.run('cur.videoId'),'b'); assert.deepEqual(JSON.parse(wk.run('JSON.stringify([nb.paused,nb.muted])')),[false,false],'At the end it starts, heard');
+  assert.equal(wk.run('started'),true);
+  // A track end before the waking file sounded: it plays for real, heard, and is not paused when it sounds.
+  const wh=page(); wh.run('exploration=null');
+  await wh.run('play()'); await drain(); await wh.answer('b');
+  wh.run("var hb=B.local.files.get('b'); hb.play=function(){ this.paused=false; return Promise.resolve() }");
+  wh.run('X.audio.currentTime=98; X.audio.listeners.timeupdate()');
+  assert.deepEqual(JSON.parse(wh.run('JSON.stringify([hb.paused,hb.muted,!!hb.warming])')),[false,true,true],'It is waking');
+  wh.run('X.audio.currentTime=100; X.audio.listeners.ended()'); await settle();
+  assert.equal(wh.run('cur.videoId'),'b'); assert.deepEqual(JSON.parse(wh.run('JSON.stringify([hb.muted,!!hb.warming])')),[false,false],'The end makes it heard');
+  wh.run('hb.listeners.playing()');
+  assert.deepEqual(JSON.parse(wh.run('JSON.stringify([hb.paused,started])')),[false,true],'and its sound starts the track rather than pausing it');
+  // A track that is not held does not wake: it would begin loading.
+  const ws=page(); ws.run('exploration=null');
+  await ws.run('play()'); await drain();
+  ws.run("var sb=B.local.files.get('b'), sbPlays=0; if(sb) sb.play=function(){ sbPlays++; return Promise.resolve() }");
+  ws.run('X.audio.currentTime=98; X.audio.listeners.timeupdate()');
+  assert.equal(ws.run('sbPlays'),0);
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){

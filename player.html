@@ -1211,6 +1211,7 @@ let audibleTime=null;
    as today. Flags on the element, so they travel with it to a newer page generation: holdUrl (to fetch), held (src
    is the blob), streaming (src is the worker's address). An element is given its src only once,
    so the playing track's source never changes (H9). Past HOLD_BUDGET held in all, a further file streams too. */
+const WARM_BEFORE_END_S=3;   // the next track's file wakes this long before the current one ends (#452)
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
 B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map(),
@@ -1283,7 +1284,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       const left=()=>handoff?.audio===a;
       const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId&&!left();
       a.addEventListener('loadedmetadata',()=>{ if(this.audio===a) this.applyStart(); if(this.files.get(t.videoId)===a) showQueue() });
-      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport() } else if(left()) updateTransport() });
+      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport(); this.warmNext(a) } else if(left()) updateTransport() });
       a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
       a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume(); volumeAudio(a,t.videoId,'seeked') });
       a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false; stallBegan(a) } volumeAudio(a,t.videoId,'waiting') });
@@ -1291,6 +1292,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
         if(active()){ audibleTime.stop(); audibleTime.resume() }
       });
       a.addEventListener('playing',()=>{
+        if(a.warming){ this.cool(a); return }   // awake: it waits at its start for the current track to end
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
         stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
@@ -1306,6 +1308,23 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       a.addEventListener('emptied',()=>{ stallEnded(a,t.videoId,'left'); a.soundedAt=undefined; volumeAudio(a,t.videoId,'gone') });
       a.addEventListener('error',()=>{ stallEnded(a,t.videoId,'left'); volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
   },
+  // A file that sat paused for minutes takes 0.2-0.7 s to sound after play() in the window (worker.log audio_ms, #452),
+  // and a track end has no track left that plays on meanwhile, as a skip has (#100). So the next track's file plays
+  // muted a few seconds before the current one ends and pauses at its start once it sounds: at the end it starts
+  // awake. Only a held file: a stream would begin loading here.
+  warmNext(a){
+    if(a.warmedNext||!(a.duration-a.currentTime<WARM_BEFORE_END_S)) return;
+    a.warmedNext=true;
+    const t=q[0]??exploratoryChoice(cur), n=t&&this.files.get(t.videoId);
+    if(!n||n===a||n===handoff?.audio||!n.held||!n.paused||n.warming) return;
+    n.warming=true; n.muted=true;
+    n.play()?.catch?.(()=>this.cool(n));
+  },
+  cool(n){
+    if(!n.warming) return;
+    n.warming=false; n.pause(); n.muted=false;
+    if(n.currentTime) n.currentTime=0;
+  },
   load(t){ if(!LIVE.alive()) return;
     const before=this.files.get(t.videoId);
     loadSilence(before,t);
@@ -1317,6 +1336,8 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause();
     this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
+    if(a.warming){ a.warming=false; a.muted=false }   // it plays for real now, from its start (below)
+    a.warmedNext=false;
     if(!HOLD&&(a.preloadFailed||a.error)){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
     if(a.currentTime) a.currentTime=0;   // a seek even at 0 makes the element wait (#346)
