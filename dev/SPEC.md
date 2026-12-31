@@ -884,6 +884,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   clicked. While something is sung every second slot is the lyrics, and between them come a Genius note, when a line
   just sung has one, and the videos in turn. Large lyrics show the word being sung, the Russian line and the whole
   text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
+  Videos and their still pictures fill their screens edge to edge and never show black bars (the owner 2026-12-31): the
+  bars of each video, its own ones included, are measured on YouTube's still frames and cut off with what does not fit.
   Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
   0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
   without room (the docked playlist) or a track without media keeps its cover.
