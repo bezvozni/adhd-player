@@ -122,12 +122,13 @@ def poll_command(pid, timeout=25):
     return command
 
 
-def send(command):
-    """Queue a command for the active page. False when no page is open."""
+def send(command, extra=None):
+    """Queue a command for the active page. False when no page is open. `extra` (a dict) goes with it: the page then
+    gets {"cmd": command, **extra}, such as the press time of a key (issue #445)."""
     active = alive()["active"]
     if not active:
         return False
-    commands_for(active).put(command)
+    commands_for(active).put(dict(extra, cmd=command) if extra else command)
     return True
 
 

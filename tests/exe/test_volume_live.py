@@ -309,7 +309,10 @@ class ExeWorker(unittest.TestCase):
         time.sleep(0.5)
         self.keyboard.tap("RCTRL")
         thread.join(10)
-        self.assertEqual(results.get("cmd"), (200, {"cmd": "altx"}))
+        status, answer = results.get("cmd") or (None, {})
+        self.assertEqual((status, answer.get("cmd")), (200, "altx"))
+        # The worker adds when it got the command, and a keys.py that knows the press time sends it (issue #445).
+        self.assertIsInstance(answer.get("got"), int)
 
 
 if __name__ == "__main__":

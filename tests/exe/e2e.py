@@ -875,11 +875,18 @@ def heard_db(windows_db, volume):
     return windows_db + 20 * math.log10(volume) if volume > 0 else float("-inf")
 
 
-def after_tap(heard, level):
-    """Where one volume-key tap takes what is heard (the Alt+C rule, the owner 2026-12-08; R5 of #280): a third of
-    what is left up to the listener's level, in linear terms, and never above it."""
+def after_tap(heard, level, top=0.0):
+    """Where one volume-key tap takes what is heard (R5 of #280; the owner 2026-12-08 and 2026-12-31, #354): a third
+    of what is left up to the listener's level, in linear terms, never above it, and all the way when that third is
+    under 1 dB (TAP_MIN_DB). At the level (within 1 dB of it, TAP_MIN_DB) the tap raises the level itself the same way
+    toward `top`, Windows 100% with the gain at 0 dB; within 0.05 dB of `top` (AT_LEVEL_DB) it raises nothing."""
+    if heard >= level - 1.0:
+        level = top
+        if heard >= top - 0.05:
+            return heard
     r = 10 ** ((heard - level) / 20)
-    return min(level, level + 20 * math.log10(r + (1 - r) / 3))
+    third = min(level, level + 20 * math.log10(r + (1 - r) / 3))
+    return level if third - heard < 1.0 else third
 
 
 class Timeline:
