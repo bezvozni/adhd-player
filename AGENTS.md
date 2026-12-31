@@ -443,6 +443,12 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-31): a change here comes with a test that fails when the picks regress. New recordings reach the picks only
   through the archive (`recommendation_archive.py`); when none arrived for a day while recordings wait, the window's
   Drive row and `worker.log` say so (`stall()`, #430), because a silent three-week stall once made the picks stale.
+  The listener skips tracks with vocals (2026-12-31, #447): `pick_by_source` puts a track whose vocals are known from
+  stored evidence (`rules/vocal.known`) after all the others and marks it `vocal_last`, which keeps it out of the
+  queue's high/low alternation (`play_queue.stake_key`); an artist the listener holds well keeps their sung tracks.
+  Nothing is dropped, so a song still plays when nothing else is ready, and it is no score penalty, which the low
+  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`). A
+  pick never asks the network, and a broken vocal record never stops it.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
