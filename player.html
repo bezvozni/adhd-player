@@ -694,6 +694,14 @@ function refreshSingleNext(tracks, options, announced){
   })].slice(0,selection.discovery_reserve??Infinity);
 }
 let refillPending=null, refillRequest='', settledTrack=null, refillTiming=null;
+// The tracks this page played last, sent with /api/next so the worker leaves them out even before it has recorded
+// their starts (#392). The page no longer waits for its whole event chain before it asks: on a busy worker each event
+// takes seconds, and after a few quick skips the page asked so late that it had nothing left to switch to.
+const recentPlayed=[], RECENT_SENT=30, EVENT_WAIT_MS=1000;
+function notePlayed(t){
+  const at=recentPlayed.indexOf(t.videoId); if(at>=0) recentPlayed.splice(at,1);
+  recentPlayed.push(t.videoId); if(recentPlayed.length>RECENT_SENT) recentPlayed.shift();
+}
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
 // the audio element and the worker are shared with the newer page, so retired code stops at every point where it
@@ -703,12 +711,17 @@ function refill(){
   if(GUEST) return refillGuest();
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
-  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(anchor?'&v='+encodeURIComponent(anchor):'');
+  const recent=recentPlayed.filter(id=>id!==anchor).map(encodeURIComponent).join(',');
+  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(recent?'&recent='+recent:'')+
+    (anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
   const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
   refillPending=(async()=>{
-    if(eventDelivery) await eventDelivery;
+    if(eventDelivery){
+      let timer; await Promise.race([eventDelivery,new Promise(resolve=>{ timer=setTimeout(resolve,EVENT_WAIT_MS) })]);
+      clearTimeout(timer);
+    }
     timing.asked=performance.now(); silenceWaited('event',timing.began,timing.asked);
     if(!LIVE.alive()) return;
     let data;
@@ -1571,7 +1584,7 @@ async function play(){
     if(silence) silence.empty++;
     retryPlay(); return;
   }
-  picked.add(queueKey(cur));
+  picked.add(queueKey(cur)); notePlayed(cur);
   // A replay of the track left restarts its own file, so that track stops here.
   if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
   nameSilence();
@@ -1963,7 +1976,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -1983,6 +1996,7 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;

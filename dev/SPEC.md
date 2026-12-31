@@ -80,7 +80,7 @@ Behaviour:
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /` | the page (served uncached) |
-| `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
+| `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track, `recent` the tracks the page played last (#392) |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard/stalled, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
 | `GET/POST /api/cmd` | the page long-polls for 25 s, with `playing=1` while its music sounds (see 13); keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner whenever it runs, and its answer says `volume: "owner"` and what the tap did (`said`); with no Windows endpoint it answers a new hold without `volume: "owner"`, so the keys lower Windows themselves |
@@ -170,7 +170,7 @@ handler does, so time before that (the connection, the thread start) shows only 
   - `cause`: what began it: `first` (the page opened), `end`, `early` (a skip), `alt_x` (right Ctrl), `unplayable`,
     `undo`, `resume` (Resume, also of a named track that had not sounded yet), `swap` (a page replaced in place while
     it waited), `retry`. `ended`: `playing` (the first sound), `paused`, `yielded` (another window), `closed`.
-  - `event_ms` large: `/api/next` waited behind the page's event POSTs (#99).
+  - `event_ms` large: `/api/next` waited behind the page's event POSTs (#99), at most 1 s since #392.
   - `worker_ms`: how long the page waited for the worker to name a track, through "No track ready" answers (`empty`)
     and their retries; `named_ms`: when the track that sounded was named. `next_ms`/`next_calls`: the page's own
     `/api/next` requests in that wait. `srv_next_ms`/`srv_next_calls`: the worker's own answers that overlapped the
@@ -336,6 +336,11 @@ handler does, so time before that (the connection, the thread start) shows only 
 - A late queue reply is compared with the current and already played tracks. Duplicates and skipped IDs are not
   re-queued during fast switches (README).
 - The track is marked served before a refill can re-queue it (`start_marks_track_served_before_refill_can_requeue_it`).
+- The page sends the last 30 tracks it played with `/api/next` (`recent=`, the current one left out), and the
+  worker neither offers nor admits them, even before their starts are recorded. The page waits at most 1 s for its
+  event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
+  after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
+  `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
 - A busy selector serves existing commitments without writing (`busy_selector_serves_existing_playable_commitments_without_writes`,
   `startup_uses_committed_audio_while_a_writer_is_active`).
 
@@ -790,7 +795,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
   their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
-  An update writes every file anew, so the code decides, not the file times: the keys write which code they started
+  An update used to write every file anew (until #397), and a new exe's unpack still does, so the code decides, not
+  the file times: the keys write which code they started
   with (a digest of `keys.py` and `desktop/windows/volume.py`) into `cache/keys-code.json`, and an update that leaves
   both files as they were leaves the running keys alone; keys that wrote no such stamp (older copies) go by the file
   times (#339, `test_desktop.py` `KeysRestartOnlyForNewCode`).
@@ -955,6 +961,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (GitHub API with a read-only token from "Войти через GitHub"). A token update writes the commit of main the last
   check saw as a zip over the folder, so that check's restart decision fits what is written; a newer main waits for
   its own check, and an update asked for before the first check checks first (`test_updates.py::TokenUpdates`).
+  Only files whose bytes differ are written, so an unchanged file keeps its modification time and the open page does
+  not swap to the same code (#397, `test_updates.py::Zipball`).
 - `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
   written (`test_updates.py::data_folders_are_never_written`).
 - The other writer of that folder is a new exe. It always writes `runtime/`, and the player's own files only when
@@ -992,7 +1000,15 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   minute (paused, closed), the update loop applies it within 10 s (`after_silence`). With no music, and for a
   page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
   `testPollSaysWhetherMusicSounds`).
-- A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
+- A restart is needed only for worker code. Each changed file has a class (`updates.classify`, #393): none for what
+  neither the worker nor the page loads (the exe's own sources under `desktop/windows/exe/`, whose new exe comes as a
+  release of its own; `*.md`, `docs/`, `dev/`, `tests/`, `.github/`, `experiments/`, `test_*`, `.gitignore`,
+  `.gitattributes`), page for what the open page swaps in place (`player.html`, `ui/`, `app/`), and worker for
+  everything else, an unknown kind of file included. A moved file counts with both its paths (`git diff --no-renames`;
+  GitHub's `previous_filename`), so worker code moved into `tests/` still restarts, and a compare that lists GitHub's
+  most of 300 files may hide some, so it counts as unknown. So an exe-only or docs-only commit neither restarts the
+  worker nor holds a page change back (`test_updates.py::Classify`). A token folder without a token reports it
+  (`token_mode_needs_a_token_file`).
 - A restart starts a detached helper, `updates.py restart <pid>`, and the worker exits. The helper runs while no worker
   does, so it never leaves the player without one (#374): it waits up to 180 s for the old worker's process to end and
   its `cache/worker.lock` to free, and starts nothing when the lock is still held after that (a worker runs); it holds
