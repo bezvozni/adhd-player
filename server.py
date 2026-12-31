@@ -23,7 +23,7 @@ import subprocess
 import threading
 import time
 import webbrowser
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -250,6 +250,15 @@ def get_jev_usage(h, qs):
     return h._json(usage)
 
 
+def get_cmd(h, qs):
+    """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
+    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108)."""
+    pid = (qs.get("pid") or ["?"])[0]
+    if (qs.get("playing") or [""])[0] == "1":
+        page_bus.sounding(pid)
+    return h._json({"cmd": page_bus.poll_command(pid)})
+
+
 def get_volume_wait(h, qs):
     """The page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
     return h._json(volume_events.wait_volume_change(volume_events.number((qs.get("db") or [""])[0])))
@@ -274,7 +283,7 @@ GET_ROUTES = {
     "/api/volume": lambda h, qs: h._json(volume_events.current()),
     "/api/volume-wait": get_volume_wait,
     "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
-    "/api/cmd": lambda h, qs: h._json({"cmd": page_bus.poll_command((qs.get("pid") or ["?"])[0])}),
+    "/api/cmd": get_cmd,
     "/api/alive": lambda h, qs: h._json(page_bus.alive()),
 }
 
@@ -338,6 +347,7 @@ def post_bye(h, body):
 def post_event(h, body):
     if body.get("kind") == "start" and body.get("pid"):
         page_bus.set_active(body["pid"])
+        page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.
     player.on_event(body)
 
@@ -380,6 +390,72 @@ POST_ROUTES = {
     "/api/startup": post_startup,
     "/api/volume-event": post_volume_event,
 }
+
+
+# ---------------- slow answers in the worker log ----------------
+# An answer slower than SLOW_S, or one that failed, leaves one line in worker.log (issue #288), so a client that saw a
+# 2 s answer can tell whether the worker spent those seconds. Its clock starts when the handler starts: time spent
+# before (accepting the connection, starting its thread) still shows only on the client's side.
+
+SLOW_S = 1.0
+SLOW_EVERY = 10.0   # at most one line per method, path and outcome in this many seconds; the next counts the rest
+# The page's long polls and the audio bodies last as long as the client keeps them open. So the time to the audio's
+# headers (a Drive recording loads into RAM before them) is not timed here either.
+NOT_TIMED = {("GET", "/api/cmd"), ("GET", "/api/volume-wait"), ("GET", "/api/audio")}
+_slow = {}          # (method, path, failed) -> [time.monotonic() of its last line, answers left out since]
+_slow_guard = threading.Lock()
+
+
+def answer_path(path, routes):
+    """The path a line names: a route's own, '/app/*' or '/ui/*' for the page's files, '(no route)' for any other
+    path. So the lines, and the rate limit's table, only ever hold a fixed set of paths."""
+    if path in routes or path == "/video":
+        return path
+    if path.startswith("/app/"):
+        return "/app/*"
+    if path.startswith("/ui/"):
+        return "/ui/*"
+    return "(no route)"
+
+
+def note_slow(method, path, started, now=None, failed=""):
+    """One worker.log line for an answer slower than SLOW_S or one that failed (failed: the exception's type), at most
+    one per method, path and outcome every SLOW_EVERY s: 'server: slow GET /api/ping 2370 ms (+1 more)'. A failure
+    right after a slow line on the same path is still written. It names only the method, the path without its query
+    string (answer_path), the time and counts: never a track id, a title or the exception's message (worker.err keeps
+    the traceback). A slow or failed /api/next adds what it waited for (player.next_timing). started and now are
+    time.monotonic() values."""
+    now = time.monotonic() if now is None else now
+    if (method, path) in NOT_TIMED or (now - started <= SLOW_S and not failed):
+        return
+    with _slow_guard:
+        last = _slow.setdefault((method, path, failed), [None, 0])
+        if last[0] is not None and now - last[0] < SLOW_EVERY:
+            last[1] += 1
+            return
+        more, last[:] = last[1], [now, 0]
+    line = f"server: {'failed' if failed else 'slow'} {method} {path} {round((now - started) * 1000)} ms"
+    line += f", {failed}" if failed else ""
+    line += f" (+{more} more)" if more else ""
+    if path == "/api/next" and (steps := player.next_timing()):
+        line += ": " + steps
+    try:
+        music.log(line)
+    except OSError:
+        pass   # a log that cannot be written must not change the answer
+
+
+@contextmanager
+def timed(method, path, started):
+    """Around one route: its answer leaves a line in worker.log when slow or failed (note_slow)."""
+    failed = ""
+    try:
+        yield
+    except Exception as error:
+        failed = type(error).__name__
+        raise
+    finally:
+        note_slow(method, path, started, failed=failed)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -437,46 +513,57 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(code, json.dumps(value, ensure_ascii=False))
 
     def do_GET(self):
+        started = time.monotonic()
         u = urlparse(self.path)
-        if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
-            return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
-        if u.path == "/video":
-            port = self.server.server_address[1]
-            mine = " ".join(f"http://{name}:{port}" for name in ("127.0.0.1", "localhost"))
-            return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
-                              [("Content-Security-Policy", f"frame-ancestors {mine}")])
-        block = UI_BLOCK.match(u.path)
-        if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
-            return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
-        route = GET_ROUTES.get(u.path)
-        if route is None:
-            return self._send(404, '{"error":"not found"}')
-        return route(self, parse_qs(u.query))
+        with timed("GET", answer_path(u.path, GET_ROUTES), started):
+            if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
+                return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+            if u.path == "/video":
+                port = self.server.server_address[1]
+                mine = " ".join(f"http://{name}:{port}" for name in ("127.0.0.1", "localhost"))
+                return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
+                                  [("Content-Security-Policy", f"frame-ancestors {mine}")])
+            block = UI_BLOCK.match(u.path)
+            if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
+                return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
+            route = GET_ROUTES.get(u.path)
+            if route is None:
+                return self._send(404, '{"error":"not found"}')
+            return route(self, parse_qs(u.query))
 
     def do_POST(self):
         # A malformed request gets a 400; an exception here would drop the connection without any answer.
+        started = time.monotonic()
         u = urlparse(self.path)
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
-        if length < 0:   # rfile.read(-1) would wait for the client to close the connection
-            return self._send(400, '{"error":"invalid Content-Length"}')
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
-            body = None
-        if not isinstance(body, dict):   # the handlers read its fields with body.get(...)
-            return self._send(400, '{"error":"body must be a JSON object"}')
-        route = POST_ROUTES.get(u.path)
-        if route is None:
-            return self._send(404, '{"error":"not found"}')
-        sent = route(self, body)
-        return self._send(200, '{"ok":true}') if sent is None else sent
+        with timed("POST", answer_path(u.path, POST_ROUTES), started):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0:   # rfile.read(-1) would wait for the client to close the connection
+                return self._send(400, '{"error":"invalid Content-Length"}')
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
+                body = None
+            if not isinstance(body, dict):   # the handlers read its fields with body.get(...)
+                return self._send(400, '{"error":"body must be a JSON object"}')
+            route = POST_ROUTES.get(u.path)
+            if route is None:
+                return self._send(404, '{"error":"not found"}')
+            sent = route(self, body)
+            return self._send(200, '{"ok":true}') if sent is None else sent
+
+
+class Server(ThreadingHTTPServer):
+    # The accept loop needs the GIL for each connection, so a busy worker leaves a burst waiting in the listen queue
+    # (the page's six plus the keys or the exe window). socketserver's default of 5 dropped the rest: Linux retries
+    # after 1 s, Windows answers with a reset (#293).
+    request_queue_size = 128
 
 
 def open_server():
-    return ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    return Server(("127.0.0.1", PORT), Handler)
 
 
 def serve(server=None):

@@ -1386,7 +1386,11 @@ function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resu
       else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
 LIVE.command=command;
 LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads the running generation
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID);
+// Each poll says whether this page's music sounds (issue #108): while it does, an update the listener asked for that
+// restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
+// poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
+function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':''));
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
@@ -1554,7 +1558,7 @@ LIVE.handover=()=>{
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
-    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
+    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
@@ -1566,6 +1570,9 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
+  // that change does not hand it over: this page then logs its next track start.
+  firstSoundLogged=!!s.firstSoundLogged;
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;

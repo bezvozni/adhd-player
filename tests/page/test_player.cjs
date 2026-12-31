@@ -134,7 +134,9 @@ assert.equal(created[1].paused,false);
 assert(!html.includes('src="https://sdk.scdn.co/spotify-player.js"'));
 assert(!html.includes('src="https://w.soundcloud.com/player/api.js"'));
 
-function gestureHarness(query=''){
+// prev: the state an older generation handed over (LIVE.handover()). The page code then runs as the newer generation
+// of an in-place update: it takes that state over at its end, as after the #live-host script's swap.
+function gestureHarness(query='',prev=null){
   let now=0, id=0;
   const pending=new Map(), dom=new Map(), handlers=new Map(), beacons=[], frames=[];
   const getElement=key=>{
@@ -160,6 +162,7 @@ function gestureHarness(query=''){
     },
   });
   c.window=c;
+  if(prev) c.playerLive={enter:()=>({alive:()=>true,prev})};
   installBlocks(c);
   const run=code=>vm.runInContext(code,c);
   run(script.replace(/\napplyMode\(\);\s*$/, '\n'));
@@ -469,6 +472,36 @@ async function testEmergencyPause(){
   assert.equal(late.run('cur.videoId'),'a');
   assert.equal(late.run('X.audio.paused'),true);
   assert.equal(late.events().length,0,'A rejected start cancelled by pause cannot become an unplayable skip');
+}
+// Issue #108: the worker learns from the page's poll for keys whether its music sounds, so an update the listener asked
+// for that restarts the worker waits for the end of the track. A paused page, a finished track and a guest say nothing.
+async function testPollSaysWhetherMusicSounds(){
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var polls=[], answerPoll=null, recordCalls=api;
+    api=(url,body)=>{
+      if(!url.startsWith('/api/cmd?')) return recordCalls(url,body);
+      polls.push(url); return new Promise(resolve=>{ answerPoll=resolve });
+    };
+    poll();
+  `);
+  const pid=page.run('PID'), last=()=>page.run('polls.at(-1)');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','A page whose music sounds says so in its poll');
+  page.run("answerPoll({cmd:'pause'})"); await settle();
+  assert.equal(page.run('X.audio.paused'),true);
+  assert.equal(last(),'/api/cmd?pid='+pid,'Paused: the next poll says nothing');
+  // A browser reports "playing" a moment after play(): the poll right after the resume must not wait for it.
+  page.run("var playingEvent=X.audio.listeners.playing; X.audio.listeners.playing=undefined; answerPoll({cmd:'resume'})");
+  await settle();
+  assert.equal(page.run('X.audio.paused||started'),false);
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','Resumed: it says so again');
+  page.run('X.audio.listeners.playing=playingEvent; playingEvent()');
+  page.run('X.audio.currentTime=X.audio.duration; answerPoll({cmd:null})'); await settle();
+  assert.equal(last(),'/api/cmd?pid='+pid,'A track that has ended sounds no more');
+  assert.equal(page.run('polls.length'),4);
+  const guest=gestureHarness('?guest');
+  assert.equal(guest.run('X={audio:{paused:false,ended:false}}; sounding()'),false,
+    'A guest page never holds an update back: its track ends do not reach the worker');
 }
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits.
@@ -2486,6 +2519,38 @@ async function testCurrentInfoStaysInsideItsBetColumn(){
   assert.equal(view.dom.get('track-current').hidden,true,'Final-second metadata must leave with the column');
 }
 
+// Issue #101: the worker writes one "first sound N ms after the page opened" line per page (POST /api/startup). A page
+// whose code is replaced in place is still the same page: the newer generation takes the flag over, and its next track
+// start sends no second line, which would carry the whole age of the page.
+async function testReplacedPageLogsFirstSoundOnce(){
+  const startups=page=>JSON.parse(page.run("JSON.stringify(calls.filter(c=>c.url==='/api/startup').map(c=>c.body.videoId))"));
+  // The newer generation runs for a few seconds, then the track ends by itself and it plays the next one.
+  async function replaced(handed){
+    const page=gestureHarness('',handed);
+    page.run(`
+      q=[...LIVE.prev.q];   // the harness gave this generation its own fixture queue
+      // The command poll waits for a command, as the worker's does, instead of spinning on an answer that comes at once.
+      api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/cmd')?new Promise(()=>{}):Promise.resolve([]) };
+    `);
+    page.tick(3000);
+    page.run('X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+    assert.equal(page.run("cur.videoId+' '+started"),'b true','The newer generation plays the next track');
+    return page;
+  }
+  const older=gestureHarness();
+  await older.run('play()'); await settle(); older.tick(3000);   // start() would clear the calls
+  assert.deepEqual(startups(older),['a'],'The first track start logs the first sound');
+  const handed=older.run('LIVE.handover()');
+  assert.equal(handed.firstSoundLogged,true,'The handover says the first sound is logged');
+  assert.deepEqual(startups(await replaced(handed)),[],'The newer generation logs no second first sound for the same page');
+
+  // A page from before this change hands no flag over: the newer generation takes that as not logged yet.
+  const unflagged=gestureHarness();
+  await unflagged.run('play()'); await settle(); unflagged.tick(3000);
+  const unflaggedState=unflagged.run('LIVE.handover()'); delete unflaggedState.firstSoundLogged;
+  assert.deepEqual(startups(await replaced(unflaggedState)),['b'],'Without the flag the newer generation logs its first track start');
+}
+
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
 vm.runInContext(`
   var releaseRefill, refillCalls=0;
@@ -2507,6 +2572,7 @@ return vm.runInContext('pendingRefill',context);
   await testPlayedRangesBelongToOneOccurrence();
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
+  await testPollSaysWhetherMusicSounds();
   await testWaitingForATrack();
   await testQueueLineFollowsPlayback();
   testAdaptiveVolumeDrain();
@@ -2551,6 +2617,7 @@ return vm.runInContext('pendingRefill',context);
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
+  await testReplacedPageLogsFirstSoundOnce();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;
