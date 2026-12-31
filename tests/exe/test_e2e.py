@@ -862,8 +862,8 @@ class SlowPage:
 
 
 class TimedPresses(unittest.TestCase):
-    """The keys tell a tap from a hold by how long the key stays down (0.3 s today, 0.5 s under #286), so no read of
-    the page goes inside a short timed key press, where one slow read would stretch it."""
+    """The keys tell a tap from a hold by how long the key stays down (a hold from 0.5 s on, keys.py LOWER_AFTER_MS),
+    so no read of the page goes inside a short timed key press, where one slow read would stretch it."""
 
     def test_a_short_hold_lasts_what_it_says_although_a_read_is_slow(self):
         keys = PressLog()
