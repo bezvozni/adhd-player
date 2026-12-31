@@ -70,6 +70,26 @@ class FirstAskRememberedTests(unittest.TestCase):
         music._dis_cache['at'] = 0.0
         self.assertEqual(ids(self.first_ask()), offered[2:])
 
+    def test_the_same_song_rejected_under_another_id_is_left_out(self):
+        offered = self.offered()
+        song = next(t for t in self.last['tracks'] + self.last['exploration'] if t['videoId'] == offered[0])
+        self.con.execute('insert into disliked(videoId,title,artists) values(?,?,?)',
+                         ('another-upload', song['title'], 'Fixture'))
+        self.con.commit()
+        music._dis_cache['at'] = 0.0
+        self.assertEqual(ids(self.first_ask()), offered[1:])
+
+    def test_a_damaged_track_in_the_file_runs_the_selection(self):
+        self.offered()
+        path = player._options_file()
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        for t in saved['answer']['tracks'] + saved['answer']['exploration']:
+            t['title'] = 5
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        with patch.object(player, '_exploration_options', return_value=[]) as selection:
+            player.next_tracks(view=True, explore=True)
+        selection.assert_called_once()
+
     def test_an_answer_without_audio_leaves_no_options(self):
         self.offered()
         player._remember_options({'tracks': [], 'exploration': [{'videoId': 'x'}]})

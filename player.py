@@ -429,8 +429,8 @@ def _remembered_options():
 
             planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
                                 for part in (planned, options))
-    except sqlite3.Error:
-        return None
+    except (sqlite3.Error, TypeError, AttributeError, KeyError, ValueError):
+        return None   # a damaged file: the selection runs, and its answer replaces the file
     # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered
     # as an option. Options get fresh ids, as a selection gives them. Nothing of a skip burst carries over: no start
     # part way in, the usual reserve.
