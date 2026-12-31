@@ -1346,7 +1346,8 @@ class Retire(unittest.TestCase):
         self.addCleanup(setattr, O, '_running', real)
         with mock.patch.object(updates.time, 'sleep', lambda s: order.append('sleep')), \
                 mock.patch.object(updates.subprocess, 'Popen', lambda *a, **k: order.append('helper')), \
-                mock.patch.object(updates.os, '_exit', lambda code: order.append('exit')):
+                mock.patch.object(updates.os, '_exit', lambda code: order.append('exit')), \
+                mock.patch.object(updates, 'record'):   # not into this checkout's cache/update/history.jsonl
             updates.restart_worker()
         self.assertEqual(order, ['retire', 'sleep', 'helper', 'exit'])
 

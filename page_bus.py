@@ -22,7 +22,7 @@ PLAYED_FOR = 60   # a page whose polls have not said its music sounds for this m
 
 _queues, _seen, _active = {}, {}, [None]
 _heard = {}   # page -> when its poll last said its music sounds
-_sounded = [False]   # some page has said its music sounds since this worker started (updates.booting)
+_sounded = [False]   # when a page first said its music sounds to this worker (updates.booting); False until then
 _key = [0.0]         # when the keys last sent a command (updates.quiet)
 _lock = threading.Lock()
 
@@ -46,7 +46,7 @@ def sounding(pid):
     a track start."""
     with _lock:
         _heard[pid] = time.time()
-        _sounded[0] = True
+        _sounded[0] = _sounded[0] or _heard[pid]
 
 
 def playing():
@@ -59,7 +59,13 @@ def playing():
 def ever_sounded():
     """True once any page has said its music sounds to this worker, even a page closed since."""
     with _lock:
-        return _sounded[0]
+        return bool(_sounded[0])
+
+
+def first_sound():
+    """When a page first said its music sounds to this worker (seconds since the epoch), or 0 (updates' history)."""
+    with _lock:
+        return _sounded[0] or 0
 
 
 def key_command():

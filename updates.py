@@ -23,7 +23,12 @@ has played for a minute and every open page can say so); never at a track change
 boundary, and then downloads, writes and restarts in one go (issue #108); with no music for a minute it applies at
 once.
 
-  GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy, waiting, pressed}
+Every update leaves lines in cache/update/history.jsonl (record): what was applied, by what trigger, and for a restart
+when the old worker exited, whether the helper started the new one, when that one served and when it first sounded
+(#401, U23 of the plan in #330). Each write is best effort: a failed write never stops an update or its restart.
+
+  GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy, waiting, pressed,
+                                loaded_sha, history, last_restart, settings}
   POST /api/update {action: check|apply}
 """
 import importlib.util, io, json, os, subprocess, sys, threading, time, zipfile
@@ -44,6 +49,9 @@ KEY_QUIET = 10         # quiet: no key command for this many seconds
 POLL_FRESH = 30        # quiet: every open page has polled within this (it polls at least every 25 s)
 SLEPT = 3              # a look this much later than LOOK means the computer slept: the quiet clock starts again
 RETRY_FIRST = 60       # a restart whose helper did not start is tried again after this, then after twice as long
+HISTORY_MAX = 256 * 1024   # bytes of cache/update/history.jsonl before it moves to history.jsonl.old
+HISTORY_TAIL = 32 * 1024   # bytes of its end that status() reads
+HISTORY_SHOWN = 5          # lines /api/update shows
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Never written by a token update, even if a future main ever held them.
 KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
@@ -62,6 +70,8 @@ _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0
 # worker update applies. awake: since when the update loop has looked every LOOK seconds with no gap (a sleep starts it
 # again); looked: its last look.
 _clock = {"started": None, "awake": None, "looked": None}
+# loaded: the commit this worker loaded (serving()), when it began to serve, and whether its first sound is recorded.
+_loaded = {"sha": "", "at": 0.0, "sounded": False}
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
 #   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
@@ -246,7 +256,7 @@ def write_tree(archive, root):
 
 # ---------------- shared ----------------
 
-def status():
+def status(root=HERE):
     with _lock:
         out = dict(_state)
     out["settings"] = settings()
@@ -254,7 +264,152 @@ def status():
         out.pop(inner, None)
     restart_error = out.pop("restart_error", "")
     out["error"] = out["error"] or restart_error   # the menu shows a restart still to retry
+    try:   # the history never stops the update menu (#401)
+        lines = history(root)
+        out.update(history=lines[-HISTORY_SHOWN:], last_restart=last_restart(lines))
+    except Exception:
+        out.update(history=[], last_restart={})
+    out["loaded_sha"] = _loaded["sha"]
     return out
+
+
+# ---------------- history (#401) ----------------
+
+def _history_file(root):
+    return root / "cache" / "update" / "history.jsonl"
+
+
+def record(event, root=HERE, at=None, **fields):
+    """One line in cache/update/history.jsonl: {"at": seconds since the epoch (now unless given), "event": event,
+    **fields}. Best effort:
+    any failure is swallowed, so a full disk or a locked file never stops an update or its restart. The helper calls it
+    too, so it imports nothing of the player. The previous file is kept as history.jsonl.old past HISTORY_MAX."""
+    try:
+        entry = {"at": round(time.time() if at is None else at, 1), "event": event}
+        entry.update(fields)
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        path = _history_file(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > HISTORY_MAX:
+            os.replace(path, path.with_name("history.jsonl.old"))
+        # The helper and the new worker may append at about the same moment; one write of a short line keeps them
+        # whole in practice, and a line lost to that or to a move aside is the price of best effort.
+        with open(path, "a", encoding="utf-8", errors="replace") as f:   # a lone surrogate in an error text: "?"
+            f.write(line)
+    except Exception:
+        pass
+
+
+def _since(began):
+    """Seconds since `began`, for the history; None when they cannot be told."""
+    try:
+        return round(time.time() - began, 1)
+    except Exception:
+        return None
+
+
+_tail = {"key": None, "lines": []}
+
+
+def _plain(entry):
+    """A line as record() writes it: a flat object with an event and a numeric time, whose values are text, numbers,
+    true/false or null, and that goes out as UTF-8 again. Anything else came from a hand edit, and could make the
+    answer fail (a lone surrogate) or the exe reject it (nesting past its limit of 100)."""
+    if not isinstance(entry, dict) or "event" not in entry or type(entry.get("at")) not in (int, float):
+        return False
+    if any(not isinstance(k, str) or not (v is None or type(v) in (str, int, float, bool)) for k, v in entry.items()):
+        return False
+    try:
+        json.dumps(entry, ensure_ascii=False).encode("utf-8")
+    except Exception:
+        return False
+    return True
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is no JSON number")
+
+
+NUMBER_MAX = 1e15   # a number of a history line beyond this is no time, count or duration: the line was edited by hand
+
+
+def _finite(text, kind=float):
+    """A number of a history line. One too big for a float (1e400) would come back as Infinity, which the exe rejects,
+    and two huge times would subtract to it; a huge integer would not convert to a float at all."""
+    number = kind(text)
+    if not -NUMBER_MAX <= number <= NUMBER_MAX:   # also False for NaN
+        raise ValueError(f"{text[:20]} is out of range")
+    return number
+
+
+def history(root=HERE):
+    """The lines at the end of history.jsonl (its last HISTORY_TAIL bytes), oldest first; read again only when the
+    file changed, since the exe asks every 10 seconds. A line that does not parse is left out."""
+    path = _history_file(root)
+    try:
+        st = path.stat()
+        key = (str(path), st.st_size, st.st_mtime_ns)
+        if _tail["key"] != key:
+            with open(path, "rb") as f:
+                f.seek(max(0, st.st_size - HISTORY_TAIL - 1))   # one byte more: a line that starts at the cut is kept
+                # Only a newline ends a line: an error text may hold U+2028 or U+0085, which splitlines() splits at.
+                # A "\r" that Windows writes before it is JSON whitespace.
+                text = f.read().decode("utf-8", "replace").split("\n")
+            if st.st_size > HISTORY_TAIL:
+                text = text[1:]   # the first piece is cut, or empty when a line starts right at the cut
+            lines = []
+            for line in text:
+                try:   # a hand-edited line may be deeply nested (RecursionError) or hold NaN, which the exe rejects
+                    entry = json.loads(line, parse_constant=_no_constant, parse_float=_finite,
+                                       parse_int=lambda text: _finite(text, int))
+                except Exception:
+                    continue
+                if _plain(entry):
+                    lines.append(entry)
+            _tail.update(key=key, lines=lines)
+        return list(_tail["lines"])
+    except OSError:
+        return []
+
+
+def last_restart(lines):
+    """The last update that restarted the worker, with what followed it: {from, to, trigger, applied_at, exit_at,
+    helper_ok, serving_at, first_sound_at, down (seconds from the old worker's exit to the new one serving), retries
+    (restarts that failed and were tried again)}. A step not recorded yet is left out; {} when no restart is known."""
+    start = next((i for i in range(len(lines) - 1, -1, -1)
+                  if lines[i].get("event") == "applied" and lines[i].get("restart")), None)
+    if start is None:
+        return {}
+    applied = lines[start]
+    out = {"from": applied.get("from", ""), "to": applied.get("to", ""), "trigger": applied.get("trigger", ""),
+           "applied_at": applied.get("at"), "retries": 0}
+    for entry in lines[start + 1:]:
+        event, at = entry.get("event"), entry.get("at")
+        if event == "applied":
+            break
+        if event == "restart_failed":
+            out["retries"] += 1
+        elif event == "exit" and "exit_at" not in out:
+            out["exit_at"] = at
+        elif event == "helper" and "helper_ok" not in out:
+            out["helper_ok"] = bool(entry.get("ok"))
+        elif event == "serving" and "serving_at" not in out:
+            out["serving_at"] = at
+        elif event == "first_sound" and "serving_at" in out and "first_sound_at" not in out:
+            out["first_sound_at"] = at
+    if isinstance(out.get("exit_at"), (int, float)) and isinstance(out.get("serving_at"), (int, float)):
+        out["down"] = round(out["serving_at"] - out["exit_at"], 1)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def loaded_sha(root=HERE):
+    """The commit the folder holds as this worker starts: HEAD in a checkout, .source-sha or .payload-id otherwise."""
+    try:
+        if (root / ".git").exists():
+            return git(root, "rev-parse", "--short=7", "HEAD", timeout=10)
+        return source_sha(root)[:7]
+    except Exception:
+        return ""
 
 
 def check(root=HERE):
@@ -302,7 +457,7 @@ def auto(root=HERE):
             go = False
             _state["waiting"] = s["auto_core"] or _state["pressed"]   # applied by after_silence(), a press also by track_boundary()
     if go:
-        apply_now(root, restart=False)
+        apply_now(root, restart=False, why="auto_web")
 
 
 def track_boundary(root=HERE):
@@ -314,7 +469,7 @@ def track_boundary(root=HERE):
         if ready:
             _state.update(waiting=False, pressed=False)
     if ready:
-        threading.Thread(target=apply_now, args=(root,), daemon=True).start()
+        threading.Thread(target=apply_now, args=(root,), kwargs={"why": "press_boundary"}, daemon=True).start()
 
 
 def _look(now):
@@ -360,14 +515,21 @@ def after_silence(root=HERE):
     applies at the player's start (boot_ready) or at a quiet moment (quiet)."""
     now = time.time()
     _look(now)
+    heard = page_bus.first_sound()
+    if _loaded["at"] and not _loaded["sounded"] and heard:   # recorded at the next look, stamped when it was heard
+        _loaded["sounded"] = True
+        # The server listens a moment before serving() runs: a page heard in that moment counts as heard at once.
+        record("first_sound", root, at=max(heard, _loaded["at"]), after=round(max(0.0, heard - _loaded["at"]), 1))
     with _lock:
         due = _state["restart_due"] and not _state["busy"] and now >= _state["restart_at"]
-        if due and (boot_ready(now) or quiet(now)):
+        moment = "boot" if due and boot_ready(now) else "quiet" if due and quiet(now) else ""
+        if moment:
             _state.update(restart_due=False, busy="restart", restart_error="")
-        else:
-            due = False
+        due = bool(moment)
+        tries = _state["restart_tries"]
     if due:
-        _restart()
+        record("restart_retry", root, trigger=moment, tries=tries)
+        _restart(root)
         return
     with _lock:
         waiting, pressed, busy = _state["waiting"], _state["pressed"], _state["busy"]
@@ -376,13 +538,13 @@ def after_silence(root=HERE):
     if pressed:
         if page_bus.playing():
             return
-        still = None
+        still, why = None, "press_silence"
     elif not settings()["auto_core"]:
         return
     elif boot_ready(now):
-        still = booting   # a page that starts to sound while the update downloads stops it before the write
+        still, why = booting, "boot"   # a page that starts to sound while the update downloads stops it before the write
     elif quiet(now):
-        still = quiet
+        still, why = quiet, "quiet"
     else:
         return
     with _lock:
@@ -390,7 +552,7 @@ def after_silence(root=HERE):
         if ready:
             _state.update(waiting=False, pressed=False)
     if ready:
-        apply_now(root, still=still)
+        apply_now(root, still=still, why=why)
 
 
 def apply(root=HERE):
@@ -418,20 +580,23 @@ def apply(root=HERE):
             _state.update(waiting=True, pressed=True)
         _log("update waits for the end of the track")
         return status()
-    return apply_now(root)
+    return apply_now(root, why="press")
 
 
-def apply_now(root=HERE, restart=None, still=None):
+def apply_now(root=HERE, restart=None, still=None, why=""):
     """Download, write and, when needed, restart, now. restart None: restart the worker only when the update changes
     code it runs. Its callers come after a check: apply() makes sure of one in a token folder. still: asked right
-    before the first write; False leaves everything as it was and the update waiting for the next moment."""
+    before the first write; False leaves everything as it was and the update waiting for the next moment. why: what
+    started it, for the history (auto_web, boot, quiet, press, press_boundary, press_silence)."""
     with _lock:
         busy = _state["busy"]
         if not busy:
             _state["busy"] = "apply"
         sha = _state["latest_sha"]
+        was, files = _state["current"], list(_state["files"] or [])
     if busy:
         return status()
+    began = time.time()
     try:
         m = mode(root)
         if m == "git":
@@ -447,44 +612,51 @@ def apply_now(root=HERE, restart=None, still=None):
         with _lock:
             _state.update(busy="", waiting=True)
         _log("update waits: music started before it was written")
+        record("deferred", root, trigger=why, to=_state["latest"])
         return status()
     except Exception as e:
         with _lock:
             _state.update(error=f"{type(e).__name__}: {e}"[:200], busy="")
         _log("apply " + _state["error"])
+        record("failed", root, trigger=why, to=_state["latest"], error=_state["error"])
         return status()
     with _lock:
         if restart is None:
             restart = _state["restart"]
+        now = _state["latest"] or _state["current"]
         _state.update(behind=0, subjects=[], files=[], error="", waiting=False, pressed=False,
-                      busy="restart" if restart else "", current=_state["latest"] or _state["current"], restart=False)
+                      busy="restart" if restart else "", current=now, restart=False)
         if restart:   # a new restart: a failure of it counts its retries from the first again
             _state.update(restart_due=False, restart_error="", restart_tries=0)
+    kind = "worker" if restart else "page" if any(classify(f) == "page" for f in files) else "none"
+    record("applied", root, kind=kind, trigger=why, mode=m, restart=bool(restart), took=_since(began),
+           **{"from": was, "to": now})
     if restart:
         try:
-            threading.Thread(target=_restart, daemon=True).start()
+            threading.Thread(target=_restart, args=(root,), daemon=True).start()
         except Exception as e:   # no thread to start: busy must not stay "restart" for ever
-            _restart_failed(e)
+            _restart_failed(e, root)
     return status()
 
 
-def _restart():
+def _restart(root=HERE):
     """restart_worker, and when its helper does not start, an updater that goes on: busy is cleared, the error shown,
     and the restart tried again at the player's start or the next quiet moment (after_silence), since the new files
     are written (#386). Until then status() shows the error: the new files are not running yet."""
     try:
         restart_worker()
     except Exception as e:
-        _restart_failed(e)
+        _restart_failed(e, root)
 
 
-def _restart_failed(e):
+def _restart_failed(e, root=HERE):
     error = f"restart: {type(e).__name__}: {e}"[:200]
     with _lock:
         tries = _state["restart_tries"] + 1
         _state.update(busy="", restart_due=True, restart_error=error, restart_tries=tries,
                       restart_at=time.time() + min(EVERY, RETRY_FIRST * 2 ** (tries - 1)))
     _log(error)
+    record("restart_failed", root, error=error, tries=tries)
 
 
 def _retire_volume_owner():
@@ -524,6 +696,7 @@ def restart_worker(root=HERE):
         flags = (NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
                  | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         subprocess.Popen(cmd, cwd=root, creationflags=flags, close_fds=True)
+        record("exit", root, pid=os.getpid())
     except Exception as e:
         # The helper did not start (a blocked or missing pythonw): this worker runs on, so its volume owner leads again.
         _log(f"restart: the helper did not start: {type(e).__name__}: {e}"[:200])
@@ -532,12 +705,15 @@ def restart_worker(root=HERE):
     os._exit(0)
 
 
-def serving():
+def serving(root=HERE):
     """The worker's server listens: pages can poll it from now on, so the player's start (BOOT_GRACE) and the quiet
     minute count from here. Before this the database preparation can take long, and a page that keeps playing gets no
-    answer, so no automatic worker update applies (worker.run calls this after the server opened, #368)."""
+    answer, so no automatic worker update applies (worker.run calls this after the server opened, #368). It records the
+    commit this worker loaded (#401)."""
     now = time.time()
     _clock.update(started=now, awake=now, looked=now)
+    _loaded.update(sha=loaded_sha(root), at=now, sounded=False)
+    record("serving", root, sha=_loaded["sha"], pid=os.getpid())
 
 
 def watch(root=HERE):
@@ -710,7 +886,16 @@ def _start_worker(log, root=HERE, tries=2):
 def _restart_main(pid, root=HERE, log=None):
     """The helper: wait for the old worker's process to end and its lock to free (HELPER_WAIT), hold the lock while the
     packages install, then start the new worker and wait for it to answer. A lock still held after the wait means
-    another worker runs, so it starts nothing."""
+    another worker runs, so it starts nothing. Its result goes into the history (#401), whatever happens."""
+    began, ok = time.time(), False
+    try:
+        ok = _restart_steps(pid, root, log)
+        return ok
+    finally:
+        record("helper", root, ok=bool(ok), old_pid=str(pid or ""), took=_since(began))
+
+
+def _restart_steps(pid, root, log):
     log = log or (lambda msg: _helper_log(msg, root))
     sys.path.insert(0, str(root))
     import desktop
