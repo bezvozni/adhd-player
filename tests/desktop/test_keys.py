@@ -243,15 +243,18 @@ class KeyLogic(unittest.TestCase):
         self.assertEqual(r.sent, ["volup"], "a press under 0.5 s is a tap, ticks or none")
 
     def test_a_handed_press_taken_up_again_near_half_a_second_does_nothing_at_its_late_release(self):
-        """Forgotten at 0.5 s while still a tap (the keyboard showed it up over an administrator window), taken up
-        again by the helper's next repeat, and let go before the next tick: 0.54 s, no tap (#443)."""
+        """Forgotten at 0.48 s while still a tap (the keyboard showed it up over an administrator window), taken up
+        again with its tap by the helper's next repeat, and let go at 0.54 s before the next tick: no tap (#443)."""
         r = Rig(answer=NEW)
         r.down(Q)
-        r.run(480)
+        r.run(420)
         r.real.discard(Q)                                          # the keyboard shows it up; no release came
-        r.run(60)                                                  # two ticks: forgotten
+        r.run(60)                                                  # two ticks: forgotten, still a tap
+        self.assertNotIn(Q, r.k.down)
         r.hand(Q)                                                  # the helper's repeat: its press goes on
-        r.hand(Q, up=True)                                         # its release, before the next tick
+        self.assertIn(Q, r.k.tap)
+        r.now = 540
+        r.hand(Q, up=True)                                         # its release, with no tick in between
         r.run(300)
         self.assertEqual(r.sent, [])
 
