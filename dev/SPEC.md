@@ -64,6 +64,13 @@ Behaviour:
 - The local API starts after the database preparation: schema upgrades, the source backfill of 7.4 and small
   clean-ups. The log line `worker: database prepared in N s before the server started` gives its length
   (#89; `test_source_worker.py::worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting`).
+- The worker hands the interpreter between its threads every 1 ms (`worker.SWITCH_INTERVAL_S`, Python's default is
+  5 ms), so the HTTP thread, which waits for it after every system call, answers a key press or a page request
+  quickly while a selection and the background jobs compute: with eight busy threads the median answer was about
+  60 ms instead of about 300 ms on Linux (#429; `tests/desktop/test_answers_while_busy.py`, which CI also runs on
+  Windows). On Windows the worker asks for a 1 ms timer (`desktop.fine_timer`), or every wait would end on the
+  15.6 ms system tick. Moving that work into its own
+  process is #370.
 - A failing source step closes its connection and waits instead of spinning
   (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
 - **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound

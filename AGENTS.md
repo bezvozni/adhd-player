@@ -330,7 +330,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
-| Python unittests, Player page contracts (node) | `tests.yml` | every PR, push to `main` |
+| Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
 | States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
