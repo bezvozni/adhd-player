@@ -612,6 +612,7 @@ class UnheardPresses(unittest.TestCase):
             with self.subTest(name):
                 r = Rig(answer=NEW)
                 r.k.front = "claude.exe"
+                r.run(30)                                          # the keys have seen it up once
                 r.real.add(vk)                                     # the keyboard has it down; no key_down came
                 r.run(300)
                 r.real.discard(vk)
@@ -634,8 +635,20 @@ class UnheardPresses(unittest.TestCase):
         self.assertEqual(r.notes, [])
         self.assertEqual(r.sent, ["altx", "volup"])
 
+    def test_keys_started_while_a_player_key_is_held_blame_nobody(self):
+        r = Rig()
+        r.real.add(Q)                                              # held as the keys start (or restart after an update)
+        r.run(300)
+        self.assertEqual(r.lines, [])
+        r.real.discard(Q)
+        r.run(30)
+        r.real.add(Q)                                              # the next press, unheard: now it counts
+        r.run(60)
+        self.assertEqual(len(r.lines), 1)
+
     def test_no_program_name_when_none_is_known(self):
         r = Rig()
+        r.run(30)
         r.real.add(P)
         r.run(60)
         self.assertEqual(r.lines, ["press skip unheard: the keyboard shows it down, but no key event came"])

@@ -265,7 +265,9 @@ class Keys:
         self.dropped = {}
         # #470: the program in front (run() sets it), and player key -> ticks in a row the real keyboard showed it
         # down while no key event brought it, so a press that never reached the keys leaves a line saying where.
-        self.front, self.unheard = "", {}
+        # A key counts only once the keyboard has shown it up since the keys started, so keys started (or restarted
+        # after an update) while Ctrl is held blame nobody.
+        self.front, self.unheard, self.seen_up = "", {}, set()
 
     def key_down(self, vk, now, handed=False):
         since = now - self.last_down.get(vk, -REPEAT_GAP_MS)
@@ -469,12 +471,16 @@ class Keys:
         """A player key the real keyboard shows down on UNHEARD_TICKS ticks in a row, with no key event for it (#470):
         a program took the press before Raw Input (a low-level keyboard hook that swallows it, or the keyboard focus
         held elsewhere), so the keys log it once, with the program in front. A press over an administrator window,
-        where only the helper hands keys over, usually leaves no line: the keys cannot read the keyboard there either
-        (front_line says so when such a window comes to the front)."""
+        where only the helper hands keys over, may leave such a line or none, as far as the keys can read the keyboard
+        there (front_line logs such a window when it comes to the front). The program named is the one in front when
+        the line is written: a key pressed in one window and still held after another came to the front names the
+        second."""
         if self.held is None:
             return
         for vk in (self.vol, self.skip):
-            if vk in self.down or not self.held(vk):
+            if not self.held(vk):
+                self.seen_up.add(vk)
+            if vk in self.down or vk not in self.seen_up or not self.held(vk):
                 self.unheard.pop(vk, None)
                 continue
             self.unheard[vk] = self.unheard.get(vk, 0) + 1
@@ -872,7 +878,11 @@ def run():  # pragma: no cover - Windows only
         if window == front["window"]:
             return
         front["window"] = window
-        name, elevated = front_of(window) if window else ("", False)
+        try:
+            name, elevated = front_of(window) if window else ("", False)
+        except OSError as error:                         # never at the cost of the keys' tick
+            log(f"error reading the program in front: {error}")
+            name, elevated = "", False
         keys.front = name
         line = front_line(name, elevated, bool(user32.FindWindowW(None, HELPER_TITLE)), HELPER.is_file())
         if line and now - front["told"].get(name, -FRONT_AGAIN_MS) >= FRONT_AGAIN_MS:
