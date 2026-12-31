@@ -26,7 +26,7 @@ npx playwright test -g "queue is empty" --project=docked
 npx playwright show-report report    # pictures, differences, traces of the last run
 ```
 
-Every state runs in three windows: `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
+Every state runs in three windows (the layout measure below picks its own sizes): `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
 a 1920×1080 screen, where the page turns into the playlist). Each test attaches `<state>-facts.json`: what was
 heard, what the window showed and the verdict on every claim.
 
@@ -87,6 +87,33 @@ A walk that fails names its seed, its steps and the claim, and attaches the fact
 an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is checked on every pull request
 (`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
 not a step of the walks yet (issue #138; #79 and #92, which it would have reported, are fixed).
+
+## The window's layout
+
+The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty
+space, nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens a few states (a track
+plays, the media screens, a long title, waiting for the first track) in a sweep of window sizes, each on a screen of
+its own, so both the timeline and the docked playlist are judged. `support/layout.mjs` measures in the page what can
+be seen and judges it:
+
+- **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
+  leaves margins leaves them empty), video, drawn shape or bar in it, with a 12 px margin around each, covers at most
+  `LIMITS.empty` (12%) of the window;
+- **no text lies over another text**;
+- **no text is cut off without an ellipsis** (a text that goes whole is not cut);
+- **the page fits the window**;
+- **a video shows no black bars** around the 16:9 picture the embedded player draws into its frame (#376).
+
+```
+npx playwright test layout                                   # the fixed sizes
+LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout      # and four sizes drawn from a seed
+npx playwright test layout -g "1100×620"                     # one size
+```
+
+Every test leaves its measures as `layout.json` and a one-line score in the run's summary, and a failing one leaves
+a picture. A claim that fails today carries a mark in `KNOWN` with its issue and the sizes and states where it shows;
+on a fixed size the test fails once the claim holds, so the fix removes the mark and tightens `LIMITS` where it can.
+A scheduled run adds six sizes drawn from its run number, and what they find becomes an issue like any finding.
 
 ## The page replaced in place
 
