@@ -294,7 +294,7 @@ def record(event, root=HERE, at=None, **fields):
             os.replace(path, path.with_name("history.jsonl.old"))
         # The helper and the new worker may append at about the same moment; one write of a short line keeps them
         # whole in practice, and a line lost to that or to a move aside is the price of best effort.
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", errors="replace") as f:   # a lone surrogate in an error text: "?"
             f.write(line)
     except Exception:
         pass
@@ -351,12 +351,12 @@ def history(root=HERE):
         key = (str(path), st.st_size, st.st_mtime_ns)
         if _tail["key"] != key:
             with open(path, "rb") as f:
-                f.seek(max(0, st.st_size - HISTORY_TAIL))
+                f.seek(max(0, st.st_size - HISTORY_TAIL - 1))   # one byte more: a line that starts at the cut is kept
                 # Only a newline ends a line: an error text may hold U+2028 or U+0085, which splitlines() splits at.
                 # A "\r" that Windows writes before it is JSON whitespace.
                 text = f.read().decode("utf-8", "replace").split("\n")
             if st.st_size > HISTORY_TAIL:
-                text = text[1:]   # the first line is cut
+                text = text[1:]   # the first piece is cut, or empty when a line starts right at the cut
             lines = []
             for line in text:
                 try:   # a hand-edited line may be deeply nested (RecursionError) or hold NaN, which the exe rejects

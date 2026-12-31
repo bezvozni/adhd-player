@@ -1098,6 +1098,18 @@ class History(TokenHarness):
         path.write_bytes(path.read_bytes().replace(b"}\n", b"}\r\n"))   # as text mode writes it on Windows
         self.assertEqual([line["error"] for line in self.lines()], ["OSError: x\u2028y", "OSError: x\x85y", "OSError: x\ry"])
 
+    def test_a_line_that_starts_right_at_the_cut_is_kept(self):
+        updates.record("applied", self.root, n=0)
+        size = (self.root / "cache" / "update" / "history.jsonl").stat().st_size
+        for n in range(1, 6):
+            updates.record("applied", self.root, n=n)
+        with mock.patch.object(updates, "HISTORY_TAIL", 3 * size):   # all lines have the same length
+            self.assertEqual([line["n"] for line in self.lines()], [3, 4, 5])
+
+    def test_an_error_text_that_cannot_be_written_as_utf8_keeps_its_line(self):
+        updates.record("failed", self.root, error="OSError: C:/x\ud800.mp3")
+        self.assertEqual(self.lines()[-1]["error"], "OSError: C:/x?.mp3")
+
     def test_status_shows_the_last_five_lines(self):
         for n in range(8):
             updates.record("applied", self.root, n=n)
