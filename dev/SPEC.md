@@ -571,8 +571,12 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 - Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
   its staging copy is removed. Submission never blocks and counts dropped work. Missing models disable the module
-  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
-  at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
+  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive (#476):
+  downloads on threads, decoding and CLAP inputs in below-normal-priority CPU processes, the models in the main
+  process; at most workers*2+processes recordings are ahead of the models, so its memory stays bounded. It writes an
+  optional progress JSON (a write that meets a reader is skipped) and stops after 50 failures in a row or when its CPU
+  processes are lost. `--clap-only-ok` stores CLAP alone without the PANNs checkpoint; such rows are measured again
+  once the checkpoint is there.
 
 ### 4.9 Jev labelling (jev_mood.py, jev_tasks.py, codex_planner.py)
 

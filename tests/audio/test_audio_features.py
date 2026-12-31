@@ -126,8 +126,8 @@ class AudioFeatureTests(unittest.TestCase):
         progress = self.home / 'progress.json'
         with patch.object(drive_audio, 'remote_bytes', side_effect=remote_bytes), \
              patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: {'name': data.decode()}), \
-             patch.object(audio_features, 'embed', side_effect=embed), patch.object(music, 'log'), \
-             redirect_stdout(io.StringIO()):
+             patch.object(audio_features, 'embed', side_effect=lambda prepared, batch: embed(prepared)), \
+             patch.object(music, 'log'), redirect_stdout(io.StringIO()):
             audio_features.backfill(workers=2, processes=0, progress=progress)
         self.assertLessEqual(max(ahead), 4)
         self.assertEqual(analysed, [n for n in names if n != '05.m4a'])  # newest first, the failed read skipped
@@ -147,6 +147,55 @@ class AudioFeatureTests(unittest.TestCase):
              patch.object(audio_features, 'embed', return_value=fake_row()), redirect_stdout(io.StringIO()):
             audio_features.backfill(workers=1, processes=0)
         self.assertEqual(seen, [b'00.m4a', b'02.m4a', b'04.m4a'])
+
+    def test_clap_only_rows_are_measured_again_once_panns_is_there(self):
+        self.archive(3)
+        audio_features.store(self.con, 'v00', fake_row())
+        audio_features.store(self.con, 'v01', dict(fake_row(), panns_whole=None, panns_first30=None, panns_emb=None))
+        for panns, expected in ((False, [b'02.m4a']), (True, [b'01.m4a', b'02.m4a'])):
+            self.models(panns=panns)
+            seen = []
+            with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+                 patch.object(audio_features, 'prepare', side_effect=lambda data, processor, p: seen.append(data) or {}), \
+                 patch.object(audio_features, 'embed', return_value=None), \
+                 patch.object(audio_features, 'store'), redirect_stdout(io.StringIO()):
+                audio_features.backfill(workers=1, processes=0, require_panns=panns)
+            self.assertEqual(seen, expected)
+
+    def test_a_reader_holding_the_progress_file_does_not_stop_the_backfill(self):
+        path = self.home / 'progress.json'
+        with patch.object(audio_features.os, 'replace', side_effect=PermissionError(5, 'in use')):
+            audio_features._write_progress(path, {'done': 1})  # skipped, no exception
+        audio_features._write_progress(path, {'done': 2})
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'done': 2})
+
+    def test_lost_cpu_processes_stop_the_backfill_cleanly(self):
+        from concurrent.futures.process import BrokenProcessPool
+        self.archive(5)
+        self.models()
+        progress = self.home / 'progress.json'
+        out = io.StringIO()
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+             patch.object(audio_features, 'prepare', side_effect=BrokenProcessPool('child died')), \
+             patch.object(music, 'log'), redirect_stdout(out):
+            audio_features.backfill(workers=1, processes=0, progress=progress)
+        self.assertIn('stopped: 1 recordings failed in a row (BrokenProcessPool)', out.getvalue())
+        report = json.loads(progress.read_text(encoding='utf-8'))
+        self.assertIn('finished', report)
+        self.assertIn('BrokenProcessPool', report['stopped'])
+
+    def test_clap_batches_cover_every_window(self):
+        calls = []
+        class Model:
+            def get_audio_features(self, input_features):
+                calls.append(len(input_features))
+                return input_features.reshape(len(input_features), -1)[:, :4] + 1
+        fake_torch = SimpleNamespace(from_numpy=lambda a: FakeTensor(a), no_grad=lambda: contextlib_null())
+        with patch.dict(audio_features._models, {'torch': fake_torch, 'device': 'cpu', 'clap': Model()}):
+            got = audio_features._clap_from_inputs({'input_features': np.arange(70 * 4, dtype=np.float32).reshape(70, 4)}, 32)
+        self.assertEqual(calls, [32, 32, 6])
+        self.assertEqual(got.shape, (70, 4))
+        self.assertTrue(np.allclose(np.linalg.norm(got, axis=1), 1, atol=1e-5))
 
     def test_backfill_stops_when_recordings_keep_failing(self):
         self.archive(80)
@@ -183,6 +232,40 @@ class AudioFeatureTests(unittest.TestCase):
         got = audio_features.load(self.con, ['abc'])['abc']
         self.assertEqual(set(got), {'clap_whole', 'clap_first30'})
         self.assertAlmostEqual(float(np.linalg.norm(got['clap_whole'])), 1.0, places=2)
+
+
+class FakeTensor:
+    def __init__(self, a):
+        self.a = a
+
+    def __len__(self):
+        return len(self.a)
+
+    def to(self, device):
+        return self
+
+    def reshape(self, *shape):
+        return FakeTensor(self.a.reshape(*shape))
+
+    def __getitem__(self, key):
+        return FakeTensor(self.a[key])
+
+    def __add__(self, other):
+        return FakeTensor(self.a + other)
+
+    def float(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.a
+
+
+def contextlib_null():
+    from contextlib import nullcontext
+    return nullcontext()
 
 
 class FakeClap:

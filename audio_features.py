@@ -36,7 +36,8 @@ CLAP_MODEL = 'laion/clap-htsat-unfused'
 CLAP_RATE, PANNS_RATE = 48000, 32000
 WINDOW_S, FIRST_S, MAX_S = 10, 30, 600
 QUEUE_LIMIT = 32
-CLAP_BATCH, PANNS_BATCH = 32, 16
+CLAP_BATCH, PANNS_BATCH = 8, 16   # the player's own path, on a GPU it shares
+BACKFILL_CLAP_BATCH = 32          # the backfill has the GPU to itself
 FAILED_IN_A_ROW = 50   # the backfill stops when this many recordings fail one after another (login gone, disk full)
 COLUMNS = ('panns_whole', 'panns_first30', 'panns_emb', 'clap_whole', 'clap_first30')
 
@@ -208,12 +209,13 @@ def clap_inputs(processor, win):
     return {k: np.asarray(v) for k, v in inputs.items()}
 
 
-def _clap_from_inputs(inputs):
+def _clap_from_inputs(inputs, size=None):
     torch = _models['torch']
+    size = size or CLAP_BATCH
     out = []
     n = len(next(iter(inputs.values())))
-    for i in range(0, n, CLAP_BATCH):
-        batch = {k: torch.from_numpy(np.ascontiguousarray(v[i:i + CLAP_BATCH])).to(_models['device'])
+    for i in range(0, n, size):
+        batch = {k: torch.from_numpy(np.ascontiguousarray(v[i:i + size])).to(_models['device'])
                  for k, v in inputs.items()}
         with torch.no_grad():
             out.append(_models['clap'].get_audio_features(**batch).float().cpu().numpy())
@@ -239,7 +241,7 @@ def prepare(data, processor, panns=True):
             'duration_s': clap_audio.size / CLAP_RATE}
 
 
-def embed(prepared):
+def embed(prepared, clap_batch=None):
     """The model half: one feature row from prepare()'s output (PANNs columns empty when PANNs is not loaded)."""
     first = int(np.ceil(FIRST_S / WINDOW_S))
     row = {'duration_s': prepared['duration_s'], 'device': _models['device']}
@@ -247,7 +249,7 @@ def embed(prepared):
         if _models['panns'] is not None and prepared['panns'] is not None:
             probs, embs = _panns(prepared['panns'])
             row.update(panns_whole=probs.mean(0), panns_first30=probs[:first].mean(0), panns_emb=embs.mean(0))
-        clap = _clap_from_inputs(prepared['clap'])
+        clap = _clap_from_inputs(prepared['clap'], clap_batch)
     row.update(clap_whole=_unit(clap.mean(0)), clap_first30=_unit(clap[:first].mean(0)))
     return row
 
@@ -290,11 +292,15 @@ def lower_priority():
 
 
 def _write_progress(path, values):
+    """Best effort: on Windows the replace fails while someone reads the file; that write is skipped."""
     if not path:
         return
-    tmp = Path(str(path) + '.tmp')
-    tmp.write_text(json.dumps(values), encoding='utf-8')
-    os.replace(tmp, path)
+    try:
+        tmp = Path(str(path) + '.tmp')
+        tmp.write_text(json.dumps(values), encoding='utf-8')
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def backfill(limit=None, workers=4, processes=None, require_panns=True, progress=None):
@@ -306,7 +312,7 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
     """
     import drive_audio
     from collections import deque
-    from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+    from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolExecutor
     from itertools import islice
     lower_priority()
     if processes is None:
@@ -317,8 +323,10 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
     panns = _models['panns'] is not None
     con = music.db()
     ensure(con)
-    rows = con.execute("""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
-        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?)
+    # A row stored without PANNs (--clap-only-ok) is measured again once the PANNs checkpoint is there.
+    complete = 'and f.panns_whole is not null' if panns else ''
+    rows = con.execute(f"""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
+        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})
         order by d.verified_at desc""", (RECIPE,)).fetchall()
     if limit:
         rows = rows[:limit]
@@ -338,11 +346,9 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
 
     def fetch(r):  # a download thread: read the recording, then hand it to the CPU processes
         try:
-            data = drive_audio.remote_bytes(r[1], r[2], r[3], r[4])
-        except Exception as e:
-            music.log('audio features: backfill read failed', r[0], type(e).__name__)
-            return r[0], None
-        return r[0], run(data)
+            return r[0], run(drive_audio.remote_bytes(r[1], r[2], r[3], r[4]))
+        except Exception as e:  # the read failed, or the CPU processes are gone (counted in the loop below)
+            return r[0], e
 
     todo = iter(rows)
     downloads = ThreadPoolExecutor(workers)
@@ -354,20 +360,21 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
             if nxt is not None:
                 ahead.append(downloads.submit(fetch, nxt))
             try:
-                if prepared is None:
-                    raise ConnectionError('read failed')
+                if isinstance(prepared, Exception):
+                    raise prepared
                 prepared = prepared.result()
                 if prepared is None:  # under a second of audio: nothing to measure
                     skipped += 1
                 else:
-                    store(con, vid, embed(prepared))
+                    store(con, vid, embed(prepared, BACKFILL_CLAP_BATCH))
                     done += 1
                 in_a_row = 0
-            except Exception as e:  # one bad recording is skipped; a run of them stops the backfill
+            except Exception as e:  # one bad recording is skipped; a run of them, or lost CPU processes, stop it
                 failed += 1
                 in_a_row += 1
                 music.log('audio features: backfill failed', vid, type(e).__name__)
-                if in_a_row >= FAILED_IN_A_ROW:
+                if in_a_row >= FAILED_IN_A_ROW or isinstance(e, BrokenExecutor):
+                    report['stopped'] = f'{in_a_row} failed in a row, last {type(e).__name__}'
                     print(f'stopped: {in_a_row} recordings failed in a row ({type(e).__name__})', flush=True)
                     break
             seen = done + failed + skipped
