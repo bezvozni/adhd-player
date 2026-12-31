@@ -42,7 +42,7 @@ class FirstAskRememberedTests(unittest.TestCase):
 
     def offered(self):
         """A selection with a current track: it runs in full and its options are kept."""
-        answer = player.next_tracks(view=True, explore=True, current='elsewhere')
+        answer = self.last = player.next_tracks(view=True, explore=True, current='elsewhere')
         self.assertTrue(player._options_file().exists())
         return ids(answer)
 
@@ -57,7 +57,7 @@ class FirstAskRememberedTests(unittest.TestCase):
         answer = self.first_ask()
         self.assertEqual(ids(answer), offered)
         self.assertTrue(answer['single_next'])
-        self.assertEqual(len(answer['tracks']), 1, 'the first one is named as the next track')
+        self.assertEqual(len(answer['tracks']), len(self.last['tracks']), 'the named next track stays named')
         self.assertTrue(all(t['audio_url'] for t in answer['tracks'] + answer['exploration']))
 
     def test_what_played_since_or_lost_its_audio_is_left_out(self):

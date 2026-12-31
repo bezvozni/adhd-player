@@ -402,7 +402,7 @@ def _remembered_options():
     try:
         saved = json.loads(_options_file().read_text(encoding='utf-8'))
         answer = saved['answer']
-        offered = list(answer['tracks']) + list(answer['exploration'])
+        planned, options = list(answer['tracks']), list(answer['exploration'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
     uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
@@ -424,10 +424,11 @@ def _remembered_options():
             return drive_audio.available(cloud[vid])
         return not cloud_primary and vid in files and local_audio.complete_path(files[vid]) is not None
 
-    left = _not_started([t for t in offered if isinstance(t, dict) and playable(t)])
-    if not left:
+    planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
+                        for part in (planned, options))
+    if not planned and not options:
         return None
-    return {**answer, 'tracks': left[:1], 'exploration': left[1:], 'single_next': True, 'skip_burst': 0}
+    return {**answer, 'tracks': planned, 'exploration': options, 'single_next': True, 'skip_burst': 0}
 
 
 def _ready_queue_view(current, settled):
