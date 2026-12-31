@@ -2680,7 +2680,7 @@ async function testTrackCardMediaScreens(){
   assert.equal(words().filter(each=>each.dataset.sung==='').length,1);
   assert.equal(inside(node('lyrics'),'lyric-ru')[0].textContent,'раз два три');
   assert.deepEqual(inside(node('lyrics'),'sheet-line').map(each=>each.textContent),['one two three','four five','six seven']);
-  const moved=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>{ moved.push([name,options.duration]); return {} };
+  const moved=[], glides=[]; for(const name of ['clip','live','lyrics','genius']) node(name).animate=(frames,options)=>{ moved.push([name,options.duration]); const glide={}; glides.push(glide); return glide };
   at.t=38; block.tick();
   assert.equal(block.shownFocus(),'live');
   assert.deepEqual(moved,[['clip',600],['live',600],['lyrics',600],['genius',600]],'The screens glide to their new places');
@@ -2720,7 +2720,8 @@ async function testTrackCardMediaScreens(){
   assert.deepEqual(sent,[['play',origin],['pause',origin]],'The video follows the song');
   say('playing','https://evil.example'); say('playing',origin,{}); assert.equal(node('clip').dataset.playing,undefined,'Only our own frame is heard');
   say('playing'); block.tick(); assert.equal(node('clip').dataset.playing,undefined,'It waits until its bars are measured');
-  at.now+=5001; block.tick(); assert.equal(node('clip').dataset.playing,'','but not for stills that never come');
+  at.now+=5001; block.tick(); assert.equal(node('clip').dataset.playing,undefined,'nor is it shown during a glide');
+  for(const glide of glides) glide.onfinish(); block.tick(); assert.equal(node('clip').dataset.playing,'','but not for stills that never come');
   say('error'); at.t=90; block.tick();
   assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
   assert.equal(inside(node('clip'),'screen-poster').length,1);

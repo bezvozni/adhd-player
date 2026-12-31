@@ -202,8 +202,8 @@ export function mount(host, saved){
     for(const name of ['hq1','hq2','hq3']) still(name,screen.video.id,image=>{ seen.push(image&&readBars(image)); answered() });
     still('oar1',screen.video.id,image=>{ if(image?.naturalHeight) shape=image.naturalWidth/image.naturalHeight; answered() });
   }
-  function reveal(screen){
-    if(screen.frame&&screen.plays!=null&&(screen.measured||now()-screen.plays>MEASURE_WAIT)) screen.node.dataset.playing='';
+  function reveal(screen){   // not during a glide: the measured size waits for its end (fit)
+    if(screen.frame&&!screen.glide&&screen.plays!=null&&(screen.measured||now()-screen.plays>MEASURE_WAIT)) screen.node.dataset.playing='';
   }
   // Put the still and the video of a screen in place; with `from`, its size before a glide, they glide along with it, so
   // the screen stays covered on the way. A change that comes during the glide waits for its end.
