@@ -988,6 +988,16 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
   `testPollSaysWhetherMusicSounds`).
 - A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
+- A restart starts a detached helper, `updates.py restart <pid>`, and the worker exits. The helper runs while no worker
+  does, so it never leaves the player without one (#374): it waits up to 180 s for the old worker's process to end and
+  its `cache/worker.lock` to free, and starts nothing when the lock is still held after that (a worker runs); it holds
+  the lock itself while it installs packages (`sync_packages`); it starts `music.py ensure-worker` as the exe does,
+  with no std handle redirected (a hidden worker then writes its errors to `cache/worker.err` and keeps its child
+  processes' consoles hidden), and waits for `/api/ping` to answer with this folder and the new pid, trying a start
+  that exits with an error once more and never killing a slow one. A failure to look at the old worker or to open the
+  lock file starts the worker anyway. It logs to `cache/update/helper.log` and never imports `music`
+  (`test_update_helper.py`). A pid that Windows gave to another process after the old worker ended keeps the wait
+  going for the whole 180 s.
 
 ---
 

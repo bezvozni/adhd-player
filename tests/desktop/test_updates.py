@@ -728,13 +728,130 @@ class Packages(unittest.TestCase):
         self.assertEqual(self.sync(), 0)
         self.assertIn("packages not updated: OSError: offline", self.log.call_args.args[0])
 
-    def test_the_restart_helper_installs_before_the_worker_starts(self):
+    def test_the_restart_helper_installs_before_the_worker_starts_and_holds_the_lock_meanwhile(self):
+        import desktop
         order = []
-        with mock.patch.object(updates, "sync_packages", side_effect=lambda: order.append("packages")), \
-             mock.patch.object(updates.subprocess, "Popen", side_effect=lambda *a, **k: order.append("worker")), \
-             mock.patch("desktop.is_locked", side_effect=lambda path: order.append("lock free") or False):
-            updates._restart_main("1")
-        self.assertEqual(order, ["lock free", "packages", "worker"])
+        lock = self.root / "cache" / "worker.lock"
+
+        def packages(root, log):
+            order.append(("packages", desktop.is_locked(str(lock))))
+        with mock.patch.object(updates, "sync_packages", side_effect=packages), \
+             mock.patch.object(updates, "_pid_alive", return_value=False), \
+             mock.patch.object(updates, "_start_worker", side_effect=lambda log, root: order.append("worker")):
+            updates._restart_main("1", root=self.root, log=lambda msg: None)
+        self.assertEqual(order, [("packages", True), "worker"], "nothing else starts a worker on half-installed packages")
+        self.assertFalse(desktop.is_locked(str(lock)), "the lock is free again for the new worker")
+
+
+class WorkerStart(unittest.TestCase):
+    """The restart helper's start of the new worker (updates._start_worker, #374), with Popen and /api/ping stood in."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "player"
+        (self.root / "cache").mkdir(parents=True)
+        self.children, self.lines, self.answers = [], [], []
+        self.codes = []          # what each started child's poll() says, one list per child
+        self.clock = [0.0]
+
+        def popen(argv, **kwargs):
+            child = mock.Mock(pid=4000 + len(self.children), kwargs=kwargs, argv=argv)
+            codes = iter(self.codes[len(self.children)] if len(self.codes) > len(self.children) else [])
+            child.poll.side_effect = lambda: next(codes, None)
+            self.children.append(child)
+            return child
+
+        def sleep(seconds):
+            self.clock[0] += seconds
+        patches = [mock.patch.object(updates.subprocess, "Popen", side_effect=popen),
+                   mock.patch.object(updates, "_ping", side_effect=lambda: self.answers.pop(0) if self.answers else None),
+                   mock.patch.object(updates, "time", mock.Mock(sleep=sleep, monotonic=lambda: self.clock[0]))]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+
+    def start(self):
+        return updates._start_worker(self.lines.append, self.root)
+
+    def test_its_std_handles_stay_as_the_exe_leaves_them(self):
+        # A redirected handle gives a pythonw worker a stdout, which turns off cache/worker.err and the hidden consoles
+        # of its child processes (worker._prepare_process, desktop.hide_child_consoles).
+        self.answers = [{"pid": 4000, "root": str(self.root)}]
+        self.assertTrue(self.start())
+        kwargs = self.children[0].kwargs
+        self.assertFalse({"stdin", "stdout", "stderr"} & set(kwargs), kwargs)
+        self.assertEqual(self.children[0].argv[-2:], [str(self.root / "music.py"), "ensure-worker"])
+
+    def test_only_this_folders_worker_with_the_new_pid_counts(self):
+        self.answers = [{"pid": 4000, "root": str(self.root.parent / "other")}, {"pid": 99, "root": str(self.root)},
+                        None, {"pid": 4000, "root": str(self.root / "cache" / "..")}]
+        self.assertTrue(self.start())
+        self.assertEqual(self.answers, [], "every earlier answer was another worker's")
+        self.assertEqual(len(self.children), 1)
+        self.assertIn("restart: the new worker answers", self.lines)
+
+    def test_a_clean_exit_with_the_lock_held_means_another_worker_runs(self):
+        import desktop
+        self.codes = [[None, 0]]
+        with mock.patch.object(desktop, "is_locked", return_value=True):
+            self.assertTrue(self.start())
+        self.assertEqual(len(self.children), 1, "no second start beside a running worker")
+
+    def test_a_clean_exit_with_no_lock_is_not_tried_again(self):
+        import desktop
+        self.codes = [[0]]
+        with mock.patch.object(desktop, "is_locked", return_value=False):
+            self.assertFalse(self.start())
+        self.assertEqual(len(self.children), 1)
+
+    def test_a_slow_start_is_left_running(self):
+        self.assertFalse(self.start())
+        self.assertEqual(len(self.children), 1)
+        self.children[0].kill.assert_not_called()
+        self.children[0].terminate.assert_not_called()
+        self.assertGreaterEqual(self.clock[0], updates.START_WAIT)
+
+    def test_a_start_that_cannot_run_counts_as_a_failed_try(self):
+        real = updates.subprocess.Popen.side_effect
+        calls = []
+
+        def popen(argv, **kwargs):
+            calls.append(argv)
+            if len(calls) == 1:
+                raise PermissionError("pythonw.exe is in use")
+            return real(argv, **kwargs)
+        updates.subprocess.Popen.side_effect = popen
+        self.answers = [{"pid": 4000, "root": str(self.root)}]
+        self.assertTrue(self.start())
+        self.assertEqual(len(calls), 2)
+
+    def test_errors_around_the_lock_and_the_packages_still_start_the_worker(self):
+        import desktop
+        held = mock.Mock()
+        for case in ("looking at the old worker", "the packages step"):
+            with self.subTest(case):
+                self.children.clear()
+                self.answers = [{"pid": 4000, "root": str(self.root)}]
+                with mock.patch.object(updates, "_pid_alive",
+                                       side_effect=OSError("access") if case.startswith("looking") else lambda pid: False), \
+                     mock.patch.object(desktop, "is_locked", return_value=False), \
+                     mock.patch.object(desktop, "single_instance", return_value=held), \
+                     mock.patch.object(desktop, "unlock_handle"), \
+                     mock.patch.object(updates, "sync_packages",
+                                       side_effect=RuntimeError("broken lock file") if case.endswith("step") else None):
+                    self.assertTrue(updates._restart_main("1", root=self.root, log=self.lines.append))
+                self.assertEqual(len(self.children), 1)
+
+    def test_a_lock_file_that_cannot_be_opened_still_starts_the_worker(self):
+        import desktop
+        with mock.patch.object(updates, "_pid_alive", return_value=False), \
+             mock.patch.object(desktop, "is_locked", return_value=False), \
+             mock.patch.object(desktop, "single_instance", side_effect=PermissionError("in use")), \
+             mock.patch.object(updates, "sync_packages") as packages:
+            self.answers = [{"pid": 4000, "root": str(self.root)}]
+            self.assertTrue(updates._restart_main("1", root=self.root, log=self.lines.append))
+        packages.assert_not_called()
+        self.assertEqual(len(self.children), 1)
 
 
 if __name__ == "__main__":
