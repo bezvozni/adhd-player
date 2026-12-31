@@ -56,7 +56,15 @@ function readWindow() {
       heard: Number(meter.getAttribute('aria-valuenow')),
       windows: share(node('volume-windows'), node('volume-track')),
       gain: share(node('volume-heard'), node('volume-ours')),
-      mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left) },
+      mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left),
+      // How the scale sits in the window (#329): its height, how far its bottom is from the window's bottom edge, and
+      // where the centre of the 50% mark is on its axis, in % of the axis.
+      height: meter.getBoundingClientRect().height,
+      edge: innerHeight - meter.getBoundingClientRect().bottom,
+      home: (() => {
+        const axis = node('volume-track').getBoundingClientRect(), mark = node('volume-home')?.getBoundingClientRect();
+        return mark && axis.width ? 100 * (mark.left + mark.width / 2 - axis.left) / axis.width : null;
+      })() },
     queue: [...document.querySelectorAll('#track-list .track-row:not(#track-current) .track-title')].map((el) => el.textContent.trim()),
     // The playlist card of the current track: its height, and where its title's row and its clock's row end,
     // measured from its top edge (issue #112: a row goes whole when the card is lower than its end). A name the clamp

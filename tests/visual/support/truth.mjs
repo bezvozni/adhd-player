@@ -76,6 +76,16 @@ export const CLAIMS = {
     if (!near(scale.heard, windows * sound.volume, 1)) return `${(windows * sound.volume).toFixed(1)}% is heard, the scale says ${scale.heard}%`;
     if (!near(sound.level / TONE_RMS, sound.volume, 0.2 * sound.volume)) return `the sound is ${(100 * sound.level / TONE_RMS).toFixed(1)}% loud, the gain says ${gain.toFixed(1)}%`;
   },
+  // #329 (the owner, 2026-12-31: the old ruler with two stacked bars was heavy and hard to read): the scale is a light
+  // line, not a strip. At most 16 px of the window's height, flush with its bottom edge, and the 50% the Windows
+  // volume returns to is marked at the middle of its axis.
+  'the volume scale is a light line along the bottom edge': ({ shows }) => {
+    const scale = shows.volume;
+    if (!scale) return;
+    if (scale.height > 16) return `the volume scale is ${scale.height} px tall, more than a light line's 16 px`;
+    if (!near(scale.edge, 0, 0.5)) return `the volume scale ends ${scale.edge.toFixed(1)} px above the window's bottom edge`;
+    if (!near(scale.home, 50, 0.5)) return `the 50% mark of the volume scale sits at ${scale.home === null ? 'no place' : scale.home.toFixed(1) + '%'}`;
+  },
   'what the window says can be read': ({ shows }) => {
     for (const name of ['title', 'status', 'notice', 'buffer']) {
       const said = shows[name];

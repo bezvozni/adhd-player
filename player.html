@@ -253,28 +253,24 @@
   .track-info .track-identity,.track-info .track-secondary{flex:1 1 0}
 }
 a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
-/* Volume, to look at only (2026-12-08: not adjustable by the listener, a strip along the bottom edge).
-   A thin strip along the window's bottom edge: dim up to the Windows volume, bright up to what is heard after the
-   player's own gain. No pointer events: it can't be dragged. */
-/* 2026-12-08: the volume strip looks like a scale; two scales overlaid make the principle visible at a glance;
-   clearly visible and good-looking. No labels. A ruler (a tick every 5%, longer every 10%, the 50% Windows returns to in blue) over two bars on one axis:
-   lower = Windows, 0-100% of the width; upper = the player's own, stretched over exactly the Windows part, so its
-   bright fill ends where the heard sound ends. The white pointer = the listener's own level. */
-#volume-meter{position:fixed;left:0;right:0;bottom:0;height:36px;pointer-events:none;z-index:5;background:#101010;border-top:1px solid #262626}
+/* Volume, to look at only (2026-12-08: not adjustable by the listener; no labels, no pointer events, so it can't be
+   dragged). 2026-12-31 (#329): the owner found the ruler with two stacked bars heavy, dated and hard to read, so the
+   scale is one slim line along the bottom edge, the mirror of the playback line at the top, on one axis: the Windows
+   volume, 0-100% of the width. Bright amber = what is heard (Windows x the player's own gain); muted blue from there
+   on = the rest of the Windows volume, which the gain holds back; the faint track = up to 100%. The short light tick
+   standing on the line = the listener's own level; the light-blue dot under the line = the 50% the Windows volume
+   returns to, in the Windows colour. #volume-ours spans the Windows part and #volume-heard fills the gain's share of
+   it, so the amber ends exactly where the heard sound ends (the visual tests measure both widths). */
+#volume-meter{position:fixed;left:0;right:0;bottom:0;height:16px;pointer-events:none;z-index:5;background:#090909}
 #volume-meter[hidden]{display:none}
-#volume-ruler,.volume-scale{position:absolute;left:0;right:0}
-#volume-ruler{top:3px;height:9px}
-.volume-tick{position:absolute;top:0;width:1px;height:4px;margin-left:-.5px;background:#444}
-.volume-tick.ten{height:7px;background:#6a6a6a}.volume-tick.home{height:9px;width:2px;margin-left:-1px;background:#8cbed2}
-.volume-scale{height:7px;border-radius:4px;overflow:hidden}
-.volume-scale.windows{bottom:5px;background:#1c1c1c}
-.volume-scale.ours{bottom:15px;right:auto;width:0;background:#3a2616}
-#volume-heard,#volume-windows{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
-#volume-heard{background:#ffad74}#volume-windows{background:#3a7fa3}
-#volume-mine{position:absolute;top:13px;bottom:3px;width:2px;margin-left:-1px;background:#fff}
-#volume-mine::before{content:"";position:absolute;left:-4px;top:-5px;border:5px solid transparent;border-top-color:#fff;border-bottom:0}
+#volume-track{position:absolute;left:12px;right:12px;top:5px;height:4px}
+.volume-line{position:absolute;inset:0;border-radius:2px;overflow:hidden;background:#262626}
+#volume-windows,#volume-ours{position:absolute;left:0;top:0;bottom:0}
+#volume-windows{background:#2f6a8a;border-radius:0 2px 2px 0}
+#volume-heard{height:100%;background:#ffad74;border-radius:0 2px 2px 0}
+#volume-home{position:absolute;left:50%;top:6px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:#8cbed2}
+#volume-mine{position:absolute;top:-5px;width:2px;height:9px;margin-left:-1px;border-radius:1px;background:#ececec}
 #volume-mine[hidden]{display:none}
-#volume-track{position:absolute;inset:0 12px}
 #timeline-zoom{display:inline-flex;align-items:center;gap:2px}#timeline-zoom[hidden]{display:none}#timeline-zoom button{font:inherit;line-height:1;padding:0 6px;min-width:20px}#zoom-level{min-width:24px;text-align:center}
 #queue-status{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;margin:0 0 3px;font-size:10px;color:#aaa}
 #buffer{margin:0}#drive-tracks,#jev-spend,#codex-spend{font-variant-numeric:tabular-nums}
@@ -321,7 +317,7 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
    picked, how recent bets turned out and which sources feed the pool. It only describes: the queue is never changed
    from here. It takes whatever height is left and clips (no scrolling); a short window keeps only the summary line. */
 #player-shell{display:flex;flex-direction:column;block-size:100dvh}
-#volume-meter:not([hidden]) ~ #player-shell{padding-block-end:calc(var(--player-padding) + 37px)}
+#volume-meter:not([hidden]) ~ #player-shell{padding-block-end:calc(var(--player-padding) + 17px)}
 #queue-panel,#player-shell>details{flex:none}
 #algo-panel{flex:1 1 0;min-block-size:0;overflow:hidden;container:algo / size;margin-top:8px;border-top:1px solid #262626;padding-top:6px;color:#bbb;font-size:11px}
 #algo-summary{margin:0 0 6px;color:#ddd;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
@@ -374,7 +370,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
      with a visible link where their terms ask for one. Playback is driven by the keys. -->
 <!-- Along the window's edges, to look at only: the playback progress at the top, the volume scale at the bottom. -->
 <div id="playback-bar" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><div id="progress-fill"></div></div>
-<div id="volume-meter" role="meter" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div id="volume-track"><div id="volume-ruler"></div><div class="volume-scale ours" id="volume-ours"><div id="volume-heard"></div></div><div class="volume-scale windows" id="volume-windows-scale"><div id="volume-windows"></div></div><div id="volume-mine" hidden></div></div></div>
+<div id="volume-meter" role="meter" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div id="volume-track"><div class="volume-line"><div id="volume-windows"></div><div id="volume-ours"><div id="volume-heard"></div></div></div><i id="volume-home"></i><div id="volume-mine" hidden></div></div></div>
 <main id="player-shell">
 <section id="queue-panel" aria-label="Track bets">
 <div id="queue-status"><p id="buffer"></p><button type="button" id="startbtn" hidden>Play music</button><span id="drive-tracks" hidden></span><span id="ffmpeg-row" hidden></span><span id="jev-spend" hidden></span><span id="codex-spend" hidden></span><span id="timeline-zoom" hidden><button type="button" id="zoom-out" aria-label="Show more of the queue">−</button><output id="zoom-level" aria-live="polite">1×</output><button type="button" id="zoom-in" aria-label="Zoom in on the current track">+</button></span></div>
@@ -1434,9 +1430,9 @@ function drainTick(now=Date.now()){
 function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
 // Every prepared file plays at the gain, so the next track starts at the same level.
 function applyGain(){ const v=gainLinear(); for(const a of B.local.files.values()) a.volume=v; renderVolume(); }
-// The scale along the bottom edge: Windows volume (dim) and what is heard after the gain (bright); not draggable.
-(()=>{ const r=$('volume-ruler'); if(!r) return;
-  for(let p=0;p<=100;p+=5){ const i=document.createElement('i'); i.className='volume-tick'+(p===WINDOWS_HOME?' home':p%10?'':' ten'); i.style.left=p+'%'; r.appendChild(i) } })();
+// The scale along the bottom edge: what is heard (bright) inside the Windows volume (muted), the listener's own level
+// and the 50% the Windows volume returns to; not draggable.
+{ const home=$('volume-home'); if(home) home.style.left=WINDOWS_HOME+'%'; }
 function renderVolume(){
   const box=$('volume-meter'); if(!box||!Number.isFinite(lastLevel)||lastDb===null) return;
   const heard=lastLevel*gainLinear();   // on the Windows axis
