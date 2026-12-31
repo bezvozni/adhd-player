@@ -70,20 +70,20 @@ def _origin(address):
 OPENER = build_opener(TokenStaysHome)
 
 
-def get(path, token="", base=None, raw=False, opener=None):
-    """One request to the repository's API path; JSON unless raw."""
+def get(path, token="", base=None, raw=False, opener=None, timeout=None):
+    """One request to the repository's API path; JSON unless raw. `timeout` in seconds, TIMEOUT unless given."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "adhd-player-update"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = Request(f"{base or api_base()}/repos/{REPO}/{path}", headers=headers)
-    with (opener or OPENER.open)(request, timeout=TIMEOUT) as response:
+    with (opener or OPENER.open)(request, timeout=timeout or TIMEOUT) as response:
         data = response.read()
     return data if raw else json.loads(data)
 
 
-def latest(token="", base=None, opener=None):
+def latest(token="", base=None, opener=None, timeout=None):
     """The full sha of main's newest commit and its first line."""
-    head = get(f"commits/{BRANCH}", token, base, opener=opener)
+    head = get(f"commits/{BRANCH}", token, base, opener=opener, timeout=timeout)
     if not isinstance(head, dict):
         raise ValueError("the answer names no commit")
     sha = str(head.get("sha", ""))
@@ -93,8 +93,8 @@ def latest(token="", base=None, opener=None):
     return sha, (message.splitlines() or [""])[0]
 
 
-def zipball(sha, token="", base=None, opener=None):
+def zipball(sha, token="", base=None, opener=None, timeout=None):
     """The whole tree of exactly that commit, as GitHub's zip archive (one top folder named after the commit)."""
     if not SHA.fullmatch(sha):
         raise ValueError("a full commit sha is required")
-    return get(f"zipball/{sha}", token, base, raw=True, opener=opener)
+    return get(f"zipball/{sha}", token, base, raw=True, opener=opener, timeout=timeout)

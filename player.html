@@ -1213,6 +1213,7 @@ let audibleTime=null;
    so the playing track's source never changes (H9). Past HOLD_BUDGET held in all, a further file streams too. */
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
+const STREAM_ALONE_MS=3000;   // how long a track that streams and has not sounded has the network to itself (#453)
 B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map(),
   prime(tracks){
     if(!LIVE.alive()) return;   // it would unload the newer page's track (issue #93)
@@ -1241,17 +1242,32 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   // forth cannot keep restarting them; only drop() and stream() end it.
   pump(){
     if(!HOLD||!LIVE.alive()||this.starting) return;
+    if(this.waitingForStream()){   // look again when its time alone ends, also on a page that took it over (liveAdopt)
+      clearTimeout(this.streamTimer);
+      this.streamTimer=setTimeout(()=>this.pump(),STREAM_ALONE_MS-(performance.now()-this.audio.streamFrom)+5);
+      return;
+    }
     const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
     if(!next||this.fetching.has(next)) return;
     if(this.fetching.size&&!this.order.slice(0,2).includes(next)) return;
     for(const [id,control] of this.fetching) if(!control.first){ control.abort(); this.fetching.delete(id) }
     if(!this.fetching.size) this.hold(next,this.files.get(next));
   },
-  // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379).
+  // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379). Until it
+  // sounds, no other track is fetched either, and the fetches on their way stop: they took the browser's six
+  // connections and the worker's bandwidth from the one track the listener waits for, and a skip took 2.7 s (#453).
+  // They come again when it sounds ('playing'), fails, another track is loaded, or STREAM_ALONE_MS pass: a stream
+  // that hangs must not keep the page from holding the track that giveUpStuck then plays (#98).
   stream(a){
-    for(const [id,file] of this.files) if(file===a){ this.fetching.get(id)?.abort(); this.fetching.delete(id) }
-    a.streaming=true; a.src=a.holdUrl; a.load();
+    for(const control of this.fetching.values()) control.abort();
+    this.fetching.clear();
+    a.streaming=true; a.streamFrom=performance.now(); a.src=a.holdUrl; a.load();
     this.pump();
+  },
+  waitingForStream(){
+    const a=this.audio;
+    return !!a&&a.streaming&&!Number.isFinite(a.soundedAt)&&!a.error&&!a.preloadFailed&&a!==handoff?.audio&&
+      performance.now()-(a.streamFrom??-Infinity)<STREAM_ALONE_MS;
   },
   async hold(id,a){
     const control=new AbortController(); this.fetching.set(id,control);
@@ -1294,7 +1310,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
         stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
-        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now() }
+        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now(); this.pump() }
       });
       a.addEventListener('pause',()=>{
         stallEnded(a,t.videoId,'left');
@@ -1699,17 +1715,40 @@ function restoreAltx(){
   if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
   status('Previous track restored · Jumped ahead 30% of the remaining time');
 }
-function altx(){
-  if(emergencyPaused) return;
-  if(altxGesture){ restoreAltx(); return }
-  if(!cur||handoff) return;   // a skip already waits for the next track to sound (issue #100)
+// A quick second tap of the skip key restores the track just left. Quick is judged by when the keys were pressed (at,
+// ms since the epoch, from keys.py), never by when the commands reach the page: a busy worker can hand two presses
+// 0.8 s apart to the page back to back, and that must not undo the listener's skip (issue #445). A command the worker
+// stamped (got) without a press time comes from an older keys.py and is always a skip; a call with no stamps at all
+// (an older worker) keeps the old rule, a second altx within 200 ms. Every skip key command leaves one worker log
+// line (keyRecord).
+const ALTX_AGAIN_MS=200;
+let lastKeyAt=null;
+function keyRecord(c,did){
+  const at=Number.isFinite(c?.at)?c.at:null, gap=at!==null&&lastKeyAt!==null?at-lastKeyAt:null;
+  if(at!==null) lastKeyAt=lastKeyAt===null?at:Math.max(lastKeyAt,at);   // the latest press, also when one came late
+  if(GUEST||PREVIEW||!LIVE.alive()) return;
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:'altx',did,at,
+    got:Number.isFinite(c?.got)?c.got:null,page:Date.now(),gap_ms:gap,v:cur?.videoId||''}));
+}
+function altx(c={}){
+  if(emergencyPaused) return keyRecord(c,'paused');
+  if(altxGesture){
+    const first=altxGesture.at;
+    // abs: the keys send each press on its own thread, so the earlier press may reach the page second
+    const again=Number.isFinite(c.at)&&Number.isFinite(first)?Math.abs(c.at-first)<ALTX_AGAIN_MS:!Number.isFinite(c.got);
+    if(again){ keyRecord(c,'restore'); restoreAltx(); return }
+    commitAltx();   // a later press is a skip of its own
+  }
+  if(!cur) return keyRecord(c,'empty');
+  if(handoff) return keyRecord(c,'waiting');   // a skip already waits for the next track to sound (issue #100)
   const oldEvent=eventData('early',true);
   oldEvent.manual_switch=true;
   notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
-  altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null};
-  altxGesture.timer=setTimeout(commitAltx,200);
+  altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null};
+  altxGesture.timer=setTimeout(commitAltx,ALTX_AGAIN_MS);
+  keyRecord(c,'skip');
   beginAltxTransition();
   return nextTrack('early',true);
 }
@@ -1760,7 +1799,7 @@ async function yieldIfAnotherPlays(){
 }
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
-      else if(c.cmd==='altx') altx(); else if(c.cmd==='altc') like();
+      else if(c.cmd==='altx') altx(c); else if(c.cmd==='altc') like();
       else if(c.cmd==='volup') volumeUp();
       else if(c.cmd==='yield') yieldToActivePage().catch(()=>{ /* Keep playing if the owner cannot be confirmed. */ });
       else if(c.cmd==='next') nextTrack('early');
