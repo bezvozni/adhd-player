@@ -1050,6 +1050,24 @@ class History(TokenHarness):
         self.look()
         self.assertEqual(self.events(), [])
 
+    def test_a_page_heard_just_before_serving_counts_as_heard_at_once(self):
+        self.poll()                         # the server listens a moment before serving() runs
+        self.now += 0.5
+        updates.serving(self.root)
+        self.look()
+        sound = self.lines()[-1]
+        self.assertEqual((sound["event"], sound["after"], sound["at"]), ("first_sound", 0.0, round(self.now - 10, 1)))
+
+    def test_a_new_worker_records_its_own_first_sound(self):
+        updates.serving(self.root)
+        self.poll()
+        self.look()
+        updates.serving(self.root)          # as a new worker starts with page_bus fresh
+        page_bus._sounded[0] = False
+        self.poll()
+        self.look()
+        self.assertEqual(self.events(), ["serving", "first_sound", "serving", "first_sound"])
+
     def test_the_last_restart_is_put_together_from_its_lines(self):
         lines = [{"at": 50.0, "event": "applied", "restart": True, "from": "old", "to": "a", "trigger": "boot"},
                  {"at": 60.0, "event": "serving", "sha": "a"},
@@ -1078,7 +1096,8 @@ class History(TokenHarness):
     def test_the_file_moves_aside_when_it_grows_and_a_bad_line_is_skipped(self):
         path = self.root / "cache" / "update" / "history.jsonl"
         path.parent.mkdir(parents=True)
-        path.write_text('{"at": 1, "event": "applied"}\nnot json\n', encoding="utf-8")
+        path.write_text('{"at": 1, "event": "applied"}\nnot json\n{"at": NaN, "event": "odd"}\n'
+                        + '[' * 5000 + '\n{"event": "no time"}\n', encoding="utf-8")
         self.assertEqual(self.events(), ["applied"])
         with mock.patch.object(updates, "HISTORY_MAX", 10):
             updates.record("serving", self.root)

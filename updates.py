@@ -288,6 +288,8 @@ def record(event, root=HERE, at=None, **fields):
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > HISTORY_MAX:
             os.replace(path, path.with_name("history.jsonl.old"))
+        # The helper and the new worker may append at about the same moment; one write of a short line keeps them
+        # whole in practice, and a line lost to that or to a move aside is the price of best effort.
         with open(path, "a", encoding="utf-8") as f:
             f.write(line)
     except Exception:
@@ -305,6 +307,10 @@ def _since(began):
 _tail = {"key": None, "lines": []}
 
 
+def _no_constant(name):
+    raise ValueError(f"{name} is no JSON number")
+
+
 def history(root=HERE):
     """The lines at the end of history.jsonl (its last HISTORY_TAIL bytes), oldest first; read again only when the
     file changed, since the exe asks every 10 seconds. A line that does not parse is left out."""
@@ -320,11 +326,11 @@ def history(root=HERE):
                 text = text[1:]   # the first line is cut
             lines = []
             for line in text:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
+                try:   # a hand-edited line may be deeply nested (RecursionError) or hold NaN, which the exe rejects
+                    entry = json.loads(line, parse_constant=_no_constant)
+                except Exception:
                     continue
-                if isinstance(entry, dict) and "event" in entry:
+                if isinstance(entry, dict) and "event" in entry and isinstance(entry.get("at"), (int, float)):
                     lines.append(entry)
             _tail.update(key=key, lines=lines)
         return list(_tail["lines"])
@@ -478,7 +484,8 @@ def after_silence(root=HERE):
     heard = page_bus.first_sound()
     if _loaded["at"] and not _loaded["sounded"] and heard:   # recorded at the next look, stamped when it was heard
         _loaded["sounded"] = True
-        record("first_sound", root, at=heard, after=round(heard - _loaded["at"], 1))
+        # The server listens a moment before serving() runs: a page heard in that moment counts as heard at once.
+        record("first_sound", root, at=max(heard, _loaded["at"]), after=round(max(0.0, heard - _loaded["at"]), 1))
     with _lock:
         due = _state["restart_due"] and not _state["busy"] and now >= _state["restart_at"]
         moment = "boot" if due and boot_ready(now) else "quiet" if due and quiet(now) else ""
