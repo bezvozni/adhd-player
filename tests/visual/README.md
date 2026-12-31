@@ -169,7 +169,9 @@ synthetic Opus that ffmpeg makes at the start, and skips at random for three min
 measured every 50 ms. It fails on a stall, a silence after the first start, a skip to a held file over 0.5 s, any
 skip over 2.5 s, a skip that never sounds, a first track more than 3 s after the worker named it, or an undo: every
 press carries the key's press time, as keys.py sends it, and sometimes two presses 0.8 s apart reach the page
-together and in the wrong order, as when the worker was slow; they are two skips, never a skip and an undo (#445). A skip is timed
+together and in the wrong order, as when the worker was slow; they are two skips, never a skip and an undo (#445).
+Once a run, a minute in, four presses come a second apart: before the worker's spares (#441) they used every option
+of its last answer and a skip waited for the worker's next one, 6-20 s. A skip is timed
 from its first press (more presses before it sounds join it), and it has sounded only when the page's current track
 advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. Each run
 prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
