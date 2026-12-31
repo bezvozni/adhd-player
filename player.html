@@ -1828,8 +1828,12 @@ function volumeView(){
   if(volumeState&&!volumeCompat) return {pct:volumeState.windowsPct, db:volumeState.windowsDb, level:volumeState.levelDb};
   return {pct:compatWindows?.volume, db:compatWindows?.db, level:storedLevel(readVolumeStore())};
 }
+// Inside an exe that draws the volume strip itself (#425: the owner wants no volume drawn by the web), the shell sets
+// ADHD_NATIVE_VOLUME before this code runs, and the page keeps its strip hidden and its room free. An older exe and a
+// browser set nothing, and the page draws its own strip as before.
 function renderVolume(){
   const box=$('volume-meter'); if(!box) return;
+  if(globalThis.ADHD_NATIVE_VOLUME===true){ box.hidden=true; return }
   const {pct,db,level}=volumeView();
   if(PREVIEW||!Number.isFinite(pct)||!Number.isFinite(db)){ box.hidden=true; return }   // no system volume to show
   box.hidden=false;

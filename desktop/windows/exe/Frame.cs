@@ -41,6 +41,9 @@ namespace AdhdPlayer
     {
         public static readonly Color Bar = Color.FromArgb(22, 22, 24);
         public static readonly Color Edge = Color.FromArgb(38, 38, 42);
+        // The seam where the exe's own parts (the title bar, the volume strip) meet the page, so the listener sees where
+        // the web part of the window begins and ends (the owner, 2026-12-31, #425).
+        public static readonly Color Seam = Color.FromArgb(70, 70, 78);
         public static readonly Color Text = Color.FromArgb(178, 178, 184);
         public static readonly Color Dim = Color.FromArgb(110, 110, 118);
         public static readonly Color Hover = Color.FromArgb(46, 46, 52);
@@ -605,7 +608,7 @@ namespace AdhdPlayer
         {
             var g = e.Graphics;
             g.Clear(Look.Bar);
-            using (var line = new Pen(Look.Edge)) g.DrawLine(line, 0, Height - 1, Width, Height - 1);
+            using (var line = new Pen(Look.Seam)) g.DrawLine(line, 0, Height - 1, Width, Height - 1);
             // Left: a small red mark and the window title (the track that plays, from the page's title).
             using (var mark = new SolidBrush(Look.Accent)) g.FillRectangle(mark, 10, Height / 2 - 4, 3, 9);
             var pill = Pill();

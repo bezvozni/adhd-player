@@ -113,6 +113,13 @@ resizable window, so dragging the bar snaps to screen edges, Win+arrows work, an
 makes a 400 px wide full-height column at the right edge of the screen, like a compact desktop music player; pressed
 again it returns. The first launch opens docked; later launches reopen where the window was left.
 
+`VolumeStrip.cs` draws the volume at the bottom of the window (#425): the page does not, because the shell tells it
+before its scripts run (`ADHD_NATIVE_VOLUME`). Two lines, each with its label and value: «система», the Windows volume,
+the most the player can play; «слышно», what is really heard with the player's own gain; a light tick across both for
+the listener's own level and a dot at the 50 % Windows returns to. Every mark is on the Windows slider's axis (34.32 dB
+a decade). It reads only `GET /api/volume/state` and never writes. The title bar and the strip are the exe's own parts:
+both sit on the exe's background with a seam line where they meet the page, so the web part is what lies between.
+
 ## What a different exe writes into `player\`
 
 The folder has two writers: the exe (its payload holds the player files of the commit it was built from) and the
