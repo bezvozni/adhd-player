@@ -79,7 +79,7 @@ Behaviour:
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
-| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
+| `GET/POST /api/cmd` | the page long-polls for 25 s, with `playing=1` while its music sounds (see 13); keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload` |
 | `GET/POST /api/volume` | system volume `{volume 0–100, db}`; POST sets `db` or level |
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db` (see 9) |
 | `POST /api/volume-event` | records a raise with level, delta, direction, second in track and queue occurrence |
@@ -702,6 +702,14 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   - `auto_core` (off by default): Python changes apply at the next track boundary (right after an end or a skip),
     then the worker restarts.
   - `auto_exe`: the exe updates itself from Releases between tracks.
+- The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
+  While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
+  each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,
+  whatever `auto_core` says, and is downloaded, written and restarted only then: written at once, the open page would
+  swap to the new code and talk to the old worker for the rest of the track (#109). Once no page has sounded for a
+  minute (paused, closed), the update loop applies it within 10 s (`after_silence`). With no music, and for a
+  page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
+  `testPollSaysWhetherMusicSounds`).
 - A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
 
 ---

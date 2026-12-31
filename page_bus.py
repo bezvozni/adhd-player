@@ -6,14 +6,20 @@ commands go only to it, and every other page gets "yield" and pauses itself ("Pl
 When the active page closes or stops polling, the next page to poll receives the commands.
 The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
 metadata, so the keys thought nothing was playing).
+
+A page whose music sounds says so in each poll (`playing=1`) and with each track start (`sounding`). An update the
+listener asked for that restarts the worker waits for the end of the track while any page has sounded within
+PLAYED_FOR seconds (`playing`, updates.apply, issue #108).
 """
 import queue
 import threading
 import time
 
 SEEN_FOR = 40   # a page that has not polled for this many seconds is closed
+PLAYED_FOR = 60   # a page whose polls have not said its music sounds for this many seconds is silent (paused, waiting)
 
 _queues, _seen, _active = {}, {}, [None]
+_heard = {}   # page -> when its poll last said its music sounds
 _lock = threading.Lock()
 
 
@@ -29,6 +35,20 @@ def alive():
     with _lock:
         pages = {p: round(now - t) for p, t in _seen.items() if now - t < SEEN_FOR}
     return {"pages": len(pages), "active": _active[0] if _active[0] in pages else None}
+
+
+def sounding(pid):
+    """Page `pid` says its music sounds: in a poll (at least every 25 s, and again at once after a command) or with
+    a track start."""
+    with _lock:
+        _heard[pid] = time.time()
+
+
+def playing():
+    """True while some page has said within PLAYED_FOR seconds that its music sounds."""
+    now = time.time()
+    with _lock:
+        return any(now - t < PLAYED_FOR for t in _heard.values())
 
 
 def set_active(pid):
@@ -80,5 +100,6 @@ def forget(pid):
     with _lock:
         _seen.pop(pid, None)
         _queues.pop(pid, None)
+        _heard.pop(pid, None)
         if _active[0] == pid:
             _active[0] = None

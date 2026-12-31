@@ -1330,7 +1330,11 @@ function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resu
       else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
 LIVE.command=command;
 LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads the running generation
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID);
+// Each poll says whether this page's music sounds (issue #108): while it does, an update the listener asked for that
+// restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
+// poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
+function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':''));
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }

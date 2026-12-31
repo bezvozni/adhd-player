@@ -248,6 +248,15 @@ def get_jev_usage(h, qs):
     return h._json(usage)
 
 
+def get_cmd(h, qs):
+    """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
+    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108)."""
+    pid = (qs.get("pid") or ["?"])[0]
+    if (qs.get("playing") or [""])[0] == "1":
+        page_bus.sounding(pid)
+    return h._json({"cmd": page_bus.poll_command(pid)})
+
+
 def get_volume_wait(h, qs):
     """The page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
     return h._json(volume_events.wait_volume_change(volume_events.number((qs.get("db") or [""])[0])))
@@ -272,7 +281,7 @@ GET_ROUTES = {
     "/api/volume": lambda h, qs: h._json(volume_events.current()),
     "/api/volume-wait": get_volume_wait,
     "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
-    "/api/cmd": lambda h, qs: h._json({"cmd": page_bus.poll_command((qs.get("pid") or ["?"])[0])}),
+    "/api/cmd": get_cmd,
     "/api/alive": lambda h, qs: h._json(page_bus.alive()),
 }
 
@@ -336,6 +345,7 @@ def post_bye(h, body):
 def post_event(h, body):
     if body.get("kind") == "start" and body.get("pid"):
         page_bus.set_active(body["pid"])
+        page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.
     player.on_event(body)
 
