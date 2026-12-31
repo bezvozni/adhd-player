@@ -180,13 +180,15 @@ class Mark:
                     _beat(self.root)
                 except OSError:
                     pass
-        self._thread = threading.Thread(target=run, name="update-beat", daemon=True)
-        self._thread.start()
+        thread = threading.Thread(target=run, name="update-beat", daemon=True)
+        thread.start()
+        self._thread = thread
 
     def release(self):
         if self._stop is not None:
             self._stop.set()
-            self._thread.join(5)   # a beat already under way must not bring the heartbeat back
+            if self._thread is not None:
+                self._thread.join(5)   # a beat already under way must not bring the heartbeat back
             try:
                 os.remove(self.root / HEARTBEAT)
             except OSError:
