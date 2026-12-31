@@ -90,7 +90,7 @@ Behaviour:
 | `GET /api/volume-wait?db=` | held until the Windows volume differs from `db`: an older page's mirror (see 9) |
 | `POST /api/volume-event` | an older page's raise with level, direction, second in track and queue occurrence; recorded while the owner follows, dropped while it leads (the flow records the likes itself) |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
-| `POST /api/start-timing` | the page's record of the silence before a track start (a beacon); one worker log line per start (2.1) |
+| `POST /api/start-timing` | the page's record of the silence before a track start, or of a stall after it (a beacon); one worker log line each (2.1) |
 | `GET /api/ui-version` | the page file's version, for live UI swap |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
 | `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
@@ -194,6 +194,17 @@ handler does, so time before that (the connection, the thread start) shows only 
     (#108).
   - The starts that took a second or more: `grep -h 'player: start ' worker.log* | grep -E 'silence_ms=[0-9]{4,}'`,
     or in PowerShell `Select-String -Path player\cache\worker.log* -Pattern 'player: start silence_ms=\d{4,}'`.
+- A track that had sounded and then stood still waiting for its audio for 200 ms or more leaves one more line, sent the
+  same way with `kind: 'stall'` when it sounds again or is left (issue #371; `tests/desktop/test_start_timing.py`,
+  `test_player.cjs` `testStallAfterStartIsRecorded`). A seek's wait is not a stall.
+
+  ```
+  player: stall stall_ms= ended= at_ms= after_ms= held= up_s= v=
+  ```
+
+  `ended`: `playing` (it played on) or `left` (a skip, a pause, its end or a failure came first); `at_ms`: where in the
+  track it stood; `after_ms`: how long after its first sound; `held`: whether its whole file was in the page's memory
+  (#346). The stalls: `grep -h 'player: stall ' worker.log*`.
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).

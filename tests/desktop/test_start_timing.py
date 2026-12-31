@@ -106,6 +106,38 @@ class StartTimingLine(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(int(dict(fields(lines[0]))["up_s"]), 42)
 
+class StallLine(unittest.TestCase):
+    """Issue #371: a track that had sounded and then stood still leaves one 'player: stall' line."""
+
+    def test_one_line_per_stall_with_the_fixed_tokens_in_order(self):
+        with patch.object(server, "WORKER_STARTED", time.monotonic() - 7):
+            status, lines = post({"kind": "stall", "pid": "p1", "v": "sc:abc", "ended": "playing", "stall_ms": 3012.4,
+                                  "at_ms": 1730, "after_ms": 1800, "held": False})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("player: stall "))
+        self.assertEqual([key for key, _ in fields(lines[0])], list(start_timing.STALL_LINE))
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["stall_ms"], values["ended"], values["at_ms"], values["after_ms"], values["held"],
+                          values["up_s"], values["v"]), ("3012", "playing", "1730", "1800", "false", "7", "sc:abc"))
+
+    def test_garbage_writes_nothing_or_a_cleaned_line(self):
+        self.assertEqual(post({"kind": "stall", "ended": "playing"})[0], 400, "no stall_ms: not a stall record")
+        self.assertEqual(post({"kind": "stall", "stall_ms": -5})[0], 400)
+        status, lines = post({"kind": "stall", "stall_ms": 900, "ended": "forever", "held": "yes",
+                              "v": "x y\nplayer: start forged", "at_ms": "1"})
+        self.assertEqual(status, 200)
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["ended"], values["held"], values["at_ms"]), ("-", "-", "-"))
+        self.assertNotIn("\n", lines[0])
+        self.assertEqual(values["v"], "x_y_player:_start_forged", "no space or line break: one line, one token")
+
+    def test_a_start_record_is_still_a_start_line(self):
+        status, lines = post({"silence_ms": 100, "cause": "end", "ended": "playing", "stall_ms": 5})
+        self.assertEqual(status, 200)
+        self.assertTrue(lines[0].startswith("player: start "))
+
+
 class WorkerJoin(unittest.TestCase):
     def setUp(self):
         start_timing._notes.clear()
