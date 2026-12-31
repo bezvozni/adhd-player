@@ -34,7 +34,7 @@ class QuietWalk(unittest.TestCase):
         for _ in range(900):
             step = rnd.choice([10, 10, 10, 10, 11, 9, 12.9]) if rnd.random() > 0.03 else rnd.choice([60, 600, 3600])
             now += step
-            if woke is None or step > r.LOOK + r.SLEPT:
+            if woke is None or step > 13:   # LOOK 10 + SLEPT 3 of the plan
                 woke = now          # the first look, or slept: whatever was reported before is stale
             # what happened during the step, at times within it
             for _ in range(rnd.randint(0, 3)):
@@ -164,6 +164,7 @@ class ClassWalk(unittest.TestCase):
 
 class WriteWalk(unittest.TestCase):
     FILES = ["music.py", "ui/a.js", "ui/b.js", "player.html", "cache/x", "state/y", "runtime/z", "old.py", "mine.py"]
+    KEPT = {"cache/x", "state/y", "runtime/z"}   # the listener's data and the runtime: never written (U24)
 
     def test_an_update_writes_only_what_it_brings(self):
         rnd = random.Random(5)
@@ -173,15 +174,15 @@ class WriteWalk(unittest.TestCase):
             new = {f: rnd.choice("12") for f in self.FILES if rnd.random() < 0.6}
             writes, deletes = r.exact_writes(previous, new, current)
             for f in writes:
-                self.assertTrue(r.writable(f) and current.get(f) != new[f], f)
+                self.assertTrue(f not in self.KEPT and current.get(f) != new[f], f)
             for f in deletes:
-                self.assertTrue(r.writable(f) and f in previous and f not in new and f in current, f)
+                self.assertTrue(f not in self.KEPT and f in previous and f not in new and f in current, f)
             after = dict(current)
             after.update({f: new[f] for f in writes})
             for f in deletes:
                 del after[f]
             for f in self.FILES:
-                if not r.writable(f):
+                if f in self.KEPT:
                     self.assertEqual(after.get(f), current.get(f), f)
                 elif f in new:
                     self.assertEqual(after.get(f), new[f], f)
@@ -256,6 +257,7 @@ class BoundaryWalk(unittest.TestCase):
             rnd = random.Random(seed)
             now, stamp, pause_since, restarted = T0, 0, None, None
             moved_in_pause = 0
+            last_move = None   # (time, the pause it moved in)
             for _ in range(2000):
                 now += rnd.choice([1, 5, 10, 30])
                 if rnd.random() < 0.03:
@@ -269,10 +271,13 @@ class BoundaryWalk(unittest.TestCase):
                     self.assertIsNotNone(pause_since, f"seed {seed}: moved outside a pause")
                     self.assertTrue(restarted is None or now - restarted >= 300, f"seed {seed}: right after a restart")
                     self.assertEqual(new, now)
+                    if last_move is not None and last_move[1] == pause_since:
+                        self.assertGreaterEqual(now - last_move[0], 300, f"seed {seed}: moved twice within 300 s")
+                    last_move = (now, pause_since)
                     moved_in_pause += 1
                 elif pause_since is not None and (restarted is None or now - restarted >= 300):
                     # it may stay only while the last stamp is from this pause and younger than 300 s
-                    self.assertTrue(stamp > pause_since and now - stamp < 300,
+                    self.assertTrue(stamp >= pause_since and now - stamp < 300,
                                     f"seed {seed}: did not move in a pause at +{now - T0}")
                 stamp = new
             self.assertGreater(moved_in_pause, 0)
@@ -311,6 +316,8 @@ class SpacingWalk(unittest.TestCase):
                 self.assertLessEqual(len(actions), 1)
                 if exe_ready and owed:
                     self.assertEqual(actions, ["exe"], f"seed {seed}: the exe starved in period {period}")
+                elif worker_ready and not exe_ready:
+                    self.assertEqual(actions, ["worker"], f"seed {seed}: the worker starved in period {period}")
                 if actions == ["exe"]:
                     exe_waiting, owed = rnd.random() < 0.5, False
                 elif actions == ["worker"]:
@@ -334,11 +341,13 @@ class ExeWalk(unittest.TestCase):
         rnd = random.Random(13)
         for _ in range(3000):
             now = T0
-            answer = None if rnd.random() < 0.2 else now - rnd.uniform(0, 600)
+            started = now - rnd.uniform(0, 600)
+            answer = None if rnd.random() < 0.2 else rnd.uniform(started - 100, now)
             beat = None if rnd.random() < 0.5 else rnd.uniform(0, 30)
             lease = None if rnd.random() < 0.5 else now - rnd.uniform(0, 400)
-            dead = r.exe_swap_dead(now, answer, beat, lease)
-            self.assertEqual(dead, (answer is None or now - answer >= 300) and (beat is None or beat >= 15)
+            dead = r.exe_swap_dead(now, started, answer, beat, lease)
+            silent_since = started if answer is None or answer < started else answer
+            self.assertEqual(dead, now - silent_since >= 300 and (beat is None or beat >= 15)
                              and (lease is None or now - lease >= 180))
             moment = rnd.choice(["pause", "no_page", "", "quiet", "boot"])
             busy, auto = rnd.random() < 0.3, rnd.random() < 0.7
@@ -364,7 +373,7 @@ class RecoveryWalk(unittest.TestCase):
         rnd = random.Random(15)
         for _ in range(2000):
             journal = None if rnd.random() < 0.1 else {"root": rnd.choice(["R", "other"]),
-                                                       "phase": rnd.choice(["begun", "written", "done"])}
+                                                       "phase": rnd.choice(["begun", "written", "done", "odd"])}
             beat = None if rnd.random() < 0.4 else rnd.uniform(0, 40)
             action = r.recover_action(journal, "R", beat)
             if not journal or journal["root"] != "R" or journal["phase"] == "done":

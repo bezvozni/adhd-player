@@ -72,7 +72,9 @@ MUTANTS = [
     ('U7 player.html is not last', '            return 2\n        return 1', '            return 0\n        return 1'),
     # U8, U24 writes
     ('U24 runtime/ is written', '"browser/", "runtime/", ', '"browser/", '),
-    ('U24 a path with .. is written', ' and ".." not in path.split("/")', ''),
+    ('U24 a path with .. is written', 'any(part in ("", ".", "..") for part in parts)',
+     'any(part in ("", ".") for part in parts)'),
+    ('U24 KEEP in other case is written', 'return not path.lower().startswith(KEEP)', 'return not path.startswith(KEEP)'),
     ('U8 equal bytes are written again', 'if current.get(p) != h and writable(p)', 'if writable(p)'),
     ('U8 a file the update never brought is deleted', 'for p in previous_manifest if p not in new_files',
      'for p in current if p not in new_files'),
@@ -101,6 +103,8 @@ MUTANTS = [
     ('U13 a journal of another root is acted on', ' or journal.get("root") != root', ''),
     ('U13 a heartbeat counts as live longer', 'HEARTBEAT_LIVE = 15 ', 'HEARTBEAT_LIVE = 16 '),
     ('U13 recovery does not wait for a live helper', '        return "wait"', '        return "undo"'),
+    ('U13 an unknown phase is finished', 'return "finish" if journal.get("phase") == "written" else "undo"',
+     'return "undo" if journal.get("phase") == "begun" else "finish"'),
     ('U13 a written swap is undone', 'return "finish" if journal.get("phase") == "written" else "undo"',
      'return "undo"'),
     # U14, U15
@@ -119,13 +123,16 @@ MUTANTS = [
      '    if restarted_at is not None and now - restarted_at < BOUNDARY_AFTER_RESTART:\n        return kept\n', ''),
     ('U17 boundary_at moves a second later', 'BOUNDARY_EVERY = 300 ', 'BOUNDARY_EVERY = 301 '),
     ('U17 boundary_at can decrease', 'return max(kept, now)', 'return now'),
-    ('U17 boundary_at misses the start of a pause', 'if kept > pause_since and now - kept < BOUNDARY_EVERY:',
+    ('U17 boundary_at misses the start of a pause', 'if kept >= pause_since and now - kept < BOUNDARY_EVERY:',
      'if now - kept < BOUNDARY_EVERY:'),
+    ('U17 boundary_at moves twice at the start of a pause', 'if kept >= pause_since and', 'if kept > pause_since and'),
     # U18 the exe
     ('U18 the grant ignores auto_exe', 'and not worker_busy and auto_exe', 'and not worker_busy'),
     ('U18 a quiet moment is a grant', 'moment in ("pause", "no_page")', 'moment in ("pause", "no_page", "quiet")'),
     ('U18 dead a second early', 'DEAD_S = 300 ', 'DEAD_S = 299 '),
     ('U18 a lease does not block', 'return not lease_live(now, lease_at)', 'return True'),
+    ('U18 a never-answering worker is dead at the exe start', 'since = started if last_answer is None else',
+     'since = float("-inf") if last_answer is None else'),
     ('U18 a lease lasts longer', 'LEASE_MAX = 180 ', 'LEASE_MAX = 181 '),
     ('U18 a live helper does not block a dead swap',
      '    if heartbeat_age is not None and heartbeat_age < HEARTBEAT_LIVE:\n        return False\n    return not',
@@ -142,6 +149,7 @@ MUTANTS = [
      'if rollback or last_restart is None:'),
     ('U21 a period is shared', '    if period_used:\n        return ""\n', ''),
     ('U21 the exe starves', 'if exe_ready and (exe_owed or not worker_ready):', 'if exe_ready and not worker_ready:'),
+    ('U21 the worker starves while the exe is owed', '    if worker_ready:\n', '    if worker_ready and not exe_owed:\n'),
     ('U21 the exe always goes first', 'if exe_ready and (exe_owed or not worker_ready):', 'if exe_ready:'),
 ]
 

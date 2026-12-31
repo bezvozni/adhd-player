@@ -160,7 +160,8 @@ class U5U7Page(unittest.TestCase):
 class U8U24Writes(unittest.TestCase):
     def test_keep_and_runtime_are_never_written(self):
         for path in ("cache/x", "auth/t.json", "state/update-settings.json", "library/a", "browser/b", "runtime/py",
-                     "webview/c", "models/m", ".git/HEAD", "/etc/passwd", "ui/../state/x"):
+                     "webview/c", "models/m", ".git/HEAD", "/etc/passwd", "ui/../state/x", "Cache/x", "./state/x",
+                     "STATE/y", "ui//a.js", "ui\\a.js", "C:/x.py", "ui/"):
             self.assertFalse(r.writable(path), path)
         self.assertTrue(r.writable("music.py"))
         self.assertTrue(r.writable("ui/cache/x.js"))
@@ -258,6 +259,7 @@ class U13Recovery(unittest.TestCase):
     def test_finish_a_written_swap_undo_a_half_one(self):
         self.assertEqual(r.recover_action({"root": "R", "phase": "written"}, "R", None), "finish")
         self.assertEqual(r.recover_action({"root": "R", "phase": "begun"}, "R", None), "undo")
+        self.assertEqual(r.recover_action({"root": "R", "phase": "odd"}, "R", None), "undo")   # unknown: the safe way
 
 
 class U14Busy(unittest.TestCase):
@@ -291,6 +293,7 @@ class U17Boundary(unittest.TestCase):
 
     def test_moves_at_the_start_of_a_pause(self):
         self.assertEqual(r.boundary_at(T, T - 100, T - 60, None), T)
+        self.assertEqual(r.boundary_at(T + 1, T, T, None), T)   # stamped on the pause's first tick: once
 
     def test_and_every_300_s_while_it_lasts(self):
         self.assertEqual(r.boundary_at(T, T - 299, T - 600, None), T - 299)
@@ -318,15 +321,19 @@ class U18ExeSwap(unittest.TestCase):
         self.assertFalse(r.exe_swap_allowed("pause", False, False))
 
     def test_after_5_minutes_dead(self):
-        self.assertFalse(r.exe_swap_dead(T, T - 299, None, None))
-        self.assertTrue(r.exe_swap_dead(T, T - 300, None, None))
-        self.assertTrue(r.exe_swap_dead(T, None, None, None))
+        self.assertFalse(r.exe_swap_dead(T, T - 900, T - 299, None, None))
+        self.assertTrue(r.exe_swap_dead(T, T - 900, T - 300, None, None))
+
+    def test_never_answered_counts_from_the_exe_start(self):
+        self.assertFalse(r.exe_swap_dead(T, T - 299, None, None, None))
+        self.assertTrue(r.exe_swap_dead(T, T - 300, None, None, None))
+        self.assertFalse(r.exe_swap_dead(T, T - 10, T - 900, None, None))   # an answer older than the exe
 
     def test_not_while_a_helper_or_a_lease_lives(self):
-        self.assertFalse(r.exe_swap_dead(T, None, 14, None))
-        self.assertTrue(r.exe_swap_dead(T, None, 15, None))
-        self.assertFalse(r.exe_swap_dead(T, None, None, T - 179))
-        self.assertTrue(r.exe_swap_dead(T, None, None, T - 180))
+        self.assertFalse(r.exe_swap_dead(T, T - 900, None, 14, None))
+        self.assertTrue(r.exe_swap_dead(T, T - 900, None, 15, None))
+        self.assertFalse(r.exe_swap_dead(T, T - 900, None, None, T - 179))
+        self.assertTrue(r.exe_swap_dead(T, T - 900, None, None, T - 180))
 
     def test_a_lease_lasts_3_minutes(self):
         self.assertTrue(r.lease_live(T, T - 179.9))
@@ -364,6 +371,7 @@ class U20U21Spacing(unittest.TestCase):
         self.assertEqual(r.next_action(False, True, False, False), "worker")
         self.assertEqual(r.next_action(False, False, True, False), "exe")
         self.assertEqual(r.next_action(False, False, False, True), "")
+        self.assertEqual(r.next_action(False, True, False, True), "worker")   # owed, but no exe moment: no waste
 
     def test_no_starvation(self):
         self.assertEqual(r.next_action(False, True, True, False), "worker")
@@ -382,6 +390,8 @@ class Purity(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 names.add(node.module)
         self.assertEqual(names, {"re"})
+        called = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        self.assertFalse(called & {"open", "__import__", "eval", "exec", "compile", "input", "print", "globals"})
 
 
 if __name__ == "__main__":

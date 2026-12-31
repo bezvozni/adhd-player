@@ -1,16 +1,21 @@
-"""The update rules (#330, #412): every decision of the update module as a pure function.
+"""The update rules (#330, #412): the decisions of the update module as pure functions.
 
 No I/O, no clock, no threads, no randomness: every time is an argument (seconds, as time.time() gives them), every
 fact about pages, keys, files and processes comes in as plain values, and every function only returns. The adapters
 (source, stage, swap, recover, helper, owner) do the rest. The rule numbers are the plan's in #330; each rule has a
 pinned test in tests/updater/test_rules.py, invariant walks in test_rules_invariants.py check them from the plan
 alone, and tests/updater/test_mutations.py fails when breaking any one of them passes every test.
+
+This step covers U1, U2/U2a, U3, U5-U8, U11-U15, U17-U21 and U24. The rest are adapters' duties (U2b exit, U4 prepare
+first, U9/U10 the helper's order, U16 the snapshot, U22 old clients, U23 the history), which their own steps test;
+U3's cap on a resume that starts paused waits for the page's pause reports (stage 4).
 """
 
 import re
 
 # U1 quiet
-LOOK = 10              # seconds between two looks of the update loop
+LOOK = 10              # seconds between two looks of the update loop (today's updates.py; at the switch it follows
+                       # the owner's tick, the plan's "tick gap over 3 s")
 SLEPT = 3              # a look this much later than LOOK means the computer slept: the quiet clock starts again
 QUIET_FOR = 60         # no sound reported, and the worker awake and watching, for this many seconds
 KEY_QUIET = 10         # no key command for this many seconds
@@ -120,7 +125,8 @@ def boot_ready(now, started, ever_sounded):
 
 def worker_moment(is_boot_ready, is_quiet, event=None):
     """U2: "boot", "quiet" or "" (not now) for a worker update. A track event (early, alt_x, end) is never a moment by
-    itself: the owner hardly ever pauses, so the start is the main moment, and a skipped track may still sound."""
+    itself: the owner hardly ever pauses, so the start is the main moment, and a skipped track may still sound. `event`
+    is taken and never read, on purpose: the callers may pass it, and it changes nothing."""
     if is_boot_ready:
         return "boot"
     if is_quiet:
@@ -209,8 +215,13 @@ def write_order(paths):
 # U8, U24 ----------------------------------------------------------------------------------------------------------
 
 def writable(path):
-    """U24: an update never writes KEEP or runtime/ (package installs go through their own install lock)."""
-    return not path.startswith(KEEP) and not path.startswith("/") and ".." not in path.split("/")
+    """U24: an update never writes KEEP or runtime/ (package installs go through their own install lock). A path must
+    be plain: relative, forward slashes, no empty, "." or ".." part, no drive; KEEP is compared without case, since
+    Windows folds it."""
+    parts = path.split("/")
+    if "\\" in path or ":" in path or any(part in ("", ".", "..") for part in parts):
+        return False
+    return not path.lower().startswith(KEEP)
 
 
 def exact_writes(previous_manifest, new_files, current):
@@ -282,8 +293,9 @@ def quarantined(now, entry, sha, update_now=False):
 
 def recover_action(journal, root, heartbeat_age):
     """U13: what `updates.py recover` and music.py's first lines do with a swap journal: "none", "wait" (a live helper
-    is still at work), "finish" (every file is written, only the manifest and .source-sha are left) or "undo". A
-    journal from another root (Migrate.cs copies cache/) is ignored."""
+    is still at work), "finish" (every file is written, only the manifest and .source-sha are left) or "undo". The
+    journal's phases: "begun" (files are being written), "written" (every file is written) and "done"; any other
+    phase is undone, the safe way. A journal from another root (Migrate.cs copies cache/) is ignored."""
     if not journal or journal.get("root") != root or journal.get("phase") == "done":
         return "none"
     if heartbeat_age is not None and heartbeat_age < HEARTBEAT_LIVE:
@@ -322,7 +334,7 @@ def boundary_at(now, previous, pause_since, restarted_at):
         return kept
     if restarted_at is not None and now - restarted_at < BOUNDARY_AFTER_RESTART:
         return kept
-    if kept > pause_since and now - kept < BOUNDARY_EVERY:
+    if kept >= pause_since and now - kept < BOUNDARY_EVERY:
         return kept
     return max(kept, now)
 
@@ -330,6 +342,7 @@ def boundary_at(now, previous, pause_since, restarted_at):
 # U18 --------------------------------------------------------------------------------------------------------------
 
 def lease_live(now, lease_at):
+    """U18: a swap-begin lease from a caps=2 exe; while it lives, worker swaps wait (at most LEASE_MAX)."""
     return lease_at is not None and now - lease_at < LEASE_MAX
 
 
@@ -338,9 +351,11 @@ def exe_swap_allowed(moment, worker_busy, auto_exe):
     return moment in ("pause", "no_page") and not worker_busy and auto_exe
 
 
-def exe_swap_dead(now, last_answer, heartbeat_age, lease_at):
-    """U18: a new exe swaps by itself after DEAD_S with no worker answer, no live helper heartbeat and no live lease."""
-    if last_answer is not None and now - last_answer < DEAD_S:
+def exe_swap_dead(now, started, last_answer, heartbeat_age, lease_at):
+    """U18: a new exe swaps by itself after DEAD_S with no worker answer (counted from its last answer, or from the
+    exe's own start when none came), no live helper heartbeat and no live lease."""
+    since = started if last_answer is None else max(started, last_answer)
+    if now - since < DEAD_S:
         return False
     if heartbeat_age is not None and heartbeat_age < HEARTBEAT_LIVE:
         return False

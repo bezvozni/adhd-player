@@ -8,6 +8,7 @@ import re
 import subprocess
 import unittest
 
+import page_bus
 import updates
 from tests.paths import ROOT
 from updater import rules
@@ -18,6 +19,8 @@ class SameRules(unittest.TestCase):
         for name in ("LOOK", "SLEPT", "QUIET_FOR", "KEY_QUIET", "POLL_FRESH", "BOOT_GRACE", "BOOT_WINDOW", "KEEP",
                      "NONE_FOLDERS", "NONE_FILES", "PAGE_FOLDERS"):
             self.assertEqual(getattr(updates, name), getattr(rules, name), name)
+        # updates.quiet() asks page_bus.playing(), whose window is PLAYED_FOR: the rules' QUIET_FOR for sound
+        self.assertEqual(page_bus.PLAYED_FOR, rules.QUIET_FOR)
 
     def test_the_same_classes(self):
         # updates.py knows three classes; a live-host change is a page change to it, and the runtime lock worker code.
