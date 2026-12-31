@@ -216,7 +216,9 @@ async function run(media, seed) {
   }
   // Then a track ends by itself: skip to a short one and let it play out, so the change of track at an end is measured
   // in every run (the silence check), not only when the random presses happen to leave a track alone (#452).
+  // 2 s after the last random press, so that the first press here is no quick second tap of it.
   let endWaited = false;
+  await sleep(2000);
   for (let i = 0; i < 12 && !endWaited; i++) {
     const left = await page.evaluate(() => { try { return handoff || !started ? null : X.dur() - X.pos() } catch { return null } });
     if (left > 0 && left < 55) { await sleep(left * 1000 + 3000); endWaited = true; break }
