@@ -786,6 +786,7 @@ class WorkerStart(unittest.TestCase):
         self.answers = [{"pid": 4000, "root": str(self.root.parent / "other")}, {"pid": 99, "root": str(self.root)},
                         None, {"pid": 4000, "root": str(self.root / "cache" / "..")}]
         self.assertTrue(self.start())
+        self.assertEqual(self.answers, [], "every earlier answer was another worker's")
         self.assertEqual(len(self.children), 1)
         self.assertIn("restart: the new worker answers", self.lines)
 
@@ -809,6 +810,37 @@ class WorkerStart(unittest.TestCase):
         self.children[0].kill.assert_not_called()
         self.children[0].terminate.assert_not_called()
         self.assertGreaterEqual(self.clock[0], updates.START_WAIT)
+
+    def test_a_start_that_cannot_run_counts_as_a_failed_try(self):
+        real = updates.subprocess.Popen.side_effect
+        calls = []
+
+        def popen(argv, **kwargs):
+            calls.append(argv)
+            if len(calls) == 1:
+                raise PermissionError("pythonw.exe is in use")
+            return real(argv, **kwargs)
+        updates.subprocess.Popen.side_effect = popen
+        self.answers = [{"pid": 4000, "root": str(self.root)}]
+        self.assertTrue(self.start())
+        self.assertEqual(len(calls), 2)
+
+    def test_errors_around_the_lock_and_the_packages_still_start_the_worker(self):
+        import desktop
+        held = mock.Mock()
+        for case in ("looking at the old worker", "the packages step"):
+            with self.subTest(case):
+                self.children.clear()
+                self.answers = [{"pid": 4000, "root": str(self.root)}]
+                with mock.patch.object(updates, "_pid_alive",
+                                       side_effect=OSError("access") if case.startswith("looking") else lambda pid: False), \
+                     mock.patch.object(desktop, "is_locked", return_value=False), \
+                     mock.patch.object(desktop, "single_instance", return_value=held), \
+                     mock.patch.object(desktop, "unlock_handle"), \
+                     mock.patch.object(updates, "sync_packages",
+                                       side_effect=RuntimeError("broken lock file") if case.endswith("step") else None):
+                    self.assertTrue(updates._restart_main("1", root=self.root, log=self.lines.append))
+                self.assertEqual(len(self.children), 1)
 
     def test_a_lock_file_that_cannot_be_opened_still_starts_the_worker(self):
         import desktop

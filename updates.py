@@ -587,8 +587,13 @@ def _start_worker(log, root=HERE, tries=2):
     import desktop
     flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
     for attempt in range(1, tries + 1):
-        child = subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(root / "music.py"), "ensure-worker"],
-                                 cwd=root, creationflags=flags, close_fds=True)
+        try:
+            child = subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(root / "music.py"), "ensure-worker"],
+                                     cwd=root, creationflags=flags, close_fds=True)
+        except OSError as error:   # pythonw missing or locked for a moment: that try failed
+            log(f"restart: the worker did not start (try {attempt}): {error}")
+            time.sleep(1)
+            continue
         log(f"restart: started the worker (try {attempt}), pid {child.pid}")
         end = time.monotonic() + START_WAIT
         while time.monotonic() < end:
@@ -639,8 +644,11 @@ def _restart_main(pid, root=HERE, log=None):
         log(f"restart: the worker lock is still held after {HELPER_WAIT} s: a worker runs, so none is started")
         return False
     try:
-        if _pid_alive(pid):
-            log(f"restart: worker {pid} still runs after {HELPER_WAIT} s but holds no lock; going on")
+        try:
+            if _pid_alive(pid):
+                log(f"restart: worker {pid} still runs after {HELPER_WAIT} s but holds no lock; going on")
+        except OSError:
+            pass
         try:
             sync_packages(root=root, log=log)
         except Exception as error:   # it catches its own failures; anything else must not stop the start
