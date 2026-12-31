@@ -4,7 +4,9 @@
 
 A test that fails runs again on its own, up to RETRIES more times. A test that fails every time is a finding: it
 makes the run fail, and a scheduled run turns it into an issue (tests/exe/findings.py). A test that passes on a
-retry is unsteady: it is in the report and the summary, and it fails nothing.
+retry is unsteady: it is in the report and the summary, and it fails nothing. A case marked with live.known is a
+known finding while it fails on its rule; one that errs first and fails on its rule on a retry is unsteady, and one
+that passes even once is a finding, because its mark has to go.
 """
 import argparse
 import json
@@ -14,6 +16,8 @@ import time
 import traceback
 import unittest
 
+from tests.exe import live
+
 RETRIES = 2
 PATTERN = "test_*_live.py"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,15 +25,18 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
 def outcome(attempts):
-    """passed, unsteady (failed, then passed on a retry), failed (failed every time), known (an expected failure
-    that is marked with its issue) or skipped."""
+    """passed, unsteady (failed, then gave its expected result on a retry: a pass, or for a marked case its known
+    failure), failed (failed every time, or a marked case passed in any attempt), known (a marked case that failed
+    on its rule) or skipped."""
     if not attempts or attempts[0]["status"] == "skipped":
         return "skipped"
     if attempts[0]["status"] == "known":
         return "known"
     if attempts[0]["status"] == "ok":
         return "passed"
-    return "unsteady" if any(a["status"] == "ok" for a in attempts[1:]) else "failed"
+    if any(a.get("marked_passed") for a in attempts):
+        return "failed"
+    return "unsteady" if any(a["status"] in ("ok", "known") for a in attempts[1:]) else "failed"
 
 
 def target_of(test):
@@ -61,21 +68,23 @@ class Recorder(unittest.TestResult):
         super().startTest(test)
         self._started[test.id()] = time.monotonic()
 
-    def _note(self, test, status, error=None):
+    def _note(self, test, status, error=None, **more):
         seconds = round(time.monotonic() - self._started.get(test.id(), time.monotonic()), 2)
         name = target_of(test)
         before = self.seen.get(name)
         if before and before["status"] in ("failed", "error"):
             # The body failed and then tearDown failed too: keep both, the first one is usually the cause.
             before["error"] = (before["error"] or "") + "\n" + (error or "")
+            before.update(more)
             return
-        self.seen[name] = {"title": title_of(test), "status": status, "error": error, "seconds": seconds}
+        self.seen[name] = dict({"title": title_of(test), "status": status, "error": error, "seconds": seconds}, **more)
 
     def addSuccess(self, test):
         self._note(test, "ok")
 
     def addFailure(self, test, err):
-        self._note(test, "failed", "".join(traceback.format_exception(*err)))
+        more = {"marked_passed": True} if issubclass(err[0], live.MarkedButPassed) else {}
+        self._note(test, "failed", "".join(traceback.format_exception(*err)), **more)
 
     def addError(self, test, err):
         self._note(test, "error", "".join(traceback.format_exception(*err)))
@@ -92,10 +101,14 @@ class Recorder(unittest.TestResult):
         self._note(test, "skipped", reason)
 
     def addExpectedFailure(self, test, err):
-        self._note(test, "known", "".join(traceback.format_exception(*err)))
+        method = getattr(test, getattr(test, "_testMethodName", ""), None)
+        mark = getattr(method, "known", None)
+        more = {"known": list(mark)} if mark else {}
+        self._note(test, "known", "".join(traceback.format_exception(*err)), **more)
 
     def addUnexpectedSuccess(self, test):
-        self._note(test, "failed", "passed although it is marked as an expected failure")
+        self._note(test, "failed", "passed although it is marked as an expected failure: remove the mark",
+                   marked_passed=True)
 
 
 def run_suite(suite, loader=None, retries=RETRIES):
@@ -138,16 +151,20 @@ def summary(report):
             for name, t in shown:
                 last = next((a["error"] for a in reversed(t["attempts"]) if a["error"]), "") or ""
                 why = last.strip().splitlines()[-1] if last.strip() else ""
+                mark = next((a["known"] for a in reversed(t["attempts"]) if a.get("known")), None)
+                if kind == "known" and mark:
+                    why = f"#{mark[0]}: {mark[1]}"
                 lines.append(f"- {t['title']} (`{name}`): {why}")
             lines.append("")
     return "\n".join(lines)
 
 
 def details(report):
-    """The whole error of every attempt of what failed, for the job log (the summary keeps only the last line)."""
+    """The whole error of every attempt of what failed, and of every known finding (so the job log shows what its
+    rule measured), for the job log (the summary keeps only the last line)."""
     lines = []
     for name, t in sorted(report["tests"].items()):
-        if t["outcome"] not in ("failed", "unsteady"):
+        if t["outcome"] not in ("failed", "unsteady", "known"):
             continue
         for number, attempt in enumerate(t["attempts"], 1):
             if attempt["error"]:

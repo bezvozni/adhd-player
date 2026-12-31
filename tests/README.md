@@ -24,6 +24,7 @@ One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
 | `audio/` | getting and reading audio: local files, Drive, staging, audio features | `local_audio.py`, `drive_audio.py`, `audio_*.py`, `section_audio.py`, `voice_audio.py` |
 | `desktop/` | the app on the PC: window, keys, volume, exe build, self-update, live page swap | `desktop/`, `server.py`, `updates.py`, `volume_events.py`, `accounts.py` |
 | `exe/` | the exe live on a CI Windows machine: real key presses, the Windows volume, the worker it starts ([tests/exe/README.md](exe/README.md)) | `desktop/windows/`, `server.py`, `page_bus.py`, `volume_events.py` |
+| `volume/` | the volume module's rules: one pinned example per rule, independent invariant random walks, and a mutation gate that breaks each rule and expects a test to fail ([ADR-0009](../docs/adr/0009-one-owner-of-the-windows-volume.md)) | `volume/` |
 | `page/` | the player page `player.html` in node, without a browser | `player.html` |
 | `visual/` | the player window in a real browser: baseline pictures of its states, and what it shows checked against the sound that is measured ([README](visual/README.md)) | `player.html`, `ui/` |
 | `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), this layout, docs that state values of the code | `project_board.py`, `dev/fork_check.py`, `.github/scripts/`, `README.md`, `dev/` |

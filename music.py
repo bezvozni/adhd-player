@@ -2,7 +2,8 @@
 """music: the shared core of the background worker and the command line.
 
 What stays here:
-  * the music database (cache/music.sqlite): db() creates and upgrades its tables; _lock guards every write;
+  * the music database (cache/music.sqlite): db() creates and upgrades its tables; _lock guards every write
+    (and counts a thread's waits for it while asked: _Lock);
   * the pool of candidate tracks and its filter: pool_add(), pool_ready(), disliked();
   * verdict(): every rule for one track (official release, content farm, rules/modernity, rules/vocal);
   * what the listener plays and likes: plays_table(), affinity(), taste_*() and embedding();
@@ -41,7 +42,37 @@ WORKERS = 12
 from rules.titles import (CALM_TITLE, CLASSICAL, COVER, FARM, FEAT, NO_VOCALS_TITLE, OFFICIAL,  # noqa: E402,F401
                           REISSUE, VARIANT, title_rules_fail)  # noqa: F401
 
-_lock = threading.Lock()
+class _Lock:
+    """_lock: a threading.Lock that also adds each wait of a thread for it to that thread's lock_waits.seconds while it
+    is a number. player.next_tracks counts so, so a slow /api/next says how long it waited for the database lock,
+    whichever module took it (issue #288). For every other thread it is a plain lock."""
+
+    def __init__(self):
+        self._held = threading.Lock()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if getattr(lock_waits, "seconds", None) is None:
+            return self._held.acquire(blocking, timeout)
+        began = time.monotonic()
+        try:
+            return self._held.acquire(blocking, timeout)
+        finally:
+            lock_waits.seconds += time.monotonic() - began
+
+    __enter__ = acquire
+
+    def release(self):
+        self._held.release()
+
+    def __exit__(self, *failure):
+        self._held.release()
+
+    def locked(self):
+        return self._held.locked()
+
+
+lock_waits = threading.local()   # .seconds: this thread's waits for _lock while counted; unset or None otherwise
+_lock = _Lock()
 NO_WINDOW = desktop.NO_WINDOW  # hidden worker: ffmpeg must not flash console windows
 desktop.hide_child_consoles()
 from worklog import log  # noqa: E402

@@ -58,6 +58,7 @@ _requests = threading.Lock()
 _credentials = threading.Lock()
 _retry_after = 0
 _rate_limit_streak = 0
+RETRY_FAILED_S = 60     # a recording whose download failed, or a renewal Google refused, is tried again after this
 
 
 class DriveError(OSError):
@@ -71,6 +72,8 @@ class DriveError(OSError):
 
 # 2026-12-08: the Google login expired after 7 days (OAuth app in "Testing") and the queue went empty with no sign.
 # The player shows "Drive: login expired" while the last authenticated request failed for that reason.
+# Issue 291: a renewal Google refused ('refused', a hash of its refresh token) is not sent again before 'refused_until'.
+# Every queued download used to send one; a refused sign-in no longer bars a recording, so it would be one per ask.
 AUTH = {'expired_at': 0.0, 'client_required': False}
 
 
@@ -102,6 +105,7 @@ def _mark_rate_limited():
 def _mark_request_ok():
     global _rate_limit_streak
     AUTH['expired_at'] = 0.0
+    AUTH['refused_until'] = 0.0
     with _requests:
         _rate_limit_streak = 0
 
@@ -268,8 +272,16 @@ def access_token():
             if not client or not token.get('refresh_token'):
                 # Made with rclone's shared client, whose secret is not ours to use: sign in again.
                 raise DriveError('authorization_required')
-            renewed = _token_from(_oauth_request(dict(client, refresh_token=token['refresh_token'],
-                                                      grant_type='refresh_token')), token)
+            login = hashlib.sha256(str(token['refresh_token']).encode('utf-8')).hexdigest()
+            if AUTH.get('refused') == login and time.monotonic() < AUTH.get('refused_until', 0.0):
+                raise DriveError('authorization_required')   # Google refused this login less than a minute ago
+            try:
+                answer = _oauth_request(dict(client, refresh_token=token['refresh_token'], grant_type='refresh_token'))
+            except DriveError as error:
+                if error.args == ('authorization_required',):
+                    AUTH.update(refused=login, refused_until=time.monotonic() + RETRY_FAILED_S)
+                raise
+            renewed = _token_from(answer, token)
             if not renewed:
                 raise DriveError('request_failed')
             token = renewed
@@ -550,6 +562,19 @@ def _log_failure(error):
         pass
 
 
+def _bar_until(error):
+    """Until when a recording whose download failed with this error is not asked for again (issue 291). Only a
+    failure about the recording bars it for a minute. A refused sign-in is not about it, so it is asked again as soon
+    as the sign-in works (meanwhile access_token() asks Google at most once a minute); after a rate limit it is asked
+    again when Drive's window ends."""
+    kind = error.args[0] if isinstance(error, DriveError) and error.args else None
+    if kind == 'authorization_required':
+        return 0.0
+    if kind == 'rate_limited':
+        return _retry_after
+    return time.monotonic() + RETRY_FAILED_S
+
+
 def _prefetch_worker():
     while True:
         facts = _jobs.get()
@@ -558,7 +583,7 @@ def _prefetch_worker():
             RAM.get(facts['name'], key, facts['size'], facts['sha256'])
         except (OSError, ValueError) as error:
             with _prefetch_lock:
-                _failed_until[key] = time.monotonic() + 60
+                _failed_until[key] = _bar_until(error)
             _log_failure(error)
         finally:
             with _prefetch_lock:
@@ -1061,6 +1086,12 @@ def reconnect(timeout=600):
     write_status(state=state)
     if state == 'configured':
         AUTH['expired_at'] = 0.0
+        AUTH['refused_until'] = 0.0
+        # Issue 291: a new sign-in is a fresh start. What failed in the minute before is asked for again at once, and a
+        # failure after it is logged at once.
+        with _prefetch_lock:
+            _failed_until.clear()
+        _last_failure_log.clear()
     return state == 'configured'
 
 

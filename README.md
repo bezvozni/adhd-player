@@ -32,12 +32,15 @@ the global keys and system volume. Selection is still being tuned.
 ## Keys (Windows)
 
 The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
-alone: Ctrl+C never touches the player.
+alone: Ctrl+C never touches the player. A mouse button or the wheel used while left Ctrl is down, or a key or a mouse
+button already held when it goes down (Ctrl during a drag), cancels its tap and stops a hold; what the hold lowered
+until then stays. Over administrator windows the helper hands over keys only, so there Ctrl+wheel past 0.5 s still
+lowers and Ctrl+click still raises, unless Windows lets the keys read the mouse buttons over that window.
 
 | Key | Tap | Hold |
 |---|---|---|
 | Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: pause / resume |
-| Left Ctrl | louder by a third of what is left up to your level; counts as a like | 300 ms: Windows volume down |
+| Left Ctrl | louder by a third of what is left up to your level; counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points about every 90 ms) until you let go |
 | Both together | show the player window; keep holding to assign new keys | |
 
 Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so
@@ -100,9 +103,11 @@ The `Visual` workflow runs them on every pull request and every three hours.
 | `player.py`, `player.html`, `page_bus.py` | the queue, the page and the page's command channel |
 | `ytsearch.py`, `spotify.py`, `sc.py`, `platforms/` | access to the platforms |
 | `sources/`, `rules/` | where candidates come from and how they are judged |
+| `track_media/` | for the track block: the track's music video and a live video, timed lyrics with a Russian translation, and Genius notes (`/api/track-media`); asks YouTube Music, LRCLIB, Genius and Google Translate |
 | `local_audio.py`, `drive_audio.py`, `voice_audio.py`, `audio_features.py` | audio files, the Drive archive and listening models |
 | `retention.py`, `diversity.py`, `feedback.py`, `misskip.py` | learning from listening |
 | `desktop/` | everything OS-specific: keys, volume, window, autostart, the Windows exe |
+| `volume/` | the volume module, the one owner of the Windows volume ([ADR-0009](docs/adr/0009-one-owner-of-the-windows-volume.md)); so far its rules, `volume/flow.py`, not wired yet |
 | `dev/`, `docs/`, `experiments/` | specs, optional checks, decisions and experiments |
 
 [docs/notes-2026.md](docs/notes-2026.md) keeps the dated working notes (in Russian) that explain earlier decisions.

@@ -334,7 +334,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
 | build | `windows-exe.yml` | PRs touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**`, the workflow itself or `tests/desktop/test_exe_*.py` (not `ui/`); every push to `main`; `exe-v*` tags; manual |
-| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
+| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
 ## 6. Continuous tests and the task loop
@@ -368,14 +368,25 @@ Read the listed files before you change an area. A rule with a date is the owner
   `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the music.
   No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
   (dev/SPEC.md H6, 11.1-11.5). The current-track card drops its lines as the track plays, by design (2026-12-08;
-  `tests/visual/support/truth.mjs` `KEPT_UNTIL`). Web plus Vite for live editing (2026-12-13).
+  `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
+  measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
+  row, #113). Web plus Vite for live editing (2026-12-13).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md) and the volume-flow block in `player.html`. Every automatic
   change is inaudible, and the player is never louder than the listener's level (2026-12-04). Windows returns to
-  `WINDOWS_HOME` = 50%.
+  `WINDOWS_HOME` = 50%. The rules are moving into `volume/flow.py` (ADR-0009, #280): put a new volume rule there, with
+  its test in `tests/volume/`, not into the page flow or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl is volume (tap louder, hold quieter), right Ctrl skips (a quick second tap restores the previous track). Notes
-  about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name "Alt+X" lives on in
-  the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
+  Ctrl is volume (tap louder, hold quieter after 500 ms, 2026-12-30), right Ctrl skips (a quick second tap restores
+  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` about every
+  90 ms, and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its
+  corner label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
+  `"volume": "owner"` (an older worker, or a volume module that cannot reach Windows) or nothing listens does a hold
+  lower Windows itself, never after a mere timeout. Another key, a mouse button or the wheel while the volume key is
+  down, or a key or a mouse button already held as it goes down, cancels the tap and stops a hold; what the hold
+  lowered stays. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
+  (dev/SPEC.md section 10). A key whose release never came is forgotten (#261), a handed one also when it stops
+  repeating. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name
+  "Alt+X" lives on in the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
 - **Exe, runtime and updates.** [desktop/windows/exe/README.md](desktop/windows/exe/README.md), `updates.py`, ADR-0002,
   -0003, -0005. Windows only, no Mac or Linux builds (2026-12-07). One exe that unpacks once beside itself
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
