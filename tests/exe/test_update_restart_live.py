@@ -89,35 +89,44 @@ class WorkerRestart(unittest.TestCase):
             return False
         came_back = live.wait_until(new_worker, COMES_BACK_S, every=1)
         took = time.monotonic() - began
-        log = helper_log()[log_before:]
         self.assertTrue(came_back, "no new worker answered within %d s after the restart. The helper's log:\n%s"
-                        % (COMES_BACK_S, log))
+                        % (COMES_BACK_S, helper_log()[log_before:]))
         self.assertTrue(same_folder(answers["ping"]["root"], live.PLAYER), answers["ping"])
+        new_pid = answers["ping"]["pid"]
         print("worker restart: a new worker answered %.1f s after the old one ended" % took)
 
-        self.assertIn("restart: the new worker answers", log)
+        # The helper asks /api/ping on its own schedule, so its line can come a little after the test's own answer
+        # (#419): wait for it, as for the history below, before reading the log.
+        answered = live.wait_until(lambda: "restart: the new worker answers" in helper_log()[log_before:], 30,
+                                   every=0.5)
+        log = helper_log()[log_before:]
+        self.assertTrue(answered, "the helper never saw the new worker answer. Its log:\n%s" % log)
         self.assertNotIn("packages not updated", log)
 
-        # The history (#401): the old worker's exit, the helper's result and the new worker serving, in this run.
+        # The history (#401): the old worker's exit, the helper's result and the new worker serving, in this run. Each
+        # line is picked by its pid: the old worker writes its own serving line only once updates.serving() runs, which
+        # can come after the test's first ping answered, so that line may follow the count taken before the restart
+        # (#419).
         lines = []
+
+        def find(event, **fields):
+            return next((line for line in lines if line["event"] == event
+                         and all(line.get(key) == value for key, value in fields.items())), None)
 
         def recorded():
             lines[:] = history()[lines_before:]
-            events = [line["event"] for line in lines]
-            return "helper" in events and "serving" in events
-        self.assertTrue(live.wait_until(recorded, 30, every=0.5), "the history has no helper and serving lines: %s"
+            return bool(find("exit", pid=old["pid"]) and find("helper", old_pid=str(old["pid"]))
+                        and find("serving", pid=new_pid))
+        self.assertTrue(live.wait_until(recorded, 30, every=0.5),
+                        "the history lacks the old worker's exit, the helper's line or the new worker's serving: %s"
                         % lines)
-        by_event = {}
-        for line in lines:
-            by_event.setdefault(line["event"], line)
-        self.assertEqual(by_event["exit"]["pid"], old["pid"], lines)
-        self.assertEqual((by_event["helper"]["ok"], by_event["helper"]["old_pid"]), (True, str(old["pid"])), lines)
-        self.assertEqual(by_event["serving"]["pid"], answers["ping"]["pid"], lines)
+        self.assertEqual(find("helper", old_pid=str(old["pid"]))["ok"], True, lines)
+        serving = find("serving", pid=new_pid)
 
         status, update = live.api("/api/update")
         self.assertEqual(status, 200)
-        self.assertEqual(update["loaded_sha"], by_event["serving"]["sha"])
-        self.assertIn(by_event["serving"], update["history"])
+        self.assertEqual(update["loaded_sha"], serving["sha"])
+        self.assertIn(serving, update["history"])
 
 
 if __name__ == "__main__":
