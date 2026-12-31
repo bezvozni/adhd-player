@@ -1091,6 +1091,13 @@ class History(TokenHarness):
             s = updates.status(self.root)
         self.assertEqual((s["history"], s["last_restart"], s["mode"]), ([], {}, "token"))
 
+    def test_an_error_text_with_unusual_line_breaks_keeps_its_line(self):
+        for text in ("OSError: x\u2028y", "OSError: x\x85y", "OSError: x\ry"):
+            updates.record("failed", self.root, error=text)
+        path = self.root / "cache" / "update" / "history.jsonl"
+        path.write_bytes(path.read_bytes().replace(b"}\n", b"}\r\n"))   # as text mode writes it on Windows
+        self.assertEqual([line["error"] for line in self.lines()], ["OSError: x\u2028y", "OSError: x\x85y", "OSError: x\ry"])
+
     def test_status_shows_the_last_five_lines(self):
         for n in range(8):
             updates.record("applied", self.root, n=n)

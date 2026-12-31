@@ -352,7 +352,9 @@ def history(root=HERE):
         if _tail["key"] != key:
             with open(path, "rb") as f:
                 f.seek(max(0, st.st_size - HISTORY_TAIL))
-                text = f.read().decode("utf-8", "replace").splitlines()
+                # Only a newline ends a line: an error text may hold U+2028 or U+0085, which splitlines() splits at.
+                # A "\r" that Windows writes before it is JSON whitespace.
+                text = f.read().decode("utf-8", "replace").split("\n")
             if st.st_size > HISTORY_TAIL:
                 text = text[1:]   # the first line is cut
             lines = []
