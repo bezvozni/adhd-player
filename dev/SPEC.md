@@ -489,13 +489,22 @@ database starts with two tracks (README "Постоянная очередь"; `
   longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
   fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).
-- A track end has no track left that plays on, as a skip has (2.3). A held file that sat paused for minutes took
-  0.2-0.7 s to sound after `play()` in the window (`worker.log` `audio_ms` at `cause=end`), so three seconds before the
+- A track end that the page did not start early (below) has no track left that plays on, as a skip has (2.3). A
+  held file that sat paused for minutes took 0.2-0.7 s to sound after `play()` in the window (`worker.log` `audio_ms` at `cause=end`), so three seconds before the
   current track ends the next track's held file plays at -80 dB (`WARM_VOLUME`; not muted, since Chromium can give a
   muted player no audio output) and pauses at its start as soon as it sounds, or after 2 s; the volume owner does not
   count it as sounding, a new gain leaves it unheard, and a newer page waits for it before taking over. At the end
   it starts awake. If the end comes first, the file is simply played, heard, from its start. A file that is not held
   does not wake, since that would start loading it (#452, `test_player.cjs` `testTracksPlayFromMemory`).
+- Even awake, a held file took 0.3-0.5 s from `play()` to `playing` in the live window at every track end
+  (2026-12-31), so the end does not wait for it. The page measures that time at each start of a held file
+  (`startLatencies`, the last five, handed to a newer page) and starts the next track the median plus 50 ms before
+  the current one ends, at most 1 s (`endLeadMs`, `leadNext`, `endEarly`). It is reported as an end, heard to its
+  last second, and runs as a skip's hand-off (2.3): the ending track plays on until the next one sounds and stops in
+  that moment, so the end loses at most that much of its tail and records no silence. A track moved back meanwhile
+  waits for its new end; a skip, a pause or a newer page first leaves the timer nothing to do; a next track that is
+  not held, or a page that has not started a held file yet, ends as before (#452, `test_player.cjs`
+  `testTracksPlayFromMemory` (12), the guard's natural end).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
   file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's

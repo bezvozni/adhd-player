@@ -1104,6 +1104,8 @@ function begun(){
 }
 let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
+// The track is about to end and the next one starts now, to sound as it ends (#452): it is reported as heard to its end.
+function endEarly(){ maxPos=Math.max(maxPos,X.dur()); updateChartProgress(); nextTrack('end',false,true) }
 function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
 /* ---- the silence before each track start (issue #287) ----
    One record per silence. It opens when the listener leaves a track (or the page opens), after a skip only when the
@@ -1255,6 +1257,17 @@ const WARM_BEFORE_END_S=3;   // the next track's file wakes this long before the
 // The level it wakes at: -80 dB, unheard. Not muted, nor 0: Chromium can give a muted player no audio output
 // (SuspendMutedAudio), and the output may be what has to wake.
 const WARM_VOLUME=1e-4;
+// A held file still takes this window a while from play() to 'playing': 0.3-0.5 s on the live player, every time
+// (#452). The page measures it at each start of a held file (startLatencies, the last START_SAMPLES) and starts the
+// next track that long before the current one ends (endLeadMs, at most END_LEAD_MAX_MS), as a hand-off (#100): the
+// track ending plays on until the next one sounds, so the end has no silence and loses at most that much of its tail.
+const START_SAMPLES=5, END_LEAD_MARGIN_MS=50, END_LEAD_MAX_MS=1000;
+const startLatencies=[];
+function endLeadMs(){
+  if(!startLatencies.length) return 0;
+  const sorted=[...startLatencies].sort((a,b)=>a-b);
+  return Math.min(END_LEAD_MAX_MS,sorted[Math.floor(sorted.length/2)]+END_LEAD_MARGIN_MS);
+}
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
 const STREAM_ALONE_MS=3000;   // how long a track that streams and has not sounded has the network to itself (#453)
@@ -1343,7 +1356,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       const left=()=>handoff?.audio===a;
       const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId&&!left();
       a.addEventListener('loadedmetadata',()=>{ if(this.audio===a) this.applyStart(); if(this.files.get(t.videoId)===a) showQueue() });
-      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport(); this.warmNext(a) } else if(left()) updateTransport() });
+      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport(); this.warmNext(a); this.leadNext(a) } else if(left()) updateTransport() });
       a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
       a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume(); volumeAudio(a,t.videoId,'seeked') });
       a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false; stallBegan(a) } volumeAudio(a,t.videoId,'waiting') });
@@ -1355,7 +1368,11 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
         stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
-        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now(); this.pump() }
+        if(active()){
+          const l=this.loading; this.loading=null;
+          if(l?.audio===a){ startLatencies.push(Math.round(performance.now()-l.at)); if(startLatencies.length>START_SAMPLES) startLatencies.shift() }
+          this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now(); this.pump()
+        }
       });
       a.addEventListener('pause',()=>{
         stallEnded(a,t.videoId,'left');
@@ -1380,6 +1397,21 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     n.play()?.catch?.(()=>this.cool(n));
     setTimeout(()=>this.cool(n),2000);   // a file that never sounds is not left waking
   },
+  // The next track starts endLeadMs() before the current one ends (#452), if its file is held: a stream would only
+  // begin loading then. Once per track; the timer gives up if the track changed, paused or a skip came first.
+  leadNext(a){
+    const lead=endLeadMs(); if(!lead||a.endLead||handoff||altxGesture||!Number.isFinite(a.duration)) return;
+    const left=(a.duration-a.currentTime)*1000/(a.playbackRate||1);
+    if(!(left<lead+1000)) return;
+    const t=q[0]??exploratoryChoice(cur), n=t&&this.files.get(t.videoId);
+    if(!n||n===a||!n.held) return;
+    a.endLead=setTimeout(()=>{
+      if(X!==this||this.audio!==a||a.paused||a.ended||handoff||altxGesture||emergencyPaused||!LIVE.alive()) return;
+      // The track moved back meanwhile (a start moment, a restore): wait for its end again.
+      if((a.duration-a.currentTime)*1000/(a.playbackRate||1)>endLeadMs()+250){ a.endLead=null; return }
+      endEarly();
+    },Math.max(0,left-lead));
+  },
   cool(n){
     if(!n.warming) return;
     n.warming=false; n.pause(); n.volume=gainLinear();
@@ -1397,7 +1429,8 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
     if(a.warming){ a.warming=false; a.volume=gainLinear() }   // it plays for real now, heard, from its start (below)
-    a.warmedNext=false;
+    a.warmedNext=false; clearTimeout(a.endLead); a.endLead=null;
+    this.loading=a.held?{audio:a,at:performance.now()}:null;   // a held file's play() to 'playing' (startLatencies)
     if(!HOLD&&(a.preloadFailed||a.error)){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
     if(a.currentTime) a.currentTime=0;   // a seek even at 0 makes the element wait (#346)
@@ -1704,7 +1737,7 @@ async function play(){
   // The line is about this track only: not once it has sounded, and not after the listener has left it.
   clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status(handoff?NOT_READY:'Waiting for audio…') },AUDIO_WAIT_NOTICE_MS);
   watchStuck(version); }
-function nextTrack(kind,tentative=false){
+function nextTrack(kind,tentative=false,early=false){
   if(emergencyPaused) return;
   // A skip already waits for the next track to sound: it stays the one switch, and a track named for it is not left
   // unheard (issue #100).
@@ -1712,7 +1745,8 @@ function nextTrack(kind,tentative=false){
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
   // A skip keeps the track that sounds playing until the next one sounds (issue #100); a track that ended, or one that
   // was never heard, has nothing to keep.
-  if(kind!=='end'&&X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended) return handOff(tentative?'alt_x':kind);
+  // An end started early (endEarly, #452) keeps the ending track playing the same way until the next one sounds.
+  if((kind!=='end'||early)&&X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended) return handOff(tentative?'alt_x':kind);
   openSilence(tentative?'alt_x':kind);
   // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
   X?.pause(); return play(); }
@@ -2129,7 +2163,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],laterSkips:[...laterSkips],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],laterSkips:[...laterSkips],startLatencies:[...startLatencies],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -2152,6 +2186,7 @@ function liveAdopt(s){
   recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
   spareOptions.push(...(s.spareOptions||[]));   // nor one from before #441 its spares
   laterSkips.push(...(s.laterSkips||[]));   // presses kept for a track that has not sounded (#479); same window, same clock
+  startLatencies.push(...(s.startLatencies||[]).filter(Number.isFinite).slice(-START_SAMPLES));   // #452
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;

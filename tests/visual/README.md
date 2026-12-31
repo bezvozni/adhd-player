@@ -177,8 +177,10 @@ in a skip: a press that comes while a skip still waits for its track is kept and
 failed with a 10 s skip when the next press came. A skip is
 timed from its first press, also when two reach the page within one 50 ms look (more presses before it sounds join
 it), and it has sounded only when the page's current track
-advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. Each run
-prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
+advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. At the end
+of the random presses it skips to a short track and lets it play out, so every run measures a change of track at a
+natural end with the silence check, and it fails when no track ended by itself (#452; `ends` lists their recorded
+silences in ms). Each run prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
 `node playback/guard.mjs [minutes] [seed ...]` (needs ffmpeg); CI runs `node playback/guard.mjs 3 11 4` in
 `playback.yml`. On the page before #381, where a skip waited for the next file to arrive whole, it failed with a
 51 s skip.

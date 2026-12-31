@@ -3966,6 +3966,74 @@ async function testTracksPlayFromMemory(){
   ws.run("var sb=B.local.files.get('b'), sbPlays=0; if(sb) sb.play=function(){ sbPlays++; return Promise.resolve() }");
   ws.run('X.audio.currentTime=98; X.audio.listeners.timeupdate()');
   assert.equal(ws.run('sbPlays'),0);
+
+  // (12) A held file still took 0.3-0.5 s from play() to 'playing' on the live player, so every track end had that
+  // silence (#452). The page measures it at each start of a held file and starts the next track that much (plus
+  // 50 ms) before the current one ends; the ending track plays on until the next one sounds, as in a skip (#100).
+  function ending(){
+    const e=page(); e.run('exploration=null');
+    e.run(`var timings=[]; const sb=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return sb(url,body) }`);
+    return e;
+  }
+  const silent=`function(){ this.paused=false; return Promise.resolve() }`;
+  const el=ending();
+  await el.run('play()'); await drain(); await el.answer('b'); await el.answer('c');
+  assert.equal(el.run('endLeadMs()'),0,'A page that has not started a held file yet does not start early');
+  el.run(`var eb=B.local.files.get('b'); eb.play=${silent}`);
+  el.run('X.audio.currentTime=99.5; X.audio.listeners.timeupdate()');
+  el.tick(5000);
+  assert.equal(el.run('cur.videoId'),'a','Without a measure the track plays to its end');
+  el.run('X.audio.currentTime=100; X.audio.listeners.ended()'); await settle();
+  assert.equal(el.run('cur.videoId'),'b');
+  el.tick(400); el.run('eb.listeners.playing()');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400],'The held file took 400 ms to sound');
+  assert.equal(el.run('endLeadMs()'),450);
+  el.run(`var ec=B.local.files.get('c'); ec.play=${silent}`);
+  el.run('eb.currentTime=97; eb.listeners.timeupdate()');
+  el.tick(2000);
+  assert.equal(el.run('cur.videoId'),'b','Three seconds before the end it does not start yet');
+  el.run('eb.currentTime=98.9; eb.listeners.timeupdate(); eb.listeners.timeupdate()');
+  el.run('eb.currentTime=99.55'); el.tick(649);
+  assert.equal(el.run('cur.videoId'),'b','Not before 450 ms before the end');
+  el.tick(1);
+  assert.equal(el.run('cur.videoId'),'c','450 ms before the end the next track starts');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify([ec.paused,eb.paused,handoff?.kind,handoff?.audio===eb])')),[false,false,'end',true],
+    'and the ending track plays on while it loads');
+  el.tick(450); el.run('ec.listeners.playing()');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify([eb.paused,!!handoff,started])')),[true,false,true],'It stops when the next one sounds');
+  const endTiming=JSON.parse(el.run("JSON.stringify(timings.filter(t=>t.cause==='end').at(-1))"));
+  assert.equal(endTiming.silence_ms,0,'and the end records no silence');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400,450],'Its own start is measured too');
+  el.run('cancelAltxTransition(); var handedLead=LIVE.handover(); poll=async()=>{}; startLatencies.length=0; liveAdopt(handedLead)');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400,450],'A newer page keeps the measure');
+  // A position moved back after the timer was set waits for the end again; a skip first leaves the timer nothing.
+  const eback=ending();
+  await eback.run('play()'); await drain(); await eback.answer('b'); await eback.answer('c');
+  eback.run('startLatencies.push(400)');
+  eback.run('X.audio.currentTime=98.9; X.audio.listeners.timeupdate(); X.audio.currentTime=50'); eback.tick(700);
+  assert.equal(eback.run('cur.videoId'),'a','A track moved back does not end early');
+  eback.run('X.audio.currentTime=99.2; X.audio.listeners.timeupdate()'); eback.run('X.audio.currentTime=99.6'); eback.tick(400);
+  assert.equal(eback.run('cur.videoId'),'b','It starts the next track early at its new end');
+  const eskip=ending();
+  await eskip.run('play()'); await drain(); await eskip.answer('b'); await eskip.answer('c');
+  eskip.run('startLatencies.push(400)');
+  eskip.run('var ea=X.audio; X.audio.currentTime=98.9; X.audio.listeners.timeupdate()');
+  eskip.run("command({cmd:'next'})"); await settle();
+  assert.equal(eskip.run('cur.videoId'),'b');
+  eskip.tick(2000);
+  assert.equal(eskip.run('cur.videoId'),'b','The timer of a track skipped away does nothing');
+  // A next track that is not held does not start early: it would only begin loading.
+  const enh=ending();
+  await enh.run('play()'); await drain();
+  enh.run('startLatencies.push(400)');
+  enh.run('X.audio.currentTime=99.5; X.audio.listeners.timeupdate()'); enh.tick(2000);
+  assert.equal(enh.run('cur.videoId'),'a','The next track is not held: no early start');
+  // The lead is the median of the last five starts plus 50 ms, and never over a second.
+  enh.run('startLatencies.splice(0,9,100,5000,300,200,4000)');
+  assert.equal(enh.run('endLeadMs()'),350);
+  enh.run('startLatencies.splice(0,9,3000)');
+  assert.equal(enh.run('endLeadMs()'),1000);
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
