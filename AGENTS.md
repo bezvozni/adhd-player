@@ -330,7 +330,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
-| Python unittests, Player page contracts (node) | `tests.yml` | every PR, push to `main` |
+| Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
 | States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
@@ -416,11 +416,14 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
   PC (2026-12-07). The shell is C# 5, built by Windows' `csc.exe`. CI fails an exe over 5 MB. Packages change through
   `desktop/windows/exe/runtime-requirements.txt` and `python desktop/windows/exe/build.py --lock`. Every non-page
-  control lives in the tray menu (2026-12-08). One module owns every update (2026-12-31, #330, ADR-0011, Proposed):
-  its rules are pure functions in `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and
-  a mutation gate. Put a new update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change
-  to a moment goes into both, and the player imports `updater` only for `music.py`'s first lines, which finish or undo
-  a half-done swap as a worker starts (`updater/boot.py`, #435).
+  control lives in the tray menu (2026-12-08). The exe draws the volume strip itself (`VolumeStrip.cs`, 2026-12-31,
+  #425: no volume drawn by the web, and the window shows where the web part ends): the shell tells the page before
+  its scripts run, and only then does the page hide its own strip, so an older exe and a browser keep the page's.
+  One module owns every update (2026-12-31, #330, ADR-0011, Proposed): its rules are pure functions in
+  `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and a mutation gate. Put a new
+  update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change to a moment goes into both,
+  and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
+  worker starts (`updater/boot.py`, #435).
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
@@ -436,6 +439,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   `sources/` without a schedule until the owner decides (#171).
 - **Selection and recommendations.** `player.py` `selection_mode()`, `retention.py` `pick_by_source`, `play_queue.py`,
   [experiments/2026-12-recommendations/README.md](experiments/2026-12-recommendations/README.md), `selection/bench.py`.
+  Playback must never break, and right after it recommendations must never break, whoever edits the code later
+  (2026-12-31): a change here comes with a test that fails when the picks regress. New recordings reach the picks only
+  through the archive (`recommendation_archive.py`); when none arrived for a day while recordings wait, the window's
+  Drive row and `worker.log` say so (`stall()`, #430), because a silent three-week stall once made the picks stale.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline

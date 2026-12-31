@@ -25,6 +25,20 @@ PASS_PAUSE_S = 10   # between two upkeep passes
 KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each check lists every process
 
 
+# The interpreter hands the GIL to a waiting thread after this long (Python's default is 5 ms). The HTTP thread waits
+# for it after every system call, so with a dozen busy threads a key press waited 1-3 s for its answer; at 1 ms the
+# answer came in about a fifth of that on Linux, for about a fifth less background throughput (#429). On Windows a
+# wait ends on the 15.6 ms system tick unless the process asks for a fine timer, so it asks. The full fix, the
+# background work in its own process, is #370.
+SWITCH_INTERVAL_S = 0.001
+
+
+def share_the_interpreter():
+    if not desktop.fine_timer():
+        music.log("worker: the system refused a 1 ms timer; waits end on its own tick")
+    sys.setswitchinterval(SWITCH_INTERVAL_S)
+
+
 def _prepare_process():
     """Folders, model caches inside the project, few CPU threads for numeric libraries, and somewhere for a hidden
     (pythonw) process to print to, so libraries that print do not crash it and a crash leaves a trace."""
@@ -35,6 +49,7 @@ def _prepare_process():
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "2")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    share_the_interpreter()
     if sys.stdout is None or sys.stderr is None:
         err = open(os.path.join(music.HERE, "cache", "worker.err"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or err

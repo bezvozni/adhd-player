@@ -694,7 +694,7 @@ const OLDER_PAGE_ADOPTS=['PID','q','cur','maxPos','picked','started','dwell','la
 // A page whose volume requests a stand-in for the worker answers. `store`: what an earlier run left in localStorage;
 // `windows`: GET /api/volume; `oldWorker`: a worker from before the owner (the state and report routes answer 404).
 // The state poll waits until the test answers it with state().
-function volumeHarness(query='',{store=null,windows={volume:50,db:-12.04},oldWorker=false}={}){
+function volumeHarness(query='',{store=null,windows={volume:50,db:-12.04},oldWorker=false,native=false}={}){
   const storage=new Map(store?[[VOLUME_KEY,JSON.stringify(store)]]:[]);
   const w={states:[],reports:[],events:[],posts:[],all:[],writes:[],windows,oldWorker,held:null};
   const reply=(data,status=200)=>({ok:status<400,status,json:async()=>data});
@@ -718,7 +718,7 @@ function volumeHarness(query='',{store=null,windows={volume:50,db:-12.04},oldWor
   };
   const localStorage={getItem:k=>storage.has(k)?storage.get(k):null, removeItem:k=>storage.delete(k),
     setItem:(k,v)=>{ storage.set(k,String(v)); w.writes.push(JSON.parse(String(v))) }};
-  const page=gestureHarness(query,null,{fetch,localStorage});
+  const page=gestureHarness(query,null,native?{fetch,localStorage,ADHD_NATIVE_VOLUME:true}:{fetch,localStorage});
   page.run('volumeApi=(path,body)=>savedApi(path,body)');   // the volume requests go to the stand-in above
   return Object.assign(page,{w,
     async state(s){ const poll=w.states.shift(); assert(poll,'the page holds a state poll'); poll.resolve(reply(s)); await drain() },
@@ -1053,6 +1053,21 @@ async function testVolumeScaleFromState(){
   assert.equal(page.meter().hidden,true,'no Windows volume (portable, no device): no scale');
 }
 
+// Inside an exe that draws the volume strip itself (#425), the page never shows its own strip, whatever the state says,
+// but keeps applying the gain the owner leads with. Without the shell's word (an older exe, a browser) it draws it.
+async function testVolumeStripLeftToTheExe(){
+  const page=volumeHarness('',{native:true}); await page.start(); await drain();
+  const pid=page.pid();
+  await page.state(ownerState({lead:true,leadPid:pid,lastLeadPid:pid,gainDb:-6,levelDb:-20,windowsDb:-16,windowsPct:40}));
+  assert.equal(page.meter().hidden,true,'the exe draws the strip: the page keeps its own hidden');
+  for(const v of page.volumes()) nearly(v,linear(-6),'and still plays the gain the owner leads with');
+  await page.state(ownerState({token:'b00t0001-2',lead:false,lastLeadPid:pid,gainDb:null,windowsDb:-22,windowsPct:30}));
+  assert.equal(page.meter().hidden,true,'also when the Windows volume moves');
+  const plain=volumeHarness(); await plain.start(); await drain();
+  await plain.state(ownerState({lead:true,leadPid:plain.pid(),lastLeadPid:plain.pid(),gainDb:-6,windowsDb:-16,windowsPct:40}));
+  assert.equal(plain.meter().hidden,false,'without the shell\'s word the page draws its strip');
+}
+
 // While the owner leads it answers taps itself: a volup that reaches the page then is a race and changes nothing. A
 // following owner hands the tap to the page, which raises the gain alone from the owner's Windows and level.
 async function testVolupWhileLedIsIgnored(){
@@ -1214,6 +1229,17 @@ async function testJevUsageRefresh(){
   await driveRow({tracks:3,auth:'ok'});
   assert.equal(label.get('drive-tracks').textContent,'Drive · 3 tracks');
   assert.equal(label.get('drive-tracks').dataset.state,undefined);
+  // Issue #430: no new recording for days while recordings wait is said in the row, not hidden behind the count.
+  await driveRow({tracks:54778,auth:'ok',mbps:0,tracks_per_second:0,window_seconds:60,
+                  stalled:{days:24,since:Date.UTC(2026,11,7,12)/1000,error:'RouteAcquisitionUnknown'}});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks · новых нет 24 дн.');
+  assert.equal(label.get('drive-tracks').dataset.state,'stalled');
+  assert.match(label.get('drive-tracks').title,/since \S*2026\S*, while recordings wait.*last error: RouteAcquisitionUnknown/);
+  await driveRow({tracks:54778,auth:'ok',stalled:null});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks','A recording arrived: the row is plain again');
+  assert.equal(label.get('drive-tracks').dataset.state,undefined);
+  await driveRow({tracks:3,auth:'expired',stalled:{days:2,since:0,error:null}});
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново','An expired login is said first');
   player.run(`
     renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
       quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
@@ -4006,6 +4032,7 @@ return vm.runInContext('pendingRefill',context);
   await testVolumeGuestAndPreview();
   await testNoVolumeWritesFromThePage();
   await testVolumeScaleFromState();
+  await testVolumeStripLeftToTheExe();
   await testVolupWhileLedIsIgnored();
   await testVolumeStoreWrittenOnlyByTheLeader();
   await testVolumeLateStateForARetiredGeneration();
