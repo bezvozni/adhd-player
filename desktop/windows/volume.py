@@ -279,8 +279,8 @@ class Endpoint:
 
     The device rule. After every reacquire(), for any reason, the owner compares device_id() with the id it had
     just before that call (a failure does not change device_id(); only reacquire() and close() do). If they differ,
-    it sends flow.device(device_id(), db, pct, muted, inc_db, now) with reacquire()'s reading, or with None, None,
-    False when there is none, and never flow.reading(). The "device" event for that switch may never come: a
+    it sends flow.device(device_id(), db, pct, muted, inc_db, now, top_db=top_db) with reacquire()'s reading, or
+    with None, None, False when there is none, and never flow.reading(). The "device" event for that switch may never come: a
     reacquire after a failure makes a new device enumerator, and Windows can still deliver the switch to the old
     one, whose callback then puts nothing on the queue. If the ids are the same, the reading goes to
     flow.reading(db, pct, muted, now) like any reading, as None, None, False when there is none.
@@ -423,6 +423,11 @@ class Endpoint:
     def inc_db(self):
         """The device's volume increment in dB, 0.0 when unknown."""
         return self.range_db[2] if self.range_db and self.range_db[2] > 0 else 0.0
+
+    @property
+    def top_db(self):
+        """The device's 100% in dB (the top of GetVolumeRange), None when unknown."""
+        return self.range_db[1] if self.range_db else None
 
     @property
     def hardware_volume(self):

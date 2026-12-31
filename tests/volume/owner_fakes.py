@@ -44,6 +44,7 @@ class FakeEndpoint:
         self.db = db_of(pct) if db is None else db
         self.muted = muted
         self.inc_db = inc
+        self.top_db = 0.0                # the range top of a usual endpoint
         self.needs_reacquire = False
         self.last_error = None
         self.reads, self.sets, self.reacquires, self.browser = [], [], [], []

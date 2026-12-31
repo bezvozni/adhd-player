@@ -6,6 +6,7 @@ near the end start the real thread.
 """
 
 import json
+import math
 import tempfile
 import threading
 import time
@@ -579,9 +580,9 @@ class Commands(unittest.TestCase):
         rig = Rig(self)
         rig.lead()
         self.assertEqual(rig.answer({'cmd': 'volup'}), (200, {'ok': True, 'volume': 'owner', 'said': 'raised'}))
-        rig = Rig(self)
-        rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
-        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'at_level')
+        rig = Rig(self, pct=100.0)
+        rig.lead(applied=0.0, level=0.0)                            # at the system's top: nothing left to raise
+        self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'no_room')
         rig = Rig(self)
         rig.lead(sounding=False)
         self.assertEqual(rig.answer({'cmd': 'volup'})[1]['said'], 'silent')
@@ -1106,8 +1107,9 @@ class Swap(unittest.TestCase):
         # The page writes its store one latency after each Publish and stops at the leaving, so the store both
         # generations send can lack a level the flow has just set: a hold or a raise by hand that settled by quiet a
         # moment before the swap, or one that would settle inside the wait for the hello. The lead entry keeps the
-        # flow's own level; from the store, a lowering would come undone and the next tap would raise over the level
-        # the listener has just chosen, and a raise would come off at the next pause.
+        # flow's own level; from the store, a lowering would come undone and the next tap would only go back up to the
+        # old level instead of raising the level the listener has just chosen (#354), and a raise would come off at the
+        # next pause.
         timings = (
             ('settled 10 ms before the leaving', 'settled', 20, True),
             ('settled 10 ms before the hello, which comes first', 'settled', 20, False),
@@ -1155,17 +1157,20 @@ class Swap(unittest.TestCase):
                     self.assertAlmostEqual(rig.flow.level_db, set_by_hand, places=3,
                                            msg='the lead entry took the level from the older store')
                     rig.run_for(300)
+                    heard = rig.flow.level_db       # an up step that waits for the page gives its gain back first
+                    # At that level a tap raises the level itself, a third of the way up to Windows 100% with the gain
+                    # at 0 dB (#354): from the level just chosen, not from the older store's.
                     rig.answer({'cmd': 'volup'})
                     rig.run_for(300)
-                    self.assertLessEqual(rig.ep.db + rig.flow.gain_db, set_by_hand + F.EPS_DB,
-                                         'a tap raised over the level the listener has just chosen')
+                    tapped = rig.ep.db + rig.flow.gain_db
+                    r = 10 ** (heard / 20)
+                    self.assertAlmostEqual(tapped, 20 * math.log10(r + (1 - r) / 3), delta=0.01,
+                                           msg='the tap did not raise the level the listener has just chosen')
+                    self.assertAlmostEqual(rig.flow.level_db, tapped, delta=0.001)    # the endpoint reads 3 decimals
                     rig.send_report(gen='g2', applied=rig.flow.gain_db, sounding=False)   # a pause: the silence clamp
                     rig.run_for(500)
-                    heard = rig.ep.db + rig.flow.gain_db
-                    if change == 'raise':
-                        self.assertAlmostEqual(heard, set_by_hand, places=3, msg='the pause took the raise off')
-                    else:
-                        self.assertLessEqual(heard, set_by_hand + F.EPS_DB)
+                    self.assertAlmostEqual(rig.ep.db + rig.flow.gain_db, tapped, places=3,
+                                           msg='the pause took the tap off')
 
     def test_after_an_older_page_the_lead_entry_takes_the_store_again(self):
         # The swap went to older code (no hello: the owner follows after the wait), which runs its own flow and writes

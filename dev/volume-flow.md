@@ -13,7 +13,9 @@ gain, so what is heard stays the same. This manufactures explicit positive feedb
 - The player is never louder than the listener's level (2026-12-04).
 - The listener sets the level with the Windows volume, and only while the player's music sounds (2026-12-29, #104).
   A raise never lowers the level; a lowering by hand sets a lower level (2026-12-30, #104).
-- A tap of the volume key adds a third of what is left up to the level and never sets it (2026-12-08).
+- A tap of the volume key adds a third of what is left up to the level and never goes past it (2026-12-08); a third
+  under 1 dB goes all the way. At the level it raises the level itself, a third of what is left up to Windows 100%
+  at full gain, and what it made heard is the new level (2026-12-31, #354).
 - Holding the volume key lowers Windows; the hold starts after 500 ms (2026-12-30, #286).
 - Windows returns to 50% (`WINDOWS_HOME`) unheard (2026-12-08).
 - No volume slider in the window; the scale only shows (dev/SPEC.md H6, #266).
@@ -51,13 +53,14 @@ for equality only, since the keys take them from the wall clock); `volcancel {ho
 `volup` ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
 and to the page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
 Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really did (the
-flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), `no_room` or
-`windows_unknown`. `no_room`: the music sounds under the level but nothing the owner could see rose, because the gain
-is at 0 dB and Windows could take nothing (at 100%, the music on another output, or what is left for it less than one
-step of the sound card, so further taps say the same) or its set did not land (failed or overtaken by the listener's
+flow's `tap_said`): `raised`, `silent`, `no_level` (no level known for this output yet), `no_room` or
+`windows_unknown`. `no_room`: the music sounds but nothing the owner could see rose, because the gain is at 0 dB and
+Windows could take nothing (at 100%, the system's top, or the music on another output, so further taps say the same)
+or its set did not land (failed or overtaken by the listener's
 hand) or was never seen to land. A set nobody saw land (its read-back failed too) may still have raised Windows by
-about the part the tap asked, or by up to one rounding of the sound card more; whatever that puts over the level comes
-off at the next known reading's clamp (R7). `windows_unknown`: the music sounds but the owner cannot read the Windows
+about the part the tap asked, or by up to one rounding of the sound card more; under the level whatever that puts over
+the level comes off at the next known reading's clamp (R7), and at the level the next known reading shows how far it
+rose and raises the level by that. `windows_unknown`: the music sounds but the owner cannot read the Windows
 volume (a failed read not yet read again, an earlier set nobody saw land, no `Endpoint`), so it raises nothing; it is
 never `silent` while the page sounds and Windows was not last known muted. A failed read keeps the last mute state
 known, so a tap while muted or paused says `silent`, also after an unmute whose read failed, until a reading comes. The
@@ -190,8 +193,14 @@ the edge, with the 50% mark at the middle. The requirements of the scale are on 
   within 1 point of 50% or below 2% (silence). Down: Windows first, then the gain up by what Windows gave, as far as
   the gain's room to 0 dB allows. Up: the gain down first, Windows once the page plays it. A page that does not play a
   step in 2 s makes the return rest 30 s.
-- Tap: +1/3 of what is left up to the level (linear), the gain first, Windows for the rest; nothing within 0.05 dB of
-  the level (`AT_LEVEL_DB`). Its like is what rose: the gain's part and the Windows part as far as its set landed;
+- Tap: +1/3 of what is left up to the level (linear), never past it, all the way when that third is under 1 dB
+  (`TAP_MIN_DB`); the gain first, Windows for the rest, snapped down to whole steps of the sound card, or, when that
+  leaves under 1 dB, the fewest whole steps that make 1 dB if they still end at or under the level. At the level
+  (within 1 dB of it, `TAP_MIN_DB`, or when no whole step of the sound card fits that way) the same toward the
+  system's top, Windows 100% at full gain (the endpoint's range top, `top_db`), the Windows part rounded up, never past
+  100%; what it made heard becomes the level, the gain's part at once and the Windows part once its set landed (inside
+  an open gesture, the gesture's level; a later lowering of the listener's in it sets what they heard after it). Nothing at the top
+  (`no_room`). Its like is what rose: the gain's part and the Windows part as far as its set landed;
   nothing to raise (0.01 dB or less) answers `no_room` with no like.
 
 ## Diagnosis
