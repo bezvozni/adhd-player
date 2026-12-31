@@ -81,7 +81,7 @@ Behaviour:
 |----------|---------|
 | `GET /` | the page (served uncached) |
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
-| `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
+| `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard/stalled, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
 | `GET/POST /api/cmd` | the page long-polls for 25 s, with `playing=1` while its music sounds (see 13); keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner whenever it runs, and its answer says `volume: "owner"` and what the tap did (`said`); with no Windows endpoint it answers a new hold without `volume: "owner"`, so the keys lower Windows themselves |
 | `GET /api/volume/state?token=` | the volume owner's state (section 9); an empty, stale or other-boot token answers at once, the current one waits up to 10 s for the next change; 404 when no owner runs |
@@ -185,7 +185,8 @@ handler does, so time before that (the connection, the thread start) shows only 
     the worker. `before`: no request in the silence, the element had its audio; `none`: none reached the worker.
     `audio_ms` large with `served=none`, or `arrived_ms` much larger than `load_ms`: the request waited in the
     browser (#98, #103).
-  - `tries`: tracks named; `failed`/`fail`: unplayable ones and the last reason; `skips`: skips during the silence.
+  - `tries`: tracks named; `failed`/`fail`: unplayable ones and the last reason, a named track whose audio never
+    started counted with `fail=stalled` (issue #98); `skips`: skips during the silence.
   - `page_ms`: the page's age; `late_ms`: the record reached the worker this long after the silence ended (requests
     queued in the browser); `up_s`: the worker's age, below `silence_ms`/1000 when it restarted during the silence
     (#108).
@@ -207,6 +208,16 @@ handler does, so time before that (the connection, the thread start) shows only 
   button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
   either. A page replaced in place keeps this (issue #143; `test_player.cjs`; `tests/visual`, state `paused-while-waiting`).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
+- A named track whose audio has not started 8 s after the page loaded it, with no error (an audio request that hangs
+  in the browser raises none), is given up when another prepared track is buffered (readyState 3 or more): the page
+  plays the first such track in the order it would play them (the queue, then the options), reports the stuck one
+  once as `stalled` (2.2), says so in the notice line, and puts it back right after the track that plays, once per
+  page, so it stays shown and plays next. A second give-up on the same track reports it again and skips it. With
+  nothing buffered the page keeps waiting on the track, with "Waiting for audio…", and looks again every 2 s. A
+  pause stops the count and Resume starts it again; a start the browser refused waits for **Play music** instead; a
+  page replaced in place, and a skip taken back (2.3), watch the track again (issue #98; `test_player.cjs`,
+  `test_unheard.py`). Among options
+  with equal scores the page prefers one whose audio is buffered; which options are offered stays the worker's choice.
 
 ### 2.2 Events the page reports
 
@@ -214,6 +225,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   evidence of playback.
 - `end` on a natural end, `early` / `alt_x` on a manual skip, `unplayable:<code>` on a real failure, which
   shows "Could not play …" and moves on.
+- `stalled` when the page gave up waiting for a track's audio (2.1). It is neither a skip nor a failure: the worker
+  only logs it, the track stays in the queue and eligible (H1), and nothing is learnt from it
+  (`test_unheard.py::a_stalled_start_is_neither_a_skip_nor_a_failure`).
 - Each event carries `dwell` (seconds really listened), `played` (the actual heard ranges), `halfskip`,
   `queue_id`, `queue_size` and `manual_switch`.
 - **Dwell** grows only while the position advances by less than 2.5 s per 1 s tick, so a seek is never

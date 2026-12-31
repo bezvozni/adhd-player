@@ -427,7 +427,10 @@ Read the listed files before you change an area. A rule with a date is the owner
 - **Experiments.** [experiments/README.md](experiments/README.md). One experiment is one branch and PR; keep rejected
   variants, use synthetic data, keep media over 1 MB out of git. `experiments/lab/index.py` generates the index table.
 - **Big changes.** No big-bang rewrite: spec first, then module by module (2026-12-08). A new ADR takes the next
-  number after the highest in docs/adr/; 0004 is kept free, probably for the unpublished #66 work (see #66).
+  number after the highest in docs/adr/; 0004 is kept free, probably for the unpublished #66 work (see #66). Every
+  production Python file has a module in the module map, `tests/repo/module_map.py` (the plan in #14, 2026-12-31):
+  `tests/repo/test_module_boundaries.py` fails on a new file without one, on an import between modules that the map
+  does not allow, and when a listed crossing disappears (#335).
 - **Old numbers.** This repository was recreated clean on 2026-12-09. Issue and PR numbers in older text point to the
   deleted repository and collide with unrelated items here. M-numbers (M01, M54 ...) without an issue here are
   explained by the code comment, dev/SPEC.md and [docs/notes-2026.md](docs/notes-2026.md).
