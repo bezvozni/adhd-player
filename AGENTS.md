@@ -345,7 +345,8 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 - **Visual** ([tests/visual/README.md](tests/visual/README.md), ADR-0006): scheduled runs take new random walks per
   window. A failed scheduled or `main` run opens issues labelled `visual-finding` and `agent-ready`
   (`tests/visual/support/findings.mjs`). A known failing claim is marked `known: { '<claim>': <issue> }` in
-  `states.spec.mjs`.
+  `states.spec.mjs`. `layout.spec.mjs` measures how the window uses its room at many window sizes (empty area,
+  texts over texts, cut texts, #378); its known failures are `KNOWN` marks with their issues in that file.
 - **Exe live** ([tests/exe/README.md](tests/exe/README.md), ADR-0007): only on a CI Windows runner
   (`@live.ONLY_ON_CI`); on the owner's PC they would skip, pause or quieten the music. `tests/exe/findings.py` opens
   issues labelled `exe-finding` and `agent-ready`.
