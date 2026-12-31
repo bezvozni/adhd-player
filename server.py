@@ -8,7 +8,8 @@ Only the player's own page and programs on this machine get an answer; another w
 
   GET  /                  the page (uncached, so an edit shows at once)
   GET  /video             YouTube's player for the track card, framed from localhost (app/video.html)
-  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
+  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track,
+                          recent=<id,...> the tracks the page played last (left out, #392)
   POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard|stalled, pos, dur, ...}
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
@@ -35,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import player_paths
 import codex_planner
 import desktop
 import drive_audio
@@ -52,7 +54,7 @@ import updates
 import volume_events
 from volume import owner as volume_owner
 
-PORT = 8791
+PORT = player_paths.PORT
 WORKER_STARTED = time.monotonic()   # worker.run() sets it to the process start before the server opens (#89)
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -253,8 +255,9 @@ def get_next(h, qs):
         return h._send(400, '{"error":"n must be a whole number"}')
     note = start_timing.begin("next")   # the start record joins the worker's own time for it (issue #287)
     try:
+        recent = [v for v in qs.get('recent', [''])[0].split(',') if v and len(v) <= 128][:player.RECENT_MAX]
         tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
-                                    settled=qs.get('settled') == ['1'])
+                                    settled=qs.get('settled') == ['1'], recent=recent)
     finally:
         start_timing.end(note)
         player.first_pick_answered()   # answered, or failed: from now on /api/stats may collect its numbers
@@ -429,7 +432,9 @@ def post_event(h, body):
 
 def post_cmd(h, body):
     """A command from the keys. The volume commands go to the volume owner, whose answer says "volume": "owner" and
-    what it did; every other command goes to the active page."""
+    what it did; every other command goes to the active page. Each one keeps a worker update from its quiet moment
+    for a few seconds (updates.quiet)."""
+    page_bus.key_command()
     owner = volume_owner.running()
     if owner and body.get("cmd") in volume_owner.COMMANDS:
         try:
@@ -478,10 +483,13 @@ def post_volume(h, body):
 
 
 def post_start_timing(h, body):
-    """The page's record of the silence before a track start: one worker log line (start_timing.py, issue #287).
+    """The page's record of the silence before a track start, or of a stall after it: one worker log line
+    (start_timing.py, issues #287 and #371).
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
-    now = time.time()
-    line = start_timing.record(body, now, time.monotonic() - WORKER_STARTED)   # WORKER_STARTED is monotonic (#89)
+    now, up = time.time(), time.monotonic() - WORKER_STARTED   # WORKER_STARTED is monotonic (#89)
+    # A stall of a track that had sounded (issue #371) comes the same way, with kind 'stall'.
+    stalled = isinstance(body, dict) and body.get("kind") == "stall"
+    line = start_timing.stall(body, up) if stalled else start_timing.record(body, now, up)
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)

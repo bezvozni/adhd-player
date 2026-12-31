@@ -18,6 +18,10 @@ the dev server in `dev/vite/`.
 - `saved` is what the previous version's `state()` returned, or nothing on the first mount.
 - `render()` draws the block; the page calls it after mounting and whenever its own data changes.
 - `refresh()`, when a block has one, reads the block's data from the worker; the page calls it after loading the block.
+  `host.api` reads take turns with the page's other window reads on one connection to the worker, in the order asked
+  (the track screens' read for the track on show goes first; a read not done 20 s after its turn began is aborted);
+  a request with a body goes at once (#364). So a block keeps one read open at a time, skips a tick while it is open,
+  and does not count on a quick answer.
 - A block starts no timers and calls no `addEventListener`: the page calls into it. It may set an event property
   (`onclick`, `onwheel`, `onload`) on a node of its own part: a property holds one handler, so a newer version
   replaces it instead of adding a second.

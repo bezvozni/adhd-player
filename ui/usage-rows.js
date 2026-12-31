@@ -6,7 +6,7 @@ const JEV_USD_PER_MILLION_INPUT_TOKENS=.042;
 export function mount(host, saved){
   const {$, guest:GUEST, preview:PREVIEW}=host;
   const last={resources:saved?.resources, usage:saved?.usage};
-  let jevUsagePending=false;
+  let jevUsagePending=false, resourcesPending=false;
   function renderResources(data){
     last.resources=data;
     const row=$('player-resources');
@@ -18,9 +18,12 @@ export function mount(host, saved){
     // Local sound fingerprints are off in the exe (no pyarrow/torch): not shown until they run (issue #136).
     row.title='Сумма по процессам плеера. ЦП в процентах от мощности компьютера. Память по рабочим наборам процессов.';
   }
+  // One read at a time: a tick while one is open is skipped, so slow answers do not queue up behind each other (#364).
   async function refreshResources(){
-    if(GUEST||PREVIEW||!$('dev').open) return;
+    if(GUEST||PREVIEW||!$('dev').open||resourcesPending) return;
+    resourcesPending=true;
     try{ renderResources(await host.api('/api/resources')) }catch{ renderResources(null) }
+    finally{ resourcesPending=false }
   }
   function renderCodexUsage(data){
     const row=$('codex-spend');

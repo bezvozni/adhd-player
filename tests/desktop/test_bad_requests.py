@@ -75,6 +75,17 @@ class BadRequestTests(ServerCase):
             pick.assert_not_called()
             self.assertEqual(self.send("GET", "/api/next?n=2"), (200, []))
             self.assertEqual(pick.call_args.args, (2,))
+            self.assertEqual(pick.call_args.kwargs['recent'], [])
+
+    def test_next_passes_the_tracks_the_page_played_last(self):
+        # The page's own ids, comma separated; empty parts and overlong ones are left out, and at most 50 pass (#392).
+        with patch.object(server.player, "next_tracks", return_value=[]) as pick, \
+                patch.object(server.player, "first_pick_answered"):
+            long = "x" * 129
+            self.send("GET", "/api/next?view=1&explore=1&v=c&recent=a,,b," + long + ",sc%3A1")
+            self.assertEqual(pick.call_args.kwargs['recent'], ["a", "b", "sc:1"])
+            self.send("GET", "/api/next?recent=" + ",".join(str(i) for i in range(80)))
+            self.assertEqual(len(pick.call_args.kwargs['recent']), 50)
 
 
 class VolumeCommandRequests(ServerCase):

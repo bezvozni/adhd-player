@@ -26,7 +26,7 @@ npx playwright test -g "queue is empty" --project=docked
 npx playwright show-report report    # pictures, differences, traces of the last run
 ```
 
-Every state runs in three windows: `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
+Every state runs in three windows (the layout measure below picks its own sizes): `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
 a 1920×1080 screen, where the page turns into the playlist). Each test attaches `<state>-facts.json`: what was
 heard, what the window showed and the verdict on every claim.
 
@@ -47,6 +47,11 @@ the baselines on the pull request's branch, commits them there and runs the suit
 the new pictures in the diff before asking for review, the same as any other change. A commit made by a workflow
 starts no checks by itself; the workflow starts the `Visual` check for it.
 
+One claim is about sharpness (`support/sharp.mjs`, #408): no picture or video is drawn larger than its source. It
+counts the pixels of the screen, so a dense display needs twice as many, and judges a video by the stream that the
+stand-in for YouTube's player says it sends (`quality` of a video in `support/standin.mjs`). The size sweep below judges
+it too.
+
 ## When a claim does not hold
 
 A state whose window does not tell the truth today carries a `known` mark with the number of its issue:
@@ -62,9 +67,9 @@ without a mark is a finding: open an issue for it, then either fix the page or a
 ## Adding a state
 
 Add a test to `states.spec.mjs`: script the stand-in (`standin.holdNext()`, `standin.ready(3)`,
-`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`), wait
-for what should be heard (`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then
-`player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
+`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`,
+`standin.replacePage(...)`, `standin.editBlock('track-stage', ...)`), wait for what should be heard
+(`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then `player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
 position so that the picture repeats. A new answer the page needs from the worker goes into
 `support/standin.mjs`; a request the stand-in does not know fails the test, so the stand-in cannot silently fall
 behind the page.
@@ -88,6 +93,44 @@ an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is 
 (`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
 not a step of the walks yet (issue #138; #79 and #92, which it would have reported, are fixed).
 
+## The window's layout
+
+The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty space,
+nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens six states (a track plays, the
+music video is large, the music video cannot play, the listener pauses, a long title, waiting for the first track)
+in a sweep of window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged.
+Every state stands early in its track, before the current track's card starts to slide out, which drops its rows by
+design.
+`support/layout.mjs` measures in the page what can be seen and judges it:
+
+- **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
+  leaves margins leaves them empty), video, drawn shape or bar in it, with a 12 px margin around each, covers at most
+  `LIMITS.empty` (12%) of the window;
+- **no text lies over another text**;
+- **no text is cut off without an ellipsis** (a text that goes whole is not cut);
+- **the page fits the window**;
+- **a video shows no black bars**: a playing video's frame leaves at most 2% of its screen uncovered (#376). Bars
+  inside a video's own picture the page pushes out of the screen itself (#380); from outside the frame they cannot
+  be seen;
+- **no picture or video is drawn larger than its source** (`support/sharp.mjs`, #408), judged here too. Three fixed
+  sizes stand on dense screens (1920×1040 and 400×1040 at 2×, 1280×720 at 1.5×), drawn sizes draw a density, and
+  the state "the music video cannot play" (the stand-in's video answers error 150, `fails`) keeps a screen's still in
+  place of its video (#407, #416). A mark's `fixed` names its sizes as they are written, with screen and density.
+
+```
+npx playwright test layout                                      # the fixed sizes
+LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout         # and four sizes drawn from a seed
+npx playwright test layout -g "1100×620 on 1920×1080"           # one size
+npx playwright test layout -g "at 2×"                           # the dense screens
+```
+
+Every test leaves its measures as `layout.json` and a one-line score in the run's summary, and a failing one leaves
+a picture. A claim that fails today carries a mark in `KNOWN` with its issue: `when` tells that weak spot from the
+measured facts wherever it shows, so a drawn size that meets it files no second issue, and `fixed` names the fixed
+sizes and states where it shows today, where the test fails once the claim holds. So the fix removes the mark and
+tightens `LIMITS` where it can. A scheduled run adds six sizes drawn from its run number, and what they find
+becomes an issue like any finding.
+
 ## The page replaced in place
 
 `swap.spec.mjs` replaces the page code while requests of the old code are still on their way, with the real
@@ -97,7 +140,11 @@ another one still gives way (issue #93), and a swap keeps the gain heard while t
 leading the newer code (#285), including a gain the owner publishes between the leaving and the newer code's hello
 (`standin.atLeaving`). A page replaced while it waited for the worker to name a track (its first one, "No
 track ready", after a track ended, after a skip) starts the music by itself once a track is ready, one track at a
-time, and the window tells the truth about it (issue #92). It takes no pictures and runs in the wide window only.
+time, and the window tells the truth about it (issue #92). New page code that throws, at its start or after it took
+the playing track over, leaves the previous code playing the same track with one voice: `playerLive.lastError` and
+the notice say so, the keys still work, and the next good version swaps in (#178). A changed UI block
+(`standin.editBlock`) is mounted with the old block's `state()` without replacing the page code, and a block version
+that fails to mount leaves the previous one drawing. It takes no pictures and runs in the wide window only.
 `standin.active` names another window as the one that plays.
 
 ## The volume owner

@@ -38,8 +38,10 @@ export default defineConfig({
     },
   },
   projects: [
-    { name: 'wide', use: { viewport: { width: 1400, height: 900 } } },       // a large window: the timeline
-    { name: 'small', use: { viewport: { width: 1100, height: 620 } } },      // a small window: the timeline, less room
-    { name: 'docked', use: { viewport: { width: 400, height: 1040 } } },     // docked at the screen edge: the playlist
+    { name: 'wide', testIgnore: 'layout.spec.mjs', use: { viewport: { width: 1400, height: 900 } } },       // a large window: the timeline
+    { name: 'small', testIgnore: 'layout.spec.mjs', use: { viewport: { width: 1100, height: 620 } } },      // a small window: the timeline, less room
+    { name: 'docked', testIgnore: 'layout.spec.mjs', use: { viewport: { width: 400, height: 1040 } } },     // docked at the screen edge: the playlist
+    // How well the window uses its room (#378): layout.spec.mjs sets a window and a screen of its own for every size.
+    { name: 'layout', testMatch: 'layout.spec.mjs' },
   ],
 });

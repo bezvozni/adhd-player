@@ -1,0 +1,29 @@
+<!-- The volume scale as an on-screen display (issue #352): it shows over every window when the volume key is tapped
+     or held, with the key's answer, and goes away by itself. Edit and save this file while VolumeScale.exe runs: the
+     display takes the new look at once. VolumeScale.cs moves only the named parts: Track (its width is 100 %),
+     Windows and Heard (their widths), Level and Home (their Canvas.Left), Said (its text).
+     Colours are those of the web scale (player.html #volume-meter): amber = heard, muted blue = the rest of the
+     Windows volume, light tick = the listener's own level, light-blue dot = 50 %, where Windows returns to.
+     No gradients, no shadows. -->
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="300" Padding="18,11,18,12" CornerRadius="12"
+        Background="#F0141619" BorderBrush="#2B2F36" BorderThickness="1"
+        SnapsToDevicePixels="True" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+  <StackPanel>
+    <TextBlock x:Name="Said" Text="Громче" Margin="0,0,0,8"
+               FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" FontWeight="SemiBold" Foreground="#ECECEC"/>
+    <Grid x:Name="Track" Height="18">
+      <Border Height="6" Margin="0,4,0,0" VerticalAlignment="Top" CornerRadius="3" Background="#2A2A2A"/>
+      <Border x:Name="Windows" Height="6" Margin="0,4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+              CornerRadius="3" Background="#2F6A8A"/>
+      <Border x:Name="Heard" Height="6" Margin="0,4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+              CornerRadius="3" Background="#FFAD74"/>
+      <Canvas>
+        <Border x:Name="Level" Width="2" Height="14" Canvas.Top="0" CornerRadius="1" Background="#ECECEC"/>
+        <Ellipse x:Name="Home" Width="5" Height="5" Canvas.Top="13" Fill="#8CBED2"/>
+      </Canvas>
+    </Grid>
+  </StackPanel>
+</Border>

@@ -266,7 +266,8 @@ class OneClock(unittest.TestCase):
         self.assertIsNotNone(rig.flow.hold)
         keys.press()                                        # its volup comes before the hold's volcancel
         self.assertIsNone(rig.flow.hold)
-        self.assertEqual(owner_answer(rig, {'cmd': 'volcancel', 'hold': hold}), {'ok': True, 'volume': 'owner'})
+        # The voldown took Windows down one step; the volcancel says so even after the tap ended the hold (#340).
+        self.assertEqual(owner_answer(rig, {'cmd': 'volcancel', 'hold': hold}), {'ok': True, 'volume': 'owner', 'steps': 1})
         self.assertEqual(owner_answer(rig, {'cmd': 'voldown', 'hold': hold, 'n': 2})['said'], 'ended')
 
     def test_wall_clock_hold_ids_are_compared_by_equality_only(self):

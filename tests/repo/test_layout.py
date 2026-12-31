@@ -64,7 +64,8 @@ class TestLayout(unittest.TestCase):
         # A state without a baseline has nothing to be compared with, and a baseline without a state is never looked at.
         visual = TESTS / "visual"
         states = re.findall(r"player\.check\('([a-z0-9-]+)'", (visual / "states.spec.mjs").read_text(encoding="utf-8"))
-        windows = re.findall(r"\{ name: '([a-z]+)'", (visual / "playwright.config.mjs").read_text(encoding="utf-8"))
+        # The windows the states run in: a project with its own testMatch (the layout measure, #378) takes no pictures.
+        windows = re.findall(r"\{ name: '([a-z]+)'(?!, testMatch)", (visual / "playwright.config.mjs").read_text(encoding="utf-8"))
         self.assertTrue(states and windows)
         self.assertEqual(len(states), len(set(states)), "two states share one picture name")
         wanted = {f"tests/visual/baselines/{window}/{state}.png" for window in windows for state in states}

@@ -16,10 +16,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import player_paths
 import desktop
 import music
 
-LOCK = os.path.join(music.HERE, "cache", "worker.lock")
+LOCK = player_paths.WORKER_LOCK
 PASS_PAUSE_S = 10   # between two upkeep passes
 KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each check lists every process
 
@@ -184,6 +185,7 @@ def run():
     _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
     prepared_s = time.monotonic() - preparing
     _start_background_jobs(started)
+    updates.serving()   # pages can reach the worker now: the update moments count from here (#368)
     music.log(f"worker: database prepared in {prepared_s:.1f} s before the server started")
     check_keys = _keys_watch()
     check_keys()

@@ -10,6 +10,8 @@ metadata, so the keys thought nothing was playing).
 A page whose music sounds says so in each poll (`playing=1`) and with each track start (`sounding`). An update the
 listener asked for that restarts the worker waits for the end of the track while any page has sounded within
 PLAYED_FOR seconds (`playing`, updates.apply, issue #108).
+Whether any page has ever sounded to this worker, which open pages can say they are silent, and when the keys last
+sent a command decide the moments an automatic worker update applies (`updates.booting`, `updates.quiet`, #368).
 """
 import queue
 import threading
@@ -20,6 +22,8 @@ PLAYED_FOR = 60   # a page whose polls have not said its music sounds for this m
 
 _queues, _seen, _active = {}, {}, [None]
 _heard = {}   # page -> when its poll last said its music sounds
+_sounded = [False]   # when a page first said its music sounds to this worker (updates.booting); False until then
+_key = [0.0]         # when the keys last sent a command (updates.quiet)
 _lock = threading.Lock()
 
 
@@ -42,6 +46,7 @@ def sounding(pid):
     a track start."""
     with _lock:
         _heard[pid] = time.time()
+        _sounded[0] = _sounded[0] or _heard[pid]
 
 
 def playing():
@@ -49,6 +54,38 @@ def playing():
     now = time.time()
     with _lock:
         return any(now - t < PLAYED_FOR for t in _heard.values())
+
+
+def ever_sounded():
+    """True once any page has said its music sounds to this worker, even a page closed since."""
+    with _lock:
+        return bool(_sounded[0])
+
+
+def first_sound():
+    """When a page first said its music sounds to this worker (seconds since the epoch), or 0 (updates' history)."""
+    with _lock:
+        return _sounded[0] or 0
+
+
+def key_command():
+    """The keys sent a command (POST /api/cmd), a volume command included."""
+    with _lock:
+        _key[0] = time.time()
+
+
+def last_key():
+    """When the keys last sent a command; 0 when never."""
+    with _lock:
+        return _key[0]
+
+
+def open_pages():
+    """[(seconds since its last poll, whether it has ever said its music sounds)] for every open page. A page that
+    has never said so cannot tell a pause from music it does not report, so the updater treats it as sounding."""
+    now = time.time()
+    with _lock:
+        return [(now - t, p in _heard) for p, t in _seen.items() if now - t < SEEN_FOR]
 
 
 def set_active(pid):

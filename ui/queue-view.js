@@ -70,6 +70,14 @@ export function mount(host){
       }catch{return []}
     }))];
   }
+  // The same picture in the largest size its host offers under a known name, or null: YouTube Music gives 60 or 120 px
+  // files in its searches and the same address at 544 px elsewhere. The caller falls back to the stored one.
+  function sharperArtwork(url){
+    const large=url.replace(/^(https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/)(?:\w*default|hq720)\.jpg$/,'$1maxresdefault.jpg')
+      .replace(/^(https:\/\/(?:lh3|yt3)\.(?:googleusercontent|ggpht)\.com\/.+)=w(\d+)-h\2(?=-|$)/,(all,start,size)=>size<544?start+'=w544-h544':all)
+      .replace(/^(https:\/\/i1\.sndcdn\.com\/.+)-(?:large|t300x300|badge|small|tiny|mini)\.(jpg|png)$/,'$1-t500x500.$2');
+    return large===url?null:large;
+  }
   function showTrackArtwork(gallery,urls,width,height){
     const count=width<156||height<220?0:Math.min(3,Math.floor(width/144));
     const density=Math.max(1,window.devicePixelRatio||1);
@@ -82,15 +90,24 @@ export function mount(host){
       const image=document.createElement('img');
       image.setAttribute('alt','');image.setAttribute('decoding','async');
       image.setAttribute('loading','lazy');image.setAttribute('referrerpolicy','no-referrer');
+      let large=sharperArtwork(url);
+      const stored=()=>{ if(!large) return false; large=null; image.setAttribute('src',url); return true };
       image.onerror=()=>{
+        if(stored()) return;
         image.hidden=true;
         gallery.hidden=[...gallery.children].every(child=>child.hidden);
       };
       image.onload=()=>{
+        if(large&&image.naturalWidth<=120&&stored()) return;   // YouTube's grey picture for a still that does not exist
+        // A wide one is cut to 4:3 in the docked playlist, at most as large as its own height allows.
+        if(image.naturalWidth>image.naturalHeight*1.4){
+          image.dataset.wide='';
+          image.style.setProperty?.('--sharp-width',Math.min(image.naturalWidth,image.naturalHeight*4/3)/density+'px');
+        }
         image.style.maxInlineSize=image.naturalWidth/density+'px';
         image.style.maxBlockSize=image.naturalHeight/density+'px';
       };
-      image.setAttribute('src',url);
+      image.setAttribute('src',large||url);
       gallery.appendChild(image);
     }
   }
@@ -240,7 +257,7 @@ export function mount(host){
   // the status lasts. LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can be
   // measured the floor is two rows: 7 px above + a 23.2 px title line + 3 px margin + a 15.9 px clock row, rounded
   // up to 50, + 7 px below.
-  const LIST_EDGE_PX=7, LIST_SAYS_PX=57;
+  const LIST_EDGE_PX=7, LIST_SAYS_PX=57, ONE_COVER_PX=287;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
@@ -258,8 +275,20 @@ export function mount(host){
   // The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
   // time left, its rows go from the bottom as it shrinks (#112, fitCardRows below), and the cards below move up into
   // the room it frees.
+  // Issue #382: the current track's cover and media screens live in its card on the timeline and under the cards in
+  // the playlist (player.html #list-stage). Moving them reloads a playing video, so only a change of layout moves them.
+  function placeCurrentMedia(list){
+    const stage=$('list-stage'), info=$('track-current')?.querySelector?.('.track-info'), art=$('track-current-artwork'), screens=$('track-screens');
+    if(!stage||!info||!art||!screens) return;
+    if(list&&art.parentNode!==stage){ stage.appendChild(art); stage.appendChild(screens) }
+    else if(!list&&art.parentNode!==info){
+      const anchor=info.querySelector('.track-secondary');
+      info.insertBefore(art,anchor); info.insertBefore(screens,anchor);
+    }
+  }
   function layoutList(items){
     $('player-shell').dataset.layout='list';
+    placeCurrentMedia(true);
     view.listState={items};
     items.forEach(({n,phase})=>{
       const row=phase==='current'?$('track-current'):n.row;
@@ -355,9 +384,19 @@ export function mount(host){
       row.hidden=!shown;
       const px=height+'px';
       if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
-      if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
+      if(shown&&phase!=='current'&&(artwork||revealed)) showTrackArtwork(n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
       if(shown) shownCards.push([row,height]);
     });
+    // The current track's cover is on the stage under the cards (#382): one picture, no taller than the room from the
+    // stage's top to the bottom of the shell's content (above the volume scale), measured once every card has its
+    // height. ONE_COVER_PX keeps the gallery at one picture.
+    if(current){
+      const node=$('list-stage'), stage=node?.getBoundingClientRect?.(), shell=$('player-shell');
+      const bottom=(shell?.getBoundingClientRect?.().bottom??innerHeight)-(parseFloat(shell&&globalThis.getComputedStyle?.(shell)?.paddingBlockEnd)||0);
+      const room=stage?Math.max(0,Math.floor(bottom-stage.top)):0;
+      node?.style?.setProperty?.('--stage-room',room+'px');
+      showTrackArtwork($('track-current-artwork'),current.n.artwork,stage?Math.min(stage.width,ONE_COVER_PX):320,room);
+    }
     // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
     // of the last track would otherwise keep its rows hidden.
     if(noTrackRow&&!noTrackRow.hidden) shownCards.push([noTrackRow,noTrackHeight]);
@@ -486,7 +525,7 @@ export function mount(host){
     });
     for(const [key,n]of chartNodes){if(!keep.has(key)){n.g.remove();n.segment.remove();n.row?.remove();chartNodes.delete(key)}}
     if(host.listLayout()){ layoutList(items); view.chartTimeline=null; return }
-    delete $('player-shell').dataset.layout; view.listState=null;
+    delete $('player-shell').dataset.layout; view.listState=null; placeCurrentMedia(false);
     const total=items.reduce((sum,item)=>sum+item.seconds,0);
     const previous=view.chartTimeline?.items||[];
     // Fixed seconds-to-pixels, so resizing only shows or hides tracks; scaling starts when one track no longer fits.
@@ -522,6 +561,6 @@ export function mount(host){
     for(const [key,n] of chartNodes){ n.g.remove(); n.segment.remove(); n.row?.remove(); chartNodes.delete(key) }
     view.chartTimeline=null; view.listState=null;
   }
-  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, trackArtwork, trackCardShape, dispose,
+  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, sharperArtwork, trackArtwork, trackCardShape, dispose,
     remounted(){ fit() }};   // draw the queue again with the new code
 }

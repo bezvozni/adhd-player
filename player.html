@@ -166,7 +166,7 @@
 .screen-body{position:absolute;inset:0}
 .screen-label{position:absolute;left:6px;top:5px;padding:0 4px;border-radius:3px;background:#090909b3;font-size:9px;
   font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--track-accent,#bbb)}
-.screen-poster{position:absolute;inset:0;inline-size:100%;block-size:100%;object-fit:cover}
+.screen-poster{position:absolute;max-inline-size:none}
 .screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
 .track-screen[data-playing] .screen-frame{opacity:1}
 .track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
@@ -336,9 +336,26 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 .algo-bar>i[data-sign="-"]{background:#d99fa8}
 .algo-bar::after{content:"";position:absolute;left:50%;top:-1px;bottom:-1px;width:1px;background:#555}
 .algo-hit{color:#abc48e}.algo-miss{color:#d99fa8}
-#player-shell[data-layout="list"] #algo-panel{display:none}
-@container algo (max-height:110px){#algo-columns{display:none}}
-#bet-chart{display:block;width:100%;height:clamp(40px,min(64dvh,100dvh - 160px),530px);overflow:hidden}
+#algo-panel [data-cut]{display:none!important}   /* a line or row that does not fit whole (ui/algo-panel.js fitRows) */
+/* Issue #382: the docked playlist left three quarters of the window empty under its cards, and showed none of the
+   current track's media. There the room under the cards is the current track's stage: its media screens in one
+   column (ui/track-screens.js) take all of it; while it has none, its cover (never larger than the picture, so it
+   stays sharp) and under it the algorithm panel. The cards keep their room first; the stage and the panel take what
+   is left and give up when it is too small: with a long queue the cards take the whole room and the stage shows
+   nothing. The cover is never taller than the room (--stage-room, ui/queue-view.js): it is drawn smaller instead. */
+#player-shell[data-layout="list"]:has(#track-current[data-screens]) #algo-panel{display:none}
+#player-shell[data-layout="list"] #algo-columns{grid-template-columns:minmax(0,1fr)}
+.list-stage{display:none}
+#player-shell[data-layout="list"] .list-stage{display:flex;flex-direction:column;flex:none;min-block-size:0;margin-top:10px;overflow:clip}
+#player-shell[data-layout="list"]:has(#track-current[data-screens]) .list-stage{flex:1 1 0}
+.list-stage>.track-screens{display:block;flex:1 1 0;min-block-size:0}
+.list-stage>.track-artwork{flex:none;justify-items:start}
+.list-stage>.track-artwork:not([hidden]) img{block-size:auto;max-block-size:var(--stage-room,100dvh)!important;object-position:left top}
+/* A cover wider than 4:3 (a video's still) fills a 4:3 box, cut at its sides: at its own shape it left the window empty. */
+.list-stage>.track-artwork:not([hidden]) img[data-wide]{inline-size:min(100%,var(--stage-room,100dvh)*4/3,var(--sharp-width,100%));aspect-ratio:4/3;object-fit:cover;object-position:center}
+#player-shell:has(#track-current[data-screens]) .list-stage>.track-artwork,
+#player-shell:not(:has(#track-current[data-screens])) .list-stage>.track-screens{display:none!important}
+#bet-chart{display:block;width:100%;height:clamp(40px,max(64dvh,100dvh - 300px),100dvh - 160px);overflow:hidden}
 .chart-axis{stroke:#333;stroke-width:1}.chart-axis-label{fill:#aaa;font-size:10px}
 .bet-column{fill-opacity:.72}.bet-bar[data-phase="current"] .bet-column{fill-opacity:1}
 .bet-value{font-size:11px;font-variant-numeric:tabular-nums;text-anchor:middle;paint-order:stroke;stroke:#090909;stroke-width:2.5px}
@@ -404,6 +421,9 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 </div>
 <small id="loading"></small>
 </section>
+<!-- Issue #382: in the docked playlist the current track's media screens, or its cover, take the room under the cards
+     (ui/queue-view.js placeCurrentMedia moves them here and back to the card on the timeline). -->
+<section id="list-stage" class="list-stage" aria-label="The current track's media"></section>
 <section id="algo-panel" aria-label="How the player picks tracks" aria-live="off" hidden>
 <p id="algo-summary"></p>
 <div id="algo-columns">
@@ -464,16 +484,55 @@ function platformLink(url,platform,label){
     return `<a href="${attr(u.href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
   }catch(error){ return text }
 }
-async function api(path, body){
+async function api(path, body, signal){
   if(!LIVE.alive()&&path!=='/api/event') throw new Error('replaced by a newer page');
   const response=await fetch(path, body?{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)
-  }:{});
+  }:signal?{signal}:{});
   if(!response.ok) throw new Error('HTTP '+response.status);
   return response.json();
 }
+
+/* ---- the window's own reads share one connection (#364) ----
+   Chromium opens at most six connections to the worker, and the worker answers one request per connection. The long
+   polls (/api/cmd, /api/volume/state) always hold two and the live-host's /api/ui-version check often a third, while
+   /api/next, the event chain and the audio fetch (#346) each need theirs when they need it. The blocks' and the
+   diagnostics' reads (ui-blocks, stats, jev-usage, track-media, resources, the dev panel) only refresh what the window
+   shows, so they take turns on one connection, in the order asked: with a slow worker they once wanted four
+   connections between them. The current track's media read goes to the front (its lyrics and notes show while it
+   plays). A read that has not finished BACKGROUND_TURN_MS after its turn began is aborted, which frees its connection
+   too. A request that sends something (a click) does not wait for a turn. Each caller keeps one read open at a time. */
+const BACKGROUND_TURN_MS=20000;
+const backgroundQueue=[];
+let backgroundBusy=false;
+// ask(signal): the read, given an AbortSignal to pass to fetch (none where the page has no AbortController).
+function background(ask,first=false){
+  return new Promise((resolve,reject)=>{
+    const job={ask,resolve,reject};
+    if(first) backgroundQueue.unshift(job); else backgroundQueue.push(job);
+    nextBackground();
+  });
+}
+function nextBackground(){
+  if(backgroundBusy||!backgroundQueue.length) return;
+  backgroundBusy=true;
+  const job=backgroundQueue.shift(), control=typeof AbortController==='function'?new AbortController():null;
+  let over=false;
+  const finish=()=>{ if(over) return; over=true; clearTimeout(timer); backgroundBusy=false; nextBackground() };
+  const timer=setTimeout(()=>{ control?.abort(); finish() },BACKGROUND_TURN_MS);
+  Promise.resolve().then(()=>job.ask(control?.signal)).then(job.resolve,job.reject).finally(finish);
+}
+// The track screens' first read for the track on show goes first; its later reads (lyrics still being looked up)
+// wait their turn like the others, so the other panels keep half the slot no more.
+let mediaFirstFor='';
+function mediaOfShown(path){
+  const shown=shownTrack(), v=new URL(path,'http://localhost/').searchParams.get('v');
+  if(!shown||v!==shown.videoId||v===mediaFirstFor) return false;
+  mediaFirstFor=v; return true;
+}
+function backgroundApi(path,body,first=false){ return body?api(path,body):background(signal=>api(path,undefined,signal),first) }
 
 /* ---- dev mode: the diagnostics show with ?dev, never for a guest ---- */
 function applyMode(){ const on = !GUEST && DEV_PANELS;
@@ -560,7 +619,7 @@ function renderPlaybackProgress(pos,dur){
 function primeQueue(){
   if(!LIVE.alive()) return;
   const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
-  B.local.prime([cur,...q.slice(0,depth),...(exploration||[])]);
+  B.local.prime([cur,...visibleQueue().filter(t=>t.videoId!==cur?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[])]);   // the next on show first (#379)
 }
 // Keep the last few confirmed reactions in this window. A new listener can
 // change direction immediately even while the next server ranking is pending.
@@ -637,6 +696,14 @@ function refreshSingleNext(tracks, options, announced){
   })].slice(0,selection.discovery_reserve??Infinity);
 }
 let refillPending=null, refillRequest='', settledTrack=null, refillTiming=null;
+// The tracks this page played last, sent with /api/next so the worker leaves them out even before it has recorded
+// their starts (#392). The page no longer waits for its whole event chain before it asks: on a busy worker each event
+// takes seconds, and after a few quick skips the page asked so late that it had nothing left to switch to.
+const recentPlayed=[], RECENT_SENT=30, EVENT_WAIT_MS=1000;
+function notePlayed(t){
+  const at=recentPlayed.indexOf(t.videoId); if(at>=0) recentPlayed.splice(at,1);
+  recentPlayed.push(t.videoId); if(recentPlayed.length>RECENT_SENT) recentPlayed.shift();
+}
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
 // the audio element and the worker are shared with the newer page, so retired code stops at every point where it
@@ -646,12 +713,17 @@ function refill(){
   if(GUEST) return refillGuest();
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
-  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(anchor?'&v='+encodeURIComponent(anchor):'');
+  const recent=recentPlayed.filter(id=>id!==anchor).map(encodeURIComponent).join(',');
+  const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(recent?'&recent='+recent:'')+
+    (anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
   const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
   refillPending=(async()=>{
-    if(eventDelivery) await eventDelivery;
+    if(eventDelivery){
+      let timer; await Promise.race([eventDelivery,new Promise(resolve=>{ timer=setTimeout(resolve,EVENT_WAIT_MS) })]);
+      clearTimeout(timer);
+    }
     timing.asked=performance.now(); silenceWaited('event',timing.began,timing.asked);
     if(!LIVE.alive()) return;
     let data;
@@ -775,14 +847,14 @@ async function refreshDev(){
   try{
     const track=cur, details=$('dev').open;
     if(track && (details || !W)){
-      const why=await api('/api/track?v='+encodeURIComponent(track.videoId));
+      const why=await backgroundApi('/api/track?v='+encodeURIComponent(track.videoId));
       if(cur===track) W=why;
     }
     if(details){
-      S=await api('/api/stats');
+      S=await backgroundApi('/api/stats');
       downloadState=null;
     }else if(track && queueVisible()){
-      const progress=await api('/api/downloads');
+      const progress=await backgroundApi('/api/downloads');
       if(Array.isArray(progress?.download_progress)) downloadState=progress;
     }
     fit();
@@ -806,19 +878,19 @@ function renderSelectionLab(){ callBlock('selection-lab','render') }
    the refill around it carry on (issue #168). ---- */
 const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
-    guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
+    guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>backgroundApi(...a),
     cur:()=>shownTrack(), selection:()=>selection}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>shownPlayback(), selection:()=>selection,
     choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
     queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),
     visibleQueue:()=>shownQueue(), listLayout:()=>listLayout()}),
-  'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
+  'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>backgroundApi(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
   'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
   // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
-  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(path,body)=>backgroundApi(path,body,mediaOfShown(path)), now:()=>Date.now(),
     position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
@@ -860,13 +932,14 @@ async function loadBlock(name,version){
 // Load what is missing or changed. The worker says which version of each block it has (/api/ui-blocks).
 // One check at a time (#103): an unanswered check holds one of the browser's six connections to the worker, which the
 // next track's audio needs, so a tick while one is pending is skipped. A change pushed meanwhile is checked after it.
+// The check takes its turn with the window's other reads (#364).
 let blocksChecking=false, blocksPushed=false;
 async function checkBlocks(pushed){
   if(!LIVE.alive()) return;
   if(blocksChecking){ if(pushed===true) blocksPushed=true; return }
   blocksChecking=true; blocksPushed=false;
   let versions=null;
-  try{ const r=await fetch('/api/ui-blocks',{cache:'no-store'}); if(r.ok) versions=await r.json() }catch{}
+  try{ versions=await background(async signal=>{ const r=await fetch('/api/ui-blocks',signal?{cache:'no-store',signal}:{cache:'no-store'}); return r.ok?await r.json():null }) }catch{}
   finally{ blocksChecking=false }
   if(!LIVE.alive()) return;
   for(const name of Object.keys(BLOCK_HOSTS)){
@@ -1058,6 +1131,22 @@ function closeSilence(ended){
     storage:loaded?s.storage:undefined,seek:loaded?s.seek:undefined,
     tries:s.tries,empty:s.empty,failed:s.failed,fail:s.fail||undefined,skips:s.skips}));
 }
+// A track that had sounded and then stood still waiting for its audio (#371): one record when it sounds again
+// ('playing') or is left first (a skip, a pause, its end or a failure), so the worker log shows the stall the listener
+// heard. A pause of a seek is not a stall, nor is a wait shorter than STALL_MIN_MS.
+const STALL_MIN_MS=200;
+function stallBegan(a){
+  if(GUEST||PREVIEW||!Number.isFinite(a.soundedAt)||a.seeking||Number.isFinite(a.stallFrom)) return;   // as start records
+  a.stallFrom=performance.now(); a.stallAt=a.currentTime;
+}
+function stallEnded(a,videoId,ended){
+  const from=a.stallFrom; if(!Number.isFinite(from)) return;
+  a.stallFrom=null;
+  const ms=performance.now()-from;
+  if(!LIVE.alive()||ms<STALL_MIN_MS) return;
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'stall',v:videoId,ended,stall_ms:Math.round(ms),
+    at_ms:Math.round((Number(a.stallAt)||0)*1000),after_ms:Math.round(from-a.soundedAt),held:!!a.held}));
+}
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
@@ -1109,18 +1198,80 @@ class AudibleTime {
   }
 }
 let audibleTime=null;
-B.local={audio:null, files:new Map(), generation:0,
+/* Whole tracks in memory (issue #346). A paused preload element does not keep its bytes: the browser suspends it after
+   about 15 s and its media cache drops all but the first 32 KiB, while readyState still reads "ready". Played, such a
+   track sounded for a second, asked the worker for the rest and waited behind the page's own requests for one of the
+   browser's six connections to the worker: 12-23 s of silence. So the page fetches every track it prepares whole, one
+   at a time in the order prime() names them, and plays it from a blob: URL. Once a track is held, starting it asks
+   nothing of the network. A track to start that is not held yet plays at once from the worker's address, as before
+   #346, and its whole-file fetch stops: waiting for the bytes made a skip take seconds while the worker was busy
+   (#379). The next track on show is fetched right after the current one, so a skip usually finds it held. A file
+   over HOLD_MAX, or one the worker does not answer whole, plays from the worker's address too; a failure there reads
+   as today. Flags on the element, so they travel with it to a newer page generation: holdUrl (to fetch), held (src
+   is the blob), streaming (src is the worker's address). An element is given its src only once,
+   so the playing track's source never changes (H9). Past HOLD_BUDGET held in all, a further file streams too. */
+const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
+const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
+B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map(),
   prime(tracks){
     if(!LIVE.alive()) return;   // it would unload the newer page's track (issue #93)
     tracks=[...tracks,altxGesture?.snapshot.cur,handoff?.track].filter(Boolean);
     const wanted=new Set([cur?.videoId,...tracks.filter(Boolean).map(t=>t.videoId)]);
-    for(const [id,a] of this.files){ if(!wanted.has(id)){ a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id) } }
+    for(const [id,a] of this.files){ if(!wanted.has(id)) this.drop(id,a) }
     for(const t of tracks.filter(Boolean)){
       if(!t.audio_url||this.files.has(t.videoId)) continue;
-      const a=new Audio(); a.preload='auto'; a.src=t.audio_url; a.volume=gainLinear(); a.primedAt=performance.now();
+      const a=new Audio(); a.preload='auto'; a.volume=gainLinear(); a.primedAt=performance.now();
       this.wire(a,t.videoId);
-      this.files.set(t.videoId,a); a.load();
+      this.files.set(t.videoId,a);
+      if(HOLD) a.holdUrl=t.audio_url;   // pump() fetches it
+      else{ a.src=t.audio_url; a.load() }
     }
+    this.order=tracks.map(t=>t.videoId);
+    this.pump();
+  },
+  drop(id,a){
+    this.fetching.get(id)?.abort(); this.fetching.delete(id);
+    a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id);
+    if(a.blobUrl){ URL.revokeObjectURL(a.blobUrl); a.blobUrl=null; a.held=false }
+  },
+  // The next fetch: one at a time, in prime()'s order. The current track and the next on show (the first two that
+  // prime() names) do not wait behind a later track's fetch: that one stops and comes again later (#379). A fetch that
+  // began for one of those two is never stopped for another (control.first), so a queue whose top flips back and
+  // forth cannot keep restarting them; only drop() and stream() end it.
+  pump(){
+    if(!HOLD||!LIVE.alive()||this.starting) return;
+    const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
+    if(!next||this.fetching.has(next)) return;
+    if(this.fetching.size&&!this.order.slice(0,2).includes(next)) return;
+    for(const [id,control] of this.fetching) if(!control.first){ control.abort(); this.fetching.delete(id) }
+    if(!this.fetching.size) this.hold(next,this.files.get(next));
+  },
+  // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379).
+  stream(a){
+    for(const [id,file] of this.files) if(file===a){ this.fetching.get(id)?.abort(); this.fetching.delete(id) }
+    a.streaming=true; a.src=a.holdUrl; a.load();
+    this.pump();
+  },
+  async hold(id,a){
+    const control=new AbortController(); this.fetching.set(id,control);
+    control.first=this.order.slice(0,2).includes(id);
+    let blob=null;
+    try{
+      const response=await fetch(a.holdUrl,{signal:control.signal});
+      const size=Number(response.headers.get('Content-Length'));
+      const total=[...this.files.values()].reduce((sum,file)=>sum+(file.held?file.heldBytes:0),0);
+      if(response.ok&&response.status===200&&size>0&&size<=HOLD_MAX&&total+size<=HOLD_BUDGET){
+        blob=await response.blob();
+        if(blob.size!==size) blob=null;   // a cut answer is not the file
+      }else response.body?.cancel?.().catch(()=>{});   // the element asks for it itself
+    }catch(error){ blob=null }
+    if(this.fetching.get(id)===control) this.fetching.delete(id);
+    // Aborted: the track was dropped, or a newer page fetches it itself (#93).
+    if(control.signal.aborted||!LIVE.alive()||this.files.get(id)!==a||a.held||a.streaming) return;
+    if(blob){ a.blobUrl=URL.createObjectURL(blob); a.held=true; a.heldBytes=blob.size; a.src=a.blobUrl }
+    else{ a.streaming=true; a.src=a.holdUrl }   // as before #346: the worker's address, and its errors
+    a.load();
+    this.pump();
   },
   // Listeners of one audio file. A newer page generation wires the same playing files again (liveAdopt).
   wire(a,videoId){
@@ -1134,33 +1285,41 @@ B.local={audio:null, files:new Map(), generation:0,
       a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport() } else if(left()) updateTransport() });
       a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
       a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume(); volumeAudio(a,t.videoId,'seeked') });
-      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false } volumeAudio(a,t.videoId,'waiting') });
+      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false; stallBegan(a) } volumeAudio(a,t.videoId,'waiting') });
       for(const name of ['ratechange','volumechange']) a.addEventListener(name,()=>{
         if(active()){ audibleTime.stop(); audibleTime.resume() }
       });
       a.addEventListener('playing',()=>{
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
-        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun() }
+        stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
+        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now() }
       });
       a.addEventListener('pause',()=>{
+        stallEnded(a,t.videoId,'left');
         if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false'; showQueueLine() }
         else if(left()&&a.paused) leftStopped();
         volumeAudio(a,t.videoId,'paused');
       });
-      a.addEventListener('ended',()=>{ volumeAudio(a,t.videoId,'gone'); if(active()&&a.ended) ended(); else if(left()&&a.ended) leftStopped() });
-      a.addEventListener('emptied',()=>volumeAudio(a,t.videoId,'gone'));
-      a.addEventListener('error',()=>{ volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
+      a.addEventListener('ended',()=>{ stallEnded(a,t.videoId,'left'); volumeAudio(a,t.videoId,'gone'); if(active()&&a.ended) ended(); else if(left()&&a.ended) leftStopped() });
+      a.addEventListener('emptied',()=>{ stallEnded(a,t.videoId,'left'); a.soundedAt=undefined; volumeAudio(a,t.videoId,'gone') });
+      a.addEventListener('error',()=>{ stallEnded(a,t.videoId,'left'); volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
   },
   load(t){ if(!LIVE.alive()) return;
-    loadSilence(this.files.get(t.videoId),t);
-    this.prime([t,...q.slice(0,5),...(exploration||[])]);
+    const before=this.files.get(t.videoId);
+    loadSilence(before,t);
+    if(HOLD&&before&&before!==handoff?.audio&&(before.preloadFailed||before.error)) this.drop(t.videoId,before);   // fetched afresh
+    this.starting=true;   // the track to start is not fetched only to stop at play()
+    try{ this.prime([t,...visibleQueue().filter(n=>n.videoId!==t.videoId).slice(0,1),...q.slice(0,5),...(exploration||[])]) }
+    finally{ this.starting=false }
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
-    if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause(); this.audio=a;   // the track left by a skip sounds on (#100)
+    if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause();
+    this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
-    if(a.preloadFailed||a.error){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
+    if(!HOLD&&(a.preloadFailed||a.error)){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
-    a.currentTime=0; this.applyStart(); this.play(); },
+    if(a.currentTime) a.currentTime=0;   // a seek even at 0 makes the element wait (#346)
+    this.applyStart(); this.play(); this.pump(); },
   applyStart(){
     const s=this.startSeek;
     if(!s||s.applied||s.audio!==this.audio||s.track!==cur||!Number.isFinite(s.fraction)||s.fraction<=0||s.fraction>=1) return;
@@ -1171,6 +1330,7 @@ B.local={audio:null, files:new Map(), generation:0,
   play(){
     if(emergencyPaused) return;
     const a=this.audio; if(!a) return;
+    if(a.holdUrl&&!a.held&&!a.streaming) this.stream(a);   // not held yet: it starts now, from the worker (#379)
     const generation=++this.generation; a.playGeneration=generation;
     a.play().catch(error=>{
       if(!LIVE.alive()||this.audio!==a||this.generation!==generation||error?.name==='AbortError') return;
@@ -1187,7 +1347,8 @@ B.local={audio:null, files:new Map(), generation:0,
   pause(){
     audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
     // The track left by a skip sounds on until the next one sounds or the listener stops it (issue #100).
-    ++this.generation; this.startSeek=null; if(this.audio!==handoff?.audio) this.audio?.pause(); started=false; showQueueLine();
+    ++this.generation; this.startSeek=null;
+    if(this.audio!==handoff?.audio) this.audio?.pause(); started=false; showQueueLine();
     $('player-shell').dataset.playing=handoff?'true':'false';
   },
   pos(){ return this.audio?.currentTime||0 },
@@ -1284,10 +1445,11 @@ const STUCK_START_MS=8000, STUCK_RECHECK_MS=2000;
 let stuckTimer=null;
 const putBack=new Set();   // queue keys of the stuck tracks put back once on this page
 function watchStuck(version,ms=STUCK_START_MS){ clearTimeout(stuckTimer); stuckTimer=setTimeout(()=>giveUpStuck(version),ms) }
-// readyState 3 (HAVE_FUTURE_DATA) or more: this prepared track would start at once.
+// This prepared track would start at once: its whole file is in memory (#346). readyState cannot tell: it still reads
+// 3 or 4 after the browser dropped the bytes of a paused element. Without a held copy (HOLD off) it is all there is.
 function bufferedFile(t){
   const a=t&&B.local.files.get(t.videoId);
-  return !!a&&a!==B.local.audio&&a.readyState>=3&&!a.preloadFailed&&!a.error;
+  return !!a&&a!==B.local.audio&&!a.preloadFailed&&!a.error&&(a.holdUrl?!!a.held:a.readyState>=3);
 }
 function giveUpStuck(version){
   stuckTimer=null;
@@ -1442,7 +1604,7 @@ async function play(){
     if(silence) silence.empty++;
     retryPlay(); return;
   }
-  picked.add(queueKey(cur));
+  picked.add(queueKey(cur)); notePlayed(cur);
   // A replay of the track left restarts its own file, so that track stops here.
   if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
   nameSilence();
@@ -1828,10 +1990,13 @@ LIVE.handover=()=>{
   // Finish the gesture first: the host tries again a second later. So it does while a skip waits for the next track
   // to sound (issue #100): the track left plays on meanwhile, and only one generation may stop it.
   if(altxGesture||altxTransition||handoff) return null;
+  // The newer page fetches what is not held yet itself (#346): this page's fetches would hold connections for nothing.
+  for(const control of B.local.fetching.values()) control.abort();
+  B.local.fetching.clear();
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -1851,6 +2016,7 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;
@@ -1860,12 +2026,19 @@ function liveAdopt(s){
   moodReactions.push(...s.moodReactions);
   Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});
   for(const [id,a] of B.local.files) B.local.wire(a,id);
+  // The older page's fetches end with it (#93): this page fetches what is not held yet, the track to start first.
+  B.local.order=[...B.local.files.keys()];   // primeQueue() orders them again
+  const waited=B.local.audio?.wantPlay?B.local.audio:null;   // an older page (#363) left it waiting for its bytes
+  for(const a of B.local.files.values()) a.wantPlay=false;
   adoptVolume(s);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
   else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
+  // A track the older page left waiting for its bytes starts now, from the worker (#379); then the fetches go on.
+  if(X&&waited&&!emergencyPaused&&waited.paused) B.local.play();
+  B.local.pump();
   // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, the
   // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
   // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the

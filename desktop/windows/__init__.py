@@ -6,6 +6,8 @@ Master volume is read and set through pycaw (volume.py). Autostart: the exe writ
 (exe/Shell.cs) and turns the old Task Scheduler entry off (exe/Migrate.cs); install-startup.ps1 registers that
 Task Scheduler entry for running the worker from a checkout.
 """
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +18,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]                                  # the player checkout
 TOOLS = Path(os.environ.get("MUSIC_TOOLS") or ROOT.parents[1] / "tools")  # shared tools; the .exe sets MUSIC_TOOLS
 KEYS_SCRIPT = HERE / "hotkeys" / "keys.py"
+KEYS_CODE = (KEYS_SCRIPT, HERE / "volume.py")             # the code the keys process runs (keys.py imports volume.py)
+KEYS_STAMP = ROOT / "cache" / "keys-code.json"          # the keys write here which code they started with (#339)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
@@ -98,24 +102,33 @@ def ensure_hotkeys(log=print):
     try:
         import psutil
         running = False
-        code_at = keys_code_time()
-        for p in psutil.process_iter(["name", "cmdline", "create_time"]):
-            line = [c or "" for c in p.info["cmdline"] or []]
-            name = (p.info["name"] or "").lower()
-            if name.startswith("autohotkey") and any(c.endswith("two-keys.ahk") for c in line):
-                p.terminate()
-                log("worker: stopped the old AutoHotkey keys")
-            elif name.startswith("python") and any(os.path.normcase(c) == os.path.normcase(str(KEYS_SCRIPT)) for c in line):
-                if stale_keys(p.info.get("create_time"), code_at):
-                    # An update changed the keys' code: the running copy would keep the old behaviour forever.
+        code_at, stamp = keys_code_time(), keys_stamp()
+        for p in psutil.process_iter():
+            # One process at a time (#359): psutil turns only AccessDenied and ZombieProcess into a missing value, and
+            # a process whose memory cannot be read (WinError 87 from ReadProcessMemory: one that is exiting, or a
+            # protected one) raises OSError. Inside process_iter(attrs) that ended the whole scan, so the keys were
+            # never found, started or restarted while such a process existed.
+            try:
+                p.info = p.as_dict(attrs=["name", "cmdline", "create_time"])
+                line = [c or "" for c in p.info["cmdline"] or []]
+                name = (p.info["name"] or "").lower()
+                if name.startswith("autohotkey") and any(c.endswith("two-keys.ahk") for c in line):
                     p.terminate()
-                    try:
-                        p.wait(5)
-                    except Exception:
-                        pass
-                    log("worker: player keys code changed — restarting them")
-                else:
-                    running = True
+                    log("worker: stopped the old AutoHotkey keys")
+                elif name.startswith("python") and any(os.path.normcase(c) == os.path.normcase(str(KEYS_SCRIPT))
+                                                       for c in line):
+                    if keys_outdated(p, code_at, stamp):
+                        # An update changed the keys' code: the running copy would keep the old behaviour forever.
+                        p.terminate()
+                        try:
+                            p.wait(5)
+                        except Exception:
+                            pass
+                        log("worker: player keys code changed — restarting them")
+                    else:
+                        running = True
+            except (psutil.Error, OSError):
+                continue                        # gone, or unreadable: it is neither the keys nor the old script
         if running:
             return False
         subprocess.Popen([pythonw(), "-X", "utf8", "-B", str(KEYS_SCRIPT)], cwd=str(ROOT),
@@ -128,14 +141,50 @@ def ensure_hotkeys(log=print):
 
 
 def keys_code_time():
-    """Newest change to the code the key process runs (keys.py and the volume module it imports)."""
+    """Newest change to the files of the code the key process runs (keys.py and the volume module it imports). The
+    worker looks again at once when it moves (worker._keys_watch); whether the keys restart is keys_outdated's call."""
     times = []
-    for path in (KEYS_SCRIPT, Path(__file__).with_name("volume.py")):
+    for path in KEYS_CODE:
         try:
             times.append(path.stat().st_mtime)
         except OSError:
             pass
     return max(times, default=0)
+
+
+def keys_code_id(paths=None):
+    """What the keys' code says, not when its files were written: a new exe's unpack writes every file anew (and
+    updates.write_tree did until #397), so a file time moves while the code stays the same (#339). keys.py code_id()
+    reads the same files the same way."""
+    digest = hashlib.sha256()
+    for path in KEYS_CODE if paths is None else paths:
+        try:
+            digest.update(Path(path).read_bytes())
+        except OSError:
+            pass
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def keys_stamp(path=None):
+    """What the running keys wrote when they started: {"pid", "parent", "code"}, or {} (none yet, or keys from before
+    #339, which write none)."""
+    try:
+        stamp = json.loads(Path(KEYS_STAMP if path is None else path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return stamp if isinstance(stamp, dict) and isinstance(stamp.get("code"), str) and stamp["code"] else {}
+
+
+def keys_outdated(process, code_at, stamp):
+    """Does this keys process run older code than the files hold now? When the stamp is this process's (or its
+    parent's: a venv's pythonw.exe is a launcher that runs the real interpreter as its child, with the same command
+    line), the code it started with decides, so an update that leaves keys.py and volume.py as they were leaves the
+    keys alone (#339). Without such a stamp, the file times do: started before its code's files last changed."""
+    pid = getattr(process, "pid", None)
+    if stamp and isinstance(pid, int) and pid in (stamp.get("pid"), stamp.get("parent")):
+        return stamp["code"] != keys_code_id()
+    return stale_keys(process.info.get("create_time"), code_at)
 
 
 def stale_keys(started, code_at):

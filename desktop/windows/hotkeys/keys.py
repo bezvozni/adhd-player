@@ -38,8 +38,10 @@ that stops repeating for 1.1 s is forgotten, and taken up again, without a tap, 
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
+cache/keys.log gets one line per tap, pause, and hold start and end, with the worker's answer and how long it took (#340).
 """
 import collections
+import hashlib
 import http.client
 import itertools
 import json
@@ -79,7 +81,13 @@ NO_PAGE = "no player page open"
 SAID = {"raised": LOUDER, "at_level": AT_LEVEL, "silent": NO_MUSIC, "no_level": AT_LEVEL, "no_room": NO_ROOM,
         "windows_unknown": None}
 REFUSED = "refused"                    # what post() returns when nothing listens on the worker's port
+DROPPED = "dropped"                    # Sender's reply for a voldown it dropped as stale: it never went out
 ANSWER_S = 4                           # Windows takes a second or more to refuse a connection to a closed port
+# A hold's end line waits for the answer to its volcancel, which comes after the answers to its voldowns (one thread
+# sends them in order). Ahead of it there may be a voldown on its way and earlier holds' volcancels, each up to
+# ANSWER_S, so the wait runs from the last answer the keys read: while answers keep coming, the worker is working
+# through that queue.
+END_WAIT_MS = 2 * ANSWER_S * 1000 + 1000
 MISSED_TICKS = 2                       # ticks in a row the real keyboard shows a key up before it is forgotten
 # A held key repeats (only the key pressed last), and the helper hands the repeats over too. With the usual keyboard
 # settings the first repeat comes within 1 s and the next ones faster, so a handed key the keys cannot read on the
@@ -101,6 +109,8 @@ CTRL_KEYS = (0xA2, 0xA3)               # VK_LCONTROL, VK_RCONTROL
 HELPER = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ADHD Player keys" / "ADHDPlayerKeys.exe"
 HELPER_TASK, HELPER_TITLE = "ADHD Player keys", "ADHD Player keys helper"
 HELPER_EVERY_MS, HELPER_REST_MS = 15000, 3600000
+KEYS_LOG = ROOT / "cache" / "keys.log"
+LOG_MAX_BYTES = 1024 * 1024            # keys.log moves to keys.log.1 at this size, as cache/volume.log does
 
 
 def settings_path():
@@ -218,22 +228,82 @@ def lowers_here(outcome):
     return isinstance(outcome, dict) and outcome.get("volume") != "owner"
 
 
+def answer_text(outcome, volume=False):
+    """The worker's answer to a command, for a keys.log line (#340): what a key that "does nothing" was told. volume:
+    a volume command, whose answer also says whether the worker's volume module took it."""
+    if outcome is REFUSED:
+        return "no worker"
+    if outcome is None:
+        return "no answer"
+    if not outcome:
+        return "an empty or unreadable answer"      # post(): an empty body, no JSON, or not a JSON object
+    if outcome.get("error") and not outcome.get("ok"):
+        text = f"error {str(outcome['error'])[:80]}"
+    elif isinstance(outcome.get("said"), str):
+        text = f"said {outcome['said'][:40]}"
+    else:
+        text = "ok"
+    if volume and outcome.get("volume") != "owner":
+        text += ", no volume module"
+    return text
+
+
+TAPS = {"volup": "tap volume", "altx": "tap skip", "pausetoggle": "pause"}    # the commands logged one line each
+UNANSWERED = object()                  # hold_text: the volcancel got no reply within END_WAIT_MS
+
+
+def hold_text(lowering, cancelled=UNANSWERED):
+    """The line for a hold that has ended, once the worker answered its volcancel (cancelled) or END_WAIT_MS passed:
+    how long the key was held, what the worker answered to the voldowns (a voldown the Sender dropped as stale was
+    never sent), how many the volume module took (said "lowering"), and the steps it moved Windows down by, which the
+    answer to the volcancel tells ("steps"; an older worker does not)."""
+    parts = [f"{lowering['n']} voldown sent"]
+    if lowering["dropped"]:
+        parts.append(f"{lowering['dropped']} of them dropped as stale")
+    parts.append(f"{lowering['answered']} answered")
+    if lowering["silent"]:
+        parts.append(f"{lowering['silent']} no answer")
+    if lowering["refused"]:
+        parts.append(f"{lowering['refused']} no worker")
+    taken = f"{lowering['taken']} taken by the volume module"
+    steps = cancelled.get("steps") if isinstance(cancelled, dict) else None
+    if isinstance(steps, int) and not isinstance(steps, bool):
+        taken += f" ({steps} steps down)"
+    parts.append(taken)
+    line = (f"hold volume {lowering['id']} ended after {round(lowering['ended'] - lowering['since'])} ms: "
+            + ", ".join(parts) + f", slowest answer {lowering['slowest']} ms")
+    if cancelled is UNANSWERED:
+        line += "; volcancel not answered"
+    elif not isinstance(cancelled, dict):
+        line += f"; volcancel: {answer_text(cancelled)}"
+    if lowering["here"]:
+        line += f"; the keys lowered Windows {lowering['steps']} steps themselves"
+    return line
+
+
 class Keys:
     """The key logic alone, driven by key events and a clock, so it can be tested anywhere. It calls
     send(body, reply=None) (a command to the worker; reply(outcome) later, from any thread, with post()'s outcome),
     volume() / set_volume(level) (only while a hold lowers Windows itself), show(text, fraction) / hide() (the corner
     label), save(keys), peek() / unpeek() (show the player window for a moment / put it back as it was), held(vk)
-    (whether the real keyboard holds a key now; None trusts the key events alone) and log(line)."""
+    (whether the real keyboard holds a key now; None trusts the key events alone), log(line) and clock() (ms, for how
+    long the worker took to answer; the same clock as the events' `now` in run()). Every tap and pause leaves one log
+    line with the worker's answer and how long it took; a hold leaves one when it starts and one when it ends (#340)."""
 
     def __init__(self, keys, *, send, volume, set_volume, show, hide, save, peek=lambda: None, unpeek=lambda: None,
-                 held=None, hold_ids=None, log=lambda line: None):
+                 held=None, hold_ids=None, log=lambda line: None, clock=None):
         self.vol, self.skip = keys
         self.send, self.volume, self.set_volume = send, volume, set_volume
         self.show, self.hide, self.save, self.log = show, hide, save, log
         self.peek, self.unpeek = peek, unpeek
         self.down, self.tap, self.down_at = set(), set(), {}
         self.holding, self.hold_at = False, 0
-        self.lowering = None                    # the hold that lowers: {id, n (voldowns sent), here, last}
+        # the hold that lowers: {id, n (voldowns sent), here, last, and for its log line: since, ended, answered (a
+        # dict came), silent (no answer), refused (no worker), taken (said "lowering"), slowest (ms), steps (the keys'
+        # own steps, lowering here)}
+        self.lowering = None
+        self.ending = {}                        # hold id -> a hold that has ended, until its volcancel is answered
+        self.last_reply = 0                     # when the keys last read an answer to any command (END_WAIT_MS)
         self.paused_by_hold = False
         self.assigning, self.assigned = False, []
         self.handed = set()                     # presses from the administrator helper, until both keys are up
@@ -242,7 +312,8 @@ class Keys:
         # (key, down_at, "tap" / "hold" / None, by the repeat rule): the latest key, just forgotten (see _resume)
         self.lost = None
         self.hold_ids = hold_ids or itertools.count(int(time.time() * 1000))   # unique across restarts too
-        self.replies = collections.deque()      # (what, outcome) from the sending threads, taken on the next tick
+        self.replies = collections.deque()      # (what, outcome, ms) from the sending threads, taken on the next tick
+        self.clock = clock or (lambda: time.monotonic() * 1000)
         self.said_until = 0                     # when the label with the answer to a tap goes
 
     def key_down(self, vk, now, handed=False):
@@ -352,8 +423,13 @@ class Keys:
         """Every ~30 ms: the worker's answers, keys whose release never came, a mouse button held with the volume key,
         the label with the answer to a tap, hold-to-lower, hold-to-pause and the reassign countdown."""
         while self.replies:
-            what, outcome = self.replies.popleft()
-            self._answered(what, outcome, now)
+            what, outcome, ms = self.replies.popleft()
+            self.last_reply = now
+            self._answered(what, outcome, now, ms)
+        for hold, ended in list(self.ending.items()):
+            if now >= max(ended["ended"], self.last_reply) + END_WAIT_MS:
+                del self.ending[hold]
+                self.log(hold_text(ended))
         self._check_held(now)
         self._check_repeats(now)
         if (self.held is not None and self.vol in self.down and (self.vol in self.tap or self.lowering)
@@ -371,7 +447,7 @@ class Keys:
                 and now - self.down_at.get(self.skip, now) >= PAUSE_HOLD_MS):
             self.tap.discard(self.skip)
             self.paused_by_hold = True
-            self.send({"cmd": "pausetoggle"})
+            self.send({"cmd": "pausetoggle"}, reply=self._reply("pausetoggle"))
             self._show("Пауза / продолжить", 1)
             return
         if not self.holding:
@@ -404,10 +480,36 @@ class Keys:
 
     # ---- the worker's answers and the real keyboard ----
 
-    def _answered(self, what, outcome, now):
-        if what == "volup":
-            return self._say(outcome, now)
+    def _reply(self, what):
+        """The reply for send(): the outcome goes to the next tick with how long the answer took."""
+        sent = self.clock()
+        return lambda outcome: self.replies.append((what, outcome, round(self.clock() - sent)))
+
+    def _answered(self, what, outcome, now, ms=0):
+        if isinstance(what, tuple):             # ("volcancel", hold id): the hold's last answer, so its line
+            ended = self.ending.pop(what[1], None)
+            if ended:
+                self.log(hold_text(ended, outcome))
+            return
+        if what in TAPS:
+            self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms")
+            if what == "volup":
+                self._say(outcome, now)
+            return
         lowering = self.lowering
+        counted = lowering if lowering and lowering["id"] == what else self.ending.get(what)
+        if counted:                             # an answer to one of its voldowns, also one read after the release
+            if outcome is DROPPED:              # never went out: no answer to wait for or to time
+                counted["dropped"] += 1
+                return
+            counted["slowest"] = max(counted["slowest"], ms)
+            if outcome is None:
+                counted["silent"] += 1
+            elif outcome is REFUSED:
+                counted["refused"] += 1
+            else:
+                counted["answered"] += 1
+                counted["taken"] += outcome.get("said") == "lowering"
         if not lowering or lowering["id"] != what or lowering["here"] or not lowers_here(outcome):
             return                              # a hold that has ended, one already lowering here, or the module
         lowering["here"], lowering["last"] = True, None      # the first step here on this very tick
@@ -529,10 +631,10 @@ class Keys:
 
     def _fire(self, vk, now=0):
         if vk == self.skip:
-            return self.send({"cmd": "altx"})
+            return self.send({"cmd": "altx"}, reply=self._reply("altx"))
         # Only the command: the worker's volume module raises (an older worker hands it to the page). The Windows
         # volume key presses that used to show Windows' flyout moved the volume themselves (#278).
-        self.send({"cmd": "volup"}, reply=lambda outcome: self.replies.append(("volup", outcome)))
+        self.send({"cmd": "volup"}, reply=self._reply("volup"))
 
     def _another(self):
         """Another key, a mouse button or the wheel while a player key is down: no tap, and a hold stops."""
@@ -548,7 +650,10 @@ class Keys:
             if self.vol not in self.tap or now - self.down_at.get(self.vol, now) < LOWER_AFTER_MS:
                 return False
             self.tap.discard(self.vol)          # the release is not a tap
-            lowering = self.lowering = {"id": next(self.hold_ids), "n": 0, "here": False, "last": None}
+            lowering = self.lowering = {"id": next(self.hold_ids), "n": 0, "here": False, "last": None,
+                                        "since": now, "ended": None, "answered": 0, "silent": 0, "refused": 0,
+                                        "dropped": 0, "taken": 0, "slowest": 0, "steps": 0}
+            self.log(f"hold volume {lowering['id']} started")
             self._show(QUIETER, 0)
         if lowering["last"] is None or now - lowering["last"] >= LOWER_EVERY_MS:
             lowering["last"] = now
@@ -556,18 +661,23 @@ class Keys:
                 vol = self.volume()
                 if vol:
                     self.set_volume(max(0, vol - LOWER_STEP))
+                    lowering["steps"] += 1
             else:                               # each repeat renews the module's lease on the hold
                 lowering["n"] += 1
-                hold = lowering["id"]
-                self.send({"cmd": "voldown", "hold": hold, "n": lowering["n"]},
-                          reply=lambda outcome: self.replies.append((hold, outcome)))
+                self.send({"cmd": "voldown", "hold": lowering["id"], "n": lowering["n"]},
+                          reply=self._reply(lowering["id"]))
         return True
 
     def _stop_lowering(self):
         lowering, self.lowering = self.lowering, None
         if lowering:
+            lowering["ended"] = self.clock()
             if lowering["n"]:
-                self.send({"cmd": "volcancel", "hold": lowering["id"]})
+                # Its line waits for the answer to the volcancel, which comes after the answers to the voldowns.
+                self.ending[lowering["id"]] = lowering
+                self.send({"cmd": "volcancel", "hold": lowering["id"]}, reply=self._reply(("volcancel", lowering["id"])))
+            else:
+                self.log(hold_text(lowering, {}))
             self._hide()
 
     def _cancel_hold(self):
@@ -633,8 +743,9 @@ class Sender:
     sending thread. A tap, a skip or a pause goes out on a thread of its own. A hold's commands (IN_ORDER) go out one
     after another from a single thread, so a volcancel never reaches the worker before the voldown sent ahead of it
     (the volume module would take that voldown for a new hold). A voldown still waiting to go when a newer voldown or
-    a volcancel comes is dropped, with no reply: what it says is stale. A volcancel is dropped only when a delivery
-    finds no worker (REFUSED): there is nothing to cancel then, and the next hold need not wait behind it."""
+    a volcancel comes is dropped, and its reply says DROPPED: what it says is stale. A volcancel is dropped only when
+    a delivery finds no worker, and its reply says REFUSED: there is nothing to cancel then, and the next hold need
+    not wait behind it. So every command with a reply gets exactly one (the keys' hold line counts them)."""
 
     def __init__(self, deliver=None):
         self.deliver = deliver or post
@@ -647,24 +758,35 @@ class Sender:
             threading.Thread(target=self._send, args=(body, reply), daemon=True).start()
             return
         with self.ready:
+            dropped = [item for item in self.waiting if item[0].get("cmd") == "voldown"]
             kept = [item for item in self.waiting if item[0].get("cmd") != "voldown"]
             self.waiting.clear()
             self.waiting.extend(kept)
+            for _, stale in dropped:            # told before the new command can go out and be answered
+                if stale:
+                    stale(DROPPED)
             self.waiting.append((body, reply))
             if self.thread is None:
                 self.thread = threading.Thread(target=self._in_order, daemon=True)
                 self.thread.start()
             self.ready.notify()
 
-    def _send(self, body, reply):
+    def _send(self, body, reply, in_order=False):
         outcome = self.deliver(body)
-        if outcome is REFUSED:                  # no worker: nothing to cancel
+        dropped = []
+        # No worker: nothing to cancel. Only a refusal on the in-order thread drops them: everything sent there before
+        # a volcancel has been answered by then, while a tap's thread may be refused with a voldown still on its way.
+        if outcome is REFUSED and in_order:
             with self.ready:
+                dropped = [item for item in self.waiting if item[0].get("cmd") == "volcancel"]
                 kept = [item for item in self.waiting if item[0].get("cmd") != "volcancel"]
                 self.waiting.clear()
                 self.waiting.extend(kept)
         if reply:
             reply(outcome)
+        for _, cancelled in dropped:
+            if cancelled:
+                cancelled(REFUSED)
 
     def _in_order(self):
         while True:
@@ -673,15 +795,68 @@ class Sender:
                     self.ready.wait()
                 body, reply = self.waiting.popleft()
             try:
-                self._send(body, reply)
+                self._send(body, reply, in_order=True)
             except Exception as error:      # pragma: no cover - post() catches what a request can raise
                 log(f"sending {body.get('cmd')} failed: {type(error).__name__}: {error}")
 
 
-def log(line):
+_log_lock = threading.Lock()
+
+
+def log(line, path=None, max_bytes=None):
+    """One line in cache/keys.log. At LOG_MAX_BYTES the file moves to keys.log.1 (one older file kept); when a reader
+    holds a file so that it cannot move (Windows), the line still goes in, and past twice the cap the file starts over
+    in place, so the disk stays bounded (as cache/volume.log)."""
+    path = KEYS_LOG if path is None else path
+    cap = LOG_MAX_BYTES if max_bytes is None else max_bytes
+    text = time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n"
+    with _log_lock:
+        try:
+            mode = "a"
+            try:
+                size = path.stat().st_size
+                if size + len(text.encode("utf-8")) > cap:
+                    try:
+                        os.replace(path, path.with_name(path.name + ".1"))
+                    except OSError:
+                        if size + len(text.encode("utf-8")) > 2 * cap:
+                            mode = "w"
+            except FileNotFoundError:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, mode, encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            pass
+
+
+# The code these keys run, and where they say which code that was: the worker restarts the keys only when the files
+# now hold other code than they started with (desktop/windows/__init__.py keys_outdated, #339). An update writes every
+# file anew, so a newer file time alone says nothing.
+CODE_FILES = (HERE / "keys.py", ROOT / "desktop" / "windows" / "volume.py")
+CODE_STAMP = ROOT / "cache" / "keys-code.json"
+
+
+def code_id(paths=CODE_FILES):
+    """The same digest as desktop/windows/__init__.py keys_code_id(): each file's bytes, then a zero byte."""
+    digest = hashlib.sha256()
+    for path in paths:
+        try:
+            digest.update(Path(path).read_bytes())
+        except OSError:
+            pass
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def stamp_code(code, path=CODE_STAMP):
+    """Say which code this copy of the keys started with, and its process (and the parent: under a venv the pythonw
+    the worker starts is a launcher whose child runs this). Written whole or not at all; a failure only means the worker
+    judges these keys by file times, as before #339."""
     try:
-        with open(ROOT / "cache" / "keys.log", "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_text(json.dumps({"pid": os.getpid(), "parent": os.getppid(), "code": code}), encoding="utf-8")
+        os.replace(part, path)
     except OSError:
         pass
 
@@ -689,6 +864,7 @@ def log(line):
 def run():  # pragma: no cover - Windows only
     import ctypes
     from ctypes import wintypes
+    code = code_id()                            # read as this copy starts, before it loads the volume module
     sys.path.insert(0, str(ROOT))
     from desktop.windows.volume import set_system_volume, system_volume
 
@@ -696,6 +872,7 @@ def run():  # pragma: no cover - Windows only
     mutex = kernel32.CreateMutexW(None, False, "Local\\ADHDPlayerKeys")
     if ctypes.get_last_error() == 183:          # ERROR_ALREADY_EXISTS: keys already run in this session
         return
+    stamp_code(code)                            # only the copy that runs says so; a second one has just left
     LRESULT = ctypes.c_ssize_t
     WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     user32.DefWindowProcW.restype = LRESULT
@@ -768,9 +945,9 @@ def run():  # pragma: no cover - Windows only
 
     keys_file = KeysFile(settings_path())
     keys = Keys(keys_file.load(), send=Sender(), volume=system_volume, set_volume=set_system_volume,
-                show=show, hide=hide, save=keys_file.save, held=held, log=log,
+                show=show, hide=hide, save=keys_file.save, held=held, log=log, clock=lambda: time.monotonic() * 1000,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
-    log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
+    log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}, code {code[:8]}")
     watch = {"next": 0, "told": None}
     helper_start = HelperStart()
 

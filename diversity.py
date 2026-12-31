@@ -17,9 +17,10 @@ The module describes tracks and measures how far apart they are; retention.pick(
 import re
 import sys
 import threading
-from pathlib import Path
 
 import numpy as np
+
+import player_paths
 
 FAMILIES = {
     "breaks":    r"break ?beats?|breaks|drum ?(and|&|n) ?bass|\bdnb\b|\bd&b\b|jungle|liquid funk|neurofunk",
@@ -40,7 +41,7 @@ FAMILIES = {
 _FAM = {k: re.compile(v, re.I) for k, v in FAMILIES.items()}
 MODEL = "BAAI/bge-base-en-v1.5"
 MODEL_REVISION = "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a"
-MODEL_PATH = Path(__file__).resolve().parent / "cache" / "models" / ("bge-base-en-v1.5-" + MODEL_REVISION)
+MODEL_PATH = player_paths.ROOT / "cache" / "models" / ("bge-base-en-v1.5-" + MODEL_REVISION)
 _model, _mlock = [None], threading.Lock()
 
 

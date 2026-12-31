@@ -280,14 +280,16 @@ command is refused, because the repository is public; they write M-numbered card
   itself. [updates.py](updates.py) checks `main` every 10 minutes (`EVERY`); in a git checkout it fast-forwards, and
   in the exe's folder it needs a read-only token (`github-token.txt`; without one nothing updates, #176).
 - It looks at everything between the player's commit and `main` at once. When none of it needs a worker restart
-  (`needs_restart()`: `player.html`, `ui/`, `app/`, docs, `dev/`, tests, `.github`, `experiments/`, this file),
-  `auto_web`, on by default, applies it and the open page swaps itself in place. Once any pending commit needs a
-  restart (worker Python, `.json`/`.txt`, `rules/`, `sources/`, `platforms/`, `desktop/`), nothing applies by itself,
-  later page commits included, unless `auto_core` is on; it then applies everything between tracks. `auto_core` and
-  `auto_exe` are off by default; the owner's own settings live on the PC.
+  (`classify()`: `player.html`, `ui/`, `app/`, `*.md`, `docs/`, `dev/`, tests, `.github`, `experiments/`, the exe's
+  sources under `desktop/windows/exe/`), `auto_web`, on by default, applies it and the open page swaps itself in place.
+  Once any pending commit needs a restart (any other file, an unknown kind included), nothing applies by itself,
+  later page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a
+  quiet minute, never at a track change (#368). `auto_core` and `auto_exe` are off by default; the owner turned all
+  three on (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
-  comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest, and every running exe with
-  `auto_exe` on swaps itself to it between tracks. Hand-made `exe-v*` releases use `--latest=false`, and the exe
+  comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Running exes swap to it
+  only from the tray's manual exe update until the exe batch of #330: the automatic swap waited for track boundaries,
+  which the worker no longer reports (#368). Hand-made `exe-v*` releases use `--latest=false`, and the exe
   ignores them.
 - So merge only reviewed, green PRs, and merge them in bursts so the player updates rarely. In a burst most Visual
   and Windows exe runs on `main` show "cancelled"; read the run of the last commit.
@@ -334,7 +336,8 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
 | build | `windows-exe.yml` | PRs touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**`, the workflow itself or `tests/desktop/test_exe_*.py` (not `ui/`); every push to `main`; `exe-v*` tags; manual |
-| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
+| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `updates.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
+| wpf-volume-scale (the native volume scale prototype, #352) | `native-ui-prototype.yml` | PRs touching `experiments/2026-12-native-desktop-ui/**` or the workflow itself; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
 ## 6. Continuous tests and the task loop
@@ -342,7 +345,8 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 - **Visual** ([tests/visual/README.md](tests/visual/README.md), ADR-0006): scheduled runs take new random walks per
   window. A failed scheduled or `main` run opens issues labelled `visual-finding` and `agent-ready`
   (`tests/visual/support/findings.mjs`). A known failing claim is marked `known: { '<claim>': <issue> }` in
-  `states.spec.mjs`.
+  `states.spec.mjs`. `layout.spec.mjs` measures how the window uses its room at many window sizes (empty area,
+  texts over texts, cut texts, #378); its known failures are `KNOWN` marks with their issues in that file.
 - **Exe live** ([tests/exe/README.md](tests/exe/README.md), ADR-0007): only on a CI Windows runner
   (`@live.ONLY_ON_CI`); on the owner's PC they would skip, pause or quieten the music. `tests/exe/findings.py` opens
   issues labelled `exe-finding` and `agent-ready`.
@@ -358,10 +362,21 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 Read the listed files before you change an area. A rule with a date is the owner's decision.
 
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
-  worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
+  worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the
+  database path live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`,
+  `updates.py` and `desktop/__init__.py` keep copies of the address, because installed exes start or load them by
+  path, and `tests/repo/test_player_paths.py` fails when a copy differs, when a file of the player's Python writes
+  the port again, computes the folder from its own `__file__` or builds a `music.sqlite` path, or when a file started
+  by path loads `player_paths`. Only the newest active page gets key commands.
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
-  `import music` (`music.py` runs as `__main__`).
+  `import music` at its own load time (`music.py` runs as `__main__`; `tests/repo/test_music_load_imports.py`).
+  `tests/repo/test_worker_contracts.py` pins every route with the function that answers it, the requests, answer keys,
+  body keys and actions the exe relies on, the page's commands with who sends them, the volume key's commands that the
+  volume owner takes, and the answer keys `keys.py` reads (#334, #348): moving a handler changes its `ROUTES` entry on
+  purpose, and a route that the exe, `keys.py`, the page or CI names, a key or action of the exe or the keys, or a
+  command cannot disappear unnoticed. An installed exe keeps its copy of the shell, so an entry for what it calls stays
+  after the exe here stops calling it.
 - **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
   listener controls the player with the two keys and config files, not by clicking in the window (2026-12-29, #266).
   The click targets that exist today (Play/Resume, timeline zoom, card details, the Drive sign-in row, the ffmpeg
@@ -373,6 +388,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
   row, #113). Web plus Vite for live editing (2026-12-13).
+  No picture or video is ever drawn larger than its source, on a dense display either (the owner's standing rule,
+  2026-12-31, #408): take a sharper source, and when there is none, show it at its own size. `tests/visual/support/sharp.mjs`
+  judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
   level (2026-12-04). Windows returns to `WINDOWS_HOME` = 50%. The worker's owner thread (`volume/owner.py`) is the
@@ -398,7 +416,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
   PC (2026-12-07). The shell is C# 5, built by Windows' `csc.exe`. CI fails an exe over 5 MB. Packages change through
   `desktop/windows/exe/runtime-requirements.txt` and `python desktop/windows/exe/build.py --lock`. Every non-page
-  control lives in the tray menu (2026-12-08).
+  control lives in the tray menu (2026-12-08). One module owns every update (2026-12-31, #330, ADR-0011, Proposed):
+  its rules are pure functions in `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and
+  a mutation gate. Put a new update rule there; until the switch (step 19 of #330) nothing imports `updater` and
+  `updates.py` decides, so a change to a moment goes into both.
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
@@ -430,7 +451,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   number after the highest in docs/adr/; 0004 is kept free, probably for the unpublished #66 work (see #66). Every
   production Python file has a module in the module map, `tests/repo/module_map.py` (the plan in #14, 2026-12-31):
   `tests/repo/test_module_boundaries.py` fails on a new file without one, on an import between modules that the map
-  does not allow, and when a listed crossing disappears (#335).
+  does not allow, and when a listed crossing disappears (#335). [ADR-0010](docs/adr/0010-module-map.md) says what each
+  of the 14 modules alone owns and the rules for moving code: files started by path stay put, a moved module leaves a
+  `sys.modules` stub at its old place, and the window-worker contract works both ways.
 - **Old numbers.** This repository was recreated clean on 2026-12-09. Issue and PR numbers in older text point to the
   deleted repository and collide with unrelated items here. M-numbers (M01, M54 ...) without an issue here are
   explained by the code comment, dev/SPEC.md and [docs/notes-2026.md](docs/notes-2026.md).

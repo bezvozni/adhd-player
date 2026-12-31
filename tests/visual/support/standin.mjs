@@ -60,9 +60,11 @@ const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_reque
   drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
   codex: null, ffmpeg: { state: 'ok', version: '7.1' } };
 
-const cover = (track, fill) => fill ? `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="${fill === 'spots' ? '#101010' : fill}"/>${fill === 'spots' ? '<path fill="#fff" d="M20 20h80v80h-80zM60 250h300v40h-300zM380 60h40v40h-40z"/>' : ''}</svg>` : `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
-<rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
-<rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`;
+// A track's cover: 480x360, and the same picture as the 1280x720 maxresdefault, cropped as YouTube's is.
+const cover = (track, fill, large) => `<svg xmlns="http://www.w3.org/2000/svg" ${large ? 'width="1280" height="720" viewBox="0 45 480 270"' : 'width="480" height="360" viewBox="0 0 480 360"'}>` + (fill
+  ? `<rect width="480" height="360" fill="${fill === 'spots' ? '#101010' : fill}"/>${fill === 'spots' ? '<path fill="#fff" d="M20 20h80v80h-80zM60 250h300v40h-300zM380 60h40v40h-40z"/>' : ''}</svg>`
+  : `<rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
+<rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`);
 
 // What the worker found about a track (/api/track-media): synthetic videos, lyrics written for this test, and notes.
 const SUNG = [
@@ -87,18 +89,45 @@ export const MEDIA = {
     notes: [{ fragment: 'Amber lines across the winter glass', line: 0, text: 'Station lamps seen from a moving train.', ru: 'Огни станций из окна идущего поезда: они сливаются в линии.' },
       { fragment: 'North is only where we slow', line: 9, text: 'Home is wherever the train finally slows down.', ru: 'Север здесь не сторона света, а дом: место, где поезд наконец замедляет ход.' }] },
 };
-// A still scene in place of a video, and a player page that keeps the commands it is sent.
-const scene = (id) => id.includes('Live')
-  ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><rect width="480" height="270" fill="#1b1030"/>
+// A still scene in place of a video, and a player page that keeps the commands it is sent. `shape` is what a video's
+// file looks like: [width, height, the width and height of its picture], the rest of the file being black bars.
+export const SHAPES = { wide: [480, 270, 480, 270], pillars: [480, 270, 360, 270], cinema: [480, 270, 480, 200], old: [360, 270, 360, 270],
+  upright: [270, 480, 270, 480], inlaid: [480, 270, 152, 270] };
+const drawing = (id) => id.includes('Live')
+  ? `<rect width="480" height="270" fill="#1b1030"/>
 <path d="M90 0L10 270H190Z" fill="#7a4dd8" opacity=".5"/><path d="M390 0L290 270H470Z" fill="#d84d8e" opacity=".5"/><circle cx="240" cy="120" r="16" fill="#0a0612"/><rect x="224" y="136" width="32" height="70" fill="#0a0612"/>
-<path d="M0 270V225Q30 200 60 225T120 225T180 225T240 225T300 225T360 225T420 225T480 225V270Z" fill="#05030a"/></svg>`
-  : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><rect width="480" height="270" fill="#12283a"/><circle cx="350" cy="80" r="34" fill="#f0b45a"/>
-<path d="M0 200L120 110L210 180L320 90L480 200V270H0Z" fill="#0b1a26"/><path d="M0 235H480M0 250H480" stroke="#f0b45a" stroke-width="4"/></svg>`;
-// It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to.
-const embedPage = (id) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(id)}
-<script>window.commands=[];onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
+<path d="M0 270V225Q30 200 60 225T120 225T180 225T240 225T300 225T360 225T420 225T480 225V270Z" fill="#2a1840"/>`
+  : `<rect width="480" height="270" fill="#12283a"/><circle cx="350" cy="80" r="34" fill="#f0b45a"/>
+<path d="M0 200L120 110L210 180L320 90L480 200V270H0Z" fill="#0b1a26"/><path d="M0 235H480M0 250H480" stroke="#f0b45a" stroke-width="4"/>`;
+const scene = ({ id, shape = 'wide' }) => {
+  const [width, height, w, h] = SHAPES[shape];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%"><rect width="${width}" height="${height}"/>
+<svg x="${(width - w) / 2}" y="${(height - h) / 2}" width="${w}" height="${h}" viewBox="0 0 480 270" preserveAspectRatio="xMidYMid slice">${drawing(id)}</svg></svg>`;
+};
+// YouTube's stills are 480x360 with the whole video fitted inside, on black, or on a blurred picture for an upright one.
+// oar1 has the video's own shape, and maxresdefault is up to 1280x720 of it. A still that does not exist is a 404 with a
+// small grey picture: with `stills: false` all but hqdefault, with `lines` (an old video that has only so many lines)
+// the large ones.
+const picture = (width, height, inside, fill = '#000') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/>${inside}</svg>`;
+const stillOf = (video, name) => {
+  const [width, height] = SHAPES[video.shape ?? 'wide'];
+  if (video.stills === false && name !== 'hqdefault' || video.lines && /^(maxres|sd)default$/.test(name)) return { status: 404, body: picture(120, 90, '', '#666') };
+  const own = (scale) => ({ status: 200, body: picture(Math.round(width * scale), Math.round(height * scale), scene(video)) });
+  if (name === 'maxresdefault') return own(Math.min(1280 / width, 720 / height));
+  if (name === 'oar1') return own(video.lines ? video.lines / Math.min(width, height) : 2);
+  if (name === 'sddefault') return { status: 200, body: picture(640, 480, scene(video)) };
+  return { status: 200, body: picture(480, 360, scene(video), video.shape === 'upright' && name !== 'hqdefault' ? '#456' : '#000') };
+};
+// It speaks the messages of YouTube's player: it says it is ready, that it plays once it is told to, and how sharp its
+// stream is, as an event or, for the live video, among its facts: YouTube does both. `quality` is that, or a list of [ms after the start, quality] for a stream that climbs or drops; null: it
+// never says. A video that `fails` answers error 150 instead, as a label's video does when it may not be embedded.
+const streams = (quality = 'hd1080') => quality === null ? [] : Array.isArray(quality) ? quality : [[0, quality]];
+const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
+<script>window.commands=[];const plan=${JSON.stringify(streams(video.quality))};let begun=false;
+onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
 const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
-if(m.event==='listening')say('onReady',null);if(m.func==='playVideo')say('onStateChange',1);if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
+if(m.event==='listening'&&${!!video.fails})return say('onError',150);
+if(m.event==='listening'){say('initialDelivery',{playbackQuality:'unknown'});say('onReady',null)}if(m.func==='playVideo'){say('onStateChange',1);if(!begun){begun=true;for(const [after,quality] of plan)setTimeout(()=>{window.quality=quality;${video.id.includes('Live') ? "say('infoDelivery',{currentTime:1,playbackQuality:quality})" : "say('onPlaybackQualityChange',quality)"}},after)}}if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
 
 const wavs = new Map();
 function wav(track) {
@@ -114,6 +143,8 @@ export class StandIn {
     this.mode = { next: 'answer', event: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.media = new Map();            // videoId -> what the worker found about the track; nothing by default
+    this.largeCovers = true;           // whether the covers' 1280x720 files exist
+    this.coverSize = null;             // [width, height] of the covers the worker names, instead of 480x360
     this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
@@ -134,6 +165,7 @@ export class StandIn {
     this.pageEdits = [];
     this.pageVersion = 1;
     this.blockVersion = 1;
+    this.blockEdits = new Map();       // block name -> changes to its ui/<name>.js, in order (editBlock)
     this.closed = false;
   }
 
@@ -150,6 +182,7 @@ export class StandIn {
   holdAudio(videoId) { this.audio.set(videoId, 'hold'); return this }
   async releaseAudio(videoId) { this.audio.delete(videoId); await this.flush('audio', (route) => this.sendAudio(route)) }
   findMedia(videoId, media = MEDIA) { this.media.set(videoId, media); return this }   // clip, live, lyrics, Genius notes
+  video(id) { return [...this.media.values()].flatMap((m) => [m.clip, m.live]).find((v) => v?.id === id) }
   loseAudio(videoId) { this.audio.set(videoId, 'missing'); return this }
   setWindows(level) {
     this.windows = level == null ? null : { level };
@@ -169,6 +202,16 @@ export class StandIn {
   }
   // A new version of the page arrives (an update, or a local edit): the page swaps it in without a reload.
   editPage(change) { this.pageEdits.push(change); this.pageVersion++; return this }
+  // One new page version whose only edit is `change`: the earlier edits are gone, as a later commit that fixes them.
+  replacePage(change) { this.pageEdits = [change]; this.pageVersion++; return this }
+  // A new version of one UI block (ui/<name>.js): the worker names it in /api/ui-blocks, and the page loads and
+  // mounts it without replacing the page code.
+  editBlock(name, change) { this.blockEdits.set(name, [...(this.blockEdits.get(name) ?? []), change]); return this }
+  block(name) {
+    let code = readFileSync(ROOT + 'ui/' + name + '.js', 'utf8');
+    for (const change of this.blockEdits.get(name) ?? []) code = change(code);
+    return code;
+  }
 
   page() {
     let html = readFileSync(ROOT + 'player.html', 'utf8');
@@ -258,13 +301,18 @@ export class StandIn {
   async answer(route) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     if (url.host === EMBED_HOST && path.startsWith('/embed/')) {
-      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: embedPage(path.slice(7)) });
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: embedPage(this.video(path.slice(7)) ?? { id: path.slice(7) }) });
     }
     if (url.host === COVER_HOST) {
-      const video = [...this.media.values()].flatMap((m) => [m.clip, m.live]).find((v) => v && path.includes('/' + v.id + '/'));
-      if (video) return route.fulfill({ contentType: 'image/svg+xml', body: scene(video.id) });
+      const video = this.video(path.split('/')[2]);
+      if (video) {
+        const name = path.split('/')[3].replace('.jpg', '');
+        if (video.slow && name !== 'hqdefault') await new Promise((done) => setTimeout(done, video.slow));
+        return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, ...stillOf(video, name) });
+      }
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
-      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
+      if (track && !this.largeCovers && path.endsWith('/maxresdefault.jpg')) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: this.coverSize && !path.endsWith('/maxresdefault.jpg') ? picture(...this.coverSize, '', '#4a6') : cover(track, this.coverFill, path.endsWith('/maxresdefault.jpg')) }) : route.fulfill({ status: 404, body: '' });
     }
     if (url.origin === VIDEO_ORIGIN && path === '/video') {   // the worker's own page, under its other name
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync(ROOT + 'app/video.html', 'utf8') });
@@ -273,13 +321,13 @@ export class StandIn {
     this.asked.set(path, (this.asked.get(path) ?? 0) + 1);
     if (path === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', headers: { 'Cache-Control': 'no-store' }, body: this.page() });
     if (path.startsWith('/ui/') && path.endsWith('.js')) {
-      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: readFileSync(ROOT + path.slice(1), 'utf8') });
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: this.block(path.slice(4, -3)) });
     }
     if (path === '/app/manifest.webmanifest') return this.json(route, { name: 'ADHD Player', display: 'standalone', start_url: '/' });
     if (path === '/api/audio') return this.sendAudio(route);
     if (path === '/api/ui-version') return this.json(route, { v: String(this.pageVersion) });
     if (path === '/api/ui-blocks') {
-      return this.json(route, Object.fromEntries(readdirSync(ROOT + 'ui').filter((n) => n.endsWith('.js')).map((n) => [n.slice(0, -3), String(this.blockVersion)])));
+      return this.json(route, Object.fromEntries(readdirSync(ROOT + 'ui').filter((n) => n.endsWith('.js')).map((n) => [n.slice(0, -3), String(this.blockVersion + (this.blockEdits.get(n.slice(0, -3))?.length ?? 0))])));
     }
     if (path === '/api/next') {
       if (this.mode.next === 'hold') { this.held.next.push(route); return }

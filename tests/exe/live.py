@@ -249,7 +249,7 @@ def window_texts(pid):
 def start_keys(timeout=15, ordinary=False):
     """Start the player keys the way the worker does (pythonw keys.py from the player folder) and wait until they
     log that they listen. Returns the process. `ordinary`: without administrator rights, as on the listener's PC."""
-    KEYS_LOG.parent.mkdir(parents=True, exist_ok=True)     # keys.py logs nothing when cache/ is missing
+    KEYS_LOG.parent.mkdir(parents=True, exist_ok=True)     # keys.py makes it too (#340); an older one logged nothing
     before = len(keys_log_lines())
     args = [str(PYTHONW), "-X", "utf8", "-B", str(KEYS_SCRIPT)]
     process = OrdinaryProcess(args, PLAYER) if ordinary else subprocess.Popen(args, cwd=str(PLAYER))
