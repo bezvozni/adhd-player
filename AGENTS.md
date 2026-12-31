@@ -408,7 +408,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
-  level (2026-12-04). Windows returns to `WINDOWS_HOME` = 50%. The worker's owner thread (`volume/owner.py`) is the
+  level (2026-12-04). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the
+  Windows volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise
+  that needs Windows and a held key's step. The worker's owner thread (`volume/owner.py`) is the
   only writer of the Windows volume: the keys only send it commands, and lower Windows themselves only for a hold
   that no owner takes (an older worker, no worker, or an owner without the Windows volume); the page applies the gain
   it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer or a copy of

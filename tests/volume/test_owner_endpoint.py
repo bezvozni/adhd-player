@@ -110,7 +110,7 @@ class OwnerOnEndpoint(unittest.TestCase):
         self.until(lambda: not self.owner.snapshot()['gesture'], 'the gesture did not settle', ms=F.SETTLE_MS + 2_000,
                    step=1_000)
         state = self.owner.snapshot()
-        heard_after = state['windowsDb'] + state['gainDb']     # a return step may have moved Windows meanwhile
+        heard_after = state['windowsDb'] + state['gainDb']
         self.assertGreater(self.owner.snapshot()['levelDb'], level, 'a raise by hand did not raise the level')
         self.assertAlmostEqual(self.owner.snapshot()['levelDb'], heard_before + 6.625, delta=0.2)
         self.assertLessEqual(heard_after, self.owner.snapshot()['levelDb'] + 0.01)

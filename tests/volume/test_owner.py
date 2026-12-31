@@ -31,7 +31,7 @@ class StubFlow:
     def state(self):
         return {'lead': True, 'gainDb': 0.0, 'levelDb': -2.0, 'levels': {}, 'raiseTimes': [], 'lastDrainAt': T0,
                 'windowsDb': -10.0, 'windowsPct': 50.0, 'muted': False, 'deviceId': 'spk', 'sounding': False,
-                'audible': False, 'routed': True, 'gesture': False, 'pending': None}
+                'audible': False, 'routed': True, 'gesture': False}
 
     def __getattr__(self, name):
         def call(*args, **kwargs):
@@ -269,19 +269,19 @@ class Routed(unittest.TestCase):
         rig.run_for(15_000)
         self.assertNotIn('browser', [c[0] for c in rig.ep_since()])
 
-    def test_music_on_another_output_never_gets_a_return_step(self):
+    def test_music_on_another_output_never_gets_a_windows_set(self):
         # The listener sent the browser to the headphones in Windows' mixer; the owner controls the speakers at 80%.
         rig = Rig(self, pct=80.0, browser=False)
         rig.lead(applied=-10.0, level=db_of(80.0) - 10.0)
         rig.run_for(15_000)
-        self.assertEqual([c for c in rig.ep.calls if c[0] == 'compare_and_set'], [], 'a return step moved Windows')
+        self.assertEqual([c for c in rig.ep.calls if c[0] == 'compare_and_set'], [], 'the owner moved Windows')
         self.assertLessEqual(rig.flow.gain_db, -10.0, 'the gain the music uses rose')
         self.assertFalse(rig.flow.routed)
 
-    def test_a_device_switch_asks_again_before_any_return_step(self):
+    def test_a_device_switch_asks_again_where_the_music_plays(self):
         # The listener makes the headphones (at 80%) the default output, and the page's audio stays on the speakers
-        # (pinned in Windows' mixer). The answer from before the switch was the speakers': kept for up to 5 s, return
-        # steps would lower the headphones and raise the gain the speakers play.
+        # (pinned in Windows' mixer). The answer from before the switch was the speakers': kept for up to 5 s, a tap's
+        # Windows part would raise the headphones while the music plays on the speakers.
         rig = Rig(self)
         rig.lead(applied=-6.0, level=db_of(50.0) - 6.0)
         self.assertTrue(rig.flow.routed)
@@ -294,7 +294,7 @@ class Routed(unittest.TestCase):
         self.assertEqual(rig.flow.device_id, 'hp')
         self.assertFalse(rig.flow.routed)
         self.assertEqual([c for c in rig.ep_since() if c[0] == 'compare_and_set'], [],
-                         'a return step lowered the headphones while the music plays on the speakers')
+                         'the owner moved the headphones while the music plays on the speakers')
 
     def test_a_tap_just_after_the_music_starts_waits_for_where_it_plays(self):
         # On the Windows runner the browser's audio session became active up to a second after the page said the music
@@ -1193,39 +1193,34 @@ class Swap(unittest.TestCase):
         self.assertEqual(len(rig.log('swap_levels_dropped')), 1)
 
     def test_the_wait_for_the_hello_makes_no_automatic_windows_set(self):
-        # Windows at 70%: return steps every 2 s while the music sounds. Between the leaving and the hello no code
-        # plays the owner's gain (and an older page never does), so a step there would dip the music until the new
-        # code runs, or for good, and an older page's own flow would take it for the listener's lowering. Whatever
-        # the step's phase at the swap, nothing sets Windows until the owner follows or the new generation leads.
+        # Windows at 70%, far from anywhere a rule would want it. Between the leaving and the hello no code plays the
+        # owner's gain (and an older page never does), so a set there would change the music until the new code runs,
+        # and an older page's own flow would take it for the listener's change. Nothing sets Windows, ever (#442), so
+        # nothing does here either, until the owner follows or the new generation leads.
         for older in (True, False):
-            for offset in range(0, F.MOVE_EVERY_MS, 100):
-                with self.subTest(older_page=older, offset=offset):
-                    rig = Rig(self, pct=70.0)
-                    rig.lead(applied=-6.0, level=db_of(70.0) - 6.0)
-                    while not [c for c in rig.ep.calls if c[0] == 'compare_and_set']:
-                        rig.pump(50)
-                    rig.run_for(300)
-                    rig.send_report(applied=rig.flow.gain_db)       # the page plays the make-up
-                    rig.pump(10)
-                    rig.run_for(offset, step=10)
-                    played = rig.flow.gain_db
-                    if older:
-                        box = O._Box(rig.clock())
-                        rig.owner.events.put(('read', box))         # the older code's first GET, before the leaving
-                        rig.pump(5)
-                    rig.mark()
-                    rig.owner.page_report(report(gen='g1', leaving=True, applied=played))
+            with self.subTest(older_page=older):
+                rig = Rig(self, pct=70.0)
+                rig.lead(applied=-6.0, level=db_of(70.0) - 6.0)
+                rig.run_for(3_000)
+                played = rig.flow.gain_db
+                rig.send_report(applied=played)
+                rig.pump(10)
+                if older:
+                    box = O._Box(rig.clock())
+                    rig.owner.events.put(('read', box))         # the older code's first GET, before the leaving
                     rig.pump(5)
-                    if older:
-                        while rig.flow.lead:
-                            rig.pump(10)
-                    else:
-                        rig.run_for(O.SWAP_PARK_MS - 200, step=10)
-                        rig.owner.page_report(report(gen='g2', applied=played))
-                        rig.pump(5)
-                        self.assertTrue(rig.flow.lead)
-                    self.assertEqual([c for c in rig.ep_since() if c[0] in ('compare_and_set', 'set_pct')], [],
-                                     'an automatic Windows set during the wait for the hello')
+                rig.owner.page_report(report(gen='g1', leaving=True, applied=played))
+                rig.pump(5)
+                if older:
+                    while rig.flow.lead:
+                        rig.pump(10)
+                else:
+                    rig.run_for(O.SWAP_PARK_MS - 200, step=10)
+                    rig.owner.page_report(report(gen='g2', applied=played))
+                    rig.pump(5)
+                    self.assertTrue(rig.flow.lead)
+                self.assertEqual([c for c in rig.ep.calls if c[0] in ('compare_and_set', 'set_pct')], [],
+                                 'an automatic Windows set')
 
     def test_a_raise_by_hand_then_a_device_switch_keeps_the_raise(self):
         rig = Rig(self, pct=40.0)
@@ -1240,36 +1235,6 @@ class Swap(unittest.TestCase):
         self.assertEqual(rig.flow.device_id, 'hp')
         self.assertAlmostEqual(rig.flow.levels['spk'], raised, places=3)
         self.assertEqual([row['source'] for row in rig.recorder.wait(1)], ['hand'])
-
-    def test_a_return_steps_make_up_survives_a_swap_before_the_page_played_it(self):
-        for leaving_first in (True, False):
-            with self.subTest(leaving_first=leaving_first):
-                rig = Rig(self, pct=70.0)
-                heard = db_of(70.0) - 6.0
-                rig.lead(applied=-6.0, level=heard)
-                while not [c for c in rig.ep.calls if c[0] == 'compare_and_set']:
-                    rig.pump(50)
-                self.assertGreater(rig.flow.gain_db, -6.0, 'no step_down came')
-                made_up = rig.flow.gain_db
-                self.swap(rig, -6.0, leaving_first)     # the page still played -6 dB when it swapped
-                self.assertEqual(rig.flow.gain_db, made_up)
-                self.assertAlmostEqual(rig.flow.windows_db + rig.flow.gain_db, heard, places=2)
-
-    def test_an_up_step_that_a_swap_stops_gives_its_gain_back(self):
-        for leaving_first in (True, False):
-            with self.subTest(leaving_first=leaving_first):
-                rig = Rig(self, pct=30.0)
-                heard = db_of(30.0) - 3.0                # before the up step lowers the gain
-                rig.lead(applied=-3.0, level=db_of(30.0) - 1.0)
-                while not rig.flow.pending:
-                    rig.pump(50)
-                lowered = rig.flow.gain_db
-                self.assertLess(lowered, -3.0)
-                rig.send_report(applied=lowered)        # the page plays the lower gain ...
-                rig.pump(20)
-                self.swap(rig, lowered, leaving_first)  # ... and swaps before Windows came up
-                self.assertEqual([c for c in rig.ep.calls if c[0] == 'compare_and_set'], [])
-                self.assertAlmostEqual(rig.flow.windows_db + rig.flow.gain_db, heard, places=3)
 
     def test_a_tap_during_a_swap_waits_for_the_new_generation(self):
         # While the lead waits for the new generation, the flow still leads: a tap is its tap at once.
@@ -1375,7 +1340,7 @@ class Retire(unittest.TestCase):
 
     def test_a_restart_whose_helper_does_not_start_gives_the_lead_back(self):
         # restart_worker retires the owner, then starts the helper; if that fails (a blocked or missing pythonw) the
-        # worker runs on, and an owner that stayed retired would keep no rule: no silence clamp, no return to 50%,
+        # worker runs on, and an owner that stayed retired would keep no rule: no silence clamp, no drain,
         # taps that raise the gain alone.
         import updates
         order = []
@@ -1429,7 +1394,7 @@ class Retire(unittest.TestCase):
         self.assertAlmostEqual(rig.flow.level_db, lowered, places=3, msg='the lead came back with the older level')
         rig.mark()
         rig.run_for(5_000)
-        self.assertTrue([c for c in rig.ep_since() if c[0] == 'compare_and_set'], 'no return step after the undo')
+        self.assertEqual([c for c in rig.ep_since() if c[0] == 'compare_and_set'], [], 'an automatic Windows set')
         self.assertLessEqual(rig.ep.db + rig.flow.gain_db, lowered + F.EPS_DB)
 
 
@@ -1528,19 +1493,6 @@ class Timing(unittest.TestCase):
         rig.pump(10)
         self.assertLessEqual(rig.flow.windows_db + rig.flow.gain_db, db_of(50.0) - 6.0 + 0.001,
                              'music resumed now would start over the level')
-
-    def test_an_up_step_sets_windows_when_its_margin_is_over_not_at_the_next_tick(self):
-        rig = Rig(self, pct=30.0)
-        rig.lead(applied=-3.0, level=db_of(30.0) - 1.0)
-        while not rig.flow.pending:
-            rig.pump(50)
-        rig.pump(250)                                   # just after a tick
-        acked = rig.clock()
-        rig.send_report(applied=rig.flow.gain_db)
-        rig.pump()
-        while not [c for c in rig.ep.calls if c[0] == 'compare_and_set']:
-            rig.pump(10)
-        self.assertLessEqual(rig.clock() - acked, F.ACK_MARGIN_MS + 10, 'the gain stayed down a tick longer')
 
     def test_a_stored_report_is_fed_with_its_position_moved_on(self):
         rig = Rig(self, active=None)
