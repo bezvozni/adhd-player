@@ -2943,6 +2943,55 @@ async function testOneBlocksCheckAtATime(){
     'The mounted blocks stay as they are');
 }
 
+// Issue #364: the window's reads (the blocks' refreshes, the blocks check, the dev panel) take turns on one of the
+// browser's six connections to the worker, so the long polls, /api/next, the event chain and the audio keep theirs.
+async function testWindowReadsTakeTurns(){
+  const page=gestureHarness('?dev',null,{AbortController});
+  page.run(`
+    for(const name of Object.keys(BLOCK_HOSTS)) blockVersions[name]='v1';
+    var asks=[];
+    const ask=(url,body,signal,wrap)=>new Promise((resolve,reject)=>{ const a={url,body,done:false,aborted:false};
+      a.answer=v=>{ a.done=true; resolve(wrap(v)) }; a.fail=()=>{ a.done=true; reject(new Error('HTTP 503')) };
+      signal?.addEventListener('abort',()=>{ a.done=a.aborted=true; reject(new Error('aborted')) }); asks.push(a) });
+    api=(url,body,signal)=>ask(url,body,signal,v=>v);
+    fetch=(url,options)=>ask(url,options?.body,options?.signal,v=>({ok:true,json:async()=>v}));
+  `);
+  const open=()=>JSON.parse(page.run('JSON.stringify(asks.filter(a=>!a.done).map(a=>a.url))'));
+  const settleAll=async()=>{ for(let i=0;i<4;i++) await settle() };
+  const answer=async(url,how='answer({...blockVersions})')=>{ page.run(`asks.find(a=>!a.done&&a.url.startsWith(${JSON.stringify(url)})).${how}`); await settleAll() };
+  page.run(`BLOCK_HOSTS['algo-panel']().api('/api/stats'); BLOCK_HOSTS['usage-rows']().api('/api/jev-usage').catch(()=>{});
+    BLOCK_HOSTS['track-screens']().api('/api/track-media?v=b').catch(()=>{}); checkBlocks(); cur=tracks[0]; W=null; savedRefresh()`); await settleAll();
+  assert.deepEqual(open(),['/api/stats'],'The window\'s reads go one at a time');
+  page.run("BLOCK_HOSTS['track-screens']().api('/api/track-media?v=a&artist=Artist&title=Song%20a')"); await settleAll();
+  await answer('/api/stats');
+  assert.deepEqual(open(),['/api/track-media?v=a&artist=Artist&title=Song%20a'],'The media of the track on show goes first');
+  await answer('/api/track-media?v=a');
+  assert.deepEqual(open(),['/api/jev-usage'],'then the others, in the order asked');
+  page.run("BLOCK_HOSTS['usage-rows']().api('/api/ffmpeg',{action:'install'}); q=[]; exploration=null; refill()"); await settleAll();
+  assert(open().includes('/api/ffmpeg'),'A click does not wait for its turn');
+  assert(open().some(u=>u.startsWith('/api/next')),'nor does the queue: /api/next goes at once');
+  await answer('/api/jev-usage','fail()');
+  assert(open().includes('/api/track-media?v=b'),'A failed read gives the turn on');
+  page.tick(20000); await settleAll();
+  assert.equal(page.run("asks.find(a=>a.url==='/api/track-media?v=b').aborted"),true,'A read that hangs is aborted after 20 s');
+  assert(open().includes('/api/ui-blocks'),'and the next read goes');
+  assert(!open().some(u=>u.startsWith('/api/track?')),'only one');
+  await answer('/api/ui-blocks');
+  assert(open().some(u=>u.startsWith('/api/track?')),'The dev panel\'s read comes in its turn');
+  page.run("$('dev').open=true; refreshResources(); refreshResources(); refreshResources()"); await settleAll();
+  assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),0,'The resources read waits for its turn');
+  await answer('/api/track?');
+  assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),1);
+  await answer('/api/resources');
+  assert.equal(page.run("asks.filter(a=>a.url==='/api/resources').length"),1,'Ticks while a read was open or queued added none');
+  await answer('/api/downloads');   // the dev panel's second read
+  page.run("BLOCK_HOSTS['algo-panel']().api('/api/stats'); BLOCK_HOSTS['usage-rows']().api('/api/jev-usage')"); await settleAll();
+  page.run("BLOCK_HOSTS['track-screens']().api('/api/track-media?v=a&artist=Artist&title=Song%20a')"); await settleAll();
+  await answer('/api/stats');
+  assert.deepEqual(open().filter(u=>!u.startsWith('/api/next')&&u!=='/api/ffmpeg'),['/api/jev-usage'],
+    'A later read for the same track (lyrics still being looked up) waits its turn');
+}
+
 // Issue #101: the worker writes one "first sound N ms after the page opened" line per page (POST /api/startup). A page
 // whose code is replaced in place is still the same page: the newer generation takes the flag over, and its next track
 // start sends no second line, which would carry the whole age of the page.
@@ -3808,6 +3857,7 @@ return vm.runInContext('pendingRefill',context);
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
   await testOneBlocksCheckAtATime();
+  await testWindowReadsTakeTurns();
   await testReplacedPageLogsFirstSoundOnce();
   await testSilenceBeforeEveryStart();
   await testQuickSkipUsesTheAnswerOnItsWay();

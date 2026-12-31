@@ -184,6 +184,7 @@ def run():
     _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
     prepared_s = time.monotonic() - preparing
     _start_background_jobs(started)
+    updates.serving()   # pages can reach the worker now: the update moments count from here (#368)
     music.log(f"worker: database prepared in {prepared_s:.1f} s before the server started")
     check_keys = _keys_watch()
     check_keys()
