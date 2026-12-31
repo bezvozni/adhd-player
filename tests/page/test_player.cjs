@@ -202,7 +202,7 @@ function gestureHarness(query='',prev=null,globals={}){
     events(){ return JSON.parse(run("JSON.stringify(calls.filter(x=>x.url==='/api/event').map(x=>x.body))")) },
   };
 }
-async function settle(){ for(let i=0;i<6;i++) await Promise.resolve() }
+async function settle(){ for(let i=0;i<12;i++) await Promise.resolve() }
 // The page code is replaced in place (#live-host): the next generation gets LIVE.handover() and fresh markup.
 // Issue #79: it shows what the old page showed, the playing mark while a track is heard and the pause with its button.
 async function testReplacedPageKeepsWhatTheWindowShowed(){
@@ -3419,6 +3419,29 @@ async function testVolumeMomentFollowsTheSkippedTrackThatPlaysOn(){
   assert.deepEqual([after.videoId,after.queue_id,after.playing,p.run('left.paused')],['b','q-b',true,true],
     'When the next track sounds, the moment is its own and the track left has stopped');
 }
+// Issue #392: /api/next carries the tracks this page played last, and it does not wait for a slow event chain.
+async function testNextCarriesWhatPlayed(){
+  const p=gestureHarness(); await p.start();
+  p.run(`var nextAsks=[]; api=(url,body)=>{ calls.push({url,body});
+    if(url==='/api/event') return new Promise(()=>{});   // a busy worker: the event chain does not answer
+    if(url.startsWith('/api/next')) nextAsks.push(url);
+    return Promise.resolve([]) }`);
+  p.run("command({cmd:'next'})"); await settle();
+  assert.equal(p.run('cur.videoId'),'b');
+  p.run('nextAsks.length=0; refill()'); await settle();
+  assert.equal(p.run('nextAsks.length'),0,'It waits a moment for the events');
+  p.tick(1000); await settle();
+  assert.deepEqual(p.run('JSON.stringify(nextAsks)'),JSON.stringify(['/api/next?view=1&explore=1&recent=a&v=b']),
+    'then asks without them, naming what played and leaving out the current track');
+  p.run("command({cmd:'next'})"); await settle(); p.tick(1000); await settle();
+  assert.equal(p.run('cur.videoId'),'c');
+  assert(p.run("nextAsks.at(-1).includes('&recent=a,b&v=c')"),'The list grows with each track');
+  p.run("for(let i=0;i<40;i++) notePlayed({videoId:'x'+i}); notePlayed({videoId:'x5'})");
+  assert.equal(p.run('recentPlayed.length'),30,'It keeps the last 30');
+  assert.equal(p.run('recentPlayed.at(-1)'),'x5','A track played again moves to the end');
+  p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
+  assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
+}
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
 // plays it from a blob: URL. A track to start that is not held yet plays at once from the worker's address (#379).
@@ -3919,6 +3942,7 @@ return vm.runInContext('pendingRefill',context);
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();
   await testTracksPlayFromMemory();
+  await testNextCarriesWhatPlayed();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
