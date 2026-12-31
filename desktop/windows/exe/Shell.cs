@@ -348,6 +348,7 @@ namespace AdhdPlayer
         readonly Control invoker = new Control();
         FramedWindow window;
         WebView2 page;
+        VolumeStrip volume;
         bool quitting;
 
         public Shell(bool background)
@@ -556,20 +557,26 @@ namespace AdhdPlayer
             // First launch: a narrow full-height column at the right edge, like a compact desktop music player.
             // After that the window opens where it was left.
             window.Restore(WindowFile);
+            // The volume strip at the bottom is the exe's own (#425): the page is told below not to draw its own.
+            volume = new VolumeStrip(Look.Bar, Look.Seam);
+            volume.Dock = DockStyle.Bottom;
+            window.Controls.Add(volume);
             page = new WebView2();
             page.Dock = DockStyle.Fill;
             page.DefaultBackgroundColor = Color.FromArgb(10, 10, 10);
             window.Controls.Add(page);
-            page.BringToFront();   // docked last, so it fills what the title bar leaves
+            page.BringToFront();   // docked last, so it fills what the title bar and the volume strip leave
             // Closing the window hides it: the music keeps playing. Quit is in the tray menu.
             window.FormClosing += delegate(object s, FormClosingEventArgs e)
             {
                 window.Save(WindowFile);
                 if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; window.Hide(); }
             };
-            window.Shown += delegate { OpenPage(); };
+            window.Shown += delegate { volume.Start(); OpenPage(); };
             window.CreateControl();
         }
+
+        public const string NativeVolumeScript = "window.ADHD_NATIVE_VOLUME = true;";
 
         static string WindowFile { get { return Path.Combine(Path.Combine(Program.Home, "player"), "window.txt"); } }
 
@@ -584,6 +591,9 @@ namespace AdhdPlayer
                 await page.EnsureCoreWebView2Async(env);
                 var core = page.CoreWebView2;
                 core.Settings.IsStatusBarEnabled = false;
+                // Before any page script runs: this exe draws the volume strip itself, so the page keeps its own hidden
+                // (player.html renderVolume, #425). An older exe does not say it, and its page draws the strip as before.
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeVolumeScript);
                 // The bar shows the page's title: the track that plays.
                 core.DocumentTitleChanged += delegate
                 {

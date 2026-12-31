@@ -15,6 +15,11 @@ def hide_child_consoles():
     pass
 
 
+def fine_timer():
+    """Other systems already end short waits within about a millisecond."""
+    return True
+
+
 def single_instance(path):
     import fcntl
     os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -51,10 +51,15 @@ const PROFILE = { selection_trust: 62, selection_depth: 1, selection_metrics:
 const STATS = { counts: { pool: 1280, liked: 212, disliked: 96 }, candidates: 340, ready: 18, prepared: 6, library: 940,
   health: { state: 'holding', recent: 0.21, before: 0.17, fast_skips: 0.2, moves: 46 },
   selection_metrics: PROFILE.selection_metrics, worker_log: [],
-  bet_history: [['Past One', 0.4, 0.6], ['Past Two', -0.1, -0.8], ['Past Three', 0.3, 0.9], ['Past Four', 0.1, -0.3]]
+  // As many rated plays as the worker sends (player.py: the last 15), oldest first.
+  bet_history: [['Past One', 0.4, 0.6], ['Past Two', -0.1, -0.8], ['Past Three', 0.3, 0.9], ['Past Four', 0.1, -0.3],
+    ['Past Five', 0.2, 0.5], ['Past Six', -0.3, -0.6], ['Past Seven', 0.5, 0.7], ['Past Eight', 0, 0.2], ['Past Nine', 0.6, -0.4],
+    ['Past Ten', -0.2, 0.1], ['Past Eleven', 0.35, 0.8], ['Past Twelve', 0.15, -0.9], ['Past Thirteen', -0.4, -0.2],
+    ['Past Fourteen', 0.45, 0.3], ['Past Fifteen', 0.25, 0.65]]
     .map(([title, bet_score, reward], i) => ({ videoId: 'past-' + i, title, bet_score, reward })),
   sources: [['youtube', 'YouTube Music: радио Amber Lines', 9, 41, 12, 60], ['soundcloud', 'SoundCloud: похожие на Basalt', 6, 17, 9, 30],
-    ['spotify', 'Spotify: плейлист Night drive', 3, 22, 4, 28]]
+    ['spotify', 'Spotify: плейлист Night drive', 3, 22, 4, 28], ['youtube', 'YouTube Music: микс Calm focus', 2, 14, 6, 24],
+    ['soundcloud', 'SoundCloud: лайки Mira Holt Trio', 2, 9, 3, 15], ['spotify', 'Spotify: радио Northern Relay', 1, 6, 2, 11]]
     .map(([platform, source, ready, liked, skipped, played]) => ({ platform, source, ready, liked, skipped, played, found: played * 3, passed: played * 2 })) };
 const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_requests: 0, drive_tracks: 54120,
   drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
