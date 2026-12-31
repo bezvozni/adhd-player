@@ -4,7 +4,7 @@ so these parts change only together with every caller, never in a refactor.
 
 The routes and answers the exe reads from /api/update are pinned by tests/repo/test_worker_contracts.py (#334); the
 release tag rules by tests/desktop/test_windows_exe.py; the restart helper run for real by test_update_helper.py."""
-import ast, hashlib, io, re, tempfile, unittest, zipfile
+import hashlib, io, re, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -75,6 +75,8 @@ class WhereThingsAre(unittest.TestCase):
             root.mkdir()
             (Path(d) / "github-token.txt").write_text(" \n", encoding="utf-8")
             self.assertIsNone(updates.token_file(root))
+            (Path(d) / "github-token.txt").write_text("\ufeff\n", encoding="utf-8")   # Notepad's byte order mark only
+            self.assertIsNone(updates.token_file(root))
             self.assertEqual(updates.mode(root), "none")
 
     def test_the_folders_commit_is_read_from_source_sha_then_payload_id(self):
@@ -123,15 +125,8 @@ class SourceShaLast(unittest.TestCase):
 
 
 class TheRestartCommand(unittest.TestCase):
-    """Installed exes and every worker since #108 start the helper as `updates.py restart <pid>` (restart_worker)."""
-
-    def test_the_command_line_still_takes_restart_and_a_pid(self):
-        tree = ast.parse((ROOT / "updates.py").read_text(encoding="utf-8"))
-        main = [n for n in tree.body if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test)]
-        self.assertEqual(len(main), 1, "updates.py needs one if __name__ == '__main__' block")
-        text = ast.unparse(main[0])
-        self.assertIn("sys.argv[1] == 'restart'", text)
-        self.assertIn("_restart_main(sys.argv[2]", text)
+    """Installed exes and every worker since #108 start the helper as `updates.py restart <pid>` (restart_worker). That the
+    command line takes it, with or without the pid, test_update_helper.py checks by running it."""
 
     def test_the_worker_starts_the_helper_by_path_with_its_pid(self):
         started = []
