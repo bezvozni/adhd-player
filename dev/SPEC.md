@@ -98,7 +98,7 @@ Behaviour:
 | `POST /api/volume-event` | an older page's raise with level, direction, second in track and queue occurrence; recorded while the owner follows, dropped while it leads (the flow records the likes itself) |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
 | `POST /api/start-timing` | the page's record of the silence before a track start, or of a stall after it (a beacon); one worker log line each (2.1) |
-| `GET /api/ui-version` | the page file's version, for live UI swap; while the worker writes an update that needs a restart, it keeps answering the version it last answered, so the page swaps only once the new worker serves it (#455; `/api/ui-blocks` likewise) |
+| `GET /api/ui-version` | the page file's version, for live UI swap; from the first write of an update that needs a restart, the old worker answers `/`, `/ui/<name>.js`, this and `/api/ui-blocks` from the files as they were before it, so the page swaps only once the new worker serves the new ones (#455) |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
 | `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
 | `/api/stats`, `/api/resources`, `/api/downloads`, `/api/jev-usage` | diagnostics |

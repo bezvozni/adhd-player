@@ -70,27 +70,11 @@ APP_FILES = {"manifest.webmanifest": "application/manifest+json", "icon.svg": "i
 VIDEO_PAGE = APP_DIR / "video.html"   # GET /video: YouTube's player for the track card (#266), framed from localhost
 
 
-_served = {}   # what ui_version() and ui_blocks() last answered, kept while an update holds the page
-
-
-def _unless_held(key, value):
-    """`value`, or what was last answered for `key` while this worker writes an update it will not run itself: the open
-    page then keeps its interface until the new worker serves the new one (updates.page_held, #455)."""
-    if updates.page_held() and key in _served:
-        return _served[key]
-    _served[key] = value
-    return value
-
-
 def ui_version():
     """Changes whenever player.html changes on disk (an edit, or an update pulled from main), except while a worker
-    update holds the page."""
-    try:
-        st = Path(PAGE_FILE).stat()
-        value = f"{st.st_mtime_ns:x}-{st.st_size:x}"
-    except OSError:
-        value = ""
-    return _unless_held("page", value)
+    update holds the page: then the version of the page the old worker keeps serving (updates.page_snapshot, #455)."""
+    held = updates.page_snapshot()
+    return held["page"][0] if held else updates.file_version(PAGE_FILE)
 
 
 # UI blocks: parts of the page kept in their own files (ui/<name>.js). The page loads each one and loads it again
@@ -101,12 +85,28 @@ UI_BLOCK = re.compile(r"^/ui/([a-z0-9-]+)\.js$")
 
 def ui_blocks():
     """Name -> version of every block file; a version changes when the file does, except while a worker update holds
-    the page."""
+    the page (then the blocks the old worker keeps serving)."""
+    held = updates.page_snapshot()
+    if held:
+        return {name: version for name, (version, _data) in held["blocks"].items()}
     found = {}
     for path in sorted(Path(UI_DIR).glob("*.js")):
-        st = path.stat()
-        found[path.stem] = f"{st.st_mtime_ns:x}-{st.st_size:x}"
-    return _unless_held("blocks", found)
+        version = updates.file_version(path)
+        if version:
+            found[path.stem] = version
+    return found
+
+
+def ui_block(name):
+    """The bytes of ui/<name>.js the page gets, or None: while a worker update holds the page, the old ones."""
+    held = updates.page_snapshot()
+    if held:
+        return (held["blocks"].get(name) or (None, None))[1]
+    path = Path(UI_DIR) / (name + ".js")
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
 
 
 def _local_origin(origin):
@@ -256,6 +256,9 @@ def get_audio(h, qs):
 # ---------------- GET ----------------
 
 def get_page(h, qs):
+    held = updates.page_snapshot()   # while a worker update holds the page, the page the old worker fits (#455)
+    if held and held["page"][1] is not None:
+        return h._send(200, held["page"][1].decode("utf-8"), "text/html")
     return h._send(200, PAGE_FILE.read_text(encoding="utf-8"), "text/html")
 
 
@@ -692,8 +695,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
                                   [("Content-Security-Policy", f"frame-ancestors {mine}")])
             block = UI_BLOCK.match(u.path)
-            if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
-                return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
+            data = ui_block(block.group(1)) if block else None
+            if data is not None:
+                return self._send(200, data, "text/javascript")
             route = GET_ROUTES.get(u.path)
             if route is None:
                 return self._send(404, '{"error":"not found"}')

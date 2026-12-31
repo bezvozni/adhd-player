@@ -72,15 +72,53 @@ _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0
 _clock = {"started": None, "awake": None, "looked": None}
 # loaded: the commit this worker loaded (serving()), when it began to serve, and whether its first sound is recorded.
 _loaded = {"sha": "", "at": 0.0, "sounded": False}
-# held: this worker has written (or is writing) an update that it does not run itself and that needs a restart. Until
-# the new worker answers, the page must not swap to the new files: server.ui_version() and ui_blocks() keep what they
-# last answered (#455). Never cleared in this process: the restart replaces it.
-_page = {"held": False}
+# held: this worker has begun to write an update that needs a restart, which it will not run itself. Until the new
+# worker serves the new files, the page must not see them: server answers the page, its blocks and their versions from
+# `snap`, the files as they were right before the first write (#455). Never cleared in this process once anything was
+# written: the restart replaces it. Later page-only updates wait for that restart too.
+_page = {"held": False, "snap": None}
+
+
+def file_version(path):
+    """The version the page polls for a file: its modification time and size, "" when it is missing."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return ""
+    return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+
+
+def _snapshot(root):
+    """player.html and ui/*.js as they are now: {"page": (version, bytes or None), "blocks": {name: (version, bytes)}}."""
+    def read(path):
+        try:
+            return file_version(path), Path(path).read_bytes()
+        except OSError:
+            return "", None
+    blocks = {}
+    for path in sorted((Path(root) / "ui").glob("*.js")):
+        version, data = read(path)
+        if data is not None:
+            blocks[path.stem] = (version, data)
+    return {"page": read(Path(root) / "player.html"), "blocks": blocks}
+
+
+def hold_page(root=HERE):
+    """Right before the first write of an update that needs a restart: keep the page on the files it has (#455)."""
+    with _lock:
+        if not _page["held"]:
+            _page.update(snap=_snapshot(root), held=True)
 
 
 def page_held():
-    """Must the open page keep the interface it has? True once a worker update is being written (#455)."""
+    """Must the open page keep the interface it has? True once a worker update has begun to be written (#455)."""
     return _page["held"]
+
+
+def page_snapshot():
+    """The files the page keeps while it is held, or None."""
+    with _lock:
+        return _page["snap"] if _page["held"] else None
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
 #   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
@@ -227,13 +265,16 @@ class Deferred(Exception):
     """The moment passed while the update downloaded (a page started to sound): nothing was written."""
 
 
-def apply_token(root, sha, still=None):
+def apply_token(root, sha, still=None, before=None):
     """Write the commit the check saw, not whatever main is now: a newer main gets its own check and restart decision.
-    still: asked after the download, right before the first write; False stops with Deferred and writes nothing."""
+    still: asked after the download, right before the first write; False stops with Deferred and writes nothing.
+    before: called right before the first write (hold_page)."""
     token = token_file(root).read_text(encoding="utf-8-sig").strip()
     archive = zipfile.ZipFile(io.BytesIO(api(f"zipball/{sha}", token, raw=True)))
     if still is not None and not still():
         raise Deferred
+    if before is not None:
+        before()
     write_tree(archive, root)
     (root / ".source-sha").write_text(sha, encoding="utf-8")
 
@@ -603,9 +644,7 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
             _state["busy"] = "apply"
         sha = _state["latest_sha"]
         was, files = _state["current"], list(_state["files"] or [])
-        held = _page["held"]
-        if not busy and (restart if restart is not None else _state["restart"]):
-            _page["held"] = True   # before the first write: the open page keeps its interface until the new worker
+        will_restart = restart if restart is not None else _state["restart"]
     if busy:
         return status()
     began = time.time()
@@ -614,16 +653,24 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
         if m == "git":
             if still is not None and not still():
                 raise Deferred
-            apply_git(root)
+            held = page_held()
+            if will_restart:
+                hold_page(root)
+            try:
+                apply_git(root)
+            except Exception:   # a fast-forward is all or nothing: nothing was written
+                if not held:
+                    with _lock:
+                        _page.update(held=False, snap=None)
+                raise
         elif m == "token":
-            apply_token(root, sha, still)
+            apply_token(root, sha, still, before=(lambda: hold_page(root)) if will_restart else None)
         else:
             raise RuntimeError("no github-token.txt")
         _log(f"updated to {BRANCH} ({m})")
     except Deferred:
         with _lock:
             _state.update(busy="", waiting=True)
-            _page["held"] = held   # nothing was written
         _log("update waits: music started before it was written")
         record("deferred", root, trigger=why, to=_state["latest"])
         return status()
