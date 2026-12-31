@@ -4055,7 +4055,7 @@ async function testTracksPlayFromMemory(){
   const estall=ending();
   await estall.run('play()'); await drain(); await estall.answer('b'); await estall.answer('c');
   estall.run('startLatencies.push(400)');
-  estall.run('var ta=X.audio; ta.currentTime=98.9; ta.listeners.timeupdate(); ta.currentTime=99.5; ta.listeners.waiting?.()'); estall.tick(700);
+  estall.run('var ta=X.audio; ta.currentTime=98.9; ta.listeners.timeupdate(); ta.currentTime=99.5; ta.listeners.waiting()'); estall.tick(700);
   assert.equal(estall.run('cur.videoId'),'b'); await drain();
   assert.equal(estall.events().filter(e=>e.kind==='end'&&e.videoId==='a').at(-1).played.at(-1)[1],100,'A stall does not make it a track left');
   // The next file let go meanwhile, an emergency pause, or a page not started: the timer does nothing.
