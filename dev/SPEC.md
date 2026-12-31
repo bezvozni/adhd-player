@@ -628,7 +628,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   factors move into one line; then only the stake number; then nothing. Short wide strips keep one line; thin tall
   strips turn the text sideways; below 16 px nothing is shown (`test_player.cjs`; `dev/check_column_layout.py`).
 - Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
-  pixels at 1× and 2×. No automatic video.
+  pixels at 1× and 2×.
 - Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
   factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
 - Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
@@ -645,6 +645,17 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
   (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened
   so that the card's grey text keeps a contrast of at least 4.5:1.
+- Media screens (#266, `ui/track-screens.js`; the owner 2026-12-29, replacing the earlier "no automatic video"): the
+  card's four corners hold a music video, a live performance, the lyrics and Genius notes, as far as the worker found
+  them (`/api/track-media`). One screen is large at a time and the song's position picks it, in 12 s slots; nothing is
+  clicked. While something is sung every second slot is the lyrics, and between them come a Genius note, when a line
+  just sung has one, and the videos in turn. Large lyrics show the word being sung, the Russian line and the whole
+  text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
+  Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
+  0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
+  without room (the docked playlist) or a track without media keeps its cover.
+- Videos play in `/video` (`app/video.html`), framed from `http://localhost`: YouTube refuses many labels' videos to a
+  page at `http://127.0.0.1` (error 150). It is the only page another origin may frame, and only this machine's pages.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
 ### 11.6 Algorithm panel (M73, draft PR #42)

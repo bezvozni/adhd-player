@@ -7,6 +7,7 @@ page_bus: commands to the page, volume_events: Windows volume, updates, accounts
 Only the player's own page and programs on this machine get an answer; another web page gets 403 (Handler._from_player).
 
   GET  /                  the page (uncached, so an edit shows at once)
+  GET  /video             YouTube's player for the track card, framed from localhost (app/video.html)
   GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
   POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard, pos, dur, ...}
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
@@ -57,6 +58,7 @@ PAGE_FILE = Path(music.HERE, "player.html")
 APP_DIR = Path(music.HERE, "app")
 APP_FILES = {"manifest.webmanifest": "application/manifest+json", "icon.svg": "image/svg+xml",
              "icon-192.png": "image/png", "icon-512.png": "image/png"}
+VIDEO_PAGE = APP_DIR / "video.html"   # GET /video: YouTube's player for the track card (#266), framed from localhost
 
 
 def ui_version():
@@ -433,7 +435,7 @@ _slow_guard = threading.Lock()
 def answer_path(path, routes):
     """The path a line names: a route's own, '/app/*' or '/ui/*' for the page's files, '(no route)' for any other
     path. So the lines, and the rate limit's table, only ever hold a fixed set of paths."""
-    if path in routes:
+    if path in routes or path == "/video":
         return path
     if path.startswith("/app/"):
         return "/app/*"
@@ -501,7 +503,9 @@ class Handler(BaseHTTPRequestHandler):
         - Host must name this machine, so a page whose own name resolves here (DNS rebinding) is refused;
         - a browser marks a request from another site with Sec-Fetch-Site, also a plain GET that has no Origin.
           Only opening the page itself in a window (a link to http://127.0.0.1:8791/ in the README) may come from
-          another site: the page runs as itself, and that site can neither frame it nor read it;
+          another site: the page runs as itself, and that site can neither frame it nor read it. And /video may be
+          framed: the player at 127.0.0.1 frames it from localhost, which a browser calls another site. It is a fixed
+          page without any data, and its frame-ancestors lets only this machine's pages hold it;
         - Origin, when sent, must be the page itself on this server's port: not a foreign site, not "null"."""
         host = self.headers.get("Host")
         if host is not None and not LOOPBACK_HOST.fullmatch(host):
@@ -509,7 +513,10 @@ class Handler(BaseHTTPRequestHandler):
         opens_page = (self.command == "GET" and urlparse(self.path).path == "/"
                       and self.headers.get("Sec-Fetch-Mode") == "navigate"
                       and self.headers.get("Sec-Fetch-Dest") == "document")
-        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not opens_page:
+        frames_video = (self.command == "GET" and urlparse(self.path).path == "/video"
+                        and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                        and self.headers.get("Sec-Fetch-Dest") == "iframe")
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not (opens_page or frames_video):
             return False
         origin = self.headers.get("Origin")
         if origin in (None, ""):
@@ -517,11 +524,13 @@ class Handler(BaseHTTPRequestHandler):
         ports = {PORT, self.server.server_address[1]}
         return origin in {f"http://{name}:{port}" for name in LOOPBACK_NAMES for port in ports}
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=()):
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype if ctype.startswith("image/png") else ctype + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(b)
         return code
@@ -535,6 +544,11 @@ class Handler(BaseHTTPRequestHandler):
         with timed("GET", answer_path(u.path, GET_ROUTES), started):
             if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
                 return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+            if u.path == "/video":
+                port = self.server.server_address[1]
+                mine = " ".join(f"http://{name}:{port}" for name in ("127.0.0.1", "localhost"))
+                return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
+                                  [("Content-Security-Policy", f"frame-ancestors {mine}")])
             block = UI_BLOCK.match(u.path)
             if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
                 return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")

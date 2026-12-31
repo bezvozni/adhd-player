@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- GET /video?v=<YouTube id>&start=<seconds>: one muted YouTube video for the track card (#266, ui/track-screens.js).
+     The player opens at http://127.0.0.1, and YouTube refuses many record labels' videos to a page whose address is a
+     bare IP (error 150). The same worker is also http://localhost, which YouTube accepts, so the player frames this
+     page from there. It talks to YouTube's embedded player with the messages of the IFrame API and tells the player
+     only {video:'ready'|'playing'|'error'}; the player sends {video:'play'|'pause'}. -->
+<html lang="en"><head><meta charset="utf-8"><title>Video</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}iframe{display:block;border:0;width:100%;height:100%}</style>
+</head><body><script>
+const YOUTUBE='https://www.youtube-nocookie.com';
+const PLAYERS=['127.0.0.1','localhost'].map(name=>'http://'+name+(location.port?':'+location.port:''));
+const query=new URLSearchParams(location.search), id=query.get('v')||'', start=parseInt(query.get('start'),10)||0;
+const report=what=>{ for(const origin of PLAYERS) parent.postMessage({video:what},origin) };
+if(parent!==window){
+  if(!/^[A-Za-z0-9_-]{11}$/.test(id)) report('error');
+  else{
+    const frame=document.createElement('iframe');
+    const say=(event,func,args=[])=>frame.contentWindow?.postMessage(JSON.stringify({event,func,args,id,channel:'widget'}),YOUTUBE);
+    frame.allow='autoplay; encrypted-media';
+    frame.referrerPolicy='strict-origin-when-cross-origin';   // YouTube wants to know who embeds it
+    frame.src=YOUTUBE+'/embed/'+id+'?'+new URLSearchParams({autoplay:1,mute:1,controls:0,disablekb:1,fs:0,iv_load_policy:3,
+      loop:1,playlist:id,playsinline:1,rel:0,enablejsapi:1,start:Math.max(0,start),origin:location.origin});
+    frame.onload=()=>{ say('listening'); for(const name of ['onReady','onStateChange','onError']) say('command','addEventListener',[name]) };
+    addEventListener('message',event=>{
+      if(event.source===frame.contentWindow&&event.origin===YOUTUBE){
+        let said; try{ said=JSON.parse(event.data) }catch{ return }
+        if(said?.event==='onReady') report('ready');
+        else if(said?.event==='onError') report('error');
+        else if(said?.event==='onStateChange'&&said.info===1) report('playing');
+      }else if(event.source===parent&&PLAYERS.includes(event.origin)){
+        if(event.data?.video==='play'){ say('command','mute'); say('command','playVideo') }
+        else if(event.data?.video==='pause') say('command','pauseVideo');
+      }
+    });
+    document.body.appendChild(frame);
+  }
+}
+</script></body></html>
