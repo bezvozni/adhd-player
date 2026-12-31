@@ -180,8 +180,8 @@ handler does, so time before that (the connection, the thread start) shows only 
     and `worker_ms`. With `srv_next_open=1` the worker was still working on it; with `srv_next_calls=0` it never got
     there.
   - `load_ms`: when the named track's audio was loaded; `audio_ms`: from then to its first sound. `preloaded=true`:
-    its element existed before the silence began, with `ready` its readyState then (4: enough to play) and `primed_ms`
-    its age. `storage`: `local` or `google_drive`; `seek`: it starts part way in.
+    its element existed before the silence began, with `ready` its readyState then (4: enough to play; 0 while its
+    whole file is still being fetched, 3.7) and `primed_ms` its age. `storage`: `local` or `google_drive`; `seek`: it starts part way in.
   - `served=<ram|disk|drive|local|missing>:<ms>`: how long the worker took to have the bytes of the track's first
     audio request in the silence ready (`+` when they were still not ready); `arrived_ms`: when that request reached
     the worker. `before`: no request in the silence, the element had its audio; `none`: none reached the worker.
@@ -228,7 +228,7 @@ handler does, so time before that (the connection, the thread start) shows only 
   shows that one, and Resume plays it (issue #100).
 - A failed first queue request retries the already filled FIFO (`test_player.cjs`).
 - A named track whose audio has not started 8 s after the page loaded it, with no error (an audio request that hangs
-  in the browser raises none), is given up when another prepared track is buffered (readyState 3 or more): the page
+  in the browser raises none), is given up when another prepared track is buffered (held whole in memory, 3.7): the page
   plays the first such track in the order it would play them (the queue, then the options), reports the stuck one
   once as `stalled` (2.2), says so in the notice line, and puts it back right after the track that plays, once per
   page, so it stays shown and plays next; after a skip the skipped track plays on meanwhile (issue #100). A second
@@ -237,7 +237,7 @@ handler does, so time before that (the connection, the thread start) shows only 
   pause stops the count and Resume starts it again; a start the browser refused waits for **Play music** instead; a
   page replaced in place, and a skip taken back (2.3), watch the track again (issue #98; `test_player.cjs`,
   `test_unheard.py`). Among options
-  with equal scores the page prefers one whose audio is buffered; which options are offered stays the worker's choice.
+  with equal scores the page prefers one whose audio is held; which options are offered stays the worker's choice.
 
 ### 2.2 Events the page reports
 
@@ -406,7 +406,18 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 ### 3.7 Ready reserve and preparation
 
-- The page preloads the current file and the next five. The whole remaining tail opens separately (README).
+- The page prepares the current file, the next five and the options, and holds each one whole in memory: it fetches
+  them one at a time, in that order, with a request without Range, and plays each from a `blob:` URL (#346). A
+  paused preload element did not keep its bytes: Chromium suspends it after about 15 s idle and its media cache drops
+  all but the first 32 KiB, while `readyState` still reads 4. Played, such a track sounded for a second, asked the
+  worker for the rest and waited 12-23 s behind the page's own requests for one of the browser's six connections. A
+  held track starts with no request. A track to start that is not held yet waits for its bytes, fetched beside any
+  preload's fetch, and the track left by a skip sounds on meanwhile (2.3). A file over 96 MiB, or an answer that is
+  not the whole file (not 200, or fewer bytes than its Content-Length), plays from the worker's address as before;
+  a failure there reads as before (H2), and a failed track is fetched afresh when it is chosen again. A track no
+  longer prepared has its fetch aborted and its memory let go; a page replaced in place fetches what is not held
+  yet, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
+  The whole remaining tail opens separately (README).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
   file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's
