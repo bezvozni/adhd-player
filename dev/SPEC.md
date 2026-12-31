@@ -115,11 +115,13 @@ and outcome (slow, or failed with that error) every 10 s at most; the next one e
 polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
 not in this log. A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
 queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
-`retention` takes it), `policy` (the queue policy write, where a busy database makes it wait), `selection` (the rest of
-its time), the number of options it offered and the Drive sign-in state. The clock starts when the handler does, so
-time before that (the connection, the thread start) shows only on the client's side (`test_slow_answers.py`,
-`test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of `worker.log`, so during a
-stall these lines fill it: each path the page polls can add one every 10 s.
+`retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
+that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
+the Drive sign-in state. After a new database's first request the page's `/api/next` writes nothing, so another
+connection's open write transaction does not make it wait (#86, `test_play_queue.py`). The clock starts when the
+handler does, so time before that (the connection, the thread start) shows only on the client's side
+(`test_slow_answers.py`, `test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of
+`worker.log`, so during a stall these lines fill it: each path the page polls can add one every 10 s.
 
 ---
 
