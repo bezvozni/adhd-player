@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -114,6 +115,50 @@ class Recover(Started):
         self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=wall, monotonic=steady), "busy")
         self.assertEqual(steady.now, boot.WAIT_FOR_HELPER)
 
+    def test_a_heartbeat_in_the_future_is_no_heartbeat(self):
+        self.installed()
+        self.cut_off()
+        self.heartbeat(PAST + 3600)   # stamped before the clock was set back an hour
+        clock = Clock()
+        self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock), "undo")
+        self.assertEqual(clock.now, PAST)   # no wait
+        self.heartbeat(PAST + 1)      # a clock a second ahead still counts
+        self.assertEqual(boot.heartbeat_age(self.root, PAST), 0)
+
+    def test_one_start_at_a_time_recovers(self):
+        self.installed()
+        self.cut_off()
+        clock = Clock()
+        lock = self.root / boot.LOCK
+        lock.mkdir(parents=True)
+        os.utime(lock, (clock.now - 5, clock.now - 5))   # another start took it a moment ago
+
+        def sleep(seconds):   # and keeps working
+            clock.sleep(seconds)
+            os.utime(lock, (clock.now, clock.now))
+        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock, monotonic=clock), "busy")
+        self.assertEqual(swap.journal(self.root)["phase"], "begun")
+        os.utime(lock, (PAST - boot.LOCK_STALE, PAST - boot.LOCK_STALE))   # left by a start that died
+        clock = Clock()
+        self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock), "undo")
+        self.assertEqual(clock.now, PAST)
+        self.assertFalse(lock.exists())
+        self.assertFalse((self.root / boot.HEARTBEAT).exists())
+
+    def test_the_journal_and_the_heartbeat_are_read_again_under_the_mark(self):
+        self.installed()
+        self.cut_off()
+        real_take, clock, undone = boot._take, Clock(), []
+
+        def take(root, now):   # between this start's look and its mark, a writer began to beat
+            self.heartbeat(clock.now)
+            return real_take(root, now)
+        with mock.patch.object(boot, "_take", side_effect=take), \
+                mock.patch.object(swap, "undo", side_effect=undone.append):
+            self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock),
+                             "busy")
+        self.assertEqual(undone, [])
+
     def test_a_failure_is_logged_and_never_raised(self):
         self.installed()
         self.cut_off()
@@ -158,6 +203,27 @@ class Boot(Started):
         self.assertEqual((self.root / ".source-sha").read_text(encoding="utf-8"), SHA)
         self.assertEqual(self.calls[0], ("latest", boot.CHECK_TIMEOUT))
         self.assertEqual(self.calls[1], ("zipball", SHA, boot.DOWNLOAD_TIMEOUT))
+
+    def test_another_start_waits_while_this_one_swaps(self):
+        self.installed()
+        self.on()
+        real, seen = boot._beat, []
+
+        def beat(root):
+            real(root)
+            if not seen and swap.journal(root) and swap.journal(root)["phase"] == "begun":
+                for _ in range(2):   # held off by the fresh heartbeat, and then by the mark alone
+                    steady = Clock(0)   # it waits out its whole budget at once, on the real wall clock
+                    seen.append(boot.recover_at_start(root, sleep=steady.sleep, monotonic=steady))
+                    (Path(root) / boot.HEARTBEAT).unlink(missing_ok=True)
+        with mock.patch.object(boot, "_beat", side_effect=beat):
+            self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
+        self.assertEqual(seen, ["busy", "busy"])   # one file to write: one beat while the journal says "begun"
+        self.assertEqual(swap.journal(self.root)["phase"], "done")
+        self.assertFalse((self.root / boot.LOCK).exists())
+        self.assertFalse((self.root / boot.HEARTBEAT).exists())
+        with mock.patch.object(boot, "_take", return_value=False):
+            self.assertEqual(boot.boot(self.root, **self.github(sha=OTHER))["result"], "busy")
 
     def test_a_stage_made_while_music_played_is_used_as_it_is(self):
         self.installed()

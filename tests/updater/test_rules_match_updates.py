@@ -40,7 +40,10 @@ class NothingImportsTheModuleYet(unittest.TestCase):
     def test_no_production_file_imports_updater(self):
         files = subprocess.run(["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True,
                                check=True).stdout.split()
-        pattern = re.compile(r"^\s*(import updater|from updater[ .].*)$", re.M)
+        pattern = re.compile(r"^\s*((?:import|from)\s+updater\b.*)$", re.M)
+        for line in ("import updater", "import updater.swap", "import updater as u", "from updater import x",
+                     "    from updater.swap import y"):
+            self.assertTrue(pattern.findall(line), line)
         for name in files:
             if name.startswith(("tests/", "updater/")):
                 continue

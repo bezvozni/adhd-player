@@ -2,9 +2,10 @@
 
     recover_at_start(root)  a swap that the last run left half done (a shutdown, a crash) is finished or undone
                             before anything of the player loads; while a writer is still at work (its heartbeat is
-                            fresh) it waits for it. Every writer of a swap must beat that heartbeat while it works
-                            (swap.swap's `beat`: the helper of step 14, the worker after the switch), or a second
-                            worker start would undo a swap in progress. music.py calls it first thing for `worker`
+                            fresh) it waits for it. One start at a time recovers or swaps: it holds the folder
+                            cache/update/recover.lock and beats the heartbeat. Every other writer of a swap (the
+                            helper of step 14, the worker after the switch) must do the same, or a second worker
+                            start would undo a swap in progress. music.py calls it first thing for `worker`
                             and `ensure-worker` whenever a journal exists (a finished swap leaves its journal, so after
                             the first swap that is every start). It never raises: a failure is logged and the worker
                             starts.
@@ -33,7 +34,10 @@ if __name__ == "__main__":   # run by path: the player folder is the parent of t
 
 from updater import rules, source, stage, swap  # noqa: E402
 
-HEARTBEAT = swap.UPDATE / "helper.heartbeat"   # the restart helper touches it while it works (step 14)
+HEARTBEAT = swap.UPDATE / "helper.heartbeat"   # every writer of a swap touches it while it works
+LOCK = swap.UPDATE / "recover.lock"   # a folder: whoever made it is recovering or swapping right now
+LOCK_STALE = 60            # seconds without a beat after which LOCK was left by a process that died
+AHEAD = 2                  # seconds a heartbeat may lie in the future (another clock's rounding) and still count
 LOG = swap.UPDATE / "boot.log"
 SETTINGS = Path("state") / "update-settings.json"
 AUTO_CORE = False          # the default of updates.DEFAULTS["auto_core"] (tests/updater/test_rules_match_updates.py)
@@ -53,34 +57,90 @@ def _log(root, line):
 
 
 def heartbeat_age(root, now=None):
-    """Seconds since the restart helper last touched its heartbeat, or None without one."""
+    """Seconds since a writer last touched the heartbeat, or None without one. A heartbeat further in the future than
+    AHEAD (a clock set back since) counts as none: it would otherwise look alive until the clock caught up."""
     try:
         touched = os.stat(Path(root) / HEARTBEAT).st_mtime
     except OSError:
         return None
-    return max(0.0, (time.time() if now is None else now) - touched)
+    age = (time.time() if now is None else now) - touched
+    return None if age < -AHEAD else max(0.0, age)
+
+
+def _beat(root):
+    """Touch the heartbeat, and LOCK with it, so neither looks left behind while this process works."""
+    path = Path(root) / HEARTBEAT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8"):
+        pass
+    os.utime(path)
+    try:
+        os.utime(Path(root) / LOCK)
+    except OSError:
+        pass
+
+
+def _take(root, now):
+    """Make LOCK, the one-at-a-time mark of whoever recovers or swaps; a mark not touched for LOCK_STALE seconds was
+    left by a process that died and is taken over. True when this process holds it."""
+    path = Path(root) / LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            os.mkdir(path)
+            return True
+        except FileExistsError:
+            try:
+                if abs(now - os.stat(path).st_mtime) < LOCK_STALE:
+                    return False
+                os.rmdir(path)
+            except OSError:
+                return False
+    return False
+
+
+def _release(root, beaten=False):
+    """Drop LOCK, and the heartbeat this process beat (a fresh one left behind would make the next start wait)."""
+    for path, remove in ((HEARTBEAT, os.remove), (LOCK, os.rmdir)):
+        if path == HEARTBEAT and not beaten:
+            continue
+        try:
+            remove(Path(root) / path)
+        except OSError:
+            pass
 
 
 def recover_at_start(root, sleep=time.sleep, clock=time.time, monotonic=time.monotonic):
     """Finish or undo a swap that is not done; returns what happened: "none", "finish", "undo", "busy" (a writer
-    still at work after WAIT_FOR_HELPER) or "error". The wait is measured on the monotonic clock, so a clock set
+    still at work, or another start holding LOCK, after WAIT_FOR_HELPER) or "error". The journal and the heartbeat
+    are read again once LOCK is held. The wait is measured on the monotonic clock, so a clock set
     back does not stretch it; the heartbeat's age is wall-clock time, like its modification time."""
     root = Path(root)
     try:
         began = monotonic()
         while True:
             action = rules.recover_action(swap.journal(root), swap._key(root), heartbeat_age(root, clock()))
-            if action != "wait":
-                break
+            if action == "none":
+                return "none"
+            if action != "wait" and _take(root, clock()):
+                beaten = False
+                try:   # read again under the mark: another start may have recovered it in between
+                    action = rules.recover_action(swap.journal(root), swap._key(root), heartbeat_age(root, clock()))
+                    if action == "none":
+                        return "none"
+                    if action != "wait":
+                        beaten = True
+                        _beat(root)
+                        done = swap.recover(root, None)
+                        _log(root, f"recover: {done} of the swap to "
+                                   f"{(swap.journal(root) or {}).get('sha', '?')[:12]}")
+                        return done
+                finally:
+                    _release(root, beaten)
             if monotonic() - began >= WAIT_FOR_HELPER:
-                _log(root, f"recover: a helper is still at work after {WAIT_FOR_HELPER} s; starting without it")
+                _log(root, f"recover: a writer is still at work after {WAIT_FOR_HELPER} s; starting without it")
                 return "busy"
             sleep(1)
-        if action == "none":
-            return "none"
-        done = swap.recover(root, None)
-        _log(root, f"recover: {done} of the swap to {(swap.journal(root) or {}).get('sha', '?')[:12]}")
-        return done
     except Exception as error:   # the worker must start whatever happens here
         _log(root, f"recover failed: {type(error).__name__}: {error}")
         return "error"
@@ -109,9 +169,9 @@ def auto_core(root):
 
 def boot(root, latest=source.latest, zipball=source.zipball, now=None):
     """Swap the newest main in before the worker starts. Returns {"result": ..., ...}: "git" (a checkout updates
-    through git), "off" (auto_core is off), "offline", "current", "packages" (left to the helper), "swapped", or
-    or "error" (a failed swap is undone; if the undo fails too, the
-    journal is left for the next start's recovery)."""
+    through git), "off" (auto_core is off), "offline", "current", "packages" (left to the helper), "busy" (another
+    start is recovering or swapping), "swapped" or "error" (a failed swap is undone; if the undo fails too, the journal
+    is left for the next start's recovery). It holds LOCK and beats the heartbeat while it swaps."""
     root = Path(root)
     try:
         if (root / ".git").exists():
@@ -133,7 +193,13 @@ def boot(root, latest=source.latest, zipball=source.zipball, now=None):
         plan = stage.plan(folder, root)
         if "packages" in plan["classes"]:
             return {"result": "packages", "sha": sha}
-        done = swap.swap(folder, root, plan=plan, now=now)
+        if not _take(root, time.time()):
+            return {"result": "busy", "sha": sha}
+        try:
+            _beat(root)
+            done = swap.swap(folder, root, plan=plan, now=now, beat=lambda: _beat(root))
+        finally:
+            _release(root, beaten=True)
         _log(root, f"boot: swapped {current[:12] or '?'} -> {sha[:12]} ({done['written']} written, "
                    f"{done['deleted']} deleted): {subject}")
         return {"result": "swapped", "sha": sha, "written": done["written"], "deleted": done["deleted"]}

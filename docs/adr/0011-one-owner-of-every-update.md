@@ -35,10 +35,10 @@ more rules, and spread over three places they would break the way the volume rul
   helper and old workers start it by path; `updates.py restart <pid>` keeps working forever.
 - Until the switch (step 19 of the plan) `updates.py` keeps deciding with its own `classify` and moments, which the
   rules module repeats, and the player imports `updater` only for `music.py`'s first lines, which recover a half-done
-  swap as a worker starts (step 13), waiting while a writer beats its heartbeat; nothing writes a swap journal
-  before the switch, so they do nothing until then. At the switch `updater/owner.py` takes over, the HTTP handlers
-  only read and enqueue, and this ADR becomes Accepted with `tests/updater/test_one_owner.py`, which fails when
-  anything outside `updater/` and `updates.py` writes the code tree or `.source-sha`.
+  swap as a worker starts (step 13), one start at a time and waiting while a writer beats its heartbeat; nothing
+  writes a swap journal before the switch, so they do nothing until then. At the switch `updater/owner.py` takes
+  over, the HTTP handlers only read and enqueue, and this ADR becomes Accepted with `tests/updater/test_one_owner.py`,
+  which fails when anything outside `updater/` and `updates.py` writes the code tree or `.source-sha`.
 - Forbidden after the switch: a second place that decides when an update applies, and any writer of the code tree
   outside the module (exceptions: a first install by `Payload.cs`, and `git merge --ff-only` in a checkout).
 
@@ -77,7 +77,8 @@ more rules, and spread over three places they would break the way the volume rul
   `.source-sha` last; a swap cut off at any point is undone or finished from its journal, with `.source-sha`'s own
   modification time back; and a name the disk holds in another case takes the commit's spelling.
 - `tests/updater/test_boot.py` — a worker start finishes or undoes a half-done swap before the player loads (run in
-  a child Python on `music.py`'s own first lines), waits for a live helper and never raises; `boot()` swaps the newest
+  a child Python on `music.py`'s own first lines), one start at a time, waits for a writer that beats its heartbeat
+  and never raises; `boot()` swaps the newest
   main in before the worker starts only with `auto_core` on and never in a checkout, starts on what it has offline,
   and leaves a package change to the restart helper.
 - `tests/updater/test_rules_match_updates.py` — until the switch, `updates.py` and the rules share their limits and
