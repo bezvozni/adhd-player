@@ -1029,6 +1029,17 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   pressed, since the commit the last check saw is still known. A press of the button while a check runs is answered
   at once and served when the check ends, on what it found; when nothing is left to apply (nothing newer, or the
   check's automatic update applied it), the press does nothing (`test_updates.py::NeverStops`).
+- Every update is measured (#401, U23 of the plan in #330). `cache/update/history.jsonl` gets one JSON line per event,
+  each with its time (`at`) and `event`: `applied` (kind none, page or worker; from and to commit; trigger `auto_web`,
+  `boot`, `quiet`, `press`, `press_boundary` or `press_silence`; whether it restarts; seconds it took), `deferred`
+  (music began before the write) and `failed`; for a restart `exit` (the old worker exits), `helper` (written by the
+  helper: whether the new worker answered, seconds it took), `restart_failed` and `restart_retry`; and from every
+  worker `serving` (the commit it loaded) and `first_sound` (when a page first said its music sounds, stamped then).
+  `GET /api/update` adds `loaded_sha`, `history` (the last 5 lines) and `last_restart` (the last update that
+  restarted, with its exit, helper, serving and first-sound times, `down` from exit to serving, and its retries).
+  The file moves to `history.jsonl.old` past 256 KB, and only its last 32 KB are read. Every write is best effort: a
+  history that cannot be written never stops an update or its restart (`test_updates.py::History`,
+  `test_update_helper.py`). A rollback and the keys' deaf window join the lines with the steps that add them.
 
 ---
 

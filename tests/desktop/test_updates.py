@@ -1,6 +1,6 @@
 """Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, the
 button while music plays, zipball writing."""
-import io, json, os, subprocess, tempfile, threading, time, unittest, zipfile
+import io, json, os, shutil, subprocess, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -296,7 +296,7 @@ class TokenHarness(unittest.TestCase):
         def inline(*args, **kwargs):
             # The update's own threads run inline; every other thread stays real.
             if kwargs.get("target") in (updates.apply_now, updates._restart) or kwargs.get("name") == "updates":
-                return mock.Mock(start=lambda: kwargs["target"](*kwargs.get("args", ())))
+                return mock.Mock(start=lambda: kwargs["target"](*kwargs.get("args", ()), **kwargs.get("kwargs", {})))
             return real_thread(*args, **kwargs)
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
                    mock.patch.object(updates, "_log"),
@@ -638,7 +638,7 @@ class AutoCoreMoments(TokenHarness):
         for _ in range(2 * updates.QUIET_FOR // updates.LOOK):
             self.look()
         self.assertEqual(self.done, [])
-        updates.serving()
+        updates.serving(self.root)
         self.look()
         self.assertEqual(self.done, ["download", "write", "restart"])
 
@@ -904,6 +904,195 @@ class NeverStops(TokenHarness):
         updates.api.side_effect = github
         updates.check(self.root)
         self.assertEqual(self.done, [], "nothing is downloaded or written again")
+
+
+class History(TokenHarness):
+    """#401 (U23 of the plan in #330): every update leaves lines in cache/update/history.jsonl, and /api/update shows
+    the commit this worker loaded, the last lines, and the last restart put together. Every write is best effort."""
+
+    def setUp(self):
+        super().setUp()
+        updates._clock.update(started=self.now, awake=self.now, looked=self.now)
+        patches = [mock.patch.dict(updates._loaded, sha="", at=0.0, sounded=False),
+                   mock.patch.dict(updates._tail, key=None, lines=[])]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+
+    look, poll = AutoCoreMoments.look, AutoCoreMoments.poll
+
+    def lines(self):
+        return updates.history(self.root)
+
+    def events(self):
+        return [line["event"] for line in self.lines()]
+
+    def test_each_trigger_is_named(self):
+        def press_now():
+            updates.apply(self.root)
+
+        def press_at_boundary():
+            self.playing()
+            updates.apply(self.root)
+            updates.track_boundary(self.root)
+
+        def press_after_silence():
+            self.playing()
+            updates.apply(self.root)
+            self.look(page_bus.PLAYED_FOR + 1)
+
+        def boot():
+            updates.save_settings({"auto_core": True})
+            updates._state.update(waiting=True)
+            self.look()
+
+        def quiet():
+            updates.save_settings({"auto_core": True})
+            updates._state.update(waiting=True)
+            self.poll()                     # the start is over: a page has sounded
+            for _ in range(updates.QUIET_FOR // updates.LOOK + 1):
+                self.poll(playing=False)
+                self.look()
+
+        def auto_web():
+            updates._state.update(files=["ui/queue-view.js"], restart=False)
+            updates.auto(self.root)
+        cases = [(press_now, "press", "worker"), (press_at_boundary, "press_boundary", "worker"),
+                 (press_after_silence, "press_silence", "worker"), (boot, "boot", "worker"),
+                 (quiet, "quiet", "worker"), (auto_web, "auto_web", "page")]
+        for run, trigger, kind in cases:
+            with self.subTest(trigger):
+                shutil.rmtree(self.root / "cache", ignore_errors=True)
+                updates._state.update(self.fresh)
+                updates._clock.update(started=self.now, awake=self.now, looked=self.now)
+                page_bus._heard.clear()
+                page_bus._seen.clear()
+                page_bus._sounded[0] = False
+                updates.save_settings({"auto_core": False})
+                run()
+                applied = [line for line in self.lines() if line["event"] == "applied"]
+                self.assertEqual(len(applied), 1, self.lines())
+                line = applied[0]
+                self.assertEqual((line["trigger"], line["kind"], line["restart"], line["from"], line["to"],
+                                  line["mode"]), (trigger, kind, kind == "worker", A[:7], B[:7], "token"))
+
+    def test_an_update_of_docs_alone_is_of_no_kind(self):
+        updates._state.update(files=["dev/SPEC.md"], restart=False)
+        updates.auto(self.root)
+        self.assertEqual(self.lines()[-1]["kind"], "none")
+
+    def test_an_update_that_waits_or_fails_says_so(self):
+        updates.save_settings({"auto_core": True})
+        updates._state.update(waiting=True)
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if raw:
+                self.poll()                 # music starts while the zip downloads
+            return out
+        updates.api.side_effect = github
+        self.look()
+        self.assertEqual(self.lines()[-1]["event"], "deferred")
+        self.assertEqual((self.lines()[-1]["trigger"], self.lines()[-1]["to"]), ("boot", B[:7]))
+        updates.api.side_effect = self.github
+        self.offline = True
+        page_bus._heard.clear()             # the music stopped: a press applies at once
+        updates.apply(self.root)
+        line = self.lines()[-1]
+        self.assertEqual((line["event"], line["trigger"], line["error"]), ("failed", "press", "OSError: offline"))
+
+    def test_a_restart_that_fails_and_its_retry_are_recorded(self):
+        updates.save_settings({"auto_core": True})
+        updates._state.update(waiting=True)
+        tries = []
+
+        def restart_worker(*a):
+            tries.append(1)
+            if len(tries) == 1:
+                raise OSError("no python")
+            self.done.append("restart")
+        updates.restart_worker.side_effect = restart_worker
+        self.look()                         # the start: written, and the helper fails
+        self.look(updates.RETRY_FIRST)      # still the player's start: tried again
+        self.assertEqual(self.events(), ["applied", "restart_failed", "restart_retry"])
+        failed, retry = self.lines()[1:]
+        self.assertEqual((failed["tries"], failed["error"]), (1, "restart: OSError: no python"))
+        self.assertEqual((retry["trigger"], retry["tries"]), ("boot", 1))
+        self.assertEqual(updates.status(self.root)["last_restart"]["retries"], 1)
+
+    def test_a_history_that_cannot_be_written_never_stops_the_update(self):
+        (self.root / "cache").write_text("not a folder")   # cache/update cannot be made
+        s = updates.apply(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+        self.assertEqual((s["busy"], s["behind"]), ("restart", 0))
+        self.assertEqual(updates.status(self.root)["history"], [])
+        with mock.patch.object(updates.json, "dumps", side_effect=TypeError("odd value")):
+            updates.record("applied", self.root)   # whatever fails inside, nothing is raised
+
+    def test_serving_records_the_loaded_commit_and_the_first_sound(self):
+        (self.root / ".source-sha").write_text(A, encoding="utf-8")
+        updates.serving(self.root)
+        start = self.now
+        s = updates.status(self.root)
+        self.assertEqual(s["loaded_sha"], A[:7])
+        self.assertEqual((s["history"][-1]["event"], s["history"][-1]["sha"]), ("serving", A[:7]))
+        self.now += 4
+        self.poll()                         # the first track sounds 4 s after the worker began to serve
+        self.look(6)
+        self.poll()
+        self.look()
+        sounds = [line for line in self.lines() if line["event"] == "first_sound"]
+        self.assertEqual(len(sounds), 1, "only the first sound")
+        self.assertEqual((sounds[0]["at"], sounds[0]["after"]), (round(start + 4, 1), 4.0))
+
+    def test_no_first_sound_is_recorded_before_the_worker_serves(self):
+        self.poll()
+        self.look()
+        self.assertEqual(self.events(), [])
+
+    def test_the_last_restart_is_put_together_from_its_lines(self):
+        lines = [{"at": 50.0, "event": "applied", "restart": True, "from": "old", "to": "a", "trigger": "boot"},
+                 {"at": 60.0, "event": "serving", "sha": "a"},
+                 {"at": 100.0, "event": "applied", "restart": True, "from": "a", "to": "b", "trigger": "quiet"},
+                 {"at": 100.5, "event": "restart_failed", "tries": 1},
+                 {"at": 161.0, "event": "restart_retry", "trigger": "quiet", "tries": 1},
+                 {"at": 162.0, "event": "exit", "pid": 7},
+                 {"at": 169.5, "event": "serving", "sha": "b"},
+                 {"at": 170.0, "event": "helper", "ok": True},   # the helper writes after the new worker answers
+                 {"at": 175.0, "event": "first_sound", "after": 5.5},
+                 {"at": 300.0, "event": "applied", "restart": False, "from": "b", "to": "c", "trigger": "auto_web"}]
+        self.assertEqual(updates.last_restart(lines), {
+            "from": "a", "to": "b", "trigger": "quiet", "applied_at": 100.0, "retries": 1, "exit_at": 162.0,
+            "serving_at": 169.5, "helper_ok": True, "first_sound_at": 175.0, "down": 7.5})
+        self.assertEqual(updates.last_restart(lines[:4]), {"from": "a", "to": "b", "trigger": "quiet",
+                                                           "applied_at": 100.0, "retries": 1})
+        self.assertEqual(updates.last_restart(lines[-1:]), {})
+
+    def test_status_shows_the_last_five_lines(self):
+        for n in range(8):
+            updates.record("applied", self.root, n=n)
+        s = updates.status(self.root)
+        self.assertEqual([line["n"] for line in s["history"]], [3, 4, 5, 6, 7])
+        self.assertEqual(s["last_restart"], {})
+
+    def test_the_file_moves_aside_when_it_grows_and_a_bad_line_is_skipped(self):
+        path = self.root / "cache" / "update" / "history.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"at": 1, "event": "applied"}\nnot json\n', encoding="utf-8")
+        self.assertEqual(self.events(), ["applied"])
+        with mock.patch.object(updates, "HISTORY_MAX", 10):
+            updates.record("serving", self.root)
+        self.assertTrue(path.with_name("history.jsonl.old").is_file())
+        self.assertEqual(self.events(), ["serving"])
+
+    def test_only_the_end_of_a_long_file_is_read(self):
+        with mock.patch.object(updates, "HISTORY_TAIL", 200):
+            for n in range(50):
+                updates.record("applied", self.root, n=n)
+            seen = self.lines()
+        self.assertLess(len(seen), 10)
+        self.assertEqual(seen[-1]["n"], 49)
+        self.assertEqual([line["n"] for line in seen], list(range(50 - len(seen), 50)), "no cut first line")
 
 
 class Classify(unittest.TestCase):
