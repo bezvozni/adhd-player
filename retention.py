@@ -38,6 +38,7 @@ import intro
 import source_graph
 import jev_mood
 import session_mood
+from rules import vocal
 
 _lock = threading.Lock()
 
@@ -460,6 +461,24 @@ def top_sources(con, limit=16):
     return proven[:limit]
 
 
+# Issue #447: the listener skips tracks with vocals. A track whose vocals are known (rules/vocal.known: stored lyrics
+# length, title signs, an earlier verdict) loses reward points in pick_by_source; how many is learned from the
+# listener's own plays (rules/vocal.learned_gap), read at most once a minute.
+VOCAL_GAP_KEEP_S = 60.0
+_vocal_gap_memo = None    # (time.monotonic(), (gap, vocal plays, instrumental plays))
+
+
+def vocal_gap(con):
+    """(gap, vocal plays, instrumental plays) for the penalty of a sure vocal track. The caller holds the lock."""
+    global _vocal_gap_memo
+    now = time.monotonic()
+    if _vocal_gap_memo and now - _vocal_gap_memo[0] < VOCAL_GAP_KEEP_S:
+        return _vocal_gap_memo[1]
+    found = vocal.learned_gap(vocal.played_with_scores(con))
+    _vocal_gap_memo = (now, found)
+    return found
+
+
 def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=False, **_):
     """M69 / M70: rank candidates purely by track provenance with hierarchical (platform, kind) and parent-shelf priors.
 
@@ -477,6 +496,11 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
     prepare_source_history(con)
     with (lock or _lock):
         prior, by_source, by_kind, by_parent, by_artist, by_pool = source_history(con)
+        try:   # an unreadable vocal record never stops a pick: the tracks are then ranked by source alone
+            vocal_scores = vocal.known(con, ids)
+            gap = vocal_gap(con)[0]
+        except (sqlite3.Error, TypeError, ValueError):
+            vocal_scores, gap = {}, 0.0
         cand_sources = {}
         parent_by_child = {}
         if ids:
@@ -579,18 +603,21 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             bonus = random.gauss(0.0, 0.25 * exploration / math.sqrt(obs_n + 1))
         elif obs_n == 0:
             bonus = 0.08 * exploration
-        score = base + bonus
-        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label))
+        sung = vocal.penalty(vocal_scores.get(vid), gap)
+        score = base + bonus - sung
+        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label, sung))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
     out = []
-    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label in scored[:n]:
+    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label, sung in scored[:n]:
         c["bet_score"] = round(score, 6)
         comps = {"source": round(base, 6), "source_n": obs_n}
         if best_prior_reason:
             comps["source_prior"] = round(best_prior_reason[5], 6)
         c["bet_components"] = comps
-        c["bet_contributions"] = {"source": round(score, 6)}
+        c["bet_contributions"] = {"source": round(score + sung, 6)}
+        if sung:
+            comps["vocal"] = c["bet_contributions"]["vocal"] = round(-sung, 6)
         for disabled in ("session_mood", "bet_mood", "bet_intro", "start_moment"):
             c.pop(disabled, None)
         if best_reason:
@@ -603,6 +630,8 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник · {any_label}"
         else:
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник"
+        if sung:
+            c["why_pick"] += f" · вокал −{sung:.2f}"
         out.append(c)
     return out
 

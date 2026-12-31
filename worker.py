@@ -11,6 +11,7 @@ Started as `music.py worker` (Task Scheduler, the exe, updates.py) or `music.py 
 starts it in the background when it is not running.
 """
 import os
+from contextlib import closing
 import sys
 import threading
 import time
@@ -117,6 +118,7 @@ def _start_background_jobs(started):
     _thread(jev_mood.maintain, 'music-jev-mood')
     _thread(sources.maintain, name='music-source-feeds')
     _thread(recommendation_archive.maintain, 'music-recommendation-archive')
+    _thread(maintain_vocal_labels, 'music-vocal-labels')   # issue #447: runs while the page is open too
 
 
 def _warm_up_style_model(check_keys):
@@ -268,6 +270,59 @@ def reassess_pool(con, limit=60):
         music.verdict(con, t, src or "")
         count += 1
     return count
+
+
+# Issue #447: the picks count vocals against a track (retention.pick_by_source), from stored evidence only. This job
+# stores it: the lyrics length YouTube Music has for recently played tracks first (the penalty learns from them),
+# then for the recordings held locally (the tracks the picks choose from). It runs while the page is open too, gently:
+# one lookup (two light requests) every VOCAL_LABEL_PACE_S, and a failure pauses it.
+VOCAL_LABEL_PACE_S = 3.0
+VOCAL_LABEL_ROUND = 20
+VOCAL_LABEL_IDLE_S = 300.0      # nothing left to label, or YouTube Music refused: look again this much later
+VOCAL_LABEL_PLAYS = 500
+VOCAL_LABEL_LOG_EVERY_S = 600.0
+
+
+def vocal_label_ids(con):
+    """Tracks still without a stored lyrics length, recently played ones first, then the ones held locally."""
+    import drive_audio
+    from rules import vocal
+    played = [r[0] for r in con.execute("select videoId from plays order by id desc limit ?", (VOCAL_LABEL_PLAYS,))]
+    return vocal.unlabelled(con, played + list(drive_audio.cached_recordings(con)))
+
+
+def label_vocals(con, *, sleep=time.sleep, lyrics=None, limit=VOCAL_LABEL_ROUND):
+    """One round: (labelled, with lyrics, failed) for up to `limit` tracks."""
+    from rules import vocal
+    with music._lock:
+        todo = vocal_label_ids(con)[:limit]
+    done = sung = 0
+    for vid in todo:
+        try:
+            sung += vocal.label(con, vid, lyrics=lyrics) >= 300
+        except Exception as e:
+            music.log(f"worker: vocal labels paused: {type(e).__name__}")
+            return done, sung, True
+        done += 1
+        sleep(VOCAL_LABEL_PACE_S)
+    return done, sung, False
+
+
+def maintain_vocal_labels():  # pragma: no cover - a daemon thread in the worker
+    totals, logged = [0, 0], time.monotonic()
+    while True:
+        done, failed = 0, True
+        try:
+            with closing(music.db()) as con:
+                done, sung, failed = label_vocals(con)
+            totals[0] += done
+            totals[1] += sung
+        except Exception as e:
+            music.log(f"worker: vocal labels failed: {type(e).__name__}")
+        if totals[0] and time.monotonic() - logged >= VOCAL_LABEL_LOG_EVERY_S:
+            music.log(f"worker: vocal labels: {totals[0]} tracks looked up, {totals[1]} with song lyrics")
+            totals, logged = [0, 0], time.monotonic()
+        time.sleep(VOCAL_LABEL_IDLE_S if failed or not done else 1.0)
 
 
 def alive():

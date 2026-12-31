@@ -14,6 +14,7 @@ Signals (weights on a 0.2 baseline = "unknown"):
   − instrumental-genre words in the title (techno, dnb, phonk, synthwave, OST, beat…) −0.05
 Distracting = score ≥ OUT.
 """
+import json
 import re
 
 import music
@@ -94,3 +95,101 @@ def from_facts(f):
         score += w
         ev.append(f"{why} ({w:+.2f})")
     return Assessment(clamp(score), ev)
+
+
+# ---------------- vocals in the live picks (issue #447) ----------------
+# The live selection (retention.pick_by_source) ranks the Drive archive, which assess() above rarely reaches (it
+# runs while no page is open and only after the modernity rule passes). These parts work from cheap evidence alone:
+# the title and the length of the lyrics YouTube Music has (tracks.lyrics_chars), filled slowly in the background by
+# the worker (label(); recently played tracks first, so the penalty learns from the listener's skips). The pick
+# itself never goes to the network: it reads what is stored (known()).
+PRIOR_GAP = 0.30      # the owner's word (2026-12-31): vocal tracks get skipped. Reward points a sure vocal track loses
+PRIOR_PLAYS = 20      # how many labelled plays of each kind it takes before the listener's own record counts as much
+MIN_GAP = 0.15        # however the record looks, a sure vocal track always loses at least this much
+MAX_GAP = 0.60
+VOCAL_FROM = 0.30     # a score at or below this costs nothing; a sure song (0.9) costs the whole gap
+
+
+def quick_score(title, lyrics_chars, verdict=None, vocal_score=None):
+    """0..1 like assess(), from stored evidence only; None when nothing is known yet. A stored assess() score already
+    weighs the title; otherwise the lyrics length and the title signs below are weighed as assess() weighs them."""
+    title = title or ""
+    feat, instrumental = bool(titles.FEAT.search(title)), bool(INSTR_TITLE.search(title))
+    if vocal_score is not None:
+        score = float(vocal_score)
+    elif lyrics_chars is not None or feat or instrumental or verdict == "vocal":
+        n = None if lyrics_chars is None else int(lyrics_chars)
+        score = 0.2 if n is None else 0.9 if n >= 300 else 0.5 if n >= 60 else 0.35 if n > 0 else 0.1
+        score += (0.6 if feat else 0.0) - (0.5 if instrumental else 0.0)
+    else:
+        return None
+    if verdict == "vocal":   # heard in the audio, or tagged by the listener
+        score = max(score, 0.8)
+    return clamp(score)
+
+
+def known(con, ids):
+    """{videoId: score} for the ids whose vocals are known from stored evidence (one keyed read; the caller holds the
+    database lock when it needs one)."""
+    ids = [v for v in ids if v]
+    if not ids or not con.execute("select 1 from sqlite_master where name='tracks'").fetchone():
+        return {}
+    cols = {r[1] for r in con.execute("pragma table_info(tracks)")}
+    want = [c if c in cols else "null" for c in ("title", "lyrics_chars", "verdict", "vocal_score")]
+    out = {}
+    for vid, *facts in con.execute(f"select videoId, {', '.join(want)} from tracks "
+                                   "where videoId in (select value from json_each(?))", (json.dumps(ids),)):
+        score = quick_score(*facts)
+        if score is not None:
+            out[vid] = score
+    return out
+
+
+def penalty(score, gap):
+    """Reward points a track with this vocal score loses: 0 up to VOCAL_FROM, the whole gap for a sure song."""
+    if score is None:
+        return 0.0
+    return gap * clamp((score - VOCAL_FROM) / (0.9 - VOCAL_FROM))
+
+
+def learned_gap(plays):
+    """The penalty for a sure vocal track from (reward, vocal score) pairs of the listener's own plays: the mean reward
+    of instrumental plays minus that of vocal plays, shrunk toward PRIOR_GAP and kept within MIN_GAP..MAX_GAP.
+    Returns (gap, vocal plays, instrumental plays)."""
+    vocal = [r for r, s in plays if s is not None and s >= 0.5]
+    instr = [r for r, s in plays if s is not None and s <= VOCAL_FROM]
+    n = min(len(vocal), len(instr))
+    measured = (sum(instr) / len(instr) - sum(vocal) / len(vocal)) if n else 0.0
+    gap = (n * measured + PRIOR_PLAYS * PRIOR_GAP) / (n + PRIOR_PLAYS)
+    return max(MIN_GAP, min(MAX_GAP, gap)), len(vocal), len(instr)
+
+
+def played_with_scores(con, limit=2000):
+    """(reward, vocal score or None) of the latest rated plays."""
+    if not con.execute("select 1 from sqlite_master where name='plays'").fetchone():
+        return []
+    rows = con.execute("select videoId, reward from plays where reward is not null order by id desc limit ?",
+                       (limit,)).fetchall()
+    scores = known(con, {vid for vid, _ in rows})
+    return [(float(r), scores.get(vid)) for vid, r in rows]
+
+
+def unlabelled(con, ids):
+    """The ids, in the order given, whose lyrics length is not stored yet (YouTube ids only; others have no lyrics
+    page there)."""
+    ids = [v for v in dict.fromkeys(ids) if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", v)]
+    if not ids:
+        return []
+    done = {r[0] for r in con.execute("select videoId from tracks where lyrics_chars is not null "
+                                      "and videoId in (select value from json_each(?))", (json.dumps(ids),))}
+    return [v for v in ids if v not in done]
+
+
+def label(con, vid, lyrics=None):
+    """Ask YouTube Music for this track's lyrics length once and store it; returns the stored length."""
+    n = int((lyrics or evidence.lyrics_chars)(vid))
+    with music._lock:
+        con.execute("insert or ignore into tracks(videoId) values(?)", (vid,))
+        con.execute("update tracks set lyrics_chars=? where videoId=?", (n, vid))
+        con.commit()
+    return n
