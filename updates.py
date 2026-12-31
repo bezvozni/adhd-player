@@ -205,8 +205,10 @@ def save_settings(change):
                         raise
                     time.sleep(0.05)
         finally:
-            if os.path.exists(part):
-                os.remove(part)
+            try:
+                os.remove(part)   # gone after a move; a remove that fails must not hide why the save failed
+            except OSError:
+                pass
     return now
 
 
