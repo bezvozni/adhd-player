@@ -35,9 +35,10 @@ more rules, and spread over three places they would break the way the volume rul
   helper and old workers start it by path; `updates.py restart <pid>` keeps working forever.
 - Until the switch (step 19 of the plan) `updates.py` keeps deciding with its own `classify` and moments, which the
   rules module repeats, and the player imports `updater` only for `music.py`'s first lines, which recover a half-done
-  swap as a worker starts (step 13); nothing writes a swap journal before the switch, so they do nothing until then. At the switch `updater/owner.py` takes over, the HTTP
-  handlers only read and enqueue, and this ADR becomes Accepted with `tests/updater/test_one_owner.py`, which fails
-  when anything outside `updater/` and `updates.py` writes the code tree or `.source-sha`.
+  swap as a worker starts (step 13), waiting while a writer beats its heartbeat; nothing writes a swap journal
+  before the switch, so they do nothing until then. At the switch `updater/owner.py` takes over, the HTTP handlers
+  only read and enqueue, and this ADR becomes Accepted with `tests/updater/test_one_owner.py`, which fails when
+  anything outside `updater/` and `updates.py` writes the code tree or `.source-sha`.
 - Forbidden after the switch: a second place that decides when an update applies, and any writer of the code tree
   outside the module (exceptions: a first install by `Payload.cs`, and `git merge --ff-only` in a checkout).
 

@@ -1,15 +1,21 @@
 """What the player does with updates as a worker starts (#330 step 13, rules U2a and U13).
 
     recover_at_start(root)  a swap that the last run left half done (a shutdown, a crash) is finished or undone
-                            before anything of the player loads; while a live helper is still at work (its heartbeat
-                            is fresh) it waits for it. music.py calls it first thing for `worker` and `ensure-worker`,
-                            only when a journal exists. It never raises: a failure is logged and the worker starts.
+                            before anything of the player loads; while a writer is still at work (its heartbeat is
+                            fresh) it waits for it. Every writer of a swap must beat that heartbeat while it works
+                            (swap.swap's `beat`: the helper of step 14, the worker after the switch), or a second
+                            worker start would undo a swap in progress. music.py calls it first thing for `worker`
+                            and `ensure-worker` whenever a journal exists (a finished swap leaves its journal, so after
+                            the first swap that is every start). It never raises: a failure is logged and the worker
+                            starts.
     boot(root)              the player always starts on the newest main (owner, 2026-12-31): checks GitHub with a
                             short timeout, downloads and checks anything newer than what the folder holds (a stage
                             already made while music played is used as it is) and swaps it in before the worker
-                            starts. Offline, it starts on what it has. A change of the exe's packages waits for the
-                            restart helper (step 14), which installs them with the keys stopped. Not called by the
-                            player until the switch (step 19): until then updates.py applies updates.
+                            starts. Offline, it starts on what it has. The timeouts are urllib's, per socket
+                            operation: a slow name lookup or a trickling download can take longer (an overall
+                            deadline comes with the switch). A change of the exe's packages waits for the restart
+                            helper (step 14), which installs them with the keys stopped. Not called by the player
+                            until the switch (step 19): until then updates.py applies updates.
 
 Run by path too, as the exe and the helper will: `python -B updater/boot.py recover|boot`, printing the result as
 JSON. Standard library only, and nothing of the player but updater/ (an older or half-swapped folder must still run
@@ -55,17 +61,18 @@ def heartbeat_age(root, now=None):
     return max(0.0, (time.time() if now is None else now) - touched)
 
 
-def recover_at_start(root, sleep=time.sleep, clock=time.time):
-    """Finish or undo a swap that is not done; returns what happened: "none", "finish", "undo", "busy" (a helper
-    still at work after WAIT_FOR_HELPER) or "error"."""
+def recover_at_start(root, sleep=time.sleep, clock=time.time, monotonic=time.monotonic):
+    """Finish or undo a swap that is not done; returns what happened: "none", "finish", "undo", "busy" (a writer
+    still at work after WAIT_FOR_HELPER) or "error". The wait is measured on the monotonic clock, so a clock set
+    back does not stretch it; the heartbeat's age is wall-clock time, like its modification time."""
     root = Path(root)
     try:
-        began = clock()
+        began = monotonic()
         while True:
             action = rules.recover_action(swap.journal(root), swap._key(root), heartbeat_age(root, clock()))
             if action != "wait":
                 break
-            if clock() - began >= WAIT_FOR_HELPER:
+            if monotonic() - began >= WAIT_FOR_HELPER:
                 _log(root, f"recover: a helper is still at work after {WAIT_FOR_HELPER} s; starting without it")
                 return "busy"
             sleep(1)
@@ -85,8 +92,9 @@ def _current(root):
             text = (Path(root) / name).read_text(encoding="utf-8").strip()
         except OSError:
             continue
-        if text:
-            return text.split("-")[0]
+        commit = text.split("-")[0]
+        if swap.HEX.fullmatch(commit):
+            return commit
     return ""
 
 
@@ -102,7 +110,8 @@ def auto_core(root):
 def boot(root, latest=source.latest, zipball=source.zipball, now=None):
     """Swap the newest main in before the worker starts. Returns {"result": ..., ...}: "git" (a checkout updates
     through git), "off" (auto_core is off), "offline", "current", "packages" (left to the helper), "swapped", or
-    "error" (nothing half done: a failed swap is undone)."""
+    or "error" (a failed swap is undone; if the undo fails too, the
+    journal is left for the next start's recovery)."""
     root = Path(root)
     try:
         if (root / ".git").exists():

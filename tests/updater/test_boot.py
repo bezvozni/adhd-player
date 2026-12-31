@@ -18,7 +18,7 @@ from unittest import mock
 from tests.paths import ROOT
 from tests.updater.test_stage import BASE, OTHER, SHA, zipball
 from tests.updater.test_swap import OLD, PAST, Died, Swap, tree
-from updater import boot, stage, swap
+from updater import boot, source, stage, swap
 
 
 class Clock:
@@ -85,7 +85,7 @@ class Recover(Started):
             clock.sleep(seconds)
             if len(sleeps) == 5:      # the helper dies without a word: its heartbeat goes stale
                 self.heartbeat(clock.now - 60)
-        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock), "undo")
+        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock, monotonic=clock), "undo")
         self.assertEqual(len(sleeps), 5)
 
     def test_a_helper_still_at_work_after_the_longest_write_is_not_touched(self):
@@ -97,9 +97,22 @@ class Recover(Started):
             clock.sleep(seconds)
             self.heartbeat(clock.now)   # it keeps beating
         self.heartbeat(clock.now)
-        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock), "busy")
+        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock, monotonic=clock), "busy")
         self.assertEqual(clock.now - PAST, boot.WAIT_FOR_HELPER)
         self.assertEqual(swap.journal(self.root)["phase"], "begun")
+
+    def test_a_clock_set_back_does_not_stretch_the_wait(self):
+        self.installed()
+        self.cut_off()
+        wall, steady = Clock(), Clock(0)
+
+        def sleep(seconds):
+            steady.sleep(seconds)
+            wall.now = wall.now - 3600 if steady.now == 1 else wall.now + seconds   # a time sync an hour back
+            self.heartbeat(wall.now)
+        self.heartbeat(wall.now)
+        self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=wall, monotonic=steady), "busy")
+        self.assertEqual(steady.now, boot.WAIT_FOR_HELPER)
 
     def test_a_failure_is_logged_and_never_raised(self):
         self.installed()
@@ -174,6 +187,26 @@ class Boot(Started):
         self.on()
         self.assertEqual(boot.boot(self.root, **self.github())["result"], "current")
 
+    def test_a_folder_that_names_no_commit_takes_the_newest(self):
+        for name, text in ((None, None), (".source-sha", ""), (".source-sha", "a"), (".source-sha", "not a commit")):
+            with self.subTest(text=text):
+                self.installed()
+                os.remove(self.root / ".source-sha")
+                if name:
+                    (self.root / name).write_text(text, encoding="utf-8")
+                self.on()
+                self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
+
+    def test_never_over_a_writer_at_work(self):
+        self.installed()
+        self.on()
+        before = tree(self.root)
+        with mock.patch.object(boot, "recover_at_start", return_value="busy"):
+            self.assertEqual(boot.boot(self.root, **self.github())["result"], "error")
+        self.assertEqual(self.calls, [])
+        self.assertEqual({k: v for k, v in tree(self.root).items() if not k.startswith("cache/")},
+                         {k: v for k, v in before.items() if not k.startswith("cache/")})
+
     def test_only_with_auto_core_on_and_never_in_a_checkout(self):
         self.installed()
         before = tree(self.root)
@@ -220,34 +253,79 @@ class FirstLines(Started):
     """music.py's own first lines, run in a child Python against a copy of the folder: everything up to the first
     import of the player beyond player_paths, then a marker."""
 
-    def child(self, command):
+    def child(self, command, updater=True):
         source = (ROOT / "music.py").read_text(encoding="utf-8")
         head = source[:source.index("import desktop")]
-        (self.root / "music.py").write_text(head + "print('loaded')\n", encoding="utf-8")
+        (self.root / "music.py").write_text(head + "print('loaded', 'updater' in sys.modules)\n", encoding="utf-8")
         shutil.copy(ROOT / "player_paths.py", self.root / "player_paths.py")
-        shutil.copytree(ROOT / "updater", self.root / "updater", ignore=shutil.ignore_patterns("__pycache__"))
+        if updater:
+            shutil.copytree(ROOT / "updater", self.root / "updater", ignore=shutil.ignore_patterns("__pycache__"),
+                            dirs_exist_ok=True)
         return subprocess.run([sys.executable, "-B", str(self.root / "music.py"), command], cwd=self.root.parent,
                               capture_output=True, text=True, timeout=60)
 
     def test_a_worker_start_recovers_a_half_done_swap_before_the_player_loads(self):
-        self.installed()
-        self.cut_off()
-        self.assertEqual(swap.journal(self.root)["phase"], "begun")
-        done = self.child("ensure-worker")
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, "loaded"), done.stderr)
-        self.assertEqual(swap.journal(self.root)["phase"], "done")
-        self.assertTrue(swap.journal(self.root)["undone"])
+        for command in ("ensure-worker", "worker"):
+            with self.subTest(command=command):
+                self.installed()
+                self.cut_off()
+                self.assertEqual(swap.journal(self.root)["phase"], "begun")
+                done = self.child(command)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, "loaded True"), done.stderr)
+                self.assertEqual(swap.journal(self.root)["phase"], "done")
+                self.assertTrue(swap.journal(self.root)["undone"])
 
     def test_other_commands_and_a_folder_without_a_journal_load_nothing_of_the_updater(self):
         self.installed()
         self.cut_off()
         done = self.child("whoami")
-        self.assertEqual(done.stdout.strip(), "loaded", done.stderr)
+        self.assertEqual(done.stdout.strip(), "loaded False", done.stderr)
         self.assertEqual(swap.journal(self.root)["phase"], "begun")
+        os.remove(self.root / swap.JOURNAL)
+        done = self.child("ensure-worker")
+        self.assertEqual(done.stdout.strip(), "loaded False", done.stderr)
         source = (ROOT / "music.py").read_text(encoding="utf-8")
         hook = source.index("from updater import boot")
         self.assertLess(source.index("import player_paths"), hook)
         self.assertLess(hook, source.index("import desktop"))
+
+
+    def test_an_updater_that_cannot_load_never_stops_the_start(self):
+        self.installed()
+        self.cut_off()
+        shutil.copytree(ROOT / "updater", self.root / "updater", ignore=shutil.ignore_patterns("__pycache__"))
+        (self.root / "updater" / "swap.py").write_text("raise ImportError('cut off mid swap')\n", encoding="utf-8")
+        done = self.child("ensure-worker", updater=False)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "loaded True"), done.stderr)
+        self.assertIn("recover could not load: ImportError: cut off mid swap",
+                      (self.root / boot.LOG).read_text(encoding="utf-8"))
+
+
+class Timeouts(unittest.TestCase):
+    def test_the_check_and_the_download_pass_their_limits_to_the_request(self):
+        seen = []
+
+        class Answer:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self.body
+
+        def opener(request, timeout):
+            seen.append(timeout)
+            return Answer(json.dumps({"sha": SHA, "commit": {"message": "m"}}).encode() if "commits" in
+                          request.full_url else b"zip")
+        source.latest("", opener=opener, timeout=boot.CHECK_TIMEOUT)
+        source.zipball(SHA, "", opener=opener, timeout=boot.DOWNLOAD_TIMEOUT)
+        source.latest("", opener=opener)
+        self.assertEqual(seen, [boot.CHECK_TIMEOUT, boot.DOWNLOAD_TIMEOUT, source.TIMEOUT])
 
 
 class ByPath(Started):
