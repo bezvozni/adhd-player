@@ -35,9 +35,11 @@ export function mount(host, saved){
   // pair of numbers says where the bars are in both: the share of the width on each side, and of the height above and
   // below. Until a video is measured it counts as 16:9 without bars of its own.
   const FRAME=4/3, WIDE={x:0,y:.125};
-  const BAR_MAX=.3;                 // a wider dark edge is a dark scene, not a bar (an upright video has .29)
+  const BAR_MAX=.35;                // a wider dark edge is a dark scene, not a bar (upright footage in a 16:9 file has .34)
   const BAR_EDGE=.006;              // the soft edge of a bar goes as well
   const DARK=24;                    // the brightest channel (0-255) of a bar's pixel
+  const NO_STILL=120;               // the width of the grey picture YouTube answers with when a still does not exist
+  const MEASURE_WAIT=5000;          // ms a video that plays waits for its measurement before it is shown anyway
 
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
@@ -151,9 +153,15 @@ export function mount(host, saved){
     while(black(rows,y=>lit(width-1-right,top+y))) right++;
     return {x:Math.min(left,right)/width,y:Math.min(top,bottom)/height};
   }
-  // What stills of one video say together: a bar is there in all of them, a dark scene only in some.
-  function commonBars(all){
+  // What stills of one video say together: a bar is there in all of them, a dark scene only in some. `shape` is the
+  // video's own width / height, when known: the stills of an upright video have a blurred picture at the sides, where its
+  // player shows black.
+  function commonBars(all,shape=0){
     const seen=all.filter(Boolean);
+    if(shape>0){
+      const bars=commonBars(all), fitted={x:Math.max(0,1-shape/FRAME)/2,y:Math.max(0,1-FRAME/shape)/2};
+      return {x:Math.max(fitted.x,seen.length?bars.x:0),y:Math.max(fitted.y,seen.length?bars.y:0)};
+    }
     if(!seen.length) return WIDE;
     const side=(name,usual)=>{ const bar=Math.min(...seen.map(bars=>bars[name])); return bar>BAR_MAX?usual:bar>.01?bar+BAR_EDGE:0 };
     return {x:side('x',WIDE.x),y:side('y',WIDE.y)};
@@ -172,21 +180,30 @@ export function mount(host, saved){
       return barsOf(context.getImageData(0,0,width,height).data,width,height);
     }catch{ return null }
   }
+  // One of YouTube's stills; done(image) once it is there, done(null) when there is none.
   function still(name,id,done){
     const image=make('img');
     image.crossOrigin='anonymous';   // i.ytimg.com allows it; without it the pixels cannot be read
     image.setAttribute('alt',''); image.setAttribute('decoding','async'); image.setAttribute('referrerpolicy','no-referrer');
-    image.onload=()=>done(readBars(image)); image.onerror=()=>done(null);
+    image.onload=()=>done(image.naturalWidth<=NO_STILL?null:image); image.onerror=()=>done(null);
     image.setAttribute('src','https://i.ytimg.com/vi/'+id+'/'+name+'.jpg');
     return image;
   }
-  // Three frames from the video itself; its cover picture (hqdefault) may have another shape and is measured alone.
+  // Three frames from the video itself, and one in the video's own shape (some videos lack it). Its cover picture
+  // (hqdefault) may have another shape than the video and is measured alone. The video is shown after that.
   function measure(screen){
     const seen=[];
-    for(const name of ['hq1','hq2','hq3']) still(name,screen.video.id,bars=>{
-      seen.push(bars);
-      if(seen.length===3){ screen.bars=commonBars(seen); fit(screen) }
-    });
+    let shape=0, waiting=4;
+    const answered=()=>{
+      if(--waiting) return;
+      screen.bars=commonBars(seen,shape); screen.measured=true;
+      fit(screen); reveal(screen);
+    };
+    for(const name of ['hq1','hq2','hq3']) still(name,screen.video.id,image=>{ seen.push(image&&readBars(image)); answered() });
+    still('oar1',screen.video.id,image=>{ if(image?.naturalHeight) shape=image.naturalWidth/image.naturalHeight; answered() });
+  }
+  function reveal(screen){
+    if(screen.frame&&screen.plays!=null&&(screen.measured||now()-screen.plays>MEASURE_WAIT)) screen.node.dataset.playing='';
   }
   // Put the still and the video of a screen in place; with `from`, its size before a glide, they glide along with it, so
   // the screen stays covered on the way. A change that comes during the glide waits for its end.
@@ -211,10 +228,10 @@ export function mount(host, saved){
     const screen=Object.values(shown.screens).find(each=>each.frame&&each.frame.contentWindow===event.source);
     if(!screen) return;
     if(event.data.video==='ready') screen.sent=null;       // tell the new player whether to play on the next tick
-    else if(event.data.video==='playing') screen.node.dataset.playing='';
+    else if(event.data.video==='playing'){ screen.plays??=now(); reveal(screen) }
     else if(event.data.video==='error'){ screen.failed=true; dropFrame(screen) }
   }
-  function dropFrame(screen){ screen.frame?.remove(); screen.frame=null; screen.sent=null; delete screen.node.dataset.playing }
+  function dropFrame(screen){ screen.frame?.remove(); screen.frame=null; screen.sent=null; screen.plays=null; delete screen.node.dataset.playing }
 
   // ---- building the screens ----
   const make=(tag,name)=>{ const node=document.createElement(tag); if(name) node.className=name; return node };
@@ -229,9 +246,11 @@ export function mount(host, saved){
   function fillVideo(screen,part){
     screen.video=part; screen.body.textContent='';
     screen.bars=screen.posterBars=WIDE;
-    const poster=screen.poster=still('hqdefault',part.id,bars=>{ screen.posterBars=commonBars([bars]); fit(screen) });
+    const poster=screen.poster=still('hqdefault',part.id,image=>{
+      if(!image){ poster.hidden=true; return }
+      screen.posterBars=commonBars([readBars(image)]); fit(screen);
+    });
     poster.className='screen-poster';
-    poster.onerror=()=>{ poster.hidden=true };
     screen.body.appendChild(poster);
     measure(screen);
     const caption=make('div','screen-caption'); caption.textContent=part.title||'';
@@ -446,6 +465,7 @@ export function mount(host, saved){
       if(name==='lyrics') drawLyrics(screen,t,focused);
       else if(name==='genius') drawGenius(screen,t,focused);
       else if(screen.frame){
+        reveal(screen);
         // The video plays while the song is heard and the window is shown, and waits while it is not.
         const play=host.playing()&&document.visibilityState!=='hidden';
         if(screen.sent!==play){ command(screen.frame,play?'play':'pause'); screen.sent=play }

@@ -89,7 +89,8 @@ export const MEDIA = {
 };
 // A still scene in place of a video, and a player page that keeps the commands it is sent. `shape` is what a video's
 // file looks like: [width, height, the width and height of its picture], the rest of the file being black bars.
-export const SHAPES = { wide: [480, 270, 480, 270], pillars: [480, 270, 360, 270], cinema: [480, 270, 480, 200], old: [360, 270, 360, 270], upright: [270, 480, 270, 480] };
+export const SHAPES = { wide: [480, 270, 480, 270], pillars: [480, 270, 360, 270], cinema: [480, 270, 480, 200], old: [360, 270, 360, 270],
+  upright: [270, 480, 270, 480], inlaid: [480, 270, 152, 270] };
 const drawing = (id) => id.includes('Live')
   ? `<rect width="480" height="270" fill="#1b1030"/>
 <path d="M90 0L10 270H190Z" fill="#7a4dd8" opacity=".5"/><path d="M390 0L290 270H470Z" fill="#d84d8e" opacity=".5"/><circle cx="240" cy="120" r="16" fill="#0a0612"/><rect x="224" y="136" width="32" height="70" fill="#0a0612"/>
@@ -101,8 +102,15 @@ const scene = ({ id, shape = 'wide' }) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%"><rect width="${width}" height="${height}"/>
 <svg x="${(width - w) / 2}" y="${(height - h) / 2}" width="${w}" height="${h}" viewBox="0 0 480 270" preserveAspectRatio="xMidYMid slice">${drawing(id)}</svg></svg>`;
 };
-// YouTube's stills are 480x360 with the whole video fitted inside, on black.
-const stillOf = (video) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360"><rect width="480" height="360"/>${scene(video)}</svg>`;
+// YouTube's stills are 480x360 with the whole video fitted inside, on black, or on a blurred picture for an upright one.
+// oar1 has the video's own shape. A still that does not exist (`stills: false`) is a 404 with a small grey picture.
+const picture = (width, height, inside, fill = '#000') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/>${inside}</svg>`;
+const stillOf = (video, name) => {
+  const [width, height] = SHAPES[video.shape ?? 'wide'];
+  if (video.stills === false && name !== 'hqdefault') return { status: 404, body: picture(120, 90, '', '#666') };
+  if (name === 'oar1') return { status: 200, body: picture(width * 2, height * 2, scene(video)) };
+  return { status: 200, body: picture(480, 360, scene(video), video.shape === 'upright' && name !== 'hqdefault' ? '#456' : '#000') };
+};
 // It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to.
 const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
 <script>window.commands=[];onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
@@ -283,7 +291,11 @@ export class StandIn {
     }
     if (url.host === COVER_HOST) {
       const video = this.video(path.split('/')[2]);
-      if (video) return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, body: stillOf(video) });
+      if (video) {
+        const name = path.split('/')[3].replace('.jpg', '');
+        if (video.slow && name !== 'hqdefault') await new Promise((done) => setTimeout(done, video.slow));
+        return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, ...stillOf(video, name) });
+      }
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
       return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
     }

@@ -2699,6 +2699,11 @@ async function testTrackCardMediaScreens(){
   const common=(...all)=>plain(block.commonBars(all));
   assert.deepEqual(common(null,{x:.2,y:.125},{x:0,y:.125}),{x:0,y:.131},'A bar is there in every frame');
   assert.deepEqual(common(null,null,null),{x:0,y:.125},'Unmeasured: a 16:9 video'); assert.deepEqual(common({x:.4,y:.45}),{x:0,y:.125},'A dark scene is not cut down to its one light');
+  const shaped=(shape,...all)=>plain(block.commonBars(all,shape)), near=(got,x,y)=>assert(Math.abs(got.x-x)<.001&&Math.abs(got.y-y)<.001,JSON.stringify(got));
+  near(shaped(9/16,{x:0,y:0}),.289,0);           // an upright video: blurred sides in its stills, black ones in the player
+  near(shaped(16/9,{x:.14,y:.125}),.146,.131);   // a 4:3 clip inside a 16:9 video
+  near(shaped(16/9,{x:.342,y:.125}),.348,.131);  // upright footage inside a 16:9 video
+  near(shaped(4/3,null,null,null),0,0); near(shaped(16/9,null),0,.125);
   for(const bars of [{x:0,y:.125},{x:.14,y:.13},{x:0,y:0},{x:.29,y:0},{x:0,y:.22}]) for(const [w,h] of [[600,300],[300,90],[200,240],[1200,400]]){
     const box=plain(block.coverBox(bars,w,h));
     assert(box.x+box.w*bars.x<=0&&box.x+box.w*(1-bars.x)>=w&&box.y+box.h*bars.y<=0&&box.y+box.h*(1-bars.y)>=h,'covered: '+JSON.stringify([bars,w,h,box]));
@@ -2714,7 +2719,8 @@ async function testTrackCardMediaScreens(){
   say('ready'); block.tick(); at.playing=false; block.tick(); block.tick();
   assert.deepEqual(sent,[['play',origin],['pause',origin]],'The video follows the song');
   say('playing','https://evil.example'); say('playing',origin,{}); assert.equal(node('clip').dataset.playing,undefined,'Only our own frame is heard');
-  say('playing'); assert.equal(node('clip').dataset.playing,'');
+  say('playing'); block.tick(); assert.equal(node('clip').dataset.playing,undefined,'It waits until its bars are measured');
+  at.now+=5001; block.tick(); assert.equal(node('clip').dataset.playing,'','but not for stills that never come');
   say('error'); at.t=90; block.tick();
   assert.equal(inside(node('clip'),'screen-frame').length,0,'A video that cannot play leaves its still picture');
   assert.equal(inside(node('clip'),'screen-poster').length,1);

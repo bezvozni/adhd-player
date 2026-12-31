@@ -265,10 +265,12 @@ test.describe('media screens', () => {
 
   // The owner 2026-12-31: a video never shows black bars, whatever its shape and wherever its file has bars. Read from
   // the picture: no edge of a video's screen is black, for the video and for its still, settled and half-way a glide.
-  for (const shape of Object.keys(SHAPES)) {
-    test('no black bars: ' + shape, async ({ player, standin, page }, info) => {
+  // The stills come late here: a video waits for its measurement before it is shown. Without stills it counts as 16:9.
+  for (const [name, video] of [...Object.keys(SHAPES).map((shape) => [shape, { shape, slow: 2500 }]), ['without stills', { stills: false }]]) {
+    test('no black bars: ' + name, async ({ player, standin, page }, info) => {
       test.skip(info.project.name === 'docked', 'the playlist card has no room for the screens');
-      const media = { ...MEDIA, clip: { ...MEDIA.clip, shape }, live: { ...MEDIA.live, shape } };
+      if (video.stills === false) player.expectError(/Failed to load resource.* 404/);
+      const media = { ...MEDIA, clip: { ...MEDIA.clip, ...video }, live: { ...MEDIA.live, ...video } };
       await show({ player, standin, page }, info, 'live', 83, media);
       await page.addStyleTag({ content: `.screen-label,.screen-caption{visibility:hidden!important}.track-screen{outline:0!important;border-radius:0!important}
         .screen-body{opacity:1!important}.screen-poster{filter:none!important}` });
