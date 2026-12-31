@@ -481,6 +481,47 @@ class Shape(Swap):
         self.assertEqual(tree(self.root), after)
         self.assertEqual(swap.recover(self.root), "none")
 
+    def test_a_link_put_into_a_folder_the_swap_made_stops_a_restore_before_it_starts(self):
+        self.installed(dict(BASE, **{"ui/foo": "a file\n"}))
+        result = swap.swap(self.staged(dict(BASE, **{"ui/foo/a.js": "a()\n"})), self.root)
+        elsewhere = self.root.parent / "elsewhere"
+        elsewhere.mkdir()
+        (self.root / "ui/foo/mydir").symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.restore(self.root, result["backup"])
+        self.assertEqual(swap.recover(self.root), "none")
+
+    def test_a_folder_turned_into_a_link_after_the_swap_stops_a_restore(self):
+        self.installed()
+        result = swap.swap(self.staged(self.new_files(ui__new_dot_js="n()\n")), self.root)
+        outside = self.root.parent / "outside"
+        shutil.move(str(self.root / "ui"), str(outside))
+        (self.root / "ui").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.restore(self.root, result["backup"])
+        self.assertEqual(sorted(os.listdir(outside)), ["card.js", "new.js"])
+
+    def test_a_link_in_a_folder_that_becomes_a_file_stops_the_swap(self):
+        self.installed(dict(BASE, **{"x/a.py": "a = 1\n"}))
+        elsewhere = self.root.parent / "elsewhere"
+        (elsewhere / "inner").mkdir(parents=True)
+        (self.root / "x/link").symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.swap(self.staged(dict(BASE, **{"x": "a file\n"})), self.root)
+        self.assertTrue((elsewhere / "inner").is_dir())
+        self.assertIsNone(swap.journal(self.root))
+
+    def test_a_previous_file_that_became_a_folder_stops_the_swap(self):
+        self.installed(dict(BASE, **{"old.py": "o = 1\n"}))
+        os.remove(self.root / "old.py")
+        self.put({"old.py/mine.txt": "mine\n"})
+        folder = self.staged()
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.swap(folder, self.root, plan={"writes": [], "deletes": ["old.py"]})
+        self.assertIsNone(swap.journal(self.root))
+        swap.swap(folder, self.root)        # stage.plan() leaves it alone: it is no file the update brought
+        self.assertEqual((self.root / "old.py/mine.txt").read_text(encoding="utf-8"), "mine\n")
+
     def test_what_the_update_did_not_bring_in_the_way_is_refused_before_anything_changes(self):
         for installed, mine, new in (({}, {"ui/foo": "mine\n"}, {"ui/foo/a.js": "a()\n"}),
                                      ({"x/a.py": "a = 1\n"}, {"x/mine.txt": "mine\n"}, {"x": "a file\n"})):

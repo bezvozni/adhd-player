@@ -149,13 +149,41 @@ def _unlock(path):
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
 
 
+def _link(path):
+    """A symbolic link, or on Windows any reparse point (a junction is one; Python 3.11 does not call it a link)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _held(folder):
+    """What `folder` holds besides folders, never looking through a link: its files and its links, relative to it."""
+    found, stack = [], [Path(folder)]
+    while stack:
+        current = stack.pop()
+        for name in stage._names(current):
+            path = current / name
+            if path.is_dir() and not _link(path):
+                stack.append(path)
+            else:
+                found.append(path.relative_to(folder).as_posix())
+    return found
+
+
 def _clear_empty(folder):
-    """Remove every empty folder under `folder` and `folder` itself if it ends up empty; files are never touched."""
-    for path, dirs, files in os.walk(folder, topdown=False):
-        try:
-            os.rmdir(path)
-        except OSError:
-            pass
+    """Remove every empty folder under `folder` and `folder` itself if it ends up empty, never through a link; files
+    are never touched."""
+    folder = Path(folder)
+    if _link(folder) or not folder.is_dir():
+        return
+    for name in stage._names(folder):
+        _clear_empty(folder / name)
+    try:
+        os.rmdir(folder)
+    except OSError:
+        pass
 
 
 def _put(root, path, write, recase=True):
@@ -268,10 +296,13 @@ def _in_the_way(root, writes, deletes):
             if name is not None and (Path(root) / name).is_file() and name.lower() not in gone:
                 return path
         name, _ = stage.on_disk(root, path)
-        if name is not None and (Path(root) / name).is_dir():
-            inside = [p.relative_to(root).as_posix() for p in (Path(root) / name).rglob("*") if not p.is_dir()]
-            if any(p.lower() not in gone for p in inside):
+        if name is not None and (Path(root) / name).is_dir() and not _link(Path(root) / name):
+            if any(f"{name}/{p}".lower() not in gone for p in _held(Path(root) / name)):
                 return path
+    for path in deletes:   # a file the previous update brought that has become a folder since
+        name, _ = stage.on_disk(root, path)
+        if name is not None and (Path(root) / name).is_dir():
+            return path
     return None
 
 
@@ -335,7 +366,7 @@ def swap(folder, root, plan=None, now=None, beat=None):
                 _remove(root, name_now)
         for path in writes:   # a folder that becomes a file: what is left of it holds no file by now
             name_now, _ = stage.on_disk(root, path)
-            if name_now is not None and (root / name_now).is_dir() and not (root / name_now).is_symlink():
+            if name_now is not None:
                 _clear_empty(root / name_now)
         for parent, old, new in renames:
             if old in stage._names(root / parent):   # a folder the deletes above emptied away needs no rename
@@ -395,11 +426,13 @@ def _put_back_blocked(root, record):
     folder the swap made, or a file where its folder goes); or None."""
     root = Path(root)
     written = {w.lower() for w in record["writes"]}
+    for path in record["writes"] + record["saved"]:
+        if not _inside(root, path):   # a folder turned into a link since the swap
+            return path
     for path in record["saved"]:
         target = root / path
         if target.is_dir():
-            inside = [p.relative_to(root).as_posix() for p in target.rglob("*") if not p.is_dir()]
-            if any(p.lower() not in written for p in inside):
+            if _link(target) or any(f"{path}/{p}".lower() not in written for p in _held(target)):
                 return path
         parts = path.split("/")
         for end in range(1, len(parts)):
@@ -412,15 +445,15 @@ def _put_back(root, record, backup):
     """Undo what `record` describes, from `backup`. Safe to run again after it was cut off."""
     root = Path(root)
     for path in record["writes"] + record["saved"] + record["meta"]:
-        try:
-            os.remove(root / (path + TMP))   # a temporary file a cut-off write left behind
-        except OSError:
+        try:   # a temporary file a cut-off write left behind; one that cannot go yet fails the undo, to try again
+            _retry(os.remove, root / (path + TMP))
+        except (FileNotFoundError, NotADirectoryError):
             pass
     for path in record["writes"]:
         if not (root / path).is_dir():   # a folder there is the old one the update had not cleared yet
             _remove(root, path)
     for path in record["saved"]:   # a folder of the swap where a file goes back: it holds no file by now
-        if (root / path).is_dir() and not (root / path).is_symlink():
+        if (root / path).is_dir():
             _clear_empty(root / path)
     for parent, old, new in reversed(record["renames"]):
         names = stage._names(root / parent)
