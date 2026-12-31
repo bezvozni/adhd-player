@@ -108,6 +108,28 @@ class StandIn(BaseHTTPRequestHandler):
         pass
 
 
+class Redirect(BaseHTTPRequestHandler):
+    to = ""
+    seen = []
+
+    def do_GET(self):
+        if Redirect.to and self.path.startswith("/repos/"):
+            self.send_response(302)
+            self.send_header("Location", Redirect.to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        Redirect.seen.append(self.headers.get("Authorization"))
+        body = json.dumps({"sha": SHA, "commit": {"message": "m"}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
 class Source(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -143,6 +165,23 @@ class Source(unittest.TestCase):
         with self.assertRaises(ValueError):
             source.zipball(SHA[:7], "tok", self.base)
 
+    def serve(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_port
+
+    def test_a_redirect_to_another_host_goes_without_the_token(self):
+        first, other = self.serve(), self.serve()
+        Redirect.seen = []
+        self.addCleanup(setattr, Redirect, "to", "")
+        Redirect.to = f"http://localhost:{other}/elsewhere"      # another host name
+        source.latest("SECRET", f"http://127.0.0.1:{first}")
+        Redirect.to = f"http://127.0.0.1:{other}/same-host"      # the same host keeps it
+        source.latest("SECRET", f"http://127.0.0.1:{first}")
+        self.assertEqual(Redirect.seen, [None, "Bearer SECRET"])
+
     def test_a_stand_in_elsewhere_is_never_used(self):
         self.assertEqual(source.api_base({"ADHD_UPDATE_API": "http://example.com"}), source.API)
 
@@ -158,6 +197,14 @@ class Stage(Folder):
         self.assertEqual((folder / "files" / "ui" / "card.js").read_text(encoding="utf-8"), "card()\n")
         self.assertEqual(stage.staged(self.root, SHA), folder)
         self.assertFalse((self.stage_folder() / (SHA + ".partial")).exists())
+
+    def test_only_a_full_sha_names_a_stage(self):
+        for sha in ("0123456/../../../escaped", SHA[:7], SHA.upper(), "../" + SHA, None):
+            with self.assertRaises(stage.StageError, msg=sha):
+                stage.stage(zipball(top="bezvozni-adhd-player-0123456"), sha, self.root)
+            with self.assertRaises(stage.StageError, msg=sha):
+                stage.staged(self.root, sha)
+        self.assertFalse((self.root / "cache").exists() and any((self.root / "cache").rglob("*")))
 
     def test_a_finished_stage_is_kept(self):
         folder = stage.stage(zipball(), SHA, self.root)
@@ -177,8 +224,9 @@ class Stage(Folder):
         self.assertEqual(sorted(p.name for p in self.stage_folder().iterdir()), [SHA])
 
     def test_keep_paths_are_not_staged(self):
-        folder = stage.stage(zipball(dict(BASE, **{"cache/x.txt": "x", "state/s.json": "{}"})), SHA, self.root)
-        self.assertNotIn("cache/x.txt", stage.read_manifest(folder)["files"])
+        folder = stage.stage(zipball(dict(BASE, **{"cache/x.txt": "x", "state/s.json": "{}", "State/t.json": "{}"})),
+                             SHA, self.root)
+        self.assertEqual(sorted(stage.read_manifest(folder)["files"]), sorted(BASE))
         self.assertFalse((folder / "files" / "cache").exists())
 
     def refused(self, data, sha=SHA, words=""):
@@ -205,6 +253,22 @@ class Stage(Folder):
     def test_a_path_the_swap_would_refuse(self):
         self.refused(zipball(extra=[(f"bezvozni-adhd-player-{SHA[:7]}/ui/../../x.py", "x")]), words="refuse")
 
+    def test_two_names_for_one_file_on_windows(self):
+        self.refused(zipball(dict(BASE, **{"ui/Card.js": "other()\n"})), words="one file")
+
+    def test_a_name_that_is_a_file_and_a_folder(self):
+        self.refused(zipball(dict(BASE, **{"ui/card.js/x.js": "x\n"})), words="file and a folder")
+        self.refused(zipball(dict(BASE, **{"UI/card.js/x.js": "x\n"})), words="file and a folder")
+
+    def test_an_unreadable_member_is_a_bad_archive(self):
+        original = zipfile.ZipFile.testzip
+        self.addCleanup(setattr, zipfile.ZipFile, "testzip", original)
+
+        def unsupported(archive):
+            raise NotImplementedError("That compression method is not supported")
+        zipfile.ZipFile.testzip = unsupported
+        self.refused(zipball(), words="unreadable")
+
     def test_the_files_a_worker_needs(self):
         files = dict(BASE)
         del files["server.py"]
@@ -218,10 +282,12 @@ class Stage(Folder):
                     self.root)
 
     def test_too_little_space_is_refused_before_writing(self):
-        tight = lambda path: types.SimpleNamespace(free=stage.SPACE_MARGIN)
+        need = 2 * sum(len(text.encode("utf-8")) for text in BASE.values()) + stage.SPACE_MARGIN
         with self.assertRaises(stage.NoSpace):
-            stage.stage(zipball(), SHA, self.root, disk_usage=tight)
+            stage.stage(zipball(), SHA, self.root, disk_usage=lambda path: types.SimpleNamespace(free=need - 1))
         self.assertEqual(list(self.stage_folder().iterdir()), [])
+        stage.stage(zipball(), SHA, self.root, disk_usage=lambda path: types.SimpleNamespace(free=need))
+        self.assertIsNotNone(stage.staged(self.root, SHA))
 
     def test_a_disk_that_fills_up_leaves_nothing(self):
         calls = []
@@ -313,14 +379,14 @@ class Wheels(Folder):
         wheels = self.root / "cache" / "update" / "wheels"
         wheels.mkdir(parents=True)
         (wheels / "b-1-py3-none-any.whl").write_bytes(b"b")
-        wanted = [{"name": "a", "url": "https://files.pythonhosted.org/a-1-py3-none-any.whl",
-                   "sha256": hashlib.sha256(b"a").hexdigest()},
-                  {"name": "b", "url": "https://files.pythonhosted.org/b-1-py3-none-any.whl",
-                   "sha256": hashlib.sha256(b"b").hexdigest()}]
+        (wheels / "c-1-py3-none-any.whl").write_bytes(b"a broken download")
+        wanted = [{"name": name, "url": f"https://files.pythonhosted.org/{name}-1-py3-none-any.whl",
+                   "sha256": hashlib.sha256(name.encode()).hexdigest()} for name in "abc"]
         downloads = []
         got = stage.prefetch_wheels(self.staged_with_lock(), self.root, packages=self.packages(wanted, downloads))
-        self.assertEqual(downloads, ["a"])
-        self.assertEqual(sorted(p.name for p in got), ["a-1-py3-none-any.whl", "b-1-py3-none-any.whl"])
+        self.assertEqual(downloads, ["a", "c"])   # b is cached and sound; c is cached but not the locked file
+        self.assertEqual(sorted(p.name for p in got),
+                         ["a-1-py3-none-any.whl", "b-1-py3-none-any.whl", "c-1-py3-none-any.whl"])
 
     def test_a_checkout_without_the_exe_python_fetches_nothing(self):
         downloads = []

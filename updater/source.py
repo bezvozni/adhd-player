@@ -3,14 +3,15 @@
 The token is the read-only one the exe's update menu saves (github-token.txt beside the player's folder, or in
 state/); without one the requests go out anonymously, which a public repository answers. `ADHD_UPDATE_API` points the
 module at a stand-in server for tests, and only at one on 127.0.0.1, so a changed environment can never send the
-player's token or its update elsewhere. Nothing here writes a file; stage.py checks and stages what comes from here.
+player's token or its update elsewhere; a redirect to another host goes without the token. Nothing here writes a file;
+stage.py checks and stages what comes from here.
 """
 
 import json
 import os
 import re
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API = "https://api.github.com"
 REPO = "bezvozni/adhd-player"
@@ -48,18 +49,32 @@ def read_token(root):
         return ""
 
 
-def get(path, token="", base=None, raw=False, opener=urlopen):
+class TokenStaysHome(HTTPRedirectHandler):
+    """urllib copies every header to a redirect's target, Authorization included: a redirect to another host goes
+    without it (GitHub's zipball redirects to codeload.github.com, whose address is signed and needs no token)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urlparse(newurl).hostname != urlparse(req.full_url).hostname:
+            new.remove_header("Authorization")
+        return new
+
+
+OPENER = build_opener(TokenStaysHome)
+
+
+def get(path, token="", base=None, raw=False, opener=None):
     """One request to the repository's API path; JSON unless raw."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "adhd-player-update"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = Request(f"{base or api_base()}/repos/{REPO}/{path}", headers=headers)
-    with opener(request, timeout=TIMEOUT) as response:
+    with (opener or OPENER.open)(request, timeout=TIMEOUT) as response:
         data = response.read()
     return data if raw else json.loads(data)
 
 
-def latest(token="", base=None, opener=urlopen):
+def latest(token="", base=None, opener=None):
     """The full sha of main's newest commit and its first line."""
     head = get(f"commits/{BRANCH}", token, base, opener=opener)
     sha = str(head.get("sha", ""))
@@ -69,7 +84,7 @@ def latest(token="", base=None, opener=urlopen):
     return sha, (message.splitlines() or [""])[0]
 
 
-def zipball(sha, token="", base=None, opener=urlopen):
+def zipball(sha, token="", base=None, opener=None):
     """The whole tree of exactly that commit, as GitHub's zip archive (one top folder named after the commit)."""
     if not SHA.fullmatch(sha):
         raise ValueError("a full commit sha is required")

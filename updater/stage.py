@@ -22,9 +22,10 @@ import os
 import shutil
 import zipfile
 from pathlib import Path
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
-from updater import rules
+from updater import rules, source
 
 STAGE = Path("cache") / "update" / "stage"
 WHEELS = Path("cache") / "update" / "wheels"
@@ -42,10 +43,20 @@ class NoSpace(StageError):
     """Not enough free disk for the stage: nothing was staged."""
 
 
+def _sha(sha):
+    if not isinstance(sha, str) or not source.SHA.fullmatch(sha):
+        raise StageError("a full commit sha is required")
+
+
 def members(archive, sha):
-    """{path: ZipInfo} of the archive's files, paths relative to its one top folder. KEEP paths are left out, as the
-    swap never writes them."""
-    bad = archive.testzip()
+    """{path: ZipInfo} of the archive's files, paths relative to its one top folder. KEEP paths (in any case) are
+    left out, as the swap never writes them. Refused: two names that are one file on Windows (they differ only in
+    case), and a name that is a file and a folder at once."""
+    _sha(sha)
+    try:
+        bad = archive.testzip()
+    except (NotImplementedError, zipfile.BadZipFile, EOFError, OSError) as error:
+        raise StageError(f"an unreadable member: {error}") from None
     if bad is not None:
         raise StageError(f"a damaged member: {bad}")
     tops = {info.filename.split("/", 1)[0] for info in archive.infolist()}
@@ -60,11 +71,22 @@ def members(archive, sha):
         if info.is_dir():
             continue
         path = info.filename.split("/", 1)[1] if "/" in info.filename else ""
-        if path.startswith(rules.KEEP):
+        if path.lower().startswith(rules.KEEP):
             continue
         if not rules.writable(path):
             raise StageError(f"a path the swap would refuse: {path!r}")
         found[path] = info
+    seen, folders = {}, set()
+    for path in found:
+        key = path.casefold()
+        if key in seen:
+            raise StageError(f"two names for one file on Windows: {seen[key]!r} and {path!r}")
+        seen[key] = path
+        parts = key.split("/")
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
+    clash = sorted(set(seen) & folders)
+    if clash:
+        raise StageError(f"a name that is a file and a folder: {seen[clash[0]]!r}")
     return found
 
 
@@ -98,6 +120,7 @@ def read_manifest(folder):
 
 def staged(root, sha):
     """The finished stage of `sha`, or None."""
+    _sha(sha)
     folder = Path(root) / STAGE / sha
     manifest = read_manifest(folder)
     return folder if manifest and manifest.get("sha") == sha else None
@@ -107,7 +130,7 @@ def stage(data, sha, root, disk_usage=shutil.disk_usage, write=_write):
     """Check the zipball `data` of `sha` and stage it under root; returns the stage folder. A stage already finished
     for that sha is kept as it is. Other stages are removed once this one is finished."""
     root = Path(root)
-    done = staged(root, sha)
+    done = staged(root, sha)   # refuses anything but a full sha, before any path is built from it
     if done:
         return done
     try:
@@ -219,7 +242,7 @@ def prefetch_wheels(folder, root, opener=urlopen, packages=None):
     have = {path.name: path for path in target.glob("*.whl")}
     fetched = []
     for package in wanted:
-        name = package["url"].rsplit("/", 1)[-1]
+        name = Path(urlparse(package["url"]).path).name   # as runtime_packages.download names it
         if name in have and file_hash(have[name]) == package["sha256"]:
             fetched.append(have[name])
             continue
