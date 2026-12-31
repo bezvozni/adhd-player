@@ -226,11 +226,19 @@ class Heard(unittest.TestCase):
     def test_a_tap_adds_a_third_of_what_is_left_and_never_passes_the_level(self):
         # The page's own volumeKey for -12 dB below a level of -10.35 dB ends at -16.357 dB (Alt+C rule).
         self.assertAlmostEqual(e2e.after_tap(-22.35, -10.35), -16.357, places=3)
-        self.assertEqual(e2e.after_tap(-10.35, -10.35), -10.35)
         for gap in (0.1, 3, 12, 40):
             with self.subTest(gap=gap):
                 self.assertLess(e2e.after_tap(-10 - gap, -10), -10 + 1e-9)
                 self.assertGreater(e2e.after_tap(-10 - gap, -10), -10 - gap)
+        # A third under 1 dB goes all the way to the level (#354).
+        self.assertEqual(e2e.after_tap(-12.0, -10.0), -10.0)
+
+    def test_a_tap_at_the_level_raises_it_toward_the_top(self):
+        # The owner 2026-12-31 (#354): at the level, a third of what is left up to Windows 100% at full gain (0 dB);
+        # at the top nothing.
+        self.assertAlmostEqual(e2e.after_tap(-16.0, -16.0), -7.1509, places=3)
+        self.assertEqual(e2e.after_tap(-0.4, -0.4), 0.0)
+        self.assertEqual(e2e.after_tap(0.0, 0.0), 0.0)
 
 
 T0 = 1_000_000.0       # a moment on the test's clock for the made-up timelines, in seconds

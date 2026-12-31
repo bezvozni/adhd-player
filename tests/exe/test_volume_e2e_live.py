@@ -5,8 +5,8 @@ why it is built that way.
 
 The rules are the owner's: every automatic change is inaudible and the player is never louder than the listener's
 level (2026-12-04, dev/SPEC.md H3); the listener sets the level with the Windows volume, and a raise while the music
-plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a third of what is left and never
-sets it (2026-12-08); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
+plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a third of what is left, never past
+it, and at the level raises the level itself toward Windows 100% at full gain (2026-12-08 and 2026-12-31, #354); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
 numbers come from the design on #280.
 
 This file landed before the new volume module, so it ran against the page's own volume flow and the old keys first.
@@ -292,16 +292,18 @@ class VolumeRules(unittest.TestCase):
 
     # After taps, a Windows change that comes back, 2 points up and back with the middle held a second so that any
     # reader sees it, leaves the level: its net is zero (R3 of #280: only a net raise of 0.5 dB or more, or a net
-    # lowering, sets it), and taps never set it (R5). The old keys made such a pair after every tap, a volume-up and a
+    # lowering, sets it), and taps under the level never set it (R5). Four taps from 12 dB under the level reach it
+    # (the fourth third would be under 1 dB, so it goes all the way); a fifth would raise the level (#354). The old keys made such a pair after every tap, a volume-up and a
     # volume-down press for Windows' flyout less than a millisecond apart, and the page's own flow before #285 took a
     # change it read between them for the listener's hand. The keys press no Windows key since #286, so the case
     # makes the change itself.
     @start(windows=50, gain=-12)
     def test_a2_after_taps_a_windows_change_that_comes_back_leaves_the_level(self):
         level = self.level()
-        for _ in range(5):
+        for _ in range(4):
             self.tap()
             self.wait(0.7)
+        self.assertAlmostEqual(self.level(), level, delta=0.05, msg="taps under the level moved it. " + self.why())
         begin = self.by_hand((52, 1.0), (50, 0))
         went = [e for e in self.observer.events(begin) if abs(e["scalar"] - 0.52) < 0.006]
         self.assertTrue(went and self.observer.wait_scalar(0.5, 2), "the change by hand did not reach Windows. "
@@ -310,6 +312,25 @@ class VolumeRules(unittest.TestCase):
         while e2e.clock() < end:
             self.assertAlmostEqual(self.level(), level, delta=0.05, msg=f"after taps, {A2_RULE}. " + self.why())
             self.wait(0.5)
+
+    # At the level a tap raises the level itself (the owner 2026-12-31, #354): a third of what is left up to Windows
+    # 100% at full gain, Windows for all of it here since the gain is already full, and what it made heard is the new
+    # level. That raise is the listener's own, so the whole-case check leaves the tap's moment out (`self.gestures`):
+    # the page's level reading comes up to a quarter second after Windows lands.
+    @start(windows=50)
+    def test_a3_a_tap_at_the_level_raises_the_level(self):
+        level, heard = self.level(), self.heard()
+        self.assertAlmostEqual(heard, level, delta=0.25, msg="the case needs to start at the level. " + self.why())
+        before = self.ear.windows()["scalar"]
+        down, up = self.tap()
+        self.gestures.append((down, up + 2.0))
+        self.wait(1.5)
+        raised, heard = self.level(), self.heard()
+        self.assertGreater(self.ear.windows()["scalar"], before + 0.01, "the tap did not raise Windows. " + self.why())
+        self.assertGreater(raised, level + 0.9, f"a tap at the level raised the level by {raised - level:.2f} dB, not "
+                           "a third of the way to the top. " + self.why())
+        self.assertAlmostEqual(heard, raised, delta=0.25, msg="what the tap made heard is not the new level. "
+                               + self.why())
 
     # ---- (b) and (c) a tap leaves Windows alone ----
 

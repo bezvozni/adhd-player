@@ -65,9 +65,9 @@ LOUDER, AT_LEVEL, NO_MUSIC, QUIETER = "Громче", "Это твой уров�
 NO_ROOM = "Громче некуда"
 # The worker's 'said' for a tap. no_level: the volume module leads and the music sounds, but it knows no level for
 # this output yet; it raises nothing, and what plays now becomes the level (R8), so "this is your level" is true.
-# no_room: the music sounds under the level, but nothing it could see rose: mostly the player's gain is at its top and
-# Windows is at 100%, the music plays on another output, or the share of the way left for Windows is less than one
-# step of the sound card (Windows stays where it is, and further taps say the same); rarely the tap's Windows set
+# at_level comes only from an older worker: at the level the volume module raises the level itself (#354).
+# no_room: the music sounds, but nothing it could see rose: mostly the player's gain is at its top and Windows is at
+# 100%, or the music plays on another output (further taps say the same); rarely the tap's Windows set
 # failed or was overtaken by the listener's hand, and then the next tap may raise, or was never seen to land, and then
 # the next tap shows no label until the volume module reads Windows again. One label covers all of these.
 # windows_unknown: the music sounds, but the volume module cannot read the Windows volume now (a failed read not read
