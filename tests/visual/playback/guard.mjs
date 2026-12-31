@@ -145,8 +145,13 @@ async function run(media, seed) {
       // It has sounded once the page's current element advances and is none of the tracks heard or named at that
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
       const c = window.__cmd; window.__cmd = null;
-      if (c?.kept && skip) window.__cmd = c;   // a kept press's skip waits for the skip before it to sound
-      else if (c && skip) skip.presses += c.n;
+      // The page takes a kept press only once the track it waited for has sounded (its 'playing'), within a few ms and
+      // so often between two looks: that moment closes the skip before it, on that track, and the kept skip opens.
+      if (c?.kept && skip) {
+        log.push({ k: 'skip', t: c.t, ms: Math.round(c.t - skip.t), id: c.from, held: skip.held.has(c.from), presses: skip.presses, early: skip.early });
+        skip = null;
+      }
+      if (c && skip) skip.presses += c.n;
       else if (c) {
         let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
         skip = { t: c.t, presses: c.n, early: firstSound == null, held: new Set(held),

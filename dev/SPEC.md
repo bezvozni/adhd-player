@@ -209,7 +209,7 @@ handler does, so time before that (the connection, the thread start) shows only 
   ```
   player: stall stall_ms= ended= at_ms= after_ms= held= up_s= v=
   ```
-- Every skip key command the page gets leaves one line, sent the same way with `kind: 'key'` (issue #445;
+- Every skip key command the page gets leaves a line, sent the same way with `kind: 'key'` (issue #445;
   `tests/desktop/test_start_timing.py` `KeyLine`, `test_player.cjs` `testSkipKeyJudgedByPressTimes`). `did`: `skip`,
   `restore`, `later` (kept while a skip still waits for its next track; once that track sounds the press skips it
   and leaves a second line, `skip`, with its own press time, so its `gap_ms` can be below 0; #479), or why it was

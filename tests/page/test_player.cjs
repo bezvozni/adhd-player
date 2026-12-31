@@ -4070,6 +4070,12 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   taken.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
   taken.tick(1); await settle(); taken.tick(300); await settle();
   assert.equal(taken.run('cur.videoId'),'b','and the named track plays on');
+  // Two kept presses 0.8 s apart that reach the page together are two presses (#445), not a press and its take-back.
+  const both=page(); await both.start();
+  both.run("var left=X.audio; silentFile('b'); silentFile('c'); var at=Date.now(); altx({at,got:at+1700}); "+
+    "altx({at:at+800,got:at+1700}); altx({at:at+1600,got:at+1700})"); await settle();
+  assert.deepEqual([both.run('laterSkips.length'),both.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))")],
+    [2,'["skip","later","later"]'],'Two kept presses 0.8 s apart stay two');
   // A page swapped in place keeps a kept press. Today a swap waits while the skip's transition is open, which lasts
   // until the named track sounds; the hand-over keeps the press should that wait ever end sooner.
   const swapped=page(); await swapped.start();
