@@ -1,4 +1,4 @@
-"""Issue #447: the live picks (retention.pick_by_source) leave out tracks whose vocals are known (rules/vocal), unless
+"""Issue #447: the live picks (retention.pick_by_source) put tracks whose vocals are known (rules/vocal) after all others, unless
 the listener held their artist well, and the worker stores the evidence in the background (worker.label_vocals)."""
 import tempfile
 import unittest
@@ -95,6 +95,16 @@ class VocalPickTests(unittest.TestCase):
         picked = player._diverse_pick(scored, 4, {}, reserve_explore=True)
         self.assertEqual([t['videoId'] for t in picked], ['plainTrk001', 'plainTrk002', 'plainTrk003', 'plainTrk004'])
 
+    def test_exploration_options_hold_songs_only_when_nothing_else_is_left(self):
+        # #447 third review: the page chooses among exploration options by itself, so a song must not fill a slot
+        # ahead of a plain track that was only set aside for diversity.
+        def track(vid, artist, **extra):
+            return dict(videoId=vid, artists=artist, bet_score=0.1, bet_components={'source_n': 1}, **extra)
+        scored = [track('plainTrk001', 'X'), track('plainTrk002', 'X'), track('songTrack01', 'W', vocal_last=True)]
+        self.assertEqual([t['videoId'] for t in player._diverse_pick(scored, 2, {})], ['plainTrk001', 'plainTrk002'])
+        self.assertEqual([t['videoId'] for t in player._diverse_pick(scored, 3, {})],
+                         ['plainTrk001', 'plainTrk002', 'songTrack01'])
+
     def test_repricing_keeps_the_vocal_mark_current(self):
         play_queue.ensure(self.con)
         song = dict(videoId='songTrack01', title='Song', artists='A', bet_score=0.5, vocal_last=True)
@@ -106,7 +116,7 @@ class VocalPickTests(unittest.TestCase):
         play_queue.reprice(self.con, [cleared], 'k2')
         self.assertNotIn('vocal_last', play_queue.snapshot(self.con)[0])
 
-    def test_an_artist_the_listener_held_keeps_his_vocal_tracks(self):
+    def test_an_artist_the_listener_held_keeps_their_vocal_tracks(self):
         self.con.execute("insert into plays(videoId,title,artists,outcome,at,reward) "
                          "values('oldSong0001','Old','Artist songTrack01','done',datetime('now'),1.0)")
         self.con.commit()

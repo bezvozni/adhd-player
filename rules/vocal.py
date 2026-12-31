@@ -104,7 +104,7 @@ def from_facts(f):
 # the title and the length of the lyrics YouTube Music has (tracks.lyrics_chars), filled slowly in the background by
 # the worker (label(); recently played tracks first, then the recordings held locally). The pick itself never goes to
 # the network: it reads what is stored (known()).
-KEEP_ARTIST_MEAN = 0.5   # an artist the listener held this well (mean reward of his plays) keeps his vocal tracks
+KEEP_ARTIST_MEAN = 0.5   # an artist the listener held this well (mean reward of their plays) keeps their vocal tracks
 
 
 def quick_score(title, lyrics_chars, verdict=None, vocal_score=None):
