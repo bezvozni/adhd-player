@@ -557,7 +557,8 @@ def missing_message(missing):
     lines = [f"  {launcher} starts or reads {path!r} by path, but no tracked file is there"
              for launcher, path in missing]
     return ("\n".join(lines) + "\nEither the file moved: put it back, or change the launcher in the same commit "
-            "(for a file in FROZEN, also leave a stub at the old path and release an exe first, " + SECTION + "); "
+            "(for a file in FROZEN, also leave a stub at the old path and, where an installed exe starts or reads "
+            "it, release an exe first, " + SECTION + "; FROZEN says which); "
             "or the launcher changed and the extractor misreads it: fix csharp_launch_paths, powershell_launch_paths "
             f"or python_launch_paths in {THIS}. Runtime data that is not a source goes into RUNTIME_FOLDERS or "
             "RUNTIME_FILES there.")
@@ -588,9 +589,9 @@ def unplaced_message(new, stale):
 
 def frozen_message(missing, frozen):
     lines = [f"  {path} is no longer tracked at this path, but {frozen[path]}" for path in missing]
-    return ("\n".join(lines) + "\nMoving such a file needs a stub left at the old path and, where an installed exe "
-            "starts it, an exe release first (" + SECTION + "); FROZEN in " + THIS + " records why each file is "
-            "pinned.")
+    return ("\n".join(lines) + "\nMoving such a file needs a stub left at the old path and, where an installed "
+            "exe starts or reads it, an exe release first (" + SECTION + "); FROZEN in " + THIS + " records why each "
+            "file is pinned.")
 
 
 # ---- the real repository ---------------------------------------------------------------------------------------------
@@ -813,6 +814,8 @@ class TestChecks(unittest.TestCase):
         tracked = {"music.py", "desktop/windows/volume.py"}
         self.assertEqual(missing_launch_paths(found, tracked), [("a.cs", "gone.py")])
         self.assertIn("a.cs starts or reads 'gone.py'", missing_message([("a.cs", "gone.py")]))
+        self.assertIn("where an installed exe starts or reads it, release an exe first",
+                      missing_message([("a.cs", "x")]))
 
     def test_parser_rot(self):
         # Mutation (c) of #333 as a lasting test: Shell.cs rewritten so that nothing recognisable names its files.
@@ -845,7 +848,8 @@ class TestChecks(unittest.TestCase):
         self.assertIn("updates.py is no longer tracked at this path, but an old worker starts it", message)
         self.assertNotIn("the exe starts it", message)
         self.assertNotIn("nstalled exes start", message)
-        self.assertIn("stub left at the old path and, where an installed exe starts it, an exe release first", message)
+        self.assertIn("stub left at the old path and, where an installed exe starts or reads it, an exe release first",
+                      message)
 
 
 # ---- tests: the real repository --------------------------------------------------------------------------------------
