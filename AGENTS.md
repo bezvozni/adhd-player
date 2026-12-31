@@ -362,10 +362,11 @@ Read the listed files before you change an area. A rule with a date is the owner
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
   `import music` (`music.py` runs as `__main__`).
-  `tests/repo/test_worker_contracts.py` pins every route with the function that answers it, the requests, answer keys
-  and actions the exe relies on, and the page's commands with who sends them (#334): moving a handler changes its
-  `ROUTES` entry on purpose, and a route, key or command that the exe, `keys.py`, the page or CI uses cannot
-  disappear unnoticed. An installed exe keeps its copy of the shell, so what it calls stays after the exe here stops.
+  `tests/repo/test_worker_contracts.py` pins every route but `/api/volume*` (#348) with the function that answers it,
+  the requests, answer keys, body keys and actions the exe relies on, and the page's commands with who sends them
+  (#334): moving a handler changes its `ROUTES` entry on purpose, and a route that the exe, `keys.py`, the page or CI
+  names, a key or action of the exe, or a page command cannot disappear unnoticed. An installed exe keeps its copy of
+  the shell, so an entry for what it calls stays after the exe here stops calling it.
 - **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
   listener controls the player with the two keys and config files, not by clicking in the window (2026-12-29, #266).
   The click targets that exist today (Play/Resume, timeline zoom, card details, the Drive sign-in row, the ffmpeg
