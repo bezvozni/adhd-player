@@ -134,10 +134,10 @@ assert.equal(created[1].paused,false);
 assert(!html.includes('src="https://sdk.scdn.co/spotify-player.js"'));
 assert(!html.includes('src="https://w.soundcloud.com/player/api.js"'));
 
-// globals: more names for the page's context, there before the page code runs (volumeHarness: fetch, localStorage).
 // prev: the state an older generation handed over (LIVE.handover()). The page code then runs as the newer generation
 // of an in-place update: it takes that state over at its end, as after the #live-host script's swap.
-function gestureHarness(query='',globals={},prev=null){
+// globals: more names for the page's context, there before the page code runs (volumeHarness: fetch, localStorage).
+function gestureHarness(query='',prev=null,globals={}){
   let now=0, id=0;
   const pending=new Map(), dom=new Map(), handlers=new Map(), beacons=[], frames=[];
   const getElement=key=>{
@@ -707,7 +707,7 @@ function volumeHarness(query='',{store=null,windows={volume:50,db:-12.04},oldWor
   };
   const localStorage={getItem:k=>storage.has(k)?storage.get(k):null, removeItem:k=>storage.delete(k),
     setItem:(k,v)=>{ storage.set(k,String(v)); w.writes.push(JSON.parse(String(v))) }};
-  const page=gestureHarness(query,{fetch,localStorage});
+  const page=gestureHarness(query,null,{fetch,localStorage});
   page.run('volumeApi=(path,body)=>savedApi(path,body)');   // the volume requests go to the stand-in above
   return Object.assign(page,{w,
     async state(s){ const poll=w.states.shift(); assert(poll,'the page holds a state poll'); poll.resolve(reply(s)); await drain() },
@@ -2891,7 +2891,7 @@ async function testReplacedPageLogsFirstSoundOnce(){
   const startups=page=>JSON.parse(page.run("JSON.stringify(calls.filter(c=>c.url==='/api/startup').map(c=>c.body.videoId))"));
   // The newer generation runs for a few seconds, then the track ends by itself and it plays the next one.
   async function replaced(handed){
-    const page=gestureHarness('',{},handed);
+    const page=gestureHarness('',handed);
     page.run(`
       q=[...LIVE.prev.q];   // the harness gave this generation its own fixture queue
       // The command poll waits for a command, as the worker's does, instead of spinning on an answer that comes at once.
@@ -2914,6 +2914,163 @@ async function testReplacedPageLogsFirstSoundOnce(){
   await unflagged.run('play()'); await settle(); unflagged.tick(3000);
   const unflaggedState=unflagged.run('LIVE.handover()'); delete unflaggedState.firstSoundLogged;
   assert.deepEqual(startups(await replaced(unflaggedState)),['b'],'Without the flag the newer generation logs its first track start');
+}
+
+// Issue #287: every track start, not only the first one, sends one record of the silence before it: a beacon to
+// /api/start-timing, never an api() call or a link of the event chain. It says where the time went.
+async function testSilenceBeforeEveryStart(){
+  function page(prev=null){
+    const p=gestureHarness('',prev);
+    p.run(`
+      var timings=[], held={}, answer=()=>[];
+      var more=['e','f','g'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
+      var beacon=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      // hold(kind) keeps that kind of request waiting until release(kind); /api/cmd waits for a command, as the worker's does.
+      api=(url,body)=>{
+        calls.push({url,body});
+        if(url.startsWith('/api/cmd')) return new Promise(()=>{});
+        const kind=url.startsWith('/api/next')?'next':url==='/api/event'?'event':null;
+        if(kind&&held[kind]) return new Promise(resolve=>held[kind].push(resolve));
+        return Promise.resolve(kind==='next'?answer():[]);
+      };
+      var hold=kind=>{ held[kind]=[] };
+      var release=kind=>{ const waiting=held[kind]||[]; delete held[kind]; waiting.forEach(resolve=>resolve(kind==='next'?answer():[])) };
+      var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
+    `);
+    p.timings=()=>JSON.parse(p.run('JSON.stringify(timings)'));
+    p.last=()=>p.timings().at(-1);
+    p.viaApi=()=>p.run("calls.some(c=>c.url==='/api/start-timing')");
+    // The refill that the last start began has its answer: a skip after this waits on a request of its own.
+    p.idle=async()=>{ for(let i=0;i<4;i++){ await p.run('refillPending'); await settle() } };
+    return p;
+  }
+  const pick=(record,keys)=>Object.fromEntries(keys.map(k=>[k,record?.[k]]));
+
+  // The first start: the page loads for 300 ms, then the worker takes 2.5 s to name the first track.
+  const p=page();
+  p.run('q=[]; hold("next")');
+  p.tick(300);
+  p.run('play()'); await settle();
+  p.tick(2500);
+  p.run('answer=()=>[tracks[0]]; release("next")'); await settle();
+  assert.equal(p.timings().length,1,'The first start sends one record');
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','page_ms','named_ms','worker_ms','event_ms','next_ms',
+    'next_calls','load_ms','audio_ms','preloaded','ready','primed_ms','storage','seek','tries','empty','failed','skips']),
+    {cause:'first',ended:'playing',v:'a',silence_ms:2800,page_ms:2800,named_ms:2800,worker_ms:2500,event_ms:0,next_ms:2500,
+     next_calls:1,load_ms:2800,audio_ms:0,preloaded:false,ready:0,primed_ms:0,storage:'local',seek:false,tries:1,empty:0,
+     failed:0,skips:0},'The first silence counts from the page opening; the element primed by that answer was not preloaded');
+  assert.equal(p.last().pid,p.run('PID'));
+  assert(Number.isFinite(p.last().left_at),'The record says when the silence began, on the clock the worker shares');
+
+  // A natural end with the next file ready: no silence, and the element was there before the track ended.
+  p.run("q=[tracks[1]]; primeQueue(); B.local.files.get('b').readyState=4");
+  p.tick(1000);
+  p.run('X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','silence_ms','preloaded','ready','primed_ms','worker_ms','next_calls']),
+    {cause:'end',v:'b',silence_ms:0,preloaded:true,ready:4,primed_ms:1000,worker_ms:0,next_calls:0});
+
+  // A skip with nothing prepared, while the worker takes 3 s to answer /api/next.
+  await p.idle();
+  p.run('q=[]; exploration=null; hold("next"); nextTrack("early")'); await settle();
+  p.tick(3000);
+  p.run('answer=()=>[tracks[2]]; release("next")'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','silence_ms','worker_ms','next_ms','next_calls','event_ms']),
+    {cause:'early',v:'c',silence_ms:3000,worker_ms:3000,next_ms:3000,next_calls:1,event_ms:0});
+
+  // The skip's event POST takes 4 s, and /api/next waits behind it (issue #99).
+  await p.idle();
+  p.run('q=[]; exploration=null; hold("event"); answer=()=>[tracks[3]]; nextTrack("early")'); await settle();
+  p.tick(4000);
+  p.run('release("event")'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','silence_ms','event_ms','next_ms','worker_ms']),
+    {cause:'early',v:'d',silence_ms:4000,event_ms:4000,next_ms:0,worker_ms:4000});
+
+  // The next file cannot be played: the silence goes on to the track after it.
+  p.run(`q=[more[0],more[1]]; primeQueue();
+    B.local.files.get('e').play=()=>Promise.reject(Object.assign(new Error('unsupported'),{name:'NotSupportedError'}));
+    X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()`); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','failed','fail','tries']),
+    {cause:'end',v:'f',failed:1,fail:'Unsupported local file format',tries:2});
+
+  // Right Ctrl skips, and a second tap takes the skip back: two starts, two records.
+  p.run('q=[more[2]]; primeQueue(); altx()'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v']),{cause:'alt_x',v:'g'});
+  p.run('altx()'); await settle();
+  assert.deepEqual(pick(p.last(),['cause','v','preloaded']),{cause:'undo',v:'f',preloaded:true},
+    'The restored track sounds again with started already set: its record is sent all the same');
+
+  // A pause during the silence ends the record; Resume asks for the next track and opens a new one, which ends
+  // when the window closes while /api/next has still not answered.
+  let before=p.timings().length;
+  await p.idle();
+  p.run('q=[]; exploration=null; hold("next"); nextTrack("early")'); await settle();
+  p.tick(1000);
+  p.run('emergencyPause()');
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','worker_ms','pending','next_ms']),
+    {cause:'early',ended:'paused',v:undefined,silence_ms:1000,worker_ms:1000,pending:'next',next_ms:1000});
+  p.run('resumePlayback()'); await settle();
+  p.tick(2000);
+  p.fire('pagehide');
+  assert.deepEqual(pick(p.last(),['cause','ended','v','silence_ms','worker_ms','pending','next_ms','next_calls']),
+    {cause:'resume',ended:'closed',v:undefined,silence_ms:2000,worker_ms:2000,pending:'next',next_ms:2000,next_calls:1});
+  assert.equal(p.timings().length,before+2);
+  assert.equal(p.viaApi(),false,'The record is a beacon, never an api() call');
+
+  // An /api/next that never answers, then the window closes after 7 s (issue #97): the record still says where.
+  const unanswered=page();
+  await unanswered.run('play()'); await unanswered.idle();
+  unanswered.run('q=[]; exploration=null; hold("next"); nextTrack("early")'); await settle();
+  unanswered.tick(7000);
+  unanswered.fire('pagehide');
+  assert.deepEqual(pick(unanswered.last(),['cause','ended','silence_ms','pending','next_ms','next_calls','worker_ms','named_ms']),
+    {cause:'early',ended:'closed',silence_ms:7000,pending:'next',next_ms:7000,next_calls:1,worker_ms:7000,named_ms:undefined});
+
+  // A skip while the named track's audio stays silent (issue #98) counts in the same silence.
+  const silent=page();
+  await silent.run('play()'); await settle();
+  silent.run('silentFile("b"); nextTrack("early")'); await settle();
+  silent.tick(2000);
+  silent.run('nextTrack("early")'); await settle();
+  assert.deepEqual(pick(silent.last(),['cause','v','silence_ms','skips','tries']),
+    {cause:'early',v:'c',silence_ms:2000,skips:1,tries:2});
+  // A pause while the named track has not sounded, then Resume plays that same track: that start has its record too.
+  silent.run('silentFile("d"); nextTrack("early")'); await settle();
+  silent.tick(1500);
+  silent.run('emergencyPause()');
+  assert.deepEqual(pick(silent.last(),['cause','ended','v','silence_ms']),{cause:'early',ended:'paused',v:'d',silence_ms:1500});
+  silent.run("delete B.local.files.get('d').play; resumePlayback()"); await settle();
+  assert.deepEqual(pick(silent.last(),['cause','ended','v','silence_ms','preloaded']),
+    {cause:'resume',ended:'playing',v:'d',silence_ms:0,preloaded:true});
+  assert.deepEqual(silent.timings().map(r=>r.cause),['first','early','early','resume']);
+
+  // The page code is replaced in place during a silence: the newer generation sends the record the older one began.
+  async function swapped(drop){
+    const older=page();
+    await older.run('play()'); await older.idle();
+    older.run('q=[]; exploration=null; hold("next"); nextTrack("early")'); await settle();
+    const handed=older.run('LIVE.handover()');
+    if(drop) delete handed.silence;   // a page from before this change hands no record over
+    const newer=page(handed);
+    newer.run('q=[]; answer=()=>[tracks[1]]'); await settle();
+    // Its first ask went out before the harness answered for the worker; it asks again a second later.
+    newer.tick(1500); await settle();
+    assert.equal(older.timings().length,1,'The older generation sent only its first start');
+    return newer.timings();
+  }
+  assert.deepEqual((await swapped(false)).map(r=>pick(r,['cause','v','silence_ms'])),[{cause:'early',v:'b',silence_ms:1500}]);
+  assert.deepEqual((await swapped(true)).map(r=>pick(r,['cause','v'])),[{cause:'swap',v:'b'}]);
+
+  // "No track ready" twice, then a track.
+  const empty=page();
+  await empty.run('play()'); await empty.idle();
+  empty.run('q=[]; exploration=null; nextTrack("early")'); await settle();   // the worker names nothing
+  empty.tick(1000); await settle();                                              // nothing again
+  empty.run('answer=()=>[tracks[1]]');
+  empty.tick(1000); await settle();
+  assert.deepEqual(pick(empty.last(),['cause','v','empty','next_calls','worker_ms','silence_ms','tries']),
+    {cause:'early',v:'b',empty:2,next_calls:3,worker_ms:2000,silence_ms:2000,tries:1});
+  for(const each of [unanswered,silent,empty]) assert.equal(each.viaApi(),false);
 }
 
 Promise.resolve(vm.runInContext('eventDelivery',context)).then(()=>{
@@ -2998,6 +3155,7 @@ return vm.runInContext('pendingRefill',context);
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
   await testReplacedPageLogsFirstSoundOnce();
+  await testSilenceBeforeEveryStart();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`
     var libraryId=0;

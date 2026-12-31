@@ -125,6 +125,7 @@ export class StandIn {
       levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set(), waiting: null, kept: null };
     this.atLeaving = null;             // called when the owner hears the leaving: a test publishes something in the gap
     this.events = [];                  // what the page reported to /api/event
+    this.timings = [];                 // the page's records of the silence before each track start (/api/start-timing)
     this.asked = new Map();            // path -> how many times the page asked
     this.unknown = [];                 // requests no real worker route answers, or that left 127.0.0.1
     this.held = { next: [], event: [], cmd: [], volume: [], audio: [], state: [] };
@@ -291,6 +292,7 @@ export class StandIn {
       if (this.mode.event === 'hold') { this.held.event.push(route); return }
       return this.json(route, {});
     }
+    if (path === '/api/start-timing') { this.timings.push(request.postDataJSON()); return this.json(route, {}) }
     if (path === '/api/cmd') {
       if (request.method() === 'POST') return this.json(route, {});
       const cmd = this.commands.shift();
