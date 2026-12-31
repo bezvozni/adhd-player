@@ -1,0 +1,79 @@
+# The native volume scale prototype (experiments/2026-12-native-desktop-ui, issue #352) on a real Windows desktop:
+# built by the csc.exe that ships with Windows, its self-test (it never takes the focus or a click, a XAML edit
+# applies while it runs), and its demo rendered frame by frame. The frames and screenshots are printed into the log as
+# base64 lines ("FILE <path> <part>/<parts> <data>"), because a cloud session can read job logs but not artifacts;
+# they are also kept as the "native-ui-prototype" artifact for people.
+name: Native UI prototype
+
+on:
+  pull_request:
+    paths:
+      - "experiments/2026-12-native-desktop-ui/**"
+      - ".github/workflows/native-ui-prototype.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wpf-volume-scale:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: experiments/2026-12-native-desktop-ui/wpf-volume-scale
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with the csc.exe that ships with Windows
+        run: cmd /c build.cmd exe
+
+      - name: Self-test on the desktop
+        id: selftest
+        continue-on-error: true
+        run: |
+          .\VolumeScale.exe --selftest out\selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Render the demo
+        run: |
+          .\VolumeScale.exe --render out\frames --fps 25 --seconds 15 --scale 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\VolumeScale.exe --render out\stills --fps 1 --seconds 15 --scale 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\VolumeScale.exe --render out\stills-no-motion --fps 1 --seconds 15 --scale 1 --no-motion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+          if ($ffmpeg) {
+            & ffmpeg -hide_banner -loglevel error -framerate 25 -i out\frames\frame-%05d.png -c:v libx264 -pix_fmt yuv420p -crf 20 out\demo.mp4
+            Remove-Item -Recurse out\frames
+          }
+          Get-ChildItem -Recurse out | Measure-Object -Property Length -Sum | ForEach-Object { "out: $($_.Count) files, $($_.Sum) bytes" }
+
+      - name: Print the pictures into the log
+        if: always()
+        run: |
+          $root = (Resolve-Path out).Path
+          Get-ChildItem -Recurse -File out | Where-Object { $_.Extension -in '.png', '.mp4', '.txt' } | ForEach-Object {
+            $name = $_.FullName.Substring($root.Length + 1).Replace('\', '/')
+            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            $size = 8000
+            $parts = [Math]::Ceiling($data.Length / $size)
+            for ($i = 0; $i -lt $parts; $i++) {
+              $chunk = $data.Substring($i * $size, [Math]::Min($size, $data.Length - $i * $size))
+              Write-Output "FILE $name $($i + 1)/$parts $chunk"
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-ui-prototype
+          path: experiments/2026-12-native-desktop-ui/wpf-volume-scale/out
+
+      - name: The self-test passed
+        if: steps.selftest.outcome != 'success'
+        run: |
+          Get-Content out\selftest\selftest.txt -ErrorAction SilentlyContinue
+          exit 1
