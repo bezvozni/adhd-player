@@ -33,6 +33,19 @@ namespace AdhdPlayer.Native
 
         static string F(double v) { return v.ToString("0.##", CultureInfo.InvariantCulture); }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder text, int max);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+        // Which window has the focus, by handle, title and whether it is this process's.
+        static string Who(IntPtr h)
+        {
+            var text = new StringBuilder(256);
+            GetWindowText(h, text, text.Capacity);
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            return h + " \"" + text + "\"" + (pid == (uint)Process.GetCurrentProcess().Id ? " (this process)" : " (process " + pid + ")");
+        }
+
         public static int Run(string dir)
         {
             Directory.CreateDirectory(dir);
@@ -78,6 +91,13 @@ namespace AdhdPlayer.Native
             // Each step runs after the delay before it, in order.
             var steps = new Queue<KeyValuePair<int, Action>>();
             Action<int, Action> then = (ms, step) => steps.Enqueue(new KeyValuePair<int, Action>(ms, step));
+            // After every step: the display never has the focus. (Something else may take it on a runner; that is noted.)
+            Action<string> focus = what =>
+            {
+                IntPtr fg = Win.GetForegroundWindow();
+                Check("the display does not have the focus " + what, fg != osdHandle(), "foreground " + Who(fg));
+                if (fg != belowHandle()) Note("the window below lost the focus " + what + " to " + Who(fg));
+            };
 
             then(900, delegate
             {
@@ -130,6 +150,7 @@ namespace AdhdPlayer.Native
                 Check("on a 150 % monitor the display is 1.5 times as many pixels wide", Math.Abs(width - osd.ActualWidth * 1.5) <= 2,
                       F(width) + " px for " + F(osd.ActualWidth) + " DIP");
                 Shot(osd, device(), 40, Path.Combine(dir, "osd-at-150.png"));
+                focus("after a DPI change");
                 Win.GetWindowRect(osdHandle(), out r);
                 var back = new Win.RECT { Left = r.Left, Top = r.Top, Right = r.Left + (r.Right - r.Left) * 2 / 3, Bottom = r.Top + (r.Bottom - r.Top) * 2 / 3 };
                 Win.SendMessage(osdHandle(), 0x02E0, new IntPtr((96 << 16) | 96), ref back);
@@ -149,6 +170,7 @@ namespace AdhdPlayer.Native
                 Check("the display still shows the edited look", osd.Content == look.Root, "");
                 Check("back on a 100 % monitor", Math.Abs(VisualTreeHelper.GetDpi(osd).DpiScaleX - 1) < 0.01, "");
                 Shot(osd, device(), 40, Path.Combine(dir, "osd-after-edit.png"));
+                focus("after a move and a live edit");
                 // A broken edit keeps the look that was there.
                 File.WriteAllText(Path.Combine(edit, "osd.xaml"), "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Broken", new UTF8Encoding(false));
             });
@@ -157,6 +179,7 @@ namespace AdhdPlayer.Native
             {
                 Check("a broken XAML edit keeps the look that was there", osd.Content == look.Root && look.Error != null,
                       look.Error == null ? "no error recorded" : look.Error.GetType().Name);
+                focus("after a broken edit");
                 perf = new Perf(look, state);   // five seconds of the scale moving all the time
             });
             then(5200, delegate
@@ -165,7 +188,7 @@ namespace AdhdPlayer.Native
                 Note(perf.Report());
                 Check("the moving display keeps at least 30 frames a second", perf.MedianMs < 34, "median " + F(perf.MedianMs) + " ms");
                 Check("the moving display costs under half a core", perf.CpuShare < 0.5, F(perf.CpuShare * 100) + " %");
-                Check("the display still did not take the focus", Win.GetForegroundWindow() == belowHandle(), "");
+                focus("after five seconds of motion");
                 app.Shutdown();
             });
 
