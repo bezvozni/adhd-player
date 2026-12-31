@@ -88,8 +88,9 @@ class Mark:
     """LOCK, the one-at-a-time mark of whoever recovers or swaps: a folder holding the holder's own random name in
     `owner`. A mark is made whole beside LOCK and renamed onto it, which fails while LOCK exists, so no start ever sees
     a mark without its owner. A mark that nobody has touched for LOCK_STALE seconds (either way, for a clock set back)
-    was left by a process that died: it is renamed to a tombstone named after its owner, which a second start that saw
-    the same stale mark cannot rename onto, and tombstones older than LOCK_STALE are cleared later. While it works,
+    was left by a process that died: a start buries it by making a tombstone folder named after its owner and moving
+    the mark into it; a second start that saw the same stale mark cannot make that folder again, and tombstones older
+    than LOCK_STALE are cleared later. While it works,
     the holder beats the heartbeat and the mark every BEAT_EVERY seconds from a thread, so a long undo or swap never
     looks left behind. It removes only its own mark, and its heartbeat only if it beat."""
 
@@ -149,10 +150,19 @@ class Mark:
                 if abs(now - touched) < LOCK_STALE:
                     return False
                 tomb = self.path.with_name(f"{self.path.name}.dead-{seen or 'unnamed'}")
-                try:                           # fails when another start buried the same mark first
-                    os.rename(self.path, tomb)
-                    os.utime(tomb)             # a fresh tombstone, kept for LOCK_STALE
+                try:   # the tombstone is made first, fresh as it appears: only one start buries this mark
+                    os.mkdir(tomb)
                 except OSError:
+                    return False
+                try:
+                    os.rename(self.path, tomb / "mark")
+                except OSError:
+                    return False
+                if self._owner(tomb / "mark") != seen:   # not the mark it saw: give it back if the place is free
+                    try:
+                        os.rename(tomb / "mark", self.path)
+                    except OSError:
+                        pass
                     return False
             return False
         finally:
@@ -275,13 +285,13 @@ def boot(root, latest=source.latest, zipball=source.zipball, now=None):
         if not mark.take(time.time()):
             return {"result": "busy", "sha": sha}
         try:   # what the folder holds is read again under the mark: another start may have swapped it meanwhile
+            mark.beat()
             current = _current(root)
             if current and sha.startswith(current):
                 return {"result": "current", "sha": sha}
             plan = stage.plan(folder, root)
             if "packages" in plan["classes"]:
                 return {"result": "packages", "sha": sha}
-            mark.beat()
             done = swap.swap(folder, root, plan=plan, now=now, beat=lambda: _beat(root))
         finally:
             mark.release()

@@ -204,6 +204,30 @@ class Recover(Started):
         first.release()
         self.assertFalse(lock.exists())
 
+    def test_a_third_start_clearing_old_tombstones_cannot_free_the_burial(self):
+        lock = self.stale_mark("X")
+        first, second, third = boot.Mark(self.root), boot.Mark(self.root), boot.Mark(self.root)
+        real_touched, real_mkdir = boot.Mark._touched, os.mkdir
+
+        def mkdir(path, *args):   # the first made the tombstone; a third start clears old leftovers right then
+            real_mkdir(path, *args)
+            if str(path).endswith(".dead-X"):
+                third._clear(time.time())
+
+        def touched(path):        # the second saw the mark stale, then the first buried it and took over
+            seen = real_touched(path)
+            if path == lock and not touched.done:
+                touched.done = True
+                with mock.patch.object(boot.os, "mkdir", mkdir):
+                    self.assertTrue(first.take(time.time()))
+            return seen
+        touched.done = False
+        with mock.patch.object(boot.Mark, "_touched", staticmethod(touched)):
+            self.assertFalse(second.take(time.time()))
+        self.assertEqual((lock / "owner").read_text(encoding="utf-8"), first.name)
+        self.assertEqual(boot.Mark._owner(lock.with_name("recover.lock.dead-X") / "mark"), "X")
+        first.release()
+
     def test_no_start_ever_sees_a_mark_without_its_owner(self):
         lock, seen = self.root / boot.LOCK, []
         real = os.rename
