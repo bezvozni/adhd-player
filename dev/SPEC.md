@@ -60,6 +60,9 @@ Behaviour:
 
 - The local API starts before the style model warms up. The source thread starts before the model too
   (`test_source_worker.py::canonical_worker_starts_source_thread_before_style_warmup`).
+- The local API starts after the database preparation: schema upgrades, the source backfill of 7.4 and small
+  clean-ups. The log line `worker: database prepared in N s before the server started` gives its length
+  (#89; `test_source_worker.py::worker_start_logs_how_long_the_database_preparation_kept_the_server_waiting`).
 - A failing source step closes its connection and waits instead of spinning
   (`test_source_worker.py::source_failure_closes_connection_and_waits_instead_of_spinning`).
 - **Page presence gate:** while a player page is open, bulk background work (metadata collection, sound
@@ -136,7 +139,9 @@ handler does, so time before that (the connection, the thread start) shows only 
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
 - The time to first sound is logged once per page, also when the page code is replaced in place (2.6, issue #101;
-  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`).
+  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`). Its "worker up N s" counts from the
+  worker's process start, the database preparation included
+  (#89; `test_worker_start.py::worker_up_counts_from_the_process_start_not_from_the_server_start`).
 - Every track start, not only the first, leaves one line in the worker log (`cache/worker.log`; for the exe
   `player\cache\worker.log`) that says how long the listener heard silence and where the time went (issue #287). The
   page keeps one record per silence: from leaving a track (or opening the page) to the next track's first sound, or to
@@ -527,6 +532,9 @@ database starts with two tracks (README "Постоянная очередь"; `
 - Source graph keeps every discovery edge, history labels and likes (`test_source_graph.py`). The source scheduler
   reads that feedback: skips demote repeated sources but keep unexplored ones
   (`test_source_choose.py::skips_demote_a_feed_but_an_unexplored_feed_is_kept`).
+- Each worker start links only the pool rows whose label has no historical edge yet, before the server answers:
+  over a pool that is already linked it runs a few statements and writes nothing (#89;
+  `test_source_graph.py::a_worker_start_links_only_pool_rows_whose_label_has_no_edge_yet`).
 - Recording identity: full credits, version and duration must agree; a conflicting ISRC or missing duration fails
   even on equal names (`test_recording_identity.py`).
 
