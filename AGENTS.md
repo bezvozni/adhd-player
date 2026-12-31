@@ -462,7 +462,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   stored evidence (`rules/vocal.known`) after all the others and marks it `vocal_last`, which keeps it out of the
   queue's high/low alternation (`play_queue.stake_key`); an artist the listener holds well keeps their sung tracks.
   Nothing is dropped, so a song still plays when nothing else is ready, and it is no score penalty, which the low
-  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`). A
+  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`:
+  recent plays, then the downloaded copies, then the whole playable archive a chunk at a time, #474). A
   pick never asks the network, and a broken vocal record never stops it.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner

@@ -147,6 +147,7 @@ class VocalLabelTests(unittest.TestCase):
         music.plays_table(self.con)
         self.con.execute("insert into tracks(videoId,title,lyrics_chars) values('doneTrack01','Done',0)")
         self.enterContext(patch.object(worker, '_vocal_waiting', {}))
+        self.enterContext(patch.object(worker, '_vocal_archive_after', [0]))
         for vid, title in (('olderPlay01', 'Older'), ('doneTrack01', 'Done'), ('latestPlay1', 'Latest')):
             self.con.execute("insert into plays(videoId,title,outcome,at) values(?,?,'done',datetime('now'))", (vid, title))
         self.con.commit()
@@ -184,6 +185,29 @@ class VocalLabelTests(unittest.TestCase):
         with patch('drive_audio.cached_recordings', return_value=held):
             self.assertEqual(worker.label_vocals(self.con, sleep=lambda s: None, lyrics=lyrics), (0, 0, True))
         self.assertEqual(len(vocal.unlabelled(self.con, list(held))), 5, 'nothing stored')
+
+    def test_after_plays_and_downloads_the_labeller_walks_the_whole_archive(self):
+        # #474: the rest of the playable archive comes next, a chunk at a time, and the walk starts over at its end.
+        player.local_audio.table(self.con)
+        archive = [f'archTrack{i:02d}' for i in range(7)]
+        self.con.executemany("insert into local_audio(videoId,state) values(?,?)",
+                             [(vid, 'error' if vid == 'archTrack03' else 'ready') for vid in archive])
+        self.con.execute("update tracks set lyrics_chars=null where videoId='doneTrack01'")
+        self.con.execute("insert into tracks(videoId,title,lyrics_chars) values('archTrack01','Done',0)")
+        self.con.commit()
+        asked = []
+        def lyrics(vid):
+            asked.append(vid)
+            return 0
+        with patch.object(worker, 'VOCAL_ARCHIVE_CHUNK', 2), patch.object(worker, 'VOCAL_ARCHIVE_STEPS', 3), \
+                patch('drive_audio.cached_recordings', return_value={'heldTrack01': {}}):
+            self.assertEqual(worker.label_vocals(self.con, sleep=lambda s: None, lyrics=lyrics, limit=6), (6, 0, False))
+            self.assertEqual(asked, ['latestPlay1', 'doneTrack01', 'olderPlay01', 'heldTrack01', 'archTrack00',
+                                     'archTrack02'], 'plays, downloads, then the archive; labelled and broken rows skipped')
+            worker.label_vocals(self.con, sleep=lambda s: None, lyrics=lyrics, limit=6)
+            self.assertEqual(asked[6:], ['archTrack04', 'archTrack05', 'archTrack06'], 'the walk goes on where it stopped')
+            self.assertEqual(worker._vocal_archive_after, [0], 'at the end it starts over')
+        self.assertEqual(vocal.unlabelled(self.con, archive), ['archTrack03'])
 
     def test_only_youtube_ids_are_looked_up(self):
         self.assertEqual(vocal.unlabelled(self.con, ['sp:abc', 'sc:1', 'tt:2', 'latestPlay1', 'latestPlay1']),
