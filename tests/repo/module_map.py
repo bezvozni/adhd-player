@@ -49,6 +49,7 @@ HOME = {
     "desktop/windows/volume.py": "volume",
     "volume/__init__.py": "volume",
     "volume/flow.py": "volume",
+    "volume/owner.py": "volume",
     "volume_events.py": "volume",
     # queue
     "guest_catalog.py": "queue",
@@ -228,7 +229,7 @@ ALLOWED = {
 KNOWN_CROSSINGS = {
     # Since #326 the volume key only asks the worker, but when the answer does not say the volume module owns the
     # Windows volume (an older worker, or none listening), a hold still lowers Windows itself (keys.py run() ->
-    # desktop/windows/volume.py). The volume module work removes this fallback (#280, ADR-0009).
+    # desktop/windows/volume.py). ADR-0009 keeps this fallback for a hold that no owner takes (#285).
     ("keys", "volume"),
     # volume_events.py reads and sets the Windows volume through the OS adapter (desktop/__init__.py), which holds
     # volume's part of desktop/windows/__init__.py.
