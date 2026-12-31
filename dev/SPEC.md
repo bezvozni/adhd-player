@@ -292,6 +292,11 @@ database starts with two tracks (README "Постоянная очередь"; `
   new-audio target. A full idle reserve starts no more downloads (`test_play_queue.py::idle_*`, `library_does_not_satisfy_battle_new_audio_target`).
 - If no new files are ready, a previously saved, never-disliked library track plays (`retained_fallback_keeps_soundcloud_supplemental_and_excludes_playing_track`).
 - Full-queue requests do not call the recommender or the downloader (`full_queue_requests_do_not_invoke_recommender_or_downloader`).
+- The worker's background reserve pass (`local_audio.maintain`, every 2 s) yields to the page (#87). It waits while
+  the worker picks its first track (no answer to `/api/next` yet, at most 90 s after the start), skips its turn while
+  a selection holds the selection lock, and, with Drive as the only store, waits while the Drive sign-in is expired,
+  because then it could only queue prefetches that cannot download. A worker with no page tops up its reserve once the
+  90 s are over (`test_preparation.py::ReserveLoopYieldsTests`).
 
 ---
 
