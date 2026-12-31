@@ -448,6 +448,8 @@ namespace AdhdPlayer
         public static void CheckNow()
         {
             Feed.Send("{\"action\":\"check\"}");
+            // Not while a download runs: a newer answer would replace the size and digest it is checked against.
+            if (SelfUpdate.Busy) { Raise(); return; }
             ThreadPool.QueueUserWorkItem(delegate { SelfUpdate.Check(); Later(Raise); });
         }
 

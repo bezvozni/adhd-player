@@ -295,7 +295,12 @@ class ShellSource(unittest.TestCase):
         self.assertIn("string tag = SelfUpdate.LatestTag;", apply)
         self.assertIn('bool failed = !ok && !Download.Cancelled && SelfUpdate.Error != "";', apply)
         self.assertIn("if (failed) { failedTag = tag; failedAt = DateTime.UtcNow; }", apply)
+        self.assertLess(apply.index("Later(delegate"), apply.index("failedTag = tag;"))   # written on the UI thread
+        self.assertNotIn("failedLately", apply)   # the menu's button calls ApplyExe: it tries at once
         self.assertNotIn("failedLately", method(self.frame, "public static void Fill("))
+        self.assertIn("!SelfUpdate.Busy", method(self.frame, "static void CheckExeOften("))
+        self.assertIn("if (SelfUpdate.Busy) { Raise(); return; }", method(self.frame, "public static void CheckNow("))
+        self.assertIn("at < 253402300799", method(self.frame, "static string VersionText("))
         self.assertIn('State.TryGetValue("versions", out v)', method(self.frame, "public Dictionary<string, object> Versions("))
 
     def test_quitting_cancels_the_download_and_waits_a_moment(self):
