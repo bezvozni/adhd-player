@@ -103,10 +103,11 @@ have shown which calls remain. Allowing all of shell now would also allow import
 - **Costs:** stubs stay at old places for as long as installed exes may import them; some links (the OS adapter, the
   `KNOWN_CROSSINGS`) stay as recorded exceptions until their stage; the module-level import check allows any file of
   an allowed module, so a file-level boundary needs its own test.
-- **Checked by the reviewer, not by a test:** rule 2 (one move, no behaviour change, the stub), rule 5 except the
-  peek events that `tests/repo/test_module_boundaries.py` pins and the volume store key that the page tests use by
-  name (`Local\ADHDPlayerKeys` and the handover keys are not pinned), and the mocks and docs of rule 6. The music
-  test does not follow a function that the module defines and calls at load time.
+- **Checked by the reviewer, not by a test:** rule 2 (one move, no behaviour change, the stub); of rule 5, only
+  `Local\ADHDPlayerKeys` and the keys file's path (the peek events are pinned by
+  `tests/repo/test_module_boundaries.py`, the volume store key and the handover fields an older page adopts by
+  `tests/page/test_player.cjs`); and the mocks and docs of rule 6. The music test does not follow a function that
+  the module defines and calls at load time.
 
 ## Verification
 
