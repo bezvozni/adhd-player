@@ -131,13 +131,14 @@ class RecommendationArchiveTests(unittest.TestCase):
             ('recommendations: no new recording for 30 d while recordings wait (last error RouteAcquisitionUnknown)',),
         ] * 2)
 
-    def test_a_stall_check_that_fails_never_stops_the_archive_and_is_tried_again(self):
+    def test_a_stall_check_that_fails_never_stops_the_archive_and_is_said(self):
         self._stall_state()
         broken = Mock(execute=Mock(side_effect=sqlite3.OperationalError('database is locked')))
         with patch.object(archive.music, 'log') as log:
-            self.assertIsNone(archive.note_stall(broken, now=100.0))
-            log.assert_not_called()
-        self.assertEqual(archive._stall_logged, 0.0)
+            self.assertIsNone(archive.note_stall(broken, now=10_000.0))
+            self.assertIsNone(archive.note_stall(broken, now=10_001.0))
+        self.assertEqual([c.args for c in log.call_args_list],
+                         [('recommendations: stall check failed', 'OperationalError')], 'said once an hour')
 
     def test_the_archive_loop_checks_for_a_stall_after_an_attempt_that_archived_nothing(self):
         self._stall_state()

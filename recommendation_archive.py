@@ -437,9 +437,8 @@ def note_stall(con, now=None):
         _stall_logged = now
     try:
         found = stall(con, now=now)
-    except Exception:           # a busy database or the like: the alarm never stops the archive; try again next time
-        with _stall_lock:
-            _stall_logged = 0.0
+    except Exception as error:  # the alarm never stops the archive, and never fails unsaid
+        music.log('recommendations: stall check failed', type(error).__name__)
         return None
     if found:
         music.log(f"recommendations: no new recording for {found['days']} d while recordings wait"

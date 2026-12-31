@@ -849,7 +849,8 @@ class LocalAudioTests(unittest.TestCase):
         h.send_response = lambda n: result.update(status=n)
         h.send_header = lambda k, v: None
         h.end_headers = lambda: None
-        with music._lock:
+        import recommendation_archive
+        with patch.object(recommendation_archive, '_stall_memo', None), music._lock:
             h.do_GET()
         self.assertEqual(result['status'], 200)
         payload = json.loads(h.wfile.getvalue().decode('utf-8'))
@@ -859,6 +860,13 @@ class LocalAudioTests(unittest.TestCase):
         self.assertGreater(payload['drive_archive']['tracks_per_second'], 0)
         self.assertGreaterEqual(payload['drive_archive']['mbps'], 0)
         self.assertIsNone(payload['drive_archive']['stalled'], 'recordings arrived just now')
+        # An alarm that cannot be read (a broken settings file, a bug) never costs the rest of the answer.
+        h.wfile = io.BytesIO(); result.clear()
+        with patch.object(recommendation_archive, 'stall', side_effect=ValueError('broken settings')), music._lock:
+            h.do_GET()
+        self.assertEqual(result['status'], 200)
+        payload = json.loads(h.wfile.getvalue().decode('utf-8'))
+        self.assertEqual((payload['drive_tracks'], payload['drive_archive']['stalled']), (2, None))
 
     def test_jev_usage_endpoint_says_when_no_new_recording_arrived_for_days(self):
         # Issue #430: a three-week archive stall went unsaid; the window's Drive row reads drive_archive.stalled.
