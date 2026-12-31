@@ -162,6 +162,13 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
   the server) and wins until the moment of the swap. A cancelled release is not downloaded again by the automatic
   update, also after a restart (`state/exe-cancelled.txt`), only by "Обновить exe сейчас" or when a newer one comes
   out. Quitting the player cancels the download too, so no new window opens after "Выход".
+- **«Агрессивные обновления»** (off by default, #444): every update applies as soon as it is out, mid-track too. The
+  worker checks `main` every minute and applies page and worker changes at once (`updates.py`, rule U25 in
+  `updater/rules.py`); the exe asks Releases every minute and swaps to a new `exe-<commit>` at once, whatever the exe
+  setting says. A cancelled release stays cancelled.
+
+Above the settings the menu shows the versions: the commit the interface and the worker run, each with the time it
+began (the worker's `versions` in `/api/update`; an older worker shows none), and the exe's own release.
 
 ## Flags
 

@@ -286,6 +286,13 @@ namespace AdhdPlayer
             return State != null && State.TryGetValue(key, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : "";
         }
 
+        // The worker's "versions" (#444): {"page": {"sha", "at"}, "worker": {"sha", "at"}}, or null from an older worker.
+        public Dictionary<string, object> Versions()
+        {
+            object v;
+            return State != null && State.TryGetValue("versions", out v) ? v as Dictionary<string, object> : null;
+        }
+
         public int Number(string key)
         {
             int n;
@@ -320,6 +327,8 @@ namespace AdhdPlayer
         static System.Threading.Timer exeCheck;
         static double seenBoundary;           // the worker's last track boundary already seen
         static string cancelledTag = "";      // the release whose download the listener cancelled: not again by itself
+        static DateTime exeCheckedAt = DateTime.MinValue;   // the last ask of GitHub Releases (UTC)
+        static volatile bool exeChecking;
 
         // The cancelled release is kept across restarts: the autostart at the next login must not download it again.
         static string CancelledFile { get { return Path.Combine(Path.Combine(Program.Root, "state"), "exe-cancelled.txt"); } }
@@ -331,9 +340,9 @@ namespace AdhdPlayer
             try { if (File.Exists(CancelledFile)) cancelledTag = File.ReadAllText(CancelledFile).Trim(); }
             catch (Exception) { }
             Feed = new UpdateFeed(owner);
-            Feed.Changed += delegate { AutoExe(); Raise(); };
-            // The exe itself: ask GitHub Releases at start and every 30 minutes.
-            exeCheck = new System.Threading.Timer(delegate { SelfUpdate.Check(); Later(Raise); }, null, 15000, 30 * 60 * 1000);
+            Feed.Changed += delegate { CheckExeOften(); AutoExe(); Raise(); };
+            // The exe itself: ask GitHub Releases at start and every 30 minutes (every minute with aggressive updates).
+            exeCheck = new System.Threading.Timer(delegate { CheckExe(); }, null, 15000, 30 * 60 * 1000);
         }
 
         static void Raise() { if (Changed != null) Changed(null, EventArgs.Empty); }
@@ -344,16 +353,52 @@ namespace AdhdPlayer
             catch (InvalidOperationException) { }
         }
 
+        static void CheckExe()
+        {
+            if (exeChecking) return;
+            exeChecking = true;
+            exeCheckedAt = DateTime.UtcNow;
+            try { SelfUpdate.Check(); }
+            finally { exeChecking = false; }
+            Later(delegate { AutoExe(); Raise(); });
+        }
+
+        // «Агрессивные обновления» (#444): the worker's answer comes every 10 s; ask GitHub Releases once a minute.
+        static void CheckExeOften()
+        {
+            if (Feed.Setting("aggressive") && !exeChecking && DateTime.UtcNow - exeCheckedAt > TimeSpan.FromSeconds(60))
+                ThreadPool.QueueUserWorkItem(delegate { CheckExe(); });
+        }
+
         // "Автообновление exe": swap right after a track ends or is skipped (the worker reports that moment), so the
-        // short pause while the window reopens falls between tracks.
+        // short pause while the window reopens falls between tracks. «Агрессивные обновления» (#444): at once, mid-track
+        // too, whatever auto_exe says; a release the listener cancelled stays cancelled.
         static void AutoExe()
         {
             double boundary;
             double.TryParse(Feed.Text("boundary_at"), NumberStyles.Float, CultureInfo.InvariantCulture, out boundary);
             bool fresh = boundary > seenBoundary && seenBoundary > 0;
             if (boundary > 0) seenBoundary = Math.Max(seenBoundary, boundary);
-            if (fresh && Feed.Setting("auto_exe") && SelfUpdate.Available && !SelfUpdate.Busy &&
+            bool now = Feed.Setting("aggressive") || (fresh && Feed.Setting("auto_exe"));
+            if (now && SelfUpdate.Available && !SelfUpdate.Busy &&
                 SelfUpdate.LatestTag != cancelledTag) ApplyExe();
+        }
+
+        // One line of the versions the menu shows: a short commit and when it began, local time.
+        static string VersionText(Dictionary<string, object> versions, string part)
+        {
+            object v;
+            var one = versions != null && versions.TryGetValue(part, out v) ? v as Dictionary<string, object> : null;
+            if (one == null || !one.TryGetValue("sha", out v) || Convert.ToString(v) == "") return "?";
+            string text = Convert.ToString(v, CultureInfo.InvariantCulture);
+            double at;
+            if (one.TryGetValue("at", out v) && v != null &&
+                double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out at) && at > 0)
+            {
+                DateTime when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(at).ToLocalTime();
+                text += "  ·  с " + when.ToString(when.Date == DateTime.Today ? "HH:mm" : "dd.MM HH:mm", CultureInfo.InvariantCulture);
+            }
+            return text;
         }
 
         public static void ApplyExe()
@@ -422,6 +467,12 @@ namespace AdhdPlayer
             }
             else info("Обновлений нет", false);
             if (Feed.Text("error") != "") info(Feed.Text("error"), false);
+            var versions = Feed.Versions();
+            if (versions != null)
+            {
+                info("Интерфейс: " + VersionText(versions, "page"), false);
+                info("Воркер: " + VersionText(versions, "worker"), false);
+            }
             info("exe: " + SelfUpdate.Current + (SelfUpdate.LatestTag != "" ? "   ·   последний: " + SelfUpdate.LatestTag : ""), false);
             if (SelfUpdate.Busy && Download.Cancelled) info("Отменяю обновление exe…", false);
             else if (SelfUpdate.Busy)
@@ -453,6 +504,7 @@ namespace AdhdPlayer
             AddSetting(items, "Автообновление интерфейса (веб)", "auto_web");
             AddSetting(items, "Автообновление логики (перезапуск между треками)", "auto_core");
             AddSetting(items, "Автообновление exe из Releases (между треками)", "auto_exe");
+            AddSetting(items, "Агрессивные обновления (сразу, даже посреди трека)", "aggressive");
         }
 
         static void AddSetting(ToolStripItemCollection items, string text, string key)

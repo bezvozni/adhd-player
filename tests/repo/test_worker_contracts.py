@@ -135,12 +135,12 @@ EXE_READS = {
     "/api/accounts": {"drive", "youtube", "firefox", "ffmpeg", "ffmpeg_version", "ffmpeg_source", "cpu", "cpu_peak",
                       "ram_mib"},
     "/api/update": {"mode", "current", "latest", "behind", "subjects", "restart", "waiting", "error", "busy",
-                    "boundary_at", "settings"},
+                    "boundary_at", "settings", "versions"},
     "/api/volume/state": {"token", "windowsPct", "windowsDb", "gainDb", "levelDb", "muted"},
 }
 # The keys of "settings" in the /api/update answer that the exe shows as menu checks and sends back in
 # POST /api/update {"settings": {...}}; the worker keeps only the keys it knows (updates.save_settings).
-EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe"}
+EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe", "aggressive"}
 
 # Where the exe sources read each answer: (one file or None for every exe file, the pattern of a key read). Any
 # method of Accounts or of the update feed called with one string literal counts as a read, except the ones that send

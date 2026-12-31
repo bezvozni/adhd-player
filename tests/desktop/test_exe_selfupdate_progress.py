@@ -260,13 +260,29 @@ class ShellSource(unittest.TestCase):
         cancel = method(self.frame, "static void CancelExe(")
         self.assertLess(cancel.index("cancelledTag = SelfUpdate.LatestTag;"), cancel.index("File.WriteAllText(CancelledFile, cancelledTag);"))
         auto = method(self.frame, "static void AutoExe(")
-        condition = auto[auto.index("if (fresh"):auto.index("ApplyExe();", auto.index("if (fresh"))]
+        condition = auto[auto.index("bool now ="):auto.index("ApplyExe();", auto.index("bool now ="))]
         self.assertEqual(" ".join(condition.split()),
-                         'if (fresh && Feed.Setting("auto_exe") && SelfUpdate.Available && !SelfUpdate.Busy && '
+                         'bool now = Feed.Setting("aggressive") || (fresh && Feed.Setting("auto_exe")); '
+                         "if (now && SelfUpdate.Available && !SelfUpdate.Busy && "
                          "SelfUpdate.LatestTag != cancelledTag)")
         # Also after a restart (the autostart at the next login): Start reads the tag back.
         self.assertIn("cancelledTag = File.ReadAllText(CancelledFile).Trim();", method(self.frame, "public static void Start("))
         self.assertIn('"exe-cancelled.txt"', self.frame)
+
+    def test_aggressive_updates_ask_releases_every_minute_and_show_in_the_menu(self):
+        """#444: the tray checkbox, the versions above the settings, and Releases asked once a minute while it is on."""
+        fill = method(self.frame, "public static void Fill(")
+        self.assertIn('AddSetting(items, "Агрессивные обновления (сразу, даже посреди трека)", "aggressive");', fill)
+        self.assertLess(fill.index('info("Интерфейс: " + VersionText(versions, "page"), false);'),
+                        fill.index('info("Воркер: " + VersionText(versions, "worker"), false);'))
+        self.assertLess(fill.index("VersionText(versions"), fill.index("AddSetting("))
+        often = method(self.frame, "static void CheckExeOften(")
+        self.assertIn('Feed.Setting("aggressive")', often)
+        self.assertIn("TimeSpan.FromSeconds(60)", often)
+        self.assertIn("CheckExeOften();", method(self.frame, "public static void Start("))
+        check = method(self.frame, "static void CheckExe(")
+        self.assertLess(check.index("SelfUpdate.Check();"), check.index("AutoExe();"))   # a release found swaps at once
+        self.assertIn('State.TryGetValue("versions", out v)', method(self.frame, "public Dictionary<string, object> Versions("))
 
     def test_quitting_cancels_the_download_and_waits_a_moment(self):
         quit = method(self.shell, "void Quit(")
