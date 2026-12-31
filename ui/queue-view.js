@@ -149,7 +149,7 @@ export function mount(host){
     card.row.setAttribute('data-platform',trackTheme(track.platform));
     card.row.style.borderLeftColor=border;
     if(card.details) card.details.style.borderLeftColor=border;
-    card.stake.textContent='Bet '+stakeText(track.bet_score);
+    card.stake.textContent=keepPercent(track)===null?'Bet '+stakeText(track.bet_score):'Шанс дослушать '+keepPercent(track)+'%';
     card.reasons.textContent=choiceReasons(track);
     card.components.textContent=trackComponents(track);
     renderTrackMarks(card.platforms,mediaMarks);
@@ -168,7 +168,7 @@ export function mount(host){
     node.name.textContent=track.title||'';
     node.artist.textContent=track.artists||'';
     node.time.textContent=duration==null?'Duration unavailable':formatClock(duration);
-    node.button.textContent=stakeText(track.bet_score)+' · '+(track.title||'Track');
+    node.button.textContent=barText(track)+' · '+(track.title||'Track');
     if(list.children[index]!==node.row) list.insertBefore(node.row,list.children[index]||null);
   }
   function chartDuration(track){
@@ -403,11 +403,16 @@ export function mount(host){
     // Measure every card first, then mark: marking only hides, so it moves nothing that was measured.
     shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }
-  function drawStakeAxis(left,right,baseline,low,high){
+  // #469 (the owner, 2026-12-31): a bar shows the chance that the listener keeps the track (keep_chance, fitted by the
+  // worker on their own plays) on a fixed 0-100% scale. A track without one (an older worker, too few plays) falls
+  // back to the bet on the old scale, from 0 to the highest visible bet.
+  const keepPercent=track=>Number.isFinite(track?.keep_chance)?Math.round(Math.max(0,Math.min(1,track.keep_chance))*100):null;
+  const barText=track=>{const chance=keepPercent(track);return chance===null?stakeText(track.bet_score):chance+'%'};
+  function drawStakeAxis(left,right,baseline,low,high,percent){
     const digits=high>low?Math.max(1,Math.min(5,Math.ceil(-Math.log10(high-low)))):1;
     for(const [line,id,y,value] of [['bet-high','bet-max',0,high],['bet-low','bet-min',baseline,low===high?null:low]]){
       const label=$(id), grid=$(line);
-      label.textContent=value===null?'':String(Number(value.toFixed(digits)));
+      label.textContent=value===null?'':String(Number(value.toFixed(digits)))+(percent&&value?'%':'');
       label.setAttribute('x',2);label.setAttribute('y',y===0?12:y-3);
       for(const [key,coordinate] of Object.entries({x1:left,x2:right,y1:y,y2:y})) grid.setAttribute(key,coordinate);
     }
@@ -419,9 +424,11 @@ export function mount(host){
     const played=chartPosition(items[0]);
     const finished=items[0]?.phase==='current'&&played>=items[0].seconds;
     const visible=finished?items.slice(1):items;
+    const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
+    for(const item of items) item.stake=percent?item.keep:item.bet;
     const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-    const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;
-    drawStakeAxis(left,right,baseline,low,high);
+    const high=percent?100:stakes.length?Math.max(...stakes):null, low=high===null?null:0;
+    drawStakeAxis(left,right,baseline,low,high,percent);
     const current=items[0]?.phase==='current'?items[0]:null;
     // M46: zoom stretches the time axis; the far end of the queue is clipped at the left edge.
     const zoom=view.chartTimeline.zoom||1, zoomed=scale*zoom;
@@ -436,6 +443,7 @@ export function mount(host){
     let lastLabel=Infinity;
     for(const item of items){
       const {n,seconds,stake,phase}=item;
+      n.value.textContent=percent?item.keep+'%':item.betText;
       const width=phase==='current'?currentWidth:seconds*queuedScale;
       const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
       const remaining=finished&&phase==='current'?0:Math.max(0,visibleRight-visibleLeft), x=visibleLeft+remaining/2;
@@ -503,7 +511,7 @@ export function mount(host){
         n={g,segment,bar,value,title,color};chartNodes.set(t.key,n);
         bands.appendChild(segment);
       }
-      const stake=stakePoints(t.bet_score), known=stake!==null;
+      const chance=keepPercent(t), bet=stakePoints(t.bet_score), known=chance!==null||bet!==null;
       const theme=trackTheme(t.platform);
       n.artwork=trackArtwork(t);
       const full=[t.artists,t.title].filter(Boolean).join(' — '), origins=provenanceText(t);
@@ -512,16 +520,17 @@ export function mount(host){
       n.g.setAttribute('data-platform',theme);n.segment.setAttribute('data-platform',theme);
       n.segment.setAttribute('y',baseline+5);
       n.segment.setAttribute('data-duration',durations[i]==null?'unknown':'known');
-      n.value.textContent=stakeText(t.bet_score);
+      n.value.textContent=barText(t);   // updateChartProgress sets the scale the whole chart shares
       const audio='Audio: '+(t.audio_platform?platformName(t.audio_platform):'Local file')+(t.excerpt?' · Excerpt':'');
       const catalog='Catalog: '+platformName(t.platform);
-      const tooltip=full+' · Bet '+(known?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
+      const tooltip=full+(chance===null?'':' · Шанс дослушать '+chance+'%')+' · Bet '+(bet!==null?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
         +(durations[i]==null?'\nDuration unavailable':'');
       if(n.title.textContent!==tooltip)n.title.textContent=tooltip;
       n.g.setAttribute('aria-label',n.title.textContent);
       renderTrackRow(t,n,durations[i],audio,i+(host.cur()?0:1));
       if(root.children[i]!==n.g)root.insertBefore(n.g,root.children[i]||null);
-      return {n,key:t.key,phase:t.phase,seconds:durations[i]??placeholder,stake};
+      return {n,key:t.key,phase:t.phase,seconds:durations[i]??placeholder,keep:chance,bet,betText:stakeText(t.bet_score),
+              stake:chance??bet};
     });
     for(const [key,n]of chartNodes){if(!keep.has(key)){n.g.remove();n.segment.remove();n.row?.remove();chartNodes.delete(key)}}
     if(host.listLayout()){ layoutList(items); view.chartTimeline=null; return }

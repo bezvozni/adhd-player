@@ -637,12 +637,99 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
     return out
 
 
+# Issue #469: the timeline shows the chance that the listener keeps a track (hears it through or likes it: reward 1),
+# not the raw bet, which ran about 20 points above what the tracks then earned. The chance comes from the bet through
+# a logistic fit on the listener's latest plays with a recorded bet (Platt scaling), so it follows whatever the bet
+# scale does. With too few plays there is no chance, and the page shows the bet as before.
+KEEP_PLAYS = 300            # latest plays the fit learns from
+KEEP_MIN_PLAYS = 30         # fewer: no chance is given
+KEEP_WINDOW = 3000          # only the latest plays rows are looked at, by id, so no read scans the whole table (#83)
+KEEP_RIDGE = 1.0            # pulls the slope toward 0 (every track at the plain keep rate) while data is thin
+_keep_memo = {}             # database path -> (latest play id, (intercept, slope))
+
+
+def keep_fit(pairs):
+    """(intercept, slope) of P(kept) = 1 / (1 + exp(-(a + b * bet))) from (bet_score, reward) pairs, or None."""
+    rows = [(max(-1.0, min(1.0, float(b))), 1.0 if float(r) >= 1.0 else 0.0) for b, r in pairs
+            if isinstance(b, (int, float)) and isinstance(r, (int, float)) and math.isfinite(b) and math.isfinite(r)]
+    if len(rows) < KEEP_MIN_PLAYS:
+        return None
+    a, b = 0.0, 0.0
+    for _ in range(30):   # Newton steps on the ridge-penalised log-likelihood
+        ga = gb = haa = hab = hbb = 0.0
+        for x, y in rows:
+            p = 1.0 / (1.0 + math.exp(-(a + b * x)))
+            w = p * (1.0 - p)
+            ga += y - p
+            gb += (y - p) * x
+            haa += w
+            hab += w * x
+            hbb += w * x * x
+        gb -= KEEP_RIDGE * b
+        hbb += KEEP_RIDGE
+        det = haa * hbb - hab * hab
+        if det <= 1e-12:
+            break
+        da = (hbb * ga - hab * gb) / det
+        db = (haa * gb - hab * ga) / det
+        a, b = a + da, b + db
+        if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    return (a, b) if math.isfinite(a) and math.isfinite(b) else None
+
+
+def keep_calibration(con):
+    """The fit for this database, learned again only when a play was added. The caller holds the database lock."""
+    path = _database(con) or ""
+    latest = con.execute("select coalesce(max(id), 0) from plays").fetchone()[0]
+    memo = _keep_memo.get(path)
+    if memo and memo[0] == latest:
+        return memo[1]
+    pairs = json.loads(con.execute(
+        "select json_group_array(json_array(bet_score, reward)) from (select bet_score, reward from plays "
+        "where id > ? and bet_score is not null and reward is not null order by id desc limit ?)",
+        (latest - KEEP_WINDOW, KEEP_PLAYS)).fetchone()[0]
+        or "[]")
+    fit = keep_fit(pairs)
+    _keep_memo[path] = (latest, fit)
+    return fit
+
+
+def keep_chance(fit, bet):
+    if not fit or not isinstance(bet, (int, float)) or not math.isfinite(bet):
+        return None
+    a, b = fit
+    return round(1.0 / (1.0 + math.exp(-(a + b * max(-1.0, min(1.0, bet))))), 3)
+
+
 def pick(con, cands, n, lock=None, top=400, extra=None, exploration=1.0, sampling=True, trust=1.0, probe_moments=False, mode=None):
-    """cands: ranked ready tracks (best first, with source). Returns the n moves most likely to hold him.
+    """cands: ranked ready tracks (best first, with source). Returns the n moves most likely to hold him, each with
+    keep_chance when the listener's plays allow one (#469).
     extra = (track, reward): a move that has not happened yet — bets prepared in advance for "if he skips" /
     "if he stays", so Alt+X is answered at once from a ready bet (The owner 25.10: "не хотят ждать")."""
     if mode == "source_only":
-        return pick_by_source(con, cands, n, lock=lock, top=top, exploration=exploration, sampling=sampling)
+        out = pick_by_source(con, cands, n, lock=lock, top=top, exploration=exploration, sampling=sampling)
+    else:
+        out = _pick_signals(con, cands, n, lock=lock, top=top, extra=extra, exploration=exploration,
+                            sampling=sampling, trust=trust, probe_moments=probe_moments)
+    try:   # a broken calibration never stops a pick: the tracks then carry no chance
+        with (lock or _lock):
+            fit = keep_calibration(con)
+    except Exception as e:
+        fit = None
+        _log_once('keep', f"selection: keep chance unavailable ({type(e).__name__})")
+    for c in out:
+        chance = keep_chance(fit, c.get("bet_score"))
+        if chance is None:
+            c.pop("keep_chance", None)
+        else:
+            c["keep_chance"] = chance
+    return out
+
+
+def _pick_signals(con, cands, n, lock=None, top=400, extra=None, exploration=1.0, sampling=True, trust=1.0,
+                  probe_moments=False):
+    """The full scorer, for any selection mode but source_only."""
     cands = [c for c in cands[:top]]
     if not cands:
         return []

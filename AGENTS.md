@@ -464,6 +464,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   Nothing is dropped, so a song still plays when nothing else is ready, and it is no score penalty, which the low
   turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`). A
   pick never asks the network, and a broken vocal record never stops it.
+  The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
+  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
