@@ -3696,6 +3696,38 @@ async function testTracksPlayFromMemory(){
   assert.deepEqual(w.open(),['c'],'and the next prepared track is fetched');
   assert.equal(w.f('b').src,'/audio/b','A late answer does not change the playing track\'s source (H9)');
 
+  // (3b) Until a track that streams has sounded, no other track is fetched and the fetches on their way stop: they took
+  // the browser's connections from the one track the listener waits for, and a skip took 2.7 s (#453). They come
+  // again once it sounds.
+  const v=page(); v.run('exploration=null');
+  await v.run('play()'); await drain();
+  await v.answer('b'); assert.deepEqual(v.open(),['c']);
+  v.run("var quietB=B.local.files.get('b'); quietB.held=false; quietB.holdUrl='/audio/b'; quietB.removeAttribute?.('src'); quietB.src=null;");
+  v.run("quietB.play=function(){ this.paused=false; return Promise.resolve() }");   // it does not sound yet
+  v.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); command({cmd:'next'})"); await settle();
+  assert.equal(v.run('cur.videoId'),'b'); assert.equal(v.f('b').streaming,true);
+  assert.equal(v.fetches.find(f=>f.url==='/audio/c').aborted,true,'The fetch on its way stops');
+  assert.deepEqual(v.open(),[],'and nothing else is fetched while the skip waits for its track to sound');
+  v.run('B.local.pump()'); assert.deepEqual(v.open(),[],'not even when asked');
+  v.run('quietB.listeners.playing()'); await drain();
+  assert.deepEqual(v.open(),['c'],'Once it sounds, the next track is fetched again');
+  // A stream that hangs has the network to itself for 3 s only: the page then holds the next track, which the stuck
+  // watch plays (#98), so the music never stops for good.
+  const hung=page(); hung.run('exploration=null');
+  await hung.run('play()'); await drain();
+  await hung.answer('b');
+  hung.run("var hungB=B.local.files.get('b'); hungB.held=false; hungB.src=null; hungB.play=function(){ this.paused=false; return Promise.resolve() }");
+  hung.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); command({cmd:'next'})"); await settle();
+  assert.deepEqual(hung.open(),[]);
+  hung.tick(1000); await drain();
+  // A page that takes the stream over (liveAdopt) has no timer of its own: its pump() sets one for the time left.
+  hung.run('clearTimeout(B.local.streamTimer); B.local.pump()');
+  hung.tick(1900); await drain(); assert.deepEqual(hung.open(),[]);
+  hung.tick(200); await drain(); assert.deepEqual(hung.open(),['c'],'After 3 s the next track is fetched again');
+  await hung.answer('c');
+  hung.tick(8000); await settle();
+  assert.equal(hung.run('cur.videoId'),'c','and the stuck watch plays it');
+
   // (4) The next track on show does not wait behind a later track's fetch: that one stops and comes again later.
   const u=page(); u.run('exploration=null');
   await u.run('play()'); await drain(); await u.answer('b');
