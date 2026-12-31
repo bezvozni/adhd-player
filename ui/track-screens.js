@@ -47,6 +47,7 @@ export function mount(host, saved){
   // What YouTube calls the quality of the stream it sends: the lines of a 16:9 picture.
   const LINES={tiny:144,small:240,medium:360,large:480,hd720:720,hd1080:1080,hd1440:1440,hd2160:2160,highres:4320};
   const PLAYER_WIDTH=1280;          // YouTube picks the quality by the player's size: it is laid out this large at least
+  const SILENT_WAIT=20000;          // ms a video that was told to play may say nothing
   const SHARP_WAIT=8000;            // ms a video that plays has to become sharp enough for its screen
   const ENOUGH=360;                 // the fewest lines worth showing in place of a sharp still, and those of a quality never named
 
@@ -282,10 +283,17 @@ export function mount(host, saved){
       if(!screen.measured&&waited<=MEASURE_WAIT) return;
       if(waited>SHARP_WAIT&&!some&&!screen.poor){ screen.poor=true; settle() }
       const enough=waited>SHARP_WAIT?best&&some:screen.lines!=null&&lines>=ENOUGH&&covers(sharp,screen.rect);
-      if(!enough) return;
+      if(!enough||!keeps(screen)) return;
       screen.moving=true;
-    }else if(!best||!some){ screen.moving=false; screen.plays=now() }   // it dropped: the still again, and another wait
+    }else if(!best||!some||!keeps(screen)){ screen.moving=false; screen.plays=now() }   // it dropped: the still again, and another wait
     settle();
+  }
+  // Whether the video as it is now would have a screen at all: in a card with room for one, a small one gives it to a
+  // text (arrange), and then the still would take it back.
+  function keeps(screen){
+    const was=screen.moving; screen.moving=true;
+    const kept=!!shown?.size&&!!arrange(host.position(),shown.size).rects[screen.name];
+    screen.moving=was; return kept;
   }
   // A picture came, or a stream became sharper or less sharp: the screens find their places again when that changes them.
   function settle(){
@@ -588,7 +596,8 @@ export function mount(host, saved){
         if(!screen.moving) reveal(screen);
         // The video plays while the song is heard and the window is shown, and waits while it is not.
         const play=host.playing()&&document.visibilityState!=='hidden';
-        if(screen.sent!==play){ command(screen.frame,play?'play':'pause'); screen.sent=play }
+        if(screen.sent!==play){ command(screen.frame,play?'play':'pause'); screen.sent=play; screen.told=now() }
+        if(play&&screen.plays==null&&!screen.poor&&now()-screen.told>SILENT_WAIT){ screen.poor=true; settle() }
       }
     }
   }

@@ -437,6 +437,29 @@ test.describe('media screens', () => {
   });
 });
 
+// A low window has room for one screen: a video whose stream would leave most of it empty keeps its sharp still, and the
+// card does not go back and forth between the video and a text.
+test.describe('one screen', () => {
+  test.use({ viewport: { width: 1700, height: 480 } });
+  test('a video of 360 lines keeps its still and its player', async ({ player, standin, page }) => {
+    test.setTimeout(60_000);
+    // A silent stretch and no notes: only the video has the turn.
+    const lyrics = { ...MEDIA.lyrics, lines: MEDIA.lyrics.lines.slice(-1) };
+    standin.findMedia('amber', { ...MEDIA, live: null, genius: null, lyrics, clip: { ...MEDIA.clip, quality: 'medium' } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(12));
+    await expect(page.locator('.track-screen')).toHaveCount(1);
+    await expect(page.locator('.screen-frame')).toHaveCount(1);
+    await page.evaluate(() => { window.focuses = []; document.querySelector('.screen-frame').dataset.kept = '';
+      setInterval(() => window.focuses.push([...document.querySelectorAll('.track-screen')].map((s) => s.dataset.screen).join() + (document.querySelector('.screen-frame[data-kept]') ? '' : ' anew')), 20) });
+    await page.waitForTimeout(12_000);
+    expect(await page.evaluate(() => [...new Set(window.focuses)])).toEqual(['clip']);
+    await expect(page.locator('.screen-poster')).toBeVisible();
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+  });
+});
+
 // A display with two pixels for every CSS pixel needs sources twice as large (#408).
 test.describe('a dense display', () => {
   test.use({ deviceScaleFactor: 2 });
