@@ -992,7 +992,13 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   minute (paused, closed), the update loop applies it within 10 s (`after_silence`). With no music, and for a
   page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
   `testPollSaysWhetherMusicSounds`).
-- A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
+- A restart is needed only for worker code. Each changed file has a class (`updates.classify`, #393): none for what
+  neither the worker nor the page loads (the exe's own sources under `desktop/windows/exe/`, whose new exe comes as a
+  release of its own; `*.md`, `docs/`, `dev/`, `tests/`, `.github/`, `experiments/`, `test_*`, `.gitignore`,
+  `.gitattributes`), page for what the open page swaps in place (`player.html`, `ui/`, `app/`), and worker for
+  everything else, an unknown kind of file included. So an exe-only or docs-only commit neither restarts the worker
+  nor holds a page change back (`test_updates.py::Classify`). A token folder without a token reports it
+  (`token_mode_needs_a_token_file`).
 - A restart starts a detached helper, `updates.py restart <pid>`, and the worker exits. The helper runs while no worker
   does, so it never leaves the player without one (#374): it waits up to 180 s for the old worker's process to end and
   its `cache/worker.lock` to free, and starts nothing when the lock is still held after that (a worker runs); it holds

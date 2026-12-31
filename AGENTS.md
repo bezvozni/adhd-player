@@ -280,9 +280,9 @@ command is refused, because the repository is public; they write M-numbered card
   itself. [updates.py](updates.py) checks `main` every 10 minutes (`EVERY`); in a git checkout it fast-forwards, and
   in the exe's folder it needs a read-only token (`github-token.txt`; without one nothing updates, #176).
 - It looks at everything between the player's commit and `main` at once. When none of it needs a worker restart
-  (`needs_restart()`: `player.html`, `ui/`, `app/`, docs, `dev/`, tests, `.github`, `experiments/`, this file),
-  `auto_web`, on by default, applies it and the open page swaps itself in place. Once any pending commit needs a
-  restart (worker Python, `.json`/`.txt`, `rules/`, `sources/`, `platforms/`, `desktop/`), nothing applies by itself,
+  (`classify()`: `player.html`, `ui/`, `app/`, `*.md`, `docs/`, `dev/`, tests, `.github`, `experiments/`, the exe's
+  sources under `desktop/windows/exe/`), `auto_web`, on by default, applies it and the open page swaps itself in place.
+  Once any pending commit needs a restart (any other file, an unknown kind included), nothing applies by itself,
   later page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a
   quiet minute, never at a track change (#368). `auto_core` and `auto_exe` are off by default; the owner turned all
   three on (2026-12-31), and the owner's own settings live on the PC.

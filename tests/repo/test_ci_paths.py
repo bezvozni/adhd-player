@@ -69,10 +69,10 @@ NOT_NEEDED = {
     "requirements.txt": "the packages of a developer checkout and of CI; the exe installs its own from "
                         "desktop/windows/runtime-lock.json (docs/adr/0005), which desktop/** covers",
     "dev/": "the spec, notes and scripts a developer runs by hand (checks, model trials, the Vite live editor); the "
-            "worker and the exe import nothing from it, and updates.py needs_restart() treats it as outside the worker",
+            "worker and the exe import nothing from it, and updates.py classify() puts it in no class that restarts",
     "docs/": "decision records and notes; nothing the exe runs reads them",
     "experiments/": "experiment write-ups, offline benches and lab scripts run by hand; nothing the worker or the exe "
-                    "imports them, and updates.py needs_restart() treats them as outside the worker",
+                    "imports them, and updates.py classify() puts them in no class that restarts",
 }
 
 # What the live tests (tests/exe/, run by exe-live.yml) exercise directly, so a pull request that changes it must run

@@ -91,15 +91,28 @@ def save_settings(change):
     return now
 
 
+# What a changed file asks of a running player (#393, U6 of the plan in #330). none: nothing the worker or the page
+# loads (the exe's own sources: a new exe comes as a release of its own, docs, tests, CI, notes); page: what the open
+# page swaps in place; anything else, an unknown path included, is worker code and needs a restart.
+NONE_FOLDERS = ("desktop/windows/exe/", "docs/", "dev/", "tests/", ".github/", "experiments/")
+NONE_FILES = (".gitignore", ".gitattributes")
+PAGE_FOLDERS = ("ui/", "app/")
+
+
+def classify(path):
+    """"none", "page" or "worker" for one changed file, path relative to the root with forward slashes."""
+    name = path.rsplit("/", 1)[-1]
+    if path.startswith(NONE_FOLDERS) or name.startswith("test_") or name.endswith(".md") or path in NONE_FILES:
+        return "none"
+    if path == "player.html" or path.startswith(PAGE_FOLDERS):
+        return "page"
+    return "worker"
+
+
 def needs_restart(files):
-    """True when a changed file is code the running worker (or its key process) has loaded."""
-    for f in files:
-        name = f.rsplit("/", 1)[-1]
-        if name.startswith("test_") or f.startswith(("tests/", "docs/", "dev/", ".github/", "app/", "experiments/")):
-            continue
-        if f.endswith((".py", ".json", ".txt")) or f.startswith(("rules/", "sources/", "platforms/", "desktop/")):
-            return True
-    return False
+    """True when a changed file is code the running worker (or its key process) has loaded, or may have: an unknown
+    kind of file counts as worker code (classify)."""
+    return any(classify(f) == "worker" for f in files)
 
 
 def _log(msg):
