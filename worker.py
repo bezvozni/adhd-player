@@ -75,9 +75,12 @@ def _start_volume_owner():
         music.log(f"worker: volume owner failed to start: {str(e)[:200]}")
 
 
-def _start_background_jobs():
+def _start_background_jobs(started):
     """The volume owner and the server first (24.11: serve cached files and commands before the model warms up), then
-    the jobs."""
+    the jobs.
+
+    `started` is the process start on time.monotonic(): "worker up" in the first-sound log line counts from it, so
+    the figure includes the database preparation before the server (#89)."""
     import catalog_sync
     import codex_planner
     import ffmpeg_tool
@@ -88,6 +91,7 @@ def _start_background_jobs():
     import server
     import sources
     _start_volume_owner()
+    server.WORKER_STARTED = started
     _thread(server.serve, args=(server.open_server(),))
     _thread(retention.warm_source_history, 'music-source-history', (music.DB,))   # the first /api/next reads it (#83)
     _thread(ffmpeg_tool.maintain, 'music-ffmpeg')   # the exe carries no ffmpeg: find the system one or install one
@@ -168,6 +172,7 @@ def _upkeep_pass():
 
 def run():
     """Run the worker in this process, forever. Returns at once when another worker holds the lock."""
+    started = time.monotonic()   # the process start, for "worker up" in the first-sound log line (#89)
     _prepare_process()
     lockf = desktop.single_instance(LOCK)  # held for the life of the process
     if lockf is None:
@@ -175,8 +180,11 @@ def run():
         return
     import updates
     updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
-    _prepare_database()
-    _start_background_jobs()
+    preparing = time.monotonic()
+    _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
+    prepared_s = time.monotonic() - preparing
+    _start_background_jobs(started)
+    music.log(f"worker: database prepared in {prepared_s:.1f} s before the server started")
     check_keys = _keys_watch()
     check_keys()
     _warm_up_style_model(check_keys)
