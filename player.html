@@ -139,6 +139,68 @@
 .track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
 .track-row[data-inside] .track-details{block-size:100%}
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
+/* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
+   of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
+   colour from the track's name. Only plain colours and a blur filter. */
+#track-current[data-ambient]{background:#090909;contain:paint}   /* paint containment: the card holds its background also where it is not positioned (the playlist) */
+#track-current[data-ambient]>.track-ambient{display:block}
+.track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
+  background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
+/* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
+   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
+   shown as a small copy that the block has darkened itself. */
+.track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
+  transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
+.track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
+#track-current>.track-info{position:relative}
+/* #266 (the owner 2026-12-29): four screens in the corners of the card's media room, one large at a time, moving by
+   themselves (ui/track-screens.js): music video top left, live performance top right, lyrics bottom left, Genius notes
+   bottom right. Nothing in them takes the pointer; nothing scrolls (what does not fit is cut). */
+.track-screens{display:none;position:relative;flex:1 1 0;min-block-size:0;pointer-events:none}
+#track-current[data-screens] .track-screens{display:block}
+#track-current[data-screens] #track-current-artwork{display:none!important}
+.track-screen{position:absolute;overflow:clip;border-radius:6px;background:#090909a6;container:screen / size;
+  outline:1px solid color-mix(in srgb,var(--track-accent,#888) 28%,transparent);outline-offset:-1px}
+.track-screen[data-focus="true"]{outline-color:color-mix(in srgb,var(--track-accent,#888) 70%,transparent)}
+.track-screen[data-focus="false"] .screen-body{opacity:.7}
+.screen-body{position:absolute;inset:0}
+.screen-label{position:absolute;left:6px;top:5px;padding:0 4px;border-radius:3px;background:#090909b3;font-size:9px;
+  font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--track-accent,#bbb)}
+.screen-poster{position:absolute;inset:0;inline-size:100%;block-size:100%;object-fit:cover}
+.screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
+.track-screen[data-playing] .screen-frame{opacity:1}
+.track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
+.screen-caption{position:absolute;inset:auto 0 0;padding:3px 8px;background:#090909b3;font-size:10px;color:#ccc;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track-screen[data-focus="false"] .screen-caption{display:none}
+.screen-credit{position:absolute;right:7px;bottom:4px;font-size:9px;color:#8a8a8a}
+.lyrics{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:safe center;gap:3px;padding:22px 16px 16px;overflow:clip}
+.lyric-line{font-size:clamp(11px,6cqh,18px);line-height:1.25;color:#8a8a8a;overflow-wrap:anywhere}
+.lyric-line[data-past]{color:#666}
+.lyric-line[data-now]{font-size:clamp(14px,10cqh,34px);font-weight:600;color:#9a9a9a}
+.lyric-word[data-sung]{color:#f4f4f4}
+.lyric-word[data-now]{color:var(--track-accent,#fff)}
+.lyric-ru{font-size:clamp(11px,6.5cqh,21px);font-style:italic;color:#d8d8d8;overflow-wrap:anywhere}
+.lyrics[data-beside]{inset-inline-end:44%}
+.sheet{position:absolute;inset:22px 12px 14px;display:flex;gap:16px;overflow:clip}
+.lyrics[data-beside]+.sheet{inset-inline-start:58%}
+.sheet-column{flex:1 1 0;min-inline-size:0}
+.sheet-line{font-size:12px;line-height:18px;color:#8a8a8a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-line[data-now]{color:var(--track-accent,#fff);font-weight:600}
+.sheet-line[data-ru]{font-size:11px;line-height:16px;font-style:italic;color:#777}
+.lyrics-word{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  padding:16px 8px 8px;text-align:center}
+.rsvp{font-size:clamp(14px,26cqh,44px);font-weight:700;line-height:1.1;color:var(--track-accent,#fff);overflow-wrap:anywhere}
+.rsvp[data-upcoming]{color:#777}
+.lyrics-word .lyric-ru{font-size:clamp(10px,10cqh,15px);max-inline-size:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.genius{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:22px 16px 18px;overflow:clip}
+.genius-fragment{flex:none;font-size:clamp(11px,8cqh,22px);font-weight:600;color:var(--track-accent,#fff);display:-webkit-box;
+  -webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.genius-note{flex:none;font-size:clamp(11px,5.5cqh,15px);line-height:1.4;color:#ddd;display:-webkit-box;
+  -webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.track-screen[data-focus="false"] .genius{gap:3px;padding:18px 10px 8px}
+.track-screen[data-focus="false"] .genius-fragment{font-size:11px;-webkit-line-clamp:1}
+.track-screen[data-focus="false"] .genius-note{font-size:11px}
 .track-info{display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-block-size:100%}
 .track-secondary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:6px 10px;align-items:start}
 .track-info>*,.track-secondary>*{min-inline-size:0}
@@ -289,7 +351,8 @@ summary{cursor:pointer}details p{margin:8px 0 3px}table{border-collapse:collapse
 th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow-wrap:anywhere}
 #wlog{font:9px/1.5 Consolas,monospace;overflow-wrap:anywhere}#platform-feedback{line-height:1.7}[hidden]{display:none!important}
 /* No CSS animation or transition anywhere. The only motion is made in the code with element.animate(): the page flip
-   of the track title and the Alt+X fade and slide of the queue, both left out under prefers-reduced-motion. */
+   of the track title, the Alt+X fade and slide of the queue, the card's cover fading in and its media screens
+   gliding to their places, all left out under prefers-reduced-motion. */
 *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 .bet-segment{fill-opacity:.3;stroke-opacity:.55}.bet-segment[data-phase="current"]{fill-opacity:.55}.bet-segment[data-duration="unknown"]{stroke-dasharray:3 3}
 /* Platform styles */
@@ -326,12 +389,14 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <ol id="track-list" role="list">
 <!-- The track card: the current track's is this markup; buildTrackCard() makes the same one for every other track. -->
 <li id="track-current" class="track-row" data-inside>
+<div id="track-ambient" class="track-ambient" aria-hidden="true"></div>
 <div class="track-info">
 <div class="track-identity">
 <div id="track-line" class="track-line"><strong id="title" class="track-title">…</strong><span id="artist" class="track-artist"></span></div>
 <div class="position"><span id="elapsed">0:00</span> / <span id="duration">—</span><small id="status"></small><small id="notice"></small></div>
 </div>
 <div id="track-current-artwork" class="track-artwork" hidden></div>
+<div id="track-screens" class="track-screens" aria-label="Media about the track"></div>
 <div class="track-secondary">
 <div id="track-current-meta" class="track-meta"><div id="track-current-stake" class="track-stake"></div><div id="track-current-reasons" class="track-reasons"></div><div id="track-current-components" class="track-components"></div></div>
 <div id="track-current-media" class="track-media"></div>
@@ -748,6 +813,11 @@ const BLOCK_HOSTS={
   'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
+  'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
+    reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>visibleQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+    position:()=>shownTrack()&&X?X.pos():0, playing:()=>$('player-shell').dataset.playing==='true',
+    reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};
 let blockMounting=null;   // the block whose new version mountBlock() is drawing: its errors go back to mountBlock()
@@ -801,6 +871,11 @@ if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(play
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
+function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track-screens','render') }
+function refreshTrackScreens(){ return callBlock('track-screens','refresh') }
+function tickTrackScreens(){ callBlock('track-screens','tick') }
+addEventListener('message',event=>callBlock('track-screens','heard',event));   // what the /video frames report
+whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshTrackScreens(); setInterval(refreshTrackScreens,500); setInterval(tickTrackScreens,150) } });
 function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});
@@ -841,6 +916,7 @@ function render(){
   }
   showQueueLine();
   renderChart();
+  renderTrackStage();
   finishAltxTransition();
   const progress=downloadState??S;
   const downloads=queueVisible()?progress?.download_progress||[]:[];
@@ -1310,7 +1386,11 @@ function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resu
       else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
 LIVE.command=command;
 LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads the running generation
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID);
+// Each poll says whether this page's music sounds (issue #108): while it does, an update the listener asked for that
+// restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
+// poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
+function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':''));
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
@@ -1478,7 +1558,7 @@ LIVE.handover=()=>{
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
-    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
+    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
@@ -1490,6 +1570,9 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
+  // that change does not hand it over: this page then logs its next track start.
+  firstSoundLogged=!!s.firstSoundLogged;
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;

@@ -12,6 +12,8 @@ on:
       - "page_bus.py"
       - "volume_events.py"
       - "worker.py"
+      - "volume/**"
+      - "player.html"
       - "tests/exe/**"
       - ".github/workflows/exe-live.yml"
   push:
@@ -22,6 +24,8 @@ on:
       - "page_bus.py"
       - "volume_events.py"
       - "worker.py"
+      - "volume/**"
+      - "player.html"
       - "tests/exe/**"
       - ".github/workflows/exe-live.yml"
   schedule:
@@ -76,6 +80,10 @@ jobs:
           $player = Join-Path $env:ADHD_EXE_DIR 'player'
           & (Join-Path $player 'runtime\python\python.exe') -X utf8 -B -c "import sys; sys.path.insert(0, sys.argv[1]); from desktop.windows.volume import system_volume; v = system_volume(); print('Windows volume:', v); sys.exit(v is None)" $player
           if ($LASTEXITCODE -ne 0) { throw 'no Windows volume: the sound card is missing' }
+      # The end-to-end volume test (tests/exe/e2e.py) drives the runner's Edge over the DevTools protocol from the test
+      # process. This is its WebSocket client, at the version the exe's own Python ships (runtime-requirements.txt).
+      - name: The live tests' WebSocket client
+        run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
       - name: Live tests
         shell: pwsh
         env:
@@ -94,6 +102,10 @@ jobs:
           if (Test-Path "$player\cache") { Get-ChildItem "$player\cache" -Filter *.log | Copy-Item -Destination exe-report/ }
           # The artifact is not always reachable for whoever reads the run, so the end of each log goes to the job log too.
           Get-ChildItem exe-report -Filter *.log | ForEach-Object { "::group::$($_.Name)"; Get-Content $_.FullName -Tail 80; "::endgroup::" }
+          # That tail holds the last few cases of the end-to-end volume test, so every case's own checks follow, one
+          # line each, under the case they belong to: how its page opened (which side held a slow one) and what was
+          # heard (the whole case, the return to 50%).
+          if (Test-Path exe-report/e2e.log) { "::group::e2e.log, every case's checks"; Select-String -Path exe-report/e2e.log -Pattern '"case": "|"what": "(page|whole case|return)"' -Raw; "::endgroup::" }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
