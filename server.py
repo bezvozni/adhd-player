@@ -505,9 +505,9 @@ POST_ROUTES = {
 
 SLOW_S = 1.0
 SLOW_EVERY = 10.0   # at most one line per method, path and outcome in this many seconds; the next counts the rest
-# The page's long polls and the audio bodies last as long as the client keeps them open. So the time to the audio's
-# headers (a Drive recording loads into RAM before them) is not timed here either.
-NOT_TIMED = {("GET", "/api/cmd"), ("GET", "/api/volume-wait"), ("GET", "/api/audio")}
+# The page's long polls (key commands, the volume owner's state) and the audio bodies last as long as the client keeps
+# them open. So the time to the audio's headers (a Drive recording loads into RAM before them) is not timed here either.
+NOT_TIMED = {("GET", "/api/cmd"), ("GET", "/api/volume-wait"), ("GET", "/api/volume/state"), ("GET", "/api/audio")}
 _slow = {}          # (method, path, failed) -> [time.monotonic() of its last line, answers left out since]
 _slow_guard = threading.Lock()
 
