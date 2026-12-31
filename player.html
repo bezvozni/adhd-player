@@ -1361,6 +1361,8 @@ function showTrack(back=false){
   if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
   status(cur.from_library?'Playing from your library · New tracks are downloading':''); nameTrack();
   $('elapsed').textContent='0:00'; $('duration').textContent='—'; renderPlaybackProgress(0,0);
+  // A skip can draw the old track's last sliver before the new one sounds. Redraw its card even if refill is waiting.
+  showQueue();
   if('mediaSession' in navigator){ navigator.mediaSession.metadata=new MediaMetadata({title:cur.title,artist:cur.artists,album:APP_NAME});
     navigator.mediaSession.setActionHandler('nexttrack',()=>nextTrack('early'));
     navigator.mediaSession.setActionHandler('pause',emergencyPause);

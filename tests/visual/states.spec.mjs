@@ -4,6 +4,7 @@
 // claim starts to hold, so the mark goes away in the same change that fixes the page.
 import { test, expect, TRACKS } from './support/player.mjs';
 import { MEDIA } from './support/standin.mjs';
+import { judge } from './support/truth.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
@@ -363,8 +364,22 @@ test.describe('silence', () => {
     standin.holdNext();
     await standin.press('altx');
     await player.untilHeard('basalt');
-    await standin.press('altx');
-    await player.untilHeard('cinder');
+    await test.step('the next title is visible after a skip near the end (walk 1379197793)', async () => {
+      // #361: let the last sliver of the old track paint before the next one sounds.
+      await player.holdAt(200);
+      await page.evaluate(() => {
+        const next = B.local.files.get('cinder'), play = next.play.bind(next);
+        next.play = async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          return play();
+        };
+      });
+      await standin.press('altx');
+      await player.untilHeard('cinder');
+      const facts = await player.facts();
+      expect(facts.shows.title).toEqual({ text: 'Cinder Bloom', seen: 'yes' });
+      expect(judge(facts).filter((verdict) => !verdict.ok)).toEqual([]);
+    });
     const left = Date.now();
     await standin.press('altx');
     await player.untilShown('status', 'Next track is not ready yet');
