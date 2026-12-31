@@ -93,11 +93,25 @@ not a step of the walks yet (issue #138; #79 and #92, which it would have report
 `swap.spec.mjs` replaces the page code while requests of the old code are still on their way, with the real
 `#live-host` script, and checks that only the newer page acts on the sound: a late answer to the old code leaves the
 newer page's track playing, old code that waited for its first track starts nothing, a window told to give way to
-another one still gives way, and a volume step of the player on its way is not taken for the listener's hand
-(issue #93). A page replaced while it waited for the worker to name a track (its first one, "No track ready", after a
-track ended, after a skip) starts the music by itself once a track is ready, one track at a time, and the window tells
-the truth about it (issue #92). It takes no pictures and runs in the wide window only. `standin.active` names another
-window as the one that plays, and `standin.holdVolumeSet()` keeps the player's volume steps waiting.
+another one still gives way (issue #93), and a swap keeps the gain heard while the worker's volume owner goes on
+leading the newer code (#285), including a gain the owner publishes between the leaving and the newer code's hello
+(`standin.atLeaving`). A page replaced while it waited for the worker to name a track (its first one, "No
+track ready", after a track ended, after a skip) starts the music by itself once a track is ready, one track at a
+time, and the window tells the truth about it (issue #92). It takes no pictures and runs in the wide window only.
+`standin.active` names another window as the one that plays.
+
+## The volume owner
+
+The stand-in plays the worker's volume owner (ADR-0009, [dev/volume-flow.md](../../dev/volume-flow.md)): it answers
+`GET /api/volume/state` as a long poll and takes the page's reports on `POST /api/volume/page`, and once a report
+comes it leads the page with the gain the report or the stored gain names. At an in-place swap it keeps leading
+from the leaving until the newer generation's hello (1 s at most), then keeps its own level and the higher of its
+published gain and the hello's, as `volume/owner.py` does. `standin.setGain(-9)` publishes a new
+gain, `standin.lead(false)` stops leading, `standin.setWindows(51)` moves the system volume, and
+`standin.oldWorker()` turns it into a worker from before the owner, which answers both routes with 404: the page
+then plays its own stored gain and reports raises on `/api/volume-event` as before. `volume.spec.mjs` checks that the gain the owner publishes is the gain heard and
+reported, that a gain the owner does not lead with is not played, and that against an older worker the page plays its
+stored gain and draws the scale from `GET /api/volume`. It takes no pictures and runs in the wide window only.
 
 ## Findings
 

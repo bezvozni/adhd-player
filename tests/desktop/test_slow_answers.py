@@ -41,6 +41,7 @@ class NoteSlowTests(unittest.TestCase):
     def test_long_polls_audio_and_answers_within_a_second_write_nothing(self):
         server.note_slow('GET', '/api/cmd', 0, 25)
         server.note_slow('GET', '/api/volume-wait', 0, 25)
+        server.note_slow('GET', '/api/volume/state', 0, 10)   # the volume owner's long poll (#285)
         server.note_slow('GET', '/api/audio', 0, 25)
         server.note_slow('GET', '/api/volume', 30, 30.2)
         server.note_slow('GET', '/api/volume', 40, 41)

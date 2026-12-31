@@ -43,8 +43,8 @@ LIVE_WORKFLOW = ".github/workflows/exe-live.yml"
 # line then. A new unit comes in only with its reason, when it cannot wait for that change; never edit windows-exe.yml
 # just to cover it, because any change to that workflow publishes a new exe release (AGENTS.md section 4).
 KNOWN_GAPS = {
-    "volume/": "the volume module (docs/adr/0009, #280): shipped Python that the worker imports once its volume "
-               "owner lands (volume/owner.py, #285)",
+    "volume/": "the volume module (docs/adr/0009, #280): shipped Python that the worker imports, since its volume "
+               "owner thread (volume/owner.py, #285) is the one writer of the Windows volume",
     "selection/": "today the offline selection bench; the module plan (#14) moves the live selection code into this "
                   "package",
     "ui/": "the page's script blocks that player.html loads (ui/README.md); the exe's window shows them",
@@ -91,9 +91,8 @@ LIVE_REQUIRED = {
     "ffmpeg_tool.py": "live.no_install() relies on it honouring MUSIC_NO_INSTALL, so the exe the tests start never "
                       "installs ffmpeg on the runner",
     "player.html": "the page that test_volume_e2e_live plays in Edge, with its volume flow",
-    "volume/": "the volume module's home (docs/adr/0009): no worker module imports it yet, but the worker's volume "
-               "owner goes here (volume/owner.py, #285), and test_volume_e2e_live exercises the module end to end once "
-               "the worker uses it",
+    "volume/": "the volume module (docs/adr/0009): the worker's volume owner (volume/owner.py, #285) answers the "
+               "keys and leads the page, and test_volume_e2e_live exercises it end to end",
     "tests/exe/": "the live tests themselves and their harness",
     LIVE_WORKFLOW: "the workflow that builds the exe and runs the live tests",
 }

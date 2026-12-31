@@ -1,64 +1,216 @@
-# Volume flow — hidden feedback (design)
+# Volume flow: hidden feedback
 
 ## Goal
 
-A "hidden game": the player slowly lowers the Windows system volume
-(imperceptibly); the listener raises it manually, which is a positive engagement
-signal. Each manual raise is partially "absorbed" into the player's own gain,
-and the system volume is lowered back so the perceived level stays the same.
-This manufactures explicit positive feedback for selection.
+A "hidden game": the player's own gain falls slowly and unheard; the listener raises the Windows volume by hand, which
+is a positive engagement signal (a like). The player then brings Windows back to 50% and makes up every step with its
+gain, so what is heard stays the same. This manufactures explicit positive feedback for selection.
 
-## Hard constraints (recorded 2026-12-04)
+## The owner's rules
 
-- Every automatic volume change the player makes MUST be strictly inaudible,
-  with a large margin (small, slow steps).
-- The player must never make it louder than the listener wants.
+- heard = Windows dB + the player's gain dB.
+- Every automatic volume change is inaudible, with a large margin: small, slow steps (2026-12-04).
+- The player is never louder than the listener's level (2026-12-04).
+- The listener sets the level with the Windows volume, and only while the player's music sounds (2026-12-29, #104).
+  A raise never lowers the level; a lowering by hand sets a lower level (2026-12-30, #104).
+- A tap of the volume key adds a third of what is left up to the level and never sets it (2026-12-08).
+- Holding the volume key lowers Windows; the hold starts after 500 ms (2026-12-30, #286).
+- Windows returns to 50% (`WINDOWS_HOME`) unheard (2026-12-08).
+- No volume slider in the window; the scale only shows (dev/SPEC.md H6, #266).
 
-## Mechanism (The owner 2026-12-08; player.html "volume flow")
+## Who does what (ADR-0009, #285)
 
-Heard level = Windows dB + player gain dB.
+| Part | Its job |
+|---|---|
+| `volume/flow.py` | Every rule, pure: no I/O, no clock, no threads. The rules are R1-R10 in its docstring; each has a pinned test in `tests/volume/test_flow.py`, and `tests/volume/test_mutations.py` checks that breaking any one fails a test. A new volume rule goes here and nowhere else. |
+| `volume/owner.py` | One thread in the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It feeds the flow (Windows' change events, a sanity read every 5 s, the page's reports, the key commands, a tick every 250 ms) and carries out what the flow asks with the `Endpoint` of `desktop/windows/volume.py`, built on this thread. |
+| `player.html` | Applies the gain it is given to every prepared file, reports what sounds, writes the store while it is led, and draws the scale. It keeps no copy of the rules (`tests/volume/test_one_writer.py`). |
+| `keys.py` | Only sends commands: `volup` for a tap; for a hold, from 500 ms on, `voldown {hold, n}` about every 90 ms (75 ms, rounded up to its 30 ms timer) and `volcancel {hold}` at its end. It presses no Windows Volume key, so Windows shows no flyout, and its corner label says what the owner answered (dev/SPEC.md section 10). It lowers Windows itself only for a hold that no owner takes: an older worker, no worker, or an owner without an `Endpoint` (below). |
 
-1. The player's gain always falls, far too slowly to hear and with a large
-   margin, but not so slowly that it takes all day (the drain, M44).
-2. With the Windows volume the listener sets the player's maximum. Once they
-   are done (4 s without a change), what they hear is their own level. A raise
-   is a like.
-3. Then the player slowly, unheard, brings Windows back to 50% (from above or
-   below; one constant, WINDOWS_HOME, the owner is not sure of 50), adjusting its own
-   gain by exactly what each Windows step gave (0.5 dB every 2 s). Only the
-   drain is heard. The gain smooths Windows' coarse 1% steps. The gain cannot
-   go above 0 dB, so a level too loud for that keeps Windows higher until the
-   drain makes room.
-   At the very bottom (Windows below 2%) nothing moves: 0% is silence, which
-   no gain can match, so bringing Windows up could make it audible.
+## Lead and follow
 
-Every step can only dip for a moment, never get louder: going down, Windows
-first and then the gain; going up, the gain first, then Windows. A new move by
-the listener comes first; the return resumes once they are done.
+The owner leads the page that `page_bus` counts as active (the one that gets the key commands) once that page's latest
+report says protocol 2, it is not leaving, and its generation has not been replaced. Otherwise the owner follows:
 
-- "100% for us" is the listener's own level: what they heard when they last
-  set Windows (by hand; settled after 4 s). The volume key (keys.py sends
-  "volup") adds a third of what is left up to that level per tap (the Alt+C
-  rule): the gain first, Windows only for what the gain cannot hold. A tap is a
-  like but never sets a new level; above it is the boost (M60). Holding the key
-  lowers Windows (rule 3 then applies).
-- The gain is kept in localStorage, so a new run never starts louder.
-- The volume scale along the bottom edge (36 px, no labels, the owner: the principle
-  must be visible and it must look like a real scale): a ruler with a tick
-  every 5% (longer every 10%, the 50% Windows returns to in blue) over two
-  rounded bars on one axis. Lower, blue = Windows 0-100%. Upper = the player's
-  own, stretched over exactly the Windows part: dim amber = its room, bright
-  amber = what is heard. White pointer = the listener's own level.
+- An older page (from before #285) runs its own flow. Its `GET`, `POST /api/volume` and `/api/volume-wait` go through
+  the owner thread, and a tap goes to that page.
+- A protocol-2 page that is not led keeps the gain it plays (while the owner leads another window, that window's
+  gain), and writes the store only if it was the page led last.
 
-## Parameters
+While it leads, `POST /api/volume` sets nothing and `POST /api/volume-event` is dropped: a like comes only from the flow
+(`volume_events.py` records it with its source and dBs, and as its `level` the Windows percent of the reading its
+Windows dB is, or none when the owner no longer holds that reading, for example after a device switch settled it). An
+older page's `POST /api/volume` whose request gave up (3 s) is never set later: that page has already moved its gain for
+it.
 
-- A raise counts from +0.5 dB; settle 4 s; step 0.5 dB every 2 s (larger if
-  the device ignores so small a step).
-- Drain -0.04 dB (x0.995) a step; every 10 s, +10 s per raise in the last
-  10 minutes, at most every 2 min (M44); floor -40 dB.
-- Volume key: +1/3 of what is left up to the listener's own level (linear).
+`volup`, `voldown` and `volcancel` on `/api/cmd` go to the owner whenever it runs, and its answers carry `"volume":
+"owner"`. It handles a hold itself in both modes: a `voldown {hold, n}` answers `said: "lowering"`, or `"ended"` for a
+hold it has already cancelled, ended at a tap or replaced by a newer one (it keeps the last 16 ids and compares them
+for equality only, since the keys take them from the wall clock); `volcancel {hold}` ends that hold, and a `volup`
+ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
+and to the page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
+Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really did (the
+flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), `no_room` or
+`windows_unknown`. `no_room`: the music sounds under the level but nothing the owner could see rose, because the gain
+is at 0 dB and Windows could take nothing (at 100%, the music on another output, or what is left for it less than one
+step of the sound card, so further taps say the same) or its set did not land (failed or overtaken by the listener's
+hand) or was never seen to land. A set nobody saw land (its read-back failed too) may still have raised Windows by
+about the part the tap asked, or by up to one rounding of the sound card more; whatever that puts over the level comes
+off at the next known reading's clamp (R7). `windows_unknown`: the music sounds but the owner cannot read the Windows
+volume (a failed read not yet read again, an earlier set nobody saw land, no `Endpoint`), so it raises nothing; it is
+never `silent` while the page sounds and Windows was not last known muted. A failed read keeps the last mute state
+known, so a tap while muted or paused says `silent`, also after an unmute whose read failed, until a reading comes. The
+tap's like counts only what it saw rise, and a tap that raised nothing it could see records none. The keys' corner
+label for each answer is in dev/SPEC.md section 10. With no
+`Endpoint` (it failed to build; the owner tries again every 30 s) the owner cannot set Windows: it answers a new hold
+without `"volume": "owner"` and `said: "no_system_volume"`, so the keys lower Windows themselves to the end of that
+hold, and it serves an older page's `GET` and `POST /api/volume` with the desktop module's old functions on its own
+thread (they need no callbacks, and one thread still writes).
 
-Before 2026-12-08 the gain was never applied to the audio (the page set
-`volume` on the backend object, not the audio element), the key raised the
-system volume only up to a ceiling the system already sat at, and a raise at
-full gain lost half to the system lowering.
+A request thread hands its command or set to the owner thread under a lock: the owner thread claims it before it acts,
+and the request gives up (`503 busy` after 2 s; an older page's set after 3 s) only on one that was not claimed. One
+that was claimed is waited for until it is done, so "busy" or "not set" never answers something that happened; a tap
+whose Windows set takes longer than the keys wait for an answer (`keys.py` `ANSWER_S`, 4 s) gets none there, which
+says nothing either way. The keys show no label then, nor for a `busy` or any other error of the owner but `409 no
+player page open`. Only an owner thread still at it 30 s after the claim (hung) answers a command `504` with
+`"begun": true`, and an older page's set with "not set".
+
+Where the page's audio plays (`routed`): the owner asks Windows whether a browser has an active audio session on the
+controlled output as soon as the music sounds, before the tick that could make a return step, then every 5 s, and 1 s
+after an answer that it plays elsewhere. A device switch asks again before the next tick, and so does a tap. One
+answer that it plays elsewhere stops the return at once, and the flow hears it at once: until it knows, each step
+would lower an output the music does not use and raise the gain it does use. The browser's session becomes active a
+little after the page says the music plays (on the Windows runner the first answer said elsewhere and the next one,
+a second later, here), so for the first second of the music an answer of elsewhere is asked again every 250 ms, and
+a tap waits for it up to the end of that second instead of losing its Windows part. A switch of the output device
+while the music sounds starts that second again: the browser's stream moves to the new default output, and its
+session there may not be active at once. A tap that waits for that answer goes on waiting through a lead entry. When
+the owner feeds the page's last report again with a new `routed`, the music still counts as silent 15 s after that
+report itself.
+
+A failed read (a COM error, or Windows changing between every two of the six passes of one reading, `Unsettled` in
+`desktop/windows/volume.py`) reaches the flow as Windows unknown, and the owner reacquires. If it is the first read of
+a raise by hand while the music plays, no gesture is open yet, so the next known reading takes off what rose meanwhile
+(R7): that part of the raise drops audibly and sets no level, never louder. Accepted for now: on the Windows runner
+one reading takes 0.07 ms (median of 50, #284's live test), so six passes that each differ are practically out of
+reach, and a COM error is rarer still.
+
+## The page and the owner (protocol 2)
+
+- **The state.** The page holds `GET /api/volume/state?token=<token>`. An empty, stale or other-boot token answers at
+  once; the current token waits up to 10 s for the next change. The answer carries, at the top level: `token`, `lead`,
+  `leadPid`, `lastLeadPid`, `gainDb`, `levelDb`, `levels`, `raiseTimes`, `lastDrainAt`, `windowsDb`, `windowsPct`,
+  `muted`, `deviceId`, `sounding`, `audible`, `routed`, `gesture`, `pending`, `system`, `now`. The page plays `gainDb`
+  only while `lead` is true.
+- **The report.** `POST /api/volume/page` with `{pid, gen, protocol: 2, sounding, appliedGainDb, moment, store}`,
+  where `moment` is `{videoId, queue_id, pos, at, playing}` of the track that sounds, or null (#319: never the next
+  track that has not started). The page reports at once when what sounds or the gain it plays changes, when a new
+  owner answers, and every 5 s while the music sounds. `appliedGainDb` is how the owner knows that a step down of the
+  gain has been played before it raises Windows (R4).
+- **The store.** `localStorage['adhd-player.volume-flow']` = `{gainDb, ceilingDb, levels, raiseTimes, lastDrainAt,
+  windowsDb, deviceId}`. It is never renamed: the next run and an older page read it. The owner re-reads it from the
+  page's report each time it starts leading, so a new run never starts louder; the worker keeps no volume file. Only
+  the page the owner leads, or led last while it follows, writes it.
+- **A swap in place** (M58). The old generation hands over the owner's state, its token, the track that sounds and
+  the gain, plus the older fields an older page reads (`lastDb`, `ceilingDb`, `raiseTimes`, `lastDrainAt`), and tells
+  the owner it leaves (`leaving: true`). The new generation reports under a new `gen` of the same `pid`. The flow
+  settles an open gesture when the lead changes and keeps its level through the swap (R3), so a raise by hand just
+  before an update is not lost (`tests/exe/test_volume_e2e_live.py` case i), and the music that plays on is not
+  lowered (R7). The new generation plays the gain the old one played, which lags the published gain by the page's
+  latency, so when Windows has not moved since, the owner's lead entry takes the higher of that and the gain the
+  flow published before the swap: a return step's make-up or a tap's gain is not lost, and an up step the swap
+  stopped before Windows rose gives its gain back. The new generation's first report (the hello) goes out at once at
+  the end of its code (`startVolume`), not with the 5 s heartbeat, and says whether the handed track sounds; the owner
+  passes that to the flow in the same step as the lead entry (`page()` right after `adopt()`), and it calls
+  `follow()` first whenever the page that leads is replaced (the `['follow', 'adopt', 'page']` sequences of
+  `tests/volume/test_owner.py` `Lead`, and `tests/visual/swap.spec.mjs`). The leaving normally comes first, tens of
+  ms before the hello: the flow keeps leading in that gap, up to 1 s, so a change by hand there is a gesture of the
+  music that plays, not a new baseline that the lead entry would take off (`test_owner.py`
+  `test_a_change_by_hand_between_the_leaving_and_the_hello_is_kept`). It makes no change of its own there (no tick:
+  no return step, drain or settle by quiet), because no code plays its gain until the new generation runs, and an
+  older page never does: a return step would dip the music for the gap, or for good
+  (`test_the_wait_for_the_hello_makes_no_automatic_windows_set`). A gesture that would settle meanwhile settles at
+  the hello's `follow()`. The new generation's lead entry takes the flow's own levels, raise times and drain time,
+  not the store's: the page writes the store one latency after each state and stops at the leaving, so a level the
+  flow set just before the swap (a hold or a raise by hand that settled by quiet, a first look) would be lost, and the
+  next tap would raise over the level the listener had just chosen
+  (`test_a_level_the_flow_set_just_before_the_swap_is_kept`). With no hello within 1 s, or a request only an older
+  page makes (`GET` or `POST /api/volume`, `GET /api/volume-wait`), the owner follows; after such a request the next
+  lead entry takes the store again, because an older page writes its own level there. A tap that comes after the
+  owner follows, before the new generation leads, waits up to 1 s more for it; forwarded, that generation would leave
+  it to the owner and nothing would rise.
+- **A worker restart** (an update that changes worker code, applied by itself or by hand, or a crash). Before the
+  worker exits for an update (`updates.restart_worker`), the owner settles an open gesture and publishes it, then
+  follows: the page stores the level a raise by hand has just set, and the next owner's lead entry keeps it
+  (`test_owner.py` `Retire`). If the helper that restarts the worker does not start, the worker runs on and its owner
+  leads again (`unretire()`), from the flow's own levels. The new owner's first lead entry tells the flow it follows
+  a restart (`adopt(restarted=True)`): while Windows still reads the `windowsDb` the earlier owner published to the
+  store, on the store's `deviceId`, and the page says the music sounds, what the page was playing stays until the
+  next silence, and what is over the level comes off then, unheard (`test_owner.py` `Restart`). So a raise
+  under 0.5 dB or a raise by hand open at a crash is not taken off while the track plays; it has set no level, so it
+  comes off at the next pause, with no like. A raise made while the worker is down (Windows reads something else) or
+  another output comes off at the lead entry, as before. Accepted costs: a clamp the earlier owner published but the
+  page had not played yet when the worker stopped is undone until the next silence, never louder than what the page
+  was playing; and an up step of the return that the restart stopped leaves the music up to one step (0.5 dB) under
+  the level, never over it.
+- **The store's ceiling.** `ceilingDb` is the level of the device the store names (`deviceId`). The owner passes it
+  to the flow only for that device, or when the store names none (an older page's), so the speakers' level never
+  becomes the headphones' at their first lead entry; a device with no level gets one at the first look (R8).
+- **An older worker.** When the owner's routes answer 404 the page plays its stored gain, draws the scale from
+  `GET /api/volume`, and a tap raises the gain alone by a third toward the stored level and reports
+  `POST /api/volume-event` as before. It never sets Windows and never waits on `/api/volume-wait`. It checks the
+  state route and `GET /api/volume` again every 5 s, not every 30 s as the design had it: the scale then follows a
+  hand change within 5 s, a restarted worker's owner leads within 5 s, and the load is a fifth of the page before
+  #285, which read `GET /api/volume` every second.
+- **A guest** plays the gain it was handed or the stored one and never changes it: nobody leads it, and at full gain
+  it would play louder than the listener's level on the same output. **A preview** keeps the stored gain and draws no
+  scale. Neither polls the state, reports or writes the store.
+
+## The scale
+
+Along the bottom edge, no labels (the owner: the principle must be visible at a glance). Since 2026-12-31 (#329: the
+owner found the old 36 px ruler with two stacked bars heavy, dated and hard to read) it is one light 4 px line in a
+16 px strip, the mirror of the playback line at the top, on one axis: the Windows volume, 0-100% of the width. Bright
+amber = what is heard (Windows x the player's gain); muted blue from there on = the rest of the Windows volume, which
+the gain holds back; a faint track up to 100%. A short light tick standing on the line = the listener's level; a
+light-blue dot under the line = the 50% Windows returns to. So the drain shortens the amber, the return to 50% moves
+the end of the blue toward the dot while the amber stays, and a tap moves the amber a third of the way to the tick.
+It is drawn from the owner's state, not draggable, and hidden while Windows is unknown. The visual claim "the volume
+scale is a light line along the bottom edge" (tests/visual/support/truth.mjs) keeps it at most 16 px tall, flush with
+the edge, with the 50% mark at the middle. The requirements of the scale are on #24.
+
+## Parameters (volume/flow.py)
+
+- A raise is a like from +0.5 dB (`RAISE_DB`); a lowering sets the level from 0.05 dB (`LOWER_DB`); a gesture settles
+  4 s after its last change (`SETTLE_MS`).
+- Drain: -0.04 dB (x0.995) a step (`DRAIN_DB`), every 10 s plus 10 s per raise in the last 10 minutes, at most every
+  2 min (M44), only while the music is audible; floor -40 dB (`GAIN_FLOOR_DB`), ceiling 0 dB.
+- Return: 0.5 dB every 2 s (`MOVE_STEP_DB`, `MOVE_EVERY_MS`), larger if the device ignores so small a step; nothing
+  within 1 point of 50% or below 2% (silence). Down: Windows first, then the gain up by what Windows gave, as far as
+  the gain's room to 0 dB allows. Up: the gain down first, Windows once the page plays it. A page that does not play a
+  step in 2 s makes the return rest 30 s.
+- Tap: +1/3 of what is left up to the level (linear), the gain first, Windows for the rest; nothing within 0.05 dB of
+  the level (`AT_LEVEL_DB`). Its like is what rose: the gain's part and the Windows part as far as its set landed;
+  nothing to raise (0.01 dB or less) answers `no_room` with no like.
+
+## Diagnosis
+
+`cache/volume.log` (git-ignored, on the PC only: it holds track ids): one JSON line per decision of the owner thread,
+moved to `volume.log.1` at 2 MiB. While a reader holds the file on Windows the move waits and the lines still go in;
+past 4 MiB the file starts over in place. Line kinds: `in` (a flow input that did something, with the state after it;
+for `key_up`, `said` is what the tap said before its Windows set's result), `set` (every Windows set and its outcome),
+`flow` (the flow's own notes: drain, step, settle, clamp, and `tap`: a tap's Windows part asked, then what landed and
+its answer), `lead` (a change of lead, with why), `cmd` (each key command and its answer: for a tap, what it really
+did), `legacy_set` (an older page's `POST /api/volume`), `device_event`, `reacquire`, `endpoint` and `routed` (the
+device and where the page's audio goes), and `like`, `like_dropped`, `stale_cmd`, `stale_legacy_set`, `cmd_parked` (a
+tap that waits for a swap, or for where the music that has just started plays), `report_dropped`, `swap_levels_dropped`
+(an older page's request after a swap: the next lead entry takes the page's store), `error`.
+
+## History
+
+Before 2026-12-08 the gain was never applied to the audio (the page set `volume` on the backend object, not the
+audio element), the key raised the system volume only up to a ceiling the system already sat at, and a raise at full
+gain lost half to the system lowering. Until #285 every open page ran these rules itself and wrote the Windows volume
+through `POST /api/volume`, guessing which changes were its own; the audit of 2026-12-29 traced the breaks of the
+volume to that (ADR-0009). Until #286 the keys pressed Volume Up and Volume Down after every tap for Windows' flyout,
+which moved Windows twice, and lowered Windows themselves during a hold, from 300 ms on.

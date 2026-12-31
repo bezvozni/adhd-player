@@ -229,16 +229,14 @@ namespace AdhdPlayer
             start.EnvironmentVariables["MUSIC_TOOLS"] = Path.Combine(Runtime, "tools");
             start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             Log("starting worker: " + start.FileName + " " + start.Arguments);
-            Worker = Process.Start(start);
-            DateTime until = DateTime.UtcNow + wait;
-            while (DateTime.UtcNow < until)
-            {
-                if (Ping()) { Log("worker ready"); EnsureHotkeys(); return true; }
-                if (Worker.HasExited && !Ping()) { Log("worker exited with code " + Worker.ExitCode); return false; }
-                Thread.Sleep(300);
-            }
-            Log("worker did not answer within " + wait.TotalSeconds + " s");
-            return false;
+            Process worker = Process.Start(start);
+            Worker = worker;
+            // An exit with code 0 is another worker that holds the lock, not a failure (WorkerStart.cs, issue #294).
+            if (!WorkerStart.Wait(Ping, delegate { return worker.HasExited; }, delegate { return worker.ExitCode; }, wait,
+                                  delegate { return DateTime.UtcNow; }, delegate(int ms) { Thread.Sleep(ms); }, Log))
+                return false;
+            EnsureHotkeys();
+            return true;
         }
 
         // The player keys (desktop\windows\hotkeys\keys.py) run as their own pythonw process. The worker starts them too,
@@ -624,9 +622,20 @@ namespace AdhdPlayer
                     }
                 }
                 finally { PythonRuntime.Changed -= step; }
+                // With Python there, a worker that has not answered yet is still starting (a long start, or one that
+                // autostart began): the window keeps waiting and opens the player when it answers (issue #294).
+                if (!ready && PythonRuntime.Present)
+                {
+                    core.NavigateToString(Message("Waiting for the player…<br><small>It is taking longer than usual; the player opens " +
+                                                  "as soon as it answers.<br>Log: " + WebUtility.HtmlEncode(Program.LogPath) + "</small>"));
+                    Program.Log("the window keeps waiting for the worker");
+                    ready = await System.Threading.Tasks.Task.Run(() => WorkerStart.KeepWaiting(Program.Ping, delegate { return quitting; },
+                                                                                               delegate(int ms) { Thread.Sleep(ms); }));
+                    if (ready) Program.Log("worker answers: opening the player");
+                }
                 if (ready) core.Navigate(Program.PlayerUrl);
-                else core.NavigateToString(Message("The local player did not start.<br><small>Log: " +
-                                                   WebUtility.HtmlEncode(Program.LogPath) + "</small>"));
+                else if (!PythonRuntime.Present) core.NavigateToString(Message("The local player did not start.<br><small>Log: " +
+                                                                               WebUtility.HtmlEncode(Program.LogPath) + "</small>"));
             }
             catch (Exception ex)
             {

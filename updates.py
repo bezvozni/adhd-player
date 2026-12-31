@@ -317,15 +317,48 @@ def apply_now(root=HERE, restart=None):
     return status()
 
 
+def _retire_volume_owner():
+    """The volume owner settles a raise by hand the listener has just made and publishes it, then follows: the page
+    stores the level it set, so the next worker's owner keeps it instead of taking the raise off while a track plays
+    (#285). Waits half a second at most; a failure is logged and the restart goes on."""
+    try:
+        from volume import owner
+        running = owner.running()
+        if running is not None and not running.retire():
+            _log("restart: the volume owner did not answer")
+    except Exception as e:
+        _log(f"restart: volume owner {type(e).__name__}: {e}"[:200])
+
+
+def _unretire_volume_owner():
+    """The restart does not go ahead: the volume owner leads again, or the worker that keeps running would keep no
+    rule for good (no silence clamp, no return to 50%, taps that raise the gain alone)."""
+    try:
+        from volume import owner
+        running = owner.running()
+        if running is not None and not running.unretire():
+            _log("restart: the volume owner did not answer the undo")
+    except Exception as e:
+        _log(f"restart: volume owner {type(e).__name__}: {e}"[:200])
+
+
 def restart_worker(root=HERE):
     """Start a detached helper that waits for this worker's lock to free and starts the worker again, then exit."""
-    time.sleep(1)   # let the HTTP answer leave
-    cmd = [sys.executable, "-X", "utf8", "-B", str(root / "updates.py"), "restart", str(os.getpid())]
-    exe = Path(sys.executable)
-    if exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():
-        cmd[0] = str(exe.parent / "pythonw.exe")
-    flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen(cmd, cwd=root, creationflags=flags, close_fds=True)
+    _retire_volume_owner()
+    try:
+        time.sleep(1)   # let the HTTP answer leave, and the page store what the volume owner published
+        cmd = [sys.executable, "-X", "utf8", "-B", str(root / "updates.py"), "restart", str(os.getpid())]
+        exe = Path(sys.executable)
+        if exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():
+            cmd[0] = str(exe.parent / "pythonw.exe")
+        flags = (NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
+                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        subprocess.Popen(cmd, cwd=root, creationflags=flags, close_fds=True)
+    except Exception as e:
+        # The helper did not start (a blocked or missing pythonw): this worker runs on, so its volume owner leads again.
+        _log(f"restart: the helper did not start: {type(e).__name__}: {e}"[:200])
+        _unretire_volume_owner()
+        raise
     os._exit(0)
 
 

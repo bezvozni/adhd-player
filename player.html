@@ -434,6 +434,7 @@ const whenLoaded=fn=>LIVE.prev?fn():addEventListener('load',fn);
 let q=[], cur=null, maxPos=0, picked=new Set();
 let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
 let trackLeft=false;  // a pause or another window took that wait over: cur is the track the listener left; see takeOverTrackWait()
+let handoff=null;     // a skip whose next track has not sounded: {track,audio,kind} of the track left, still heard; handOff()
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
 const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest');
 // The owner 2026-12-08: the lab and diagnostics are not part of the player window; open the page with ?dev to see them.
@@ -441,7 +442,8 @@ const DEV_PANELS=new URL(location.search,'http://localhost/').searchParams.has('
 const PID=LIVE.prev?.PID??Math.random().toString(36).slice(2); let started=false, gate=null, dwell=0, lastPos=null, halfskip=false;  // dwell: seconds really listened
 addEventListener('pagehide',()=>{
   commitAltx(true); closeSilence('closed');
-  if(!GUEST&&!emergencyPaused&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
+  // A skip whose track left still sounds has been reported already (issue #100).
+  if(!GUEST&&!emergencyPaused&&!handoff&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
   navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID}));
 });
 const replacedNode=document.createElement('div');
@@ -757,12 +759,12 @@ function orientCard(...a){ return callBlock('queue-view','orientCard',...a) }
 // The queue line in the top left corner: what waits, or, with nothing waiting, what happens to the one track there
 // is. "Now playing" is said only while that track has really started. The listener's pause makes it "Paused"; a wait
 // for audio or another window playing make it "Not playing", and the status line gives the reason. Called again
-// whenever playback starts or stops.
+// whenever playback starts or stops. A track the listener skipped that still sounds is playing (issue #100).
 function showQueueLine(){
-  const upcoming=visibleQueue().length;
+  const upcoming=shownQueue().length;
   const picking=altxTransition?.outgoing&&(!cur||cur===altxTransition.outgoing);
   $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
-    picking||trackWait?pickingText():!cur?'Queue empty':started?'Now playing':pausedByListener()?'Paused':'Not playing';
+    picking||trackWait?pickingText():!cur?'Queue empty':started||handoff?'Now playing':pausedByListener()?'Paused':'Not playing';
 }
 function showTrackArtwork(...a){ return callBlock('queue-view','showTrackArtwork',...a) }
 function trackCardShape(...a){ return callBlock('queue-view','trackCardShape',...a) }
@@ -806,17 +808,18 @@ const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
     cur:()=>shownTrack(), selection:()=>selection}),
-  'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>X, selection:()=>selection,
+  'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>shownPlayback(), selection:()=>selection,
     choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
     queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),
-    visibleQueue:()=>visibleQueue(), listLayout:()=>listLayout()}),
+    visibleQueue:()=>shownQueue(), listLayout:()=>listLayout()}),
   'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
   'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
-  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>visibleQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
-    position:()=>shownTrack()&&X?X.pos():0, playing:()=>$('player-shell').dataset.playing==='true',
+  // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+    position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};
@@ -947,7 +950,7 @@ let emergencyPaused=false, emergencyResume=false;
 $('startbtn').onclick=()=>resumePlayback();
 function emergencyPause(){
   emergencyPaused=true;
-  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait(); closeSilence('paused');
+  ++playVersion; stopRetry(); clearTimeout(gate); dropHandoff(); takeOverTrackWait(); closeSilence('paused');
   X?.pause();
   started=false;
   for(const audio of B.local.files.values()) audio.pause();
@@ -974,6 +977,7 @@ function resumePlayback(){
 }
 function begun(){
   if(emergencyPaused){ X?.pause(); return }
+  if(handoff) switchOver();
   clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
@@ -988,12 +992,13 @@ let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
 function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
 /* ---- the silence before each track start (issue #287) ----
-   One record per silence. It opens when the listener leaves a track (or the page opens) and closes when the next track
-   sounds, or when a pause, another window or closing the page ends it first. It says where the time went: the event
-   chain (event_ms), the worker naming a track (next_ms, worker_ms, pending), the audio (load_ms, audio_ms, preloaded,
-   ready), and the failures, skips and "No track ready" answers on the way. It goes to the worker as a beacon, never
-   through api() or the event chain, so measuring delays nothing; the worker joins its own timings and writes one line
-   (start_timing.py, dev/SPEC.md 2.1). Nothing is recorded for a guest or a layout check. */
+   One record per silence. It opens when the listener leaves a track (or the page opens), after a skip only when the
+   track left stops sounding (issue #100), which is the moment the next one sounds if that one is ready. It closes
+   when the next track sounds, or when a pause, another window or closing the page ends it first. It says where the
+   time went: the event chain (event_ms), the worker naming a track (next_ms, worker_ms, pending), the audio (load_ms,
+   audio_ms, preloaded, ready), and the failures, skips and "No track ready" answers on the way. It goes to the worker
+   as a beacon, never through api() or the event chain, so measuring delays nothing; the worker joins its own timings
+   and writes one line (start_timing.py, dev/SPEC.md 2.1). Nothing is recorded for a guest or a layout check. */
 let silence=GUEST||PREVIEW||LIVE.prev?null:newSilence('first');   // the first silence began when the page opened
 function newSilence(cause){
   const now=performance.now(), since=cause==='first'?0:now;   // performance.now() counts from the page opening
@@ -1001,8 +1006,9 @@ function newSilence(cause){
     next_calls:0,load:null,tries:0,empty:0,failed:0,fail:'',skips:0};
 }
 // True when a new silence opened. During an open one the listener still waits: a skip or a failure is counted in it.
+// While the track left by a skip still sounds nothing is silent yet: the silence opens when it stops (issue #100).
 function openSilence(cause,code){
-  if(GUEST||PREVIEW||!LIVE.alive()) return false;
+  if(GUEST||PREVIEW||!LIVE.alive()||handoff) return false;
   const opened=!silence;
   if(opened) silence=newSilence(cause);
   const s=silence, skip=cause==='early'||cause==='alt_x';
@@ -1106,7 +1112,7 @@ let audibleTime=null;
 B.local={audio:null, files:new Map(), generation:0,
   prime(tracks){
     if(!LIVE.alive()) return;   // it would unload the newer page's track (issue #93)
-    tracks=[...tracks,altxGesture?.snapshot.cur].filter(Boolean);
+    tracks=[...tracks,altxGesture?.snapshot.cur,handoff?.track].filter(Boolean);
     const wanted=new Set([cur?.videoId,...tracks.filter(Boolean).map(t=>t.videoId)]);
     for(const [id,a] of this.files){ if(!wanted.has(id)){ a.pause(); a.removeAttribute('src'); a.load(); this.files.delete(id) } }
     for(const t of tracks.filter(Boolean)){
@@ -1119,30 +1125,38 @@ B.local={audio:null, files:new Map(), generation:0,
   // Listeners of one audio file. A newer page generation wires the same playing files again (liveAdopt).
   wire(a,videoId){
       const t={videoId};
-      const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId;
+      // left: the track the listener skipped, which sounds on until the next one does (issue #100). It is no longer
+      // listened to, so its clock stays stopped; the window still follows its position, and its end, its failure or a
+      // pause from outside the player (its own pauses end the handoff first) starts the silence.
+      const left=()=>handoff?.audio===a;
+      const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId&&!left();
       a.addEventListener('loadedmetadata',()=>{ if(this.audio===a) this.applyStart(); if(this.files.get(t.videoId)===a) showQueue() });
-      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport() } });
+      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport() } else if(left()) updateTransport() });
       a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
-      a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume() });
-      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false } });
+      a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume(); volumeAudio(a,t.videoId,'seeked') });
+      a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false } volumeAudio(a,t.videoId,'waiting') });
       for(const name of ['ratechange','volumechange']) a.addEventListener(name,()=>{
         if(active()){ audibleTime.stop(); audibleTime.resume() }
       });
       a.addEventListener('playing',()=>{
         if(emergencyPaused){ a.pause(); return }
+        volumeAudio(a,t.videoId,'playing');
         if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun() }
       });
       a.addEventListener('pause',()=>{
         if(active()&&a.paused){ audibleTime.stop(); audibleTime.running=false; started=false; $('player-shell').dataset.playing='false'; showQueueLine() }
+        else if(left()&&a.paused) leftStopped();
+        volumeAudio(a,t.videoId,'paused');
       });
-      a.addEventListener('ended',()=>{ if(active()&&a.ended) ended() });
-      a.addEventListener('error',()=>{ a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file') });
+      a.addEventListener('ended',()=>{ volumeAudio(a,t.videoId,'gone'); if(active()&&a.ended) ended(); else if(left()&&a.ended) leftStopped() });
+      a.addEventListener('emptied',()=>volumeAudio(a,t.videoId,'gone'));
+      a.addEventListener('error',()=>{ volumeAudio(a,t.videoId,'gone'); a.preloadFailed=true; if(GUEST&&this.files.get(t.videoId)===a) guestFailed.add(t.videoId); if(active()) failed('Local file'); else if(left()) leftStopped() });
   },
   load(t){ if(!LIVE.alive()) return;
     loadSilence(this.files.get(t.videoId),t);
     this.prime([t,...q.slice(0,5),...(exploration||[])]);
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
-    if(this.audio&&this.audio!==a) this.audio.pause(); this.audio=a;
+    if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause(); this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
     if(a.preloadFailed||a.error){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
@@ -1172,7 +1186,9 @@ B.local={audio:null, files:new Map(), generation:0,
   },
   pause(){
     audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
-    ++this.generation; this.startSeek=null; this.audio?.pause(); started=false; $('player-shell').dataset.playing='false'; showQueueLine();
+    // The track left by a skip sounds on until the next one sounds or the listener stops it (issue #100).
+    ++this.generation; this.startSeek=null; if(this.audio!==handoff?.audio) this.audio?.pause(); started=false; showQueueLine();
+    $('player-shell').dataset.playing=handoff?'true':'false';
   },
   pos(){ return this.audio?.currentTime||0 },
   dur(){ return Number.isFinite(this.audio?.duration)?this.audio.duration:0 },
@@ -1294,7 +1310,7 @@ function giveUpStuck(version){
    TRACK_WAIT_CLOCK_MS on the status line also says for how long. A quick answer shows none of this. The wait lasts
    through retries; it ends when the worker answers, or when something else takes over (a pause, another window). */
 const TRACK_WAIT_NOTICE_MS=1500, TRACK_WAIT_CLOCK_MS=10000;
-function shownTrack(){ return trackWait?.shown||trackLeft?null:cur }
+function shownTrack(){ return handoff?handoff.track:trackWait?.shown||trackLeft?null:cur }   // handoff: issue #100
 const pickingText=()=>picked.size?'Picking the next track…':'Picking the first track…';
 function waitedText(ms){
   const seconds=Math.floor(ms/1000);
@@ -1304,12 +1320,14 @@ function beginTrackWait(version){
   if(trackWait){ trackWait.version=version; return }
   trackWait={version,since:performance.now(),shown:false,failed:false,timer:setTimeout(showTrackWait,250)};
 }
-function showTrackWait(){
+// now: show the wait at once, as when the track left by a skip stops sounding (leftStopped).
+function showTrackWait(now=false){
   const w=trackWait; if(!w) return;
   if(w.version!==playVersion){ endTrackWait(); return }
-  w.timer=setTimeout(showTrackWait,250);
+  clearTimeout(w.timer); w.timer=setTimeout(showTrackWait,250);
+  if(handoff) return;   // the track left by a skip still sounds and stays on show (issue #100)
   const waited=performance.now()-w.since;
-  if(waited<TRACK_WAIT_NOTICE_MS) return;
+  if(waited<TRACK_WAIT_NOTICE_MS&&!now) return;
   if(!w.shown){ w.shown=true; showNoTrack() }
   const said=(w.failed?'Could not load the queue':'Waiting for a track')+(waited<TRACK_WAIT_CLOCK_MS?'…':' · '+waitedText(waited));
   if($('status').textContent!==said) status(said);
@@ -1337,12 +1355,66 @@ function endTrackWait(){
   // that was left out of the window.
   if(w.shown&&w.version!==playVersion&&cur){ nameTrack(); updateTransport(); showQueue() }
 }
+/* ---- a skip keeps the track playing until the next one sounds (issue #100) ----
+   A skip used to pause the track first and only then look for the next one, so every wait for the worker or for the
+   next track's audio was silence. Now the track the listener left goes on sounding (handoff) until the next track
+   fires 'playing', and stops in that same moment (switchOver). The skip has already been reported, so its listening
+   clock stops at the skip. While it sounds the window keeps showing it, and when the next track is not there at once
+   the status line says so. Further skips add nothing until the next track sounds, so a track named for the skip, which
+   the window shows as the next one, is never left unheard; one whose audio never starts is given up (issue #98). If
+   the track left runs out first, its file fails, or something outside the player pauses it, the silence begins there,
+   and the window shows the wait (counted from then) or the named track as after any other leave; a pause or another
+   window stops it too. A quick second tap of right Ctrl (restoreAltx) cancels the switch, and the track goes on where
+   it is. A track that ended, a failed file and a track that was not heard have nothing to keep playing. */
+const NOT_READY='Next track is not ready yet';
+function handOff(kind){
+  audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
+  handoff={track:cur,audio:X.audio,kind};
+  return play();
+}
+// What the window shows while the track left sounds: its position, and the named track still as the next one.
+const leftPlayback={pos:()=>handoff?.audio.currentTime||0,dur:()=>Number.isFinite(handoff?.audio.duration)?handoff.audio.duration:0};
+function shownPlayback(){ return handoff?leftPlayback:X }
+function shownQueue(){
+  if(!handoff||trackWait) return visibleQueue();
+  return selection?.single_next?[cur]:queueVisible()?[cur,...q]:[];
+}
+// The next track sounds: the track left stops in the same moment, and the window shows the new one. The silence
+// record opens and closes here, so a switch without a gap records no silence (issue #287).
+function switchOver(){
+  const h=handoff; handoff=null;
+  h.audio.pause();
+  openSilence(h.kind); nameSilence();
+  showTrack();
+}
+// The track left ran out, its file failed, or something outside the player paused it, before the next one sounded:
+// the silence begins now. Its element is marked stale, so that the 'ended' a browser fires right after 'pause', or a
+// 'playing' when something outside plays it again, is not taken for the current track's while no other is named:
+// the skip has been reported, and the track must not be reported again as ended or started.
+function leftStopped(){
+  const h=handoff; if(!h) return;
+  handoff=null; started=false; h.audio.playGeneration=-1;
+  openSilence(h.kind);
+  $('player-shell').dataset.playing='false';
+  // No track named yet: the window shows the wait at once, and its clock counts the silence, which begins now.
+  if(trackWait){ trackWait.since=performance.now(); waitSilence(); showTrackWait(true) }
+  else{ nameSilence(); loadSilence(X?.audio,cur); showTrack(); status('Waiting for audio…') }   // named, not sounding
+  updateTransport(); showQueueLine();
+}
+// A pause or another window stops the track left too. A named track is then the one on show, and Resume plays it;
+// with none named the pause takes the wait over as before (takeOverTrackWait).
+function dropHandoff(){
+  const h=handoff; if(!h) return;
+  handoff=null; h.audio.pause();
+  if(!trackWait) showTrack();
+}
 async function play(){
   if(emergencyPaused||!LIVE.alive()) return;
   const version=++playVersion; stopRetry();
   openSilence('retry');   // every caller has opened one: this is the fallback
   if(!q.length&&!exploratoryChoice(cur)){
     beginTrackWait(version); waitSilence();
+    if(handoff) status(NOT_READY);   // the track left by a skip plays on meanwhile (issue #100)
     // An answer already on its way counts: ask again only if it brought nothing. refill() would otherwise chain a
     // second /api/next behind a pending one whose request differs, as the 3 s timer's settled=1 does during a skip (#289).
     try{
@@ -1351,11 +1423,12 @@ async function play(){
     }catch(error){
       if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
-      if(!trackWait?.shown) status('Could not load the queue · Retrying…');
+      if(!trackWait?.shown&&!handoff) status('Could not load the queue · Retrying…');
       retryPlay(); return;
     }
   }
   if(version!==playVersion||!LIVE.alive()) return;
+  if(handoff&&!q.length&&!exploratoryChoice(cur)){ retryPlay(); return }   // nothing yet: the track left plays on
   endTrackWait();
   cur=q.shift()??exploratoryChoice(cur); maxPos=0; dwell=0; lastPos=null; halfskip=false;
   clearTimeout(gate); $('startbtn').hidden=true; W=null; $('why').textContent='—'; $('platform-feedback').textContent='';
@@ -1370,8 +1443,10 @@ async function play(){
     retryPlay(); return;
   }
   picked.add(queueKey(cur));
+  // A replay of the track left restarts its own file, so that track stops here.
+  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
   nameSilence();
-  showTrack();
+  if(!handoff) showTrack();   // the track left by a skip stays on show until this one sounds (switchOver)
   started=false; started_=false;
   if(PREVIEW){ showQueue(); return }
   X=B.local;
@@ -1379,11 +1454,17 @@ async function play(){
   if(!altxGesture){ refill(); refreshDev() }
   // A track that is shown and not heard says so soon; a prepared file starts long before this, so nothing flickers.
   // The line is about this track only: not once it has sounded, and not after the listener has left it.
-  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status('Waiting for audio…') },AUDIO_WAIT_NOTICE_MS);
+  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status(handoff?NOT_READY:'Waiting for audio…') },AUDIO_WAIT_NOTICE_MS);
   watchStuck(version); }
 function nextTrack(kind,tentative=false){
   if(emergencyPaused) return;
+  // A skip already waits for the next track to sound: it stays the one switch, and a track named for it is not left
+  // unheard (issue #100).
+  if(handoff&&kind!=='end') return;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
+  // A skip keeps the track that sounds playing until the next one sounds (issue #100); a track that ended, or one that
+  // was never heard, has nothing to keep.
+  if(kind!=='end'&&X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended) return handOff(tentative?'alt_x':kind);
   openSilence(tentative?'alt_x':kind);
   // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
   X?.pause(); return play(); }
@@ -1402,7 +1483,8 @@ function beginAltxTransition(){
   showQueue();
 }
 function finishAltxTransition(){
-  if(!altxTransition?.outgoing||!cur||cur===altxTransition.outgoing) return;
+  const shown=shownTrack();   // the new track comes on show when it sounds (issue #100)
+  if(!altxTransition?.outgoing||!shown||shown===altxTransition.outgoing) return;
   const {animation}=altxTransition;
   cancelAltxTransition();
   if(animation) altxTransition={animation:$('queue-plot').animate(
@@ -1414,6 +1496,9 @@ function finishAltxTransition(){
 function commitAltx(beacon=false){
   const g=altxGesture; if(!g) return;
   clearTimeout(g.timer); altxGesture=null;
+  // The plot dims while the gesture is pending. A skip whose next track has not sounded keeps the track left on show
+  // (issue #100): the dim ends here, and the next track still slides in when it sounds (finishAltxTransition).
+  if(handoff) altxTransition?.animation?.cancel();
   if(beacon&&GUEST) return;
   const send=data=>{ if(data) return beacon ? navigator.sendBeacon('/api/event',JSON.stringify(data)) : sendEvent(data) };
   send(g.oldEvent);
@@ -1425,20 +1510,27 @@ function restoreAltx(){
   const g=altxGesture; if(!g) return;
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
+  const s=g.snapshot, going=handoff?.track===s.cur;   // going: the track never stopped sounding (issue #100)
   // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
-  ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait(); X?.pause();
-  openSilence('undo');
-  const s=g.snapshot;
+  ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait();
+  if(going){ handoff=null; if(X?.audio!==s.audio) X?.pause() }   // a named next track stops loading
+  else{ X?.pause(); openSilence('undo') }
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
   previewNext=s.previewNext;
   if(!exploration||queueVisible()) appendQueue([preview?.queue_id<0?null:preview,...tail]);
-  dwell=s.dwell; halfskip=true; lastPos=null;
+  dwell=s.dwell; halfskip=going?s.halfskip:true; lastPos=null;
   const target=s.pos+0.3*Math.max(0,s.dur-s.pos);
-  maxPos=Math.max(s.maxPos,target); started=s.started; started_=s.started_;
-  W=s.why; showTrack(true);
+  maxPos=going?s.maxPos:Math.max(s.maxPos,target); started=s.started; started_=s.started_;
+  W=s.why; if(!handoff) showTrack(true);
   primeQueue(); showQueue();
   if(X===B.local){ X.audio=s.audio; audibleTime=s.audibleTime }
+  if(going){
+    // It goes on where it is, its clock runs again, and nothing jumps.
+    X?.play(); if(audibleTime){ audibleTime.running=true; audibleTime.resume() }
+    $('player-shell').dataset.playing='true'; showQueueLine(); updateTransport();
+    return;
+  }
   nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
   if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
@@ -1447,7 +1539,7 @@ function restoreAltx(){
 function altx(){
   if(emergencyPaused) return;
   if(altxGesture){ restoreAltx(); return }
-  if(!cur) return;
+  if(!cur||handoff) return;   // a skip already waits for the next track to sound (issue #100)
   const oldEvent=eventData('early',true);
   oldEvent.manual_switch=true;
   notice('');
@@ -1459,7 +1551,7 @@ function altx(){
   return nextTrack('early',true);
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
-  if(trackWait||trackLeft) return;   // no track is on show: the one that was left is not started again
+  if(trackWait||trackLeft||handoff) return;   // no track is on show, or it is the one just skipped (#100): nothing starts
   if(!started||X?.audio?.paused){ started=false; X?.play(); return } notice(''); ev('like'); callBlock('algo-panel','recheckSoon'); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
@@ -1467,11 +1559,12 @@ function startUp(){
   play(); }
 function startClocks(){
   setInterval(()=>{ if(!X||!started_) return; const p=X.pos(); maxPos=Math.max(maxPos,p);
-    if(lastPos!==null && p>lastPos && p-lastPos<2.5) dwell+=p-lastPos;  // real listening, not a seek jump
+    // Real listening: not a seek jump, nor a skipped track that plays on (issue #100).
+    if(lastPos!==null && p>lastPos && p-lastPos<2.5 && !handoff) dwell+=p-lastPos;
     lastPos=p; updateTransport() },1000);
   if(!PREVIEW) poll(); }
 function updateTransport(){
-  const p=shownTrack()&&X?X.pos():0, d=shownTrack()&&X?X.dur():0;
+  const shown=shownTrack()&&shownPlayback(), p=shown?shown.pos():0, d=shown?shown.dur():0;
   $('elapsed').textContent=formatClock(p); $('duration').textContent=d>0?formatClock(d):'—';
   renderPlaybackProgress(p,d);
   updateChartProgress();
@@ -1496,7 +1589,7 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
-  ++playVersion; stopRetry(); clearTimeout(gate); takeOverTrackWait(); closeSilence('yielded');
+  ++playVersion; stopRetry(); clearTimeout(gate); dropHandoff(); takeOverTrackWait(); closeSilence('yielded');
   X?.pause();
   $('startbtn').hidden=!X?.audio;
   status('Playing in another window · This window is paused');
@@ -1505,7 +1598,7 @@ async function yieldIfAnotherPlays(){
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
       else if(c.cmd==='altx') altx(); else if(c.cmd==='altc') like();
-      else if(c.cmd==='volup') volumeKey();
+      else if(c.cmd==='volup') volumeUp();
       else if(c.cmd==='yield') yieldToActivePage().catch(()=>{ /* Keep playing if the owner cannot be confirmed. */ });
       else if(c.cmd==='next') nextTrack('early');
       else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
@@ -1519,165 +1612,224 @@ async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
-/* ---- volume flow (dev/volume-flow.md; the owner 2026-12-08, three rules) ----
-   What the listener hears is the Windows volume plus the player's gain, both in decibels (Windows' own taper).
-   1. The player's gain always falls, far too slowly to hear (the drain, M44), yet noticeably over an hour.
-   2. With the Windows volume the listener sets the player's maximum: once they are done (SETTLE_MS without a change)
-      what they hear is their own level (ceilingDb, "100% for us"). A raise is a like.
-   3. Then the player slowly, unheard, brings Windows back to 50% (WINDOWS_HOME; the owner is not sure of 50), from above
-      or below, adjusting its own gain by exactly what each Windows step gave (moveStep), so only the drain is heard.
-      The gain smooths Windows' coarse steps.
-   4. The volume key adds a third of what is left up to their level.
-   The gain survives a restart (localStorage), so a new run never starts louder than the last one. */
-let volumeSetting=false;
-const RAISE_DB=0.5, GAIN_FLOOR_DB=-40, SETTLE_MS=4000, MOVE_STEP_DB=0.5, MOVE_EVERY_MS=2000, WINDOWS_HOME=50;
-const DRAIN_DB=20*Math.log10(0.995);   // -0.04 dB a step: far below what an ear notices
-/* M44: the more often the listener raises volume, the slower the hidden gain drains; the rarer, the faster.
-   No raise in the last 10 minutes -> one step every 10 s; each recent raise adds 10 s, up to 2 min. */
-const DRAIN_MIN_MS=10000, DRAIN_MAX_MS=120000, RAISE_WINDOW_MS=600000;
-const VOLUME_STORE='adhd-player.volume-flow';
-let raiseTimes=[], lastDrainAt=Date.now();
-let gainDb=0, lastDb=null;            // lastDb: the Windows volume last seen or set, in dB
-let ceilingDb=null;                   // the listener's own level: what was heard when they last set Windows
-let handAt=0, handStartDb=null;       // the listener's current gesture on the Windows volume
-let lastMoveAt=0, moveStuck=0;   // a Windows step too small for the device's own steps grows next time
-try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null');
-  if(s&&Number.isFinite(s.gainDb)) gainDb=Math.max(GAIN_FLOOR_DB,Math.min(0,s.gainDb));
-  if(s&&Number.isFinite(s.ceilingDb)) ceilingDb=s.ceilingDb }catch(e){}
-function saveVolumeFlow(){
-  try{ globalThis.localStorage?.setItem(VOLUME_STORE,JSON.stringify({gainDb,ceilingDb})) }catch(e){}
+/* ---- volume (dev/volume-flow.md, ADR-0009) ----
+   What the listener hears is the Windows volume plus the player's gain, both in decibels. The worker's volume owner
+   (volume/owner.py) decides every move with the rules of volume/flow.py and is the only writer of the Windows volume.
+   This block plays the gain the owner publishes on every prepared file, tells the owner what sounds and where in the
+   track (the report), keeps the owner's values in localStorage for the next run and for an older page, and draws the
+   scale. It sets no Windows volume and keeps no copy of the rules.
+   Against an older worker (the state route answers 404) the page plays its stored gain, and a tap raises the gain
+   alone toward the stored level, never Windows (compatibility). A guest plays the gain it was handed or the stored one
+   and never changes it; a preview takes no part. */
+const VOLUME_STORE='adhd-player.volume-flow';   // never renamed: the next run and an older page read it
+const VOLUME_PROTOCOL=2;                        // volume/owner.py PROTOCOL: the owner leads a page that speaks it
+const VOLUME_GEN=Math.random().toString(36).slice(2,10)||'g';   // this run of the page code: each generation draws its own
+const WINDOWS_HOME=50, GAIN_FLOOR_DB=-40, AT_LEVEL_DB=0.05;      // volume/flow.py's: the scale's 50% mark, the gain's floor, "at your level"
+let volumeState=null, volumeToken='';     // the owner's last published state, and its token for the long poll
+let volumeCompat=false, compatWindows=null;   // an older worker: no owner; the Windows volume as GET /api/volume said
+let soundingTrack=null;                   // {videoId, queue_id, audio, waiting}: the track whose audio sounds (#319)
+let reportBusy=false, reportAgain=false;  // one report in flight; later ones make one more after it
+// Every volume request goes through here (the page tests answer them apart from the other requests).
+function volumeApi(path,body){ return api(path,body) }
+function readVolumeStore(){
+  try{ const s=JSON.parse(globalThis.localStorage?.getItem(VOLUME_STORE)||'null'); return s&&typeof s==='object'&&!Array.isArray(s)?s:null }
+  catch(e){ return null }
 }
-function drainInterval(now=Date.now()){
-  raiseTimes=raiseTimes.filter(t=>now-t<RAISE_WINDOW_MS);
-  return Math.min(DRAIN_MAX_MS, DRAIN_MIN_MS*(1+raiseTimes.length));
+function writeVolumeStore(s){
+  try{ const text=JSON.stringify(s); if(globalThis.localStorage?.getItem(VOLUME_STORE)!==text) globalThis.localStorage?.setItem(VOLUME_STORE,text) }catch(e){}
 }
-function noteVolumeRaise(now=Date.now()){ raiseTimes.push(now); }
-function drainTick(now=Date.now()){
-  if(now-lastDrainAt<drainInterval(now)) return false;
-  lastDrainAt=now; gainDb=Math.max(GAIN_FLOOR_DB, gainDb+DRAIN_DB); applyGain(); saveVolumeFlow(); return true;
+// The level the store holds for its device, or the older single level.
+function storedLevel(s){ const own=s?.levels?.[s?.deviceId]; return Number.isFinite(own)?own:Number.isFinite(s?.ceilingDb)?s.ceilingDb:null }
+const clampGain=db=>Math.max(GAIN_FLOOR_DB,Math.min(0,db));
+// Never louder than the last run (dev/SPEC.md V6): the handed-over gain, else the stored one, else full gain. A guest
+// too: nobody leads it, so it keeps that gain (dev/SPEC.md V9).
+function initialGain(){
+  if(Number.isFinite(LIVE.prev?.gainDb)) return clampGain(LIVE.prev.gainDb);
+  const s=readVolumeStore();
+  return Number.isFinite(s?.gainDb)?clampGain(s.gainDb):0;
 }
+let gainDb=initialGain();   // the gain the page plays
 function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
-// Every prepared file plays at the gain, so the next track starts at the same level.
-function applyGain(){ const v=gainLinear(); for(const a of B.local.files.values()) a.volume=v; renderVolume(); }
+// Every prepared file plays at the gain, so the next track starts at the same level. A changed gain is reported at
+// once: the owner's up step waits until the page says it plays the lower gain.
+function applyGain(db=gainDb){
+  if(!Number.isFinite(db)) return;
+  const was=gainDb; gainDb=clampGain(db);
+  const v=gainLinear(); for(const a of B.local.files.values()) a.volume=v;
+  renderVolume();
+  if(Math.abs(gainDb-was)>0.001) reportVolume();
+}
 // The scale along the bottom edge: what is heard (bright) inside the Windows volume (muted), the listener's own level
 // and the 50% the Windows volume returns to; not draggable.
 { const home=$('volume-home'); if(home) home.style.left=WINDOWS_HOME+'%'; }
+function volumeView(){
+  if(volumeState&&!volumeCompat) return {pct:volumeState.windowsPct, db:volumeState.windowsDb, level:volumeState.levelDb};
+  return {pct:compatWindows?.volume, db:compatWindows?.db, level:storedLevel(readVolumeStore())};
+}
 function renderVolume(){
-  const box=$('volume-meter'); if(!box||!Number.isFinite(lastLevel)||lastDb===null) return;
-  const heard=lastLevel*gainLinear();   // on the Windows axis
+  const box=$('volume-meter'); if(!box) return;
+  const {pct,db,level}=volumeView();
+  if(PREVIEW||!Number.isFinite(pct)||!Number.isFinite(db)){ box.hidden=true; return }   // no system volume to show
   box.hidden=false;
-  $('volume-windows').style.width=lastLevel+'%';
-  $('volume-ours').style.width=lastLevel+'%';
+  $('volume-windows').style.width=+pct.toFixed(2)+'%';
+  $('volume-ours').style.width=+pct.toFixed(2)+'%';
   $('volume-heard').style.width=(gainLinear()*100).toFixed(1)+'%';
   const mine=$('volume-mine');
-  if(ceilingDb!==null){ mine.hidden=false; mine.style.left=Math.min(100,lastLevel*Math.pow(10,(ceilingDb-lastDb)/20)).toFixed(1)+'%' }
-  box.setAttribute('aria-valuenow',String(Math.round(heard)));
+  if(Number.isFinite(level)){ mine.hidden=false; mine.style.left=Math.min(100,pct*Math.pow(10,(level-db)/20)).toFixed(1)+'%' }
+  else mine.hidden=true;
+  box.setAttribute('aria-valuenow',String(Math.round(pct*gainLinear())));
 }
-let lastLevel=null;   // the Windows volume in percent, for the feedback record
-// A raise is recorded with the second within the track and the queue occurrence, to find the strong moments later.
-function volumeFeedback(){ api('/api/volume-event',{level:lastLevel, direction:'up', videoId:cur?.videoId||'',
-  pos:Number.isFinite(X?.pos?.())?Math.round(X.pos()*1000)/1000:null, queue_id:cur?.queue_id??null}).catch(()=>{}) }
-async function setSystem(body){
-  volumeSetting=true;
-  try{ const r=await api('/api/volume',{...body, silent:true});
-    if(Number.isFinite(r?.db)) lastDb=r.db; if(Number.isFinite(r?.volume)) lastLevel=r.volume; return r }
-  finally{ volumeSetting=false }
+// The track that sounds (#319): set when its audio fires 'playing', so during a skip's hand-off it is the skipped
+// track that still sounds, or nothing, never the next one the page has named but not yet played. A raise likes it.
+function volumeAudio(a,videoId,what){
+  if(what==='playing'){
+    const queue_id=cur?.videoId===videoId?cur.queue_id:soundingTrack?.videoId===videoId?soundingTrack.queue_id:null;
+    soundingTrack={videoId,queue_id,audio:a,waiting:false};
+  }else if(soundingTrack?.audio!==a) return;
+  else if(what==='waiting') soundingTrack.waiting=true;
+  else if(what==='gone') soundingTrack=null;
+  reportVolume();
 }
-// The listener moved the Windows volume (seen by the poll, or set by the volume key).
-function handMoved(db, now=Date.now()){
-  if(handStartDb===null) handStartDb=lastDb;
-  if(db>lastDb+0.01){ noteVolumeRaise(now); volumeFeedback() }
-  handAt=now; lastDb=db;
+function volumeMoment(){
+  const t=soundingTrack, a=t?.audio; if(!a) return null;
+  const pos=a.currentTime, q=t.queue_id;
+  return {videoId:String(t.videoId??'').slice(0,200), queue_id:Number.isInteger(q)||(typeof q==='string'&&q.length<=80)?q:null,
+    pos:Number.isFinite(pos)&&pos>=0?Math.round(pos*1000)/1000:null, at:Date.now(), playing:!a.paused&&!a.ended&&!t.waiting};
 }
-// The gesture is over: decide what the player quietly does next (rules 2 and 3).
-function handSettled(){
-  handStartDb=null;
-  ceilingDb=lastDb+gainDb;   // what they hear now is their level
+function volumeSounding(moment=volumeMoment()){ return !emergencyPaused&&moment?.playing===true }
+function volumeReport(){
+  const moment=volumeMoment();
+  return {pid:PID, gen:VOLUME_GEN, protocol:VOLUME_PROTOCOL, sounding:volumeSounding(moment), appliedGainDb:gainDb, moment, store:readVolumeStore()};
 }
-/* One quiet step of Windows toward 50% (The owner 2026-12-08: the listener sets the player's maximum with the Windows
-   volume; the player accepts it and then slowly, unheard, brings Windows back to 50%, adjusting its own gain).
-   Down: Windows first, then the gain up by exactly what Windows gave. Up: the gain down first, then Windows, then
-   the gain back by whatever Windows did not give. Either way a step can only dip for a moment, never get louder.
-   The gain cannot go above 0 dB, so a loud level keeps Windows higher until the drain makes room. */
-async function moveStep(now=Date.now()){
-  if(volumeSetting||lastDb===null||!Number.isFinite(lastLevel)||now-lastMoveAt<MOVE_EVERY_MS) return false;
-  // At the very bottom the listener wants silence: Windows 0% is silent, which no gain can match, so leave it.
-  if(lastLevel<2) return false;
-  const off=lastLevel-WINDOWS_HOME;
-  if(Math.abs(off)<=1) return false;
-  const before=lastDb, size=MOVE_STEP_DB*(1+moveStuck);
-  if(off>0){
-    const want=Math.min(size,-gainDb);                   // the gain can rise at most to 0 dB
-    if(want<0.01) return false;
-    lastMoveAt=now;
-    await setSystem({db:before-want});
-    const took=Math.max(0,before-lastDb);
-    moveStuck=took<0.01?Math.min(5,moveStuck+1):0;
-    gainDb=Math.min(0,gainDb+took);
-  } else {
-    const want=Math.min(size,gainDb-GAIN_FLOOR_DB);
-    if(want<0.01) return false;
-    lastMoveAt=now;
-    gainDb-=want; applyGain();
-    await setSystem({db:before+want});
-    const gave=Math.max(0,lastDb-before);
-    moveStuck=gave<0.01?Math.min(5,moveStuck+1):0;
-    gainDb=Math.min(0,gainDb+Math.max(0,want-gave));
-  }
-  applyGain(); saveVolumeFlow(); renderVolume();
-  return true;
+// On a change of what sounds, after a new gain, at the start and every 5 s while the music sounds.
+async function reportVolume(){
+  if(GUEST||PREVIEW||!LIVE.alive()||volumeCompat) return;
+  if(reportBusy){ reportAgain=true; return }
+  reportBusy=true; reportAgain=false;
+  try{ await volumeApi('/api/volume/page',volumeReport()) }
+  catch(e){ if(String(e?.message)==='HTTP 404'){ volumeCompat=true; renderVolume() } }   // an older worker: no owner
+  finally{ reportBusy=false; if(reportAgain) reportVolume() }
 }
-// The volume key (Alt+C rule, the owner 2026-12-08): each tap adds a third of what is left up to the listener's own level,
-// the last one they set in Windows (ceilingDb, "100% for us"). The gain rises first; only what it cannot hold goes
-// to Windows. A tap is a like but never sets a new level; above their level is the boost (M60).
-async function volumeKey(){
-  if(GUEST||volumeSetting||lastDb===null||ceilingDb===null) return false;
-  const heard=lastDb+gainDb;
-  if(heard>ceilingDb-0.05) return false;
-  const r=Math.pow(10,(heard-ceilingDb)/20);
-  const up=Math.min(ceilingDb-heard, ceilingDb+20*Math.log10(r+(1-r)/3)-heard);
-  const toGain=Math.min(up,-gainDb), toWindows=up-toGain;
-  if(toWindows>0.01) await setSystem({db:lastDb+toWindows});
-  gainDb=Math.min(0,gainDb+toGain); applyGain();
-  noteVolumeRaise(); volumeFeedback(); saveVolumeFlow(); renderVolume();
-  return true;
+// LIVE.handover: this generation stops playing the owner's gain. The owner keeps leading, with no change of its own,
+// until the next one reports (1 s at most), then settles an open gesture of the listener's hand, so nothing they set
+// is lost.
+function sendVolumeLeaving(){
+  if(GUEST||PREVIEW||volumeCompat||!LIVE.alive()) return;
+  volumeApi('/api/volume/page',{...volumeReport(),leaving:true}).catch(()=>{});
 }
-async function pollVolume(now=Date.now(),seen=null){
-  if(GUEST||volumeSetting||!LIVE.alive()) return;
-  try{
-    const data=seen||await api('/api/volume');
-    if(!LIVE.alive()) return;   // the gain of the shared files belongs to the newer page now
-    const db=data?.db;
-    if(!Number.isFinite(db)||volumeSetting) return;
-    if(Number.isFinite(data.volume)) lastLevel=data.volume;
-    if(lastDb===null){ lastDb=db; if(ceilingDb===null||ceilingDb<db+gainDb) ceilingDb=db+gainDb; applyGain() }
-    else if(Math.abs(db-lastDb)>0.01) handMoved(db,now);
-    if(handStartDb!==null&&now-handAt>=SETTLE_MS) handSettled();
-    if(handStartDb===null) await moveStep(now);
-    renderVolume();
-  }catch(e){}
-}
-// The owner 2026-12-07: the listener never sets volume in the page (keys and Windows do); no slider.
-// The owner 2026-12-08: the Windows bar mirrors the real volume at once. The worker holds this request until the
-// volume differs from what the page saw, so a hand change shows within a few tens of milliseconds.
-async function watchVolume(){
+function volumeHeartbeat(){ if(!LIVE.alive()) return; if(volumeSounding()) reportVolume(); setTimeout(volumeHeartbeat,5000) }
+const volumeRest=ms=>new Promise(r=>setTimeout(r,ms));
+// The owner holds this request until its state changes (10 s at most), so a change shows at once (dev/SPEC.md H5).
+async function watchVolumeState(){
   while(LIVE.alive()){
-    let data=null;
-    try{ data=await api('/api/volume-wait?db='+(lastDb??'')) }catch(e){}
-    if(Number.isFinite(data?.db)){ await pollVolume(Date.now(),data);
-      if(Math.abs(data.db-(lastDb??data.db))>0.01) await new Promise(r=>setTimeout(r,50)) }   // our own change in flight
-    else await new Promise(r=>setTimeout(r,3000));
+    let s;
+    try{ s=await volumeApi('/api/volume/state?token='+encodeURIComponent(volumeToken)) }
+    catch(e){
+      const why=String(e?.message??e);
+      if(why==='replaced by a newer page') return;
+      if(why==='HTTP 404'){ volumeCompat=true; await compatLook(); await volumeRest(5000) }   // an older worker
+      else await volumeRest(3000);
+      continue;
+    }
+    if(!takeVolumeState(s)) await volumeRest(3000);
   }
 }
-if(!GUEST){ pollVolume(); setInterval(pollVolume,1000); setInterval(()=>drainTick(), 2000); watchVolume(); }
+function takeVolumeState(s){
+  if(!LIVE.alive()||!s||typeof s!=='object'||typeof s.token!=='string') return false;   // a retired generation, or no state
+  const fresh=volumeCompat||s.token.split('-')[0]!==volumeToken.split('-')[0];   // a new owner: the worker (re)started
+  volumeToken=s.token; volumeState=s; volumeCompat=false;
+  // A gain the owner leads with is played even when another window leads: a paused window stays at the same gain.
+  if(s.lead&&Number.isFinite(s.gainDb)) applyGain(s.gainDb);
+  storeVolumeState(s);
+  renderVolume();
+  if(fresh) reportVolume();   // it leads from this page's report, without waiting for the heartbeat
+  return true;
+}
+// Only the page the owner leads, or led last while it follows (the levels a gesture settled at the swap), writes the
+// store: a fresh worker or another window never overwrites the levels.
+function storeVolumeState(s){
+  if(GUEST||PREVIEW||!(s.leadPid===PID||(!s.lead&&s.lastLeadPid===PID))) return;
+  const finite=v=>Number.isFinite(v)?v:null;
+  writeVolumeStore({gainDb, ceilingDb:finite(s.levelDb), levels:s.levels&&typeof s.levels==='object'?s.levels:{},
+    raiseTimes:Array.isArray(s.raiseTimes)?s.raiseTimes.filter(Number.isFinite):[], lastDrainAt:finite(s.lastDrainAt),
+    windowsDb:finite(s.windowsDb), deviceId:typeof s.deviceId==='string'?s.deviceId:null});
+}
+async function compatLook(){
+  try{ const w=await volumeApi('/api/volume'); if(LIVE.alive()&&w&&typeof w==='object'){ compatWindows={volume:w.volume,db:w.db}; renderVolume() } }
+  catch(e){}
+}
+// A tap that the owner does not answer itself: an older worker, or a new owner that follows this page before its first
+// report. The gain alone rises by a third of what is left up to the level, never Windows and never past the level.
+async function compatVolup(){
+  if(!volumeSounding()) return false;
+  const owner=volumeState&&!volumeCompat;
+  if(!owner) await compatLook();
+  const w=owner?{volume:volumeState.windowsPct, db:volumeState.windowsDb}:compatWindows;
+  const level=owner&&Number.isFinite(volumeState.levelDb)?volumeState.levelDb:storedLevel(readVolumeStore());
+  const moment=volumeMoment();
+  if(!LIVE.alive()||!moment||!Number.isFinite(level)||!Number.isFinite(w?.db)) return false;
+  const heard=w.db+gainDb;
+  if(heard>=level-AT_LEVEL_DB) return false;   // at their level
+  const r=Math.pow(10,(heard-level)/20), up=Math.min(level-heard, level+20*Math.log10(r+(1-r)/3)-heard);
+  applyGain(gainDb+Math.min(up,-gainDb));
+  volumeApi('/api/volume-event',{level:Number.isFinite(w.volume)?Math.round(w.volume):null, direction:'up',
+    videoId:moment.videoId, pos:moment.pos, queue_id:moment.queue_id}).catch(()=>{});
+  return true;
+}
+function volumeUp(){
+  if(GUEST||PREVIEW) return false;
+  if(volumeState?.lead&&!volumeCompat) return false;   // the owner leads and answers taps itself: one sent here is a race
+  return compatVolup();
+}
+// The volume part of LIVE.handover: the state for the next generation, and what an older page (before the owner)
+// adopts to run its own flow: gainDb, lastDb, ceilingDb, raiseTimes and lastDrainAt.
+function volumeHandover(){
+  const view=volumeView(), s=readVolumeStore();
+  const times=volumeState?.raiseTimes??s?.raiseTimes, drained=volumeState?.lastDrainAt??s?.lastDrainAt;
+  return {volumeState, volumeToken, soundingTrack, volumeCompat, compatWindows, gainDb,
+    lastDb:Number.isFinite(view.db)?view.db:null, ceilingDb:Number.isFinite(view.level)?view.level:null,
+    raiseTimes:Array.isArray(times)?times.filter(Number.isFinite):[], lastDrainAt:Number.isFinite(drained)?drained:Date.now()};
+}
+// liveAdopt, once the files are this generation's. A page from before the owner hands over its own flow's values:
+// they are newer than the store, so they go into it, and the first report brings them to the owner. Its sounding
+// track is the audio it plays, once that has started: a named track whose audio has not come yet is not paused
+// either (issue #98), and the older page's `started` tells them apart.
+function adoptVolume(s){
+  gainDb=Number.isFinite(s.gainDb)?clampGain(s.gainDb):0;   // a page from before the volume flow played at full gain
+  if('volumeState' in s){
+    volumeState=s.volumeState??null; volumeToken=typeof s.volumeToken==='string'?s.volumeToken:'';
+    soundingTrack=s.soundingTrack??null; volumeCompat=!!s.volumeCompat; compatWindows=s.compatWindows??null;
+  }else{
+    const a=s.audio, videoId=[...B.local.files].find(([,file])=>file===a)?.[0];
+    if(a&&videoId!=null&&!a.paused&&!a.ended&&s.started!==false) soundingTrack={videoId, queue_id:cur?.videoId===videoId?cur.queue_id:null, audio:a, waiting:false};
+    if(!GUEST&&!PREVIEW) mergeOlderVolume(s);
+  }
+  applyGain(gainDb);
+}
+function mergeOlderVolume(s){
+  const store=readVolumeStore()??{}, merged={...store};
+  if(Number.isFinite(s.ceilingDb)&&s.ceilingDb!==store.ceilingDb){
+    // The older page set a level the store does not have: it stands for this device, not the stored one's entry.
+    merged.ceilingDb=s.ceilingDb;
+    if(merged.levels&&typeof merged.levels==='object'&&typeof store.deviceId==='string'){ merged.levels={...merged.levels}; delete merged.levels[store.deviceId] }
+  }
+  if(Array.isArray(s.raiseTimes)) merged.raiseTimes=s.raiseTimes.filter(Number.isFinite);
+  if(Number.isFinite(s.lastDrainAt)) merged.lastDrainAt=s.lastDrainAt;
+  if(Number.isFinite(s.gainDb)) merged.gainDb=clampGain(s.gainDb);
+  writeVolumeStore(merged);
+}
+// After liveAdopt (the end of the page code): the long poll, the first report of this generation and the heartbeat.
+function startVolume(){
+  if(GUEST||PREVIEW) return;
+  renderVolume(); watchVolumeState(); reportVolume(); setTimeout(volumeHeartbeat,5000);
+}
 /* ---- live UI handover (M58): the state the next generation of this code takes over ---- */
 LIVE.handover=()=>{
-  // Finish the gesture first, and a volume step on its way: the step's answer and what the page does with it come
-  // back together, and a newer page that saw only half of it would take the player's own step for the listener's hand.
-  // The host tries again a second later.
-  if(altxGesture||altxTransition||volumeSetting) return null;
+  // Finish the gesture first: the host tries again a second later. So it does while a skip waits for the next track
+  // to sound (issue #100): the track left plays on meanwhile, and only one generation may stop it.
+  if(altxGesture||altxTransition||handoff) return null;
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
-  return {PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
+  const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
     moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
@@ -1686,30 +1838,29 @@ LIVE.handover=()=>{
     startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
     putBack:[...putBack],
     silence:silence&&{...silence},   // a copy: the older code that is still finishing must not change it
-    raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
+    ...volumeHandover(),status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
+  sendVolumeLeaving();   // the owner keeps leading, changing nothing itself, until the newer page's hello (1 s at most)
+  return handed;
 };
 function liveAdopt(s){
   // A page from before issue #193 also hands over P, devForced, N and selectionLabSignature, and one from before
   // issue #197 hands over LIM: nothing reads them now.
   ({q,cur,maxPos,picked,started,dwell,lastPos,halfskip,selection,exploration,previewNext,guestCatalog,
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
-    emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
+    emergencyPaused,emergencyResume,started_,playVersion}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;
   // The silence the listener hears goes on across the swap; a page from before issue #287 hands none over.
   silence=s.silence&&!GUEST&&!PREVIEW?{...s.silence}:null;
-  // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
-  if(!Number.isFinite(gainDb)) gainDb=0;
-  if(!Number.isFinite(lastDb)) lastDb=null;
-  if(!Number.isFinite(ceilingDb)) ceilingDb=null;
   s.guestFailed.forEach(v=>guestFailed.add(v)); s.moodTracks.forEach(([k,v])=>moodTracks.set(k,v));
   moodReactions.push(...s.moodReactions);
   Object.assign(B.local,{files:s.files,audio:s.audio,generation:s.generation,startSeek:s.startSeek});
   for(const [id,a] of B.local.files) B.local.wire(a,id);
+  adoptVolume(s);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
@@ -1742,6 +1893,7 @@ function liveAdopt(s){
   else resume();
 }
 if(LIVE.prev) liveAdopt(LIVE.prev);
+startVolume();
 applyMode();
 </script>
 </body>

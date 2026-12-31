@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """The background worker: one long-running, hidden, single-instance process.
 
-It serves the player (server.py on 127.0.0.1:8791), keeps the keys running, and starts every background job as a
-thread: audio reserve, catalogue, Jev labels, source feeds, the recommendation archive, opening analysis. Then it
-loops forever over small upkeep steps (taste fingerprints, re-assessing older pool tracks with rules/, release types,
-style fingerprints), each pass yielding while a player page is open (music.preparation_allowed).
+It owns the Windows volume (volume/owner.py), serves the player (server.py on 127.0.0.1:8791), keeps the keys running,
+and starts every background job as a thread: audio reserve, catalogue, Jev labels, source feeds, the recommendation
+archive, opening analysis. Then it loops forever over small upkeep steps (taste fingerprints, re-assessing older pool
+tracks with rules/, release types, style fingerprints), each pass yielding while a player page is open
+(music.preparation_allowed).
 
 Started as `music.py worker` (Task Scheduler, the exe, updates.py) or `music.py ensure-worker`; `music.py player`
 starts it in the background when it is not running.
@@ -63,8 +64,20 @@ def _thread(target, name=None, args=()):
     threading.Thread(target=target, args=args, name=name, daemon=True).start()
 
 
+def _start_volume_owner():
+    """The one owner of the Windows volume (volume/owner.py, ADR-0009), before the server, so the volume routes find
+    it from the first request. Off Windows it runs without a system volume. If it cannot start, the player plays on
+    and the old volume routes answer as they did before it."""
+    try:
+        from volume import owner
+        owner.start(music.HERE)
+    except Exception as e:
+        music.log(f"worker: volume owner failed to start: {str(e)[:200]}")
+
+
 def _start_background_jobs(started):
-    """The server first (24.11: serve cached files and commands before the model warms up), then the jobs.
+    """The volume owner and the server first (24.11: serve cached files and commands before the model warms up), then
+    the jobs.
 
     `started` is the process start on time.monotonic(): "worker up" in the first-sound log line counts from it, so
     the figure includes the database preparation before the server (#89)."""
@@ -77,6 +90,7 @@ def _start_background_jobs(started):
     import retention
     import server
     import sources
+    _start_volume_owner()
     server.WORKER_STARTED = started
     _thread(server.serve, args=(server.open_server(),))
     _thread(retention.warm_source_history, 'music-source-history', (music.DB,))   # the first /api/next reads it (#83)

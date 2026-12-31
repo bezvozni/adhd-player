@@ -65,21 +65,60 @@ test.describe('the replaced page code', () => {
     await player.untilShown('status', 'Playing in another window · This window is paused');
   });
 
-  // The player moves the system volume in small steps by itself. A step on its way when the code is replaced must not
-  // look like the listener's hand to the newer page: that would be reported as a raise and change the listener's level.
-  test('a volume step of the player is not taken for the listener\'s hand', async ({ player, standin, page }) => {
-    standin.setWindows(30);                       // below the home level: the player raises the system volume itself
-    await player.open();
+  // The worker's volume owner leads the gain (#285). The replaced code tells it that it leaves, the newer code
+  // reports as a new generation of the same page, and the owner leads it with the gain it plays: nothing is heard
+  // change, and no page sets the system volume or reports a raise.
+  test('a page swap keeps the gain and the worker keeps leading', async ({ player, standin, page }) => {
+    await player.open({ stored: { gainDb: -12, ceilingDb: -20 } });
     await player.untilHeard('amber');
+    await until('the worker leads the page', () => standin.owner.lead);
+    const before = (await player.sound()).volume;
+    expect(before, 'the stored gain is heard').toBeCloseTo(10 ** (-12 / 20), 3);
+    const first = standin.owner.reports.find((r) => !r.leaving);
     await hostKnowsVersion(standin);
-    standin.holdVolumeSet();
-    await until('a volume step is on its way', () => standin.held.volumeSet.length >= 1, 15_000);
     standin.editPage(nextVersion);
-    await page.waitForTimeout(1500);              // the host waits for the step before it swaps
-    await standin.releaseVolumeSet();
     await untilVersion(page, 2);
-    await page.waitForTimeout(2000);
+    await until('the newer code reports', () => standin.owner.reports.some((r) => !r.leaving && r.gen !== first.gen));
+    for (let i = 0; i < 10; i++) {
+      expect(Math.abs((await player.sound()).volume - before), 'the gain heard stays through the swap').toBeLessThanOrEqual(0.001);
+      await page.waitForTimeout(200);
+    }
+    const leaving = standin.owner.reports.filter((r) => r.leaving);
+    expect(leaving.map((r) => [r.pid, r.gen]), 'the replaced code says once that it leaves').toEqual([[first.pid, first.gen]]);
+    const newer = standin.owner.reports.filter((r) => !r.leaving && r.gen !== first.gen);
+    expect(newer.every((r) => r.pid === first.pid && r.protocol === 2), 'the newer code reports as the same page').toBe(true);
+    // The hello: the newer code reports at the end of its code, not with the 5 s heartbeat. The owner keeps leading
+    // only that long, and adopts it with the sounding it reports in one step (dev/volume-flow.md "A swap in place").
+    const at = (r) => standin.owner.arrived[standin.owner.reports.indexOf(r)];
+    expect(at(newer[0]) - at(leaving[0]), 'the newer code says hello within a second of the leaving').toBeLessThan(1000);
+    expect([newer[0].sounding, newer[0].moment?.videoId], 'and its hello says the handed track sounds').toEqual([true, 'amber']);
+    expect(newer.length > 0 && newer.every((r) => r.sounding && r.moment?.videoId === 'amber'),
+      'the newer code says the same track sounds on: it took over the track that sounds').toBe(true);
+    expect(standin.owner.lead && standin.owner.gen === newer[0].gen, 'the worker leads the newer code').toBe(true);
     expect(standin.asked.get('/api/volume-event') ?? 0, 'no raise is reported: the listener did not touch the volume').toBe(0);
+    expect(standin.asked.get('/api/volume') ?? 0, 'no page sets or reads the system volume itself').toBe(0);
+  });
+
+  // The worker keeps leading between the leaving and the hello, and a gain it publishes in that gap (a tap's, a return
+  // step's make-up) reaches the newer code: it plays that gain, and the worker leads it with it. Lost, the music
+  // would stay that much quieter, or the tap would raise nothing.
+  test('a gain the worker publishes between the leaving and the hello is heard after the swap', async ({ player, standin, page }) => {
+    await player.open({ stored: { gainDb: -12, ceilingDb: -6 } });
+    await player.untilHeard('amber');
+    await until('the worker leads the page', () => standin.owner.lead);
+    expect((await player.sound()).volume, 'the stored gain is heard').toBeCloseTo(10 ** (-12 / 20), 3);
+    const first = standin.owner.reports.find((r) => !r.leaving);
+    await hostKnowsVersion(standin);
+    standin.atLeaving = () => standin.setGain(-9);
+    standin.editPage(nextVersion);
+    await untilVersion(page, 2);
+    await until('the worker leads the newer code', () => standin.owner.lead && standin.owner.gen !== first.gen);
+    await expect.poll(async () => (await player.sound()).volume, { message: 'the newer code plays the gain published in the gap' })
+      .toBeCloseTo(10 ** (-9 / 20), 3);
+    expect(standin.owner.gainDb, 'and the worker leads it with that gain').toBe(-9);
+    expect(standin.owner.reports.filter((r) => r.leaving).length, 'the replaced code said once that it leaves').toBe(1);
+    await keepsPlaying(player, 'amber', 2);
+    expect((await player.sound()).volume, 'nothing takes it back').toBeCloseTo(10 ** (-9 / 20), 3);
   });
 
   // Issue #93, case 2, and issue #92: the old code waited for its first track when it was replaced. Its answer comes
@@ -135,8 +174,19 @@ test.describe('the page replaced while it waits for a track', () => {
   });
 
   for (const [how, leave] of [
-    ['after a track ended', (page) => page.evaluate(() => window.__ear.jump(182.5))],
-    ['after a skip', (page, standin) => standin.press('next')],
+    ['after a track ended', async (page) => { await page.evaluate(() => window.__ear.jump(182.5)) }],
+    // After a skip the skipped track plays on until the next one sounds (issue #100), and the page code is not replaced
+    // meanwhile: only one generation may stop that track. Once it has run out, the page waits as after a track ended.
+    ['after a skip', async (page, standin, player) => {
+      await standin.press('next');
+      await player.untilShown('status', 'Next track is not ready yet');
+      standin.editPage(nextVersion);
+      await page.waitForTimeout(2500);   // the host would have swapped by now
+      expect(await page.evaluate(() => playerLive.generations), 'no swap while the skipped track plays on').toBe(1);
+      await player.untilHeard('amber');
+      await page.evaluate(() => window.__ear.jump(182.5));
+      return true;   // the page code is edited already
+    }],
   ]) {
     test(how, async ({ player, standin, page }) => {
       standin.ready(1);
@@ -145,10 +195,10 @@ test.describe('the page replaced while it waits for a track', () => {
       await player.untilShown('buffer', 'Now playing');   // nothing prepared after "amber"
       await hostKnowsVersion(standin);
       standin.holdNext();
-      await leave(page, standin);
+      const edited = await leave(page, standin, player);
       await player.untilSilentFor(1);
       await until('the page waits for the worker', () => standin.held.next.length >= 1);
-      standin.editPage(nextVersion);
+      if (!edited) standin.editPage(nextVersion);
       await untilVersion(page, 2);
       // While the worker still says nothing, the newer page shows the wait and offers nothing to press.
       await player.untilShown('title', 'Picking the next track…');
@@ -159,6 +209,10 @@ test.describe('the page replaced while it waits for a track', () => {
       await standin.releaseNext();
       await player.untilHeard('basalt');
       await keepsPlaying(player, 'basalt', 3);
+      // "amber" is reported once as left. After a skip its later end is not a second report: the browser fires
+      // 'pause' and then 'ended' as it runs out, and the page must not take that for the end of a track heard to the end.
+      expect(standin.events.filter((e) => e.videoId === 'amber' && ['start', 'early', 'alt_x', 'end'].includes(e.kind)).map((e) => e.kind),
+        'amber is reported once as started and once as left').toEqual(['start', edited ? 'early' : 'end']);
     });
   }
 });
