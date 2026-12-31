@@ -12,7 +12,7 @@ export const LIMITS = {
   margin: 12,
   // Two texts lay over each other when their boxes share more than this many px in both directions.
   overlap: 2,
-  // A playing video may leave at most this share of its screen to bars around its picture (#376).
+  // A playing video may leave at most this share of its screen uncovered (#376, fixed by #380).
   bars: 0.02,
 };
 
@@ -151,9 +151,10 @@ export function readLayout(limits) {
   }
   // A text that is laid out but wholly outside what can be seen is gone, not cut: the window decides what to show.
 
-  // 5. Black bars of a video (#376): what of a playing video's screen its frame leaves uncovered. The large screen
-  // fits the whole 16:9 picture inside itself (ui/track-screens.js placeFrame), so a screen of another shape shows the
-  // dimmed poster around it as bars. (Bars inside a video's own picture cannot be seen from the page.)
+  // 5. Black bars of a video (#376): what of a playing video's screen its frame leaves uncovered, where the dimmed
+  // poster shows around the picture. Since #380 a frame covers its screen and is cut at the edges; bars inside a
+  // video's own picture are pushed out by the page itself (ui/track-screens.js barsOf, coverBox), which reads the
+  // picture: from outside the frame they cannot be seen.
   const bars = [];
   const area = (r) => (r ? (r.right - r.left) * (r.bottom - r.top) : 0);
   for (const room of document.querySelectorAll('.track-screen')) {

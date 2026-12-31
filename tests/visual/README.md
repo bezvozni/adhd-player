@@ -103,8 +103,9 @@ stands early in its track, before the current track's card starts to slide out, 
 - **no text lies over another text**;
 - **no text is cut off without an ellipsis** (a text that goes whole is not cut);
 - **the page fits the window**;
-- **a video shows no black bars**: a playing video leaves at most 2% of its screen to the dimmed poster around its
-  picture (#376). Bars inside a video's own picture cannot be seen from the page.
+- **a video shows no black bars**: a playing video's frame leaves at most 2% of its screen uncovered (#376). Bars
+  inside a video's own picture the page pushes out of the screen itself (#380); from outside the frame they cannot
+  be seen.
 
 ```
 npx playwright test layout                                      # the fixed sizes

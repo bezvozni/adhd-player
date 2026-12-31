@@ -48,7 +48,7 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // Claims that do not hold today, each with its issue. `when` tells the weak spot from the measured facts and the
 // state, wherever it shows, so a drawn size that meets it files no second issue. `fixed` names the fixed sizes and
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
-const WAITING = 'waiting for the first track', MEDIA_STATE = 'the music video is large';
+const WAITING = 'waiting for the first track';
 const KNOWN = [
   { claim: 'the window has no large empty area', issue: 382, when: ({ layout }) => layout === 'list',
     fixed: (name) => /^(400|560|340)×/.test(name) },
@@ -59,8 +59,6 @@ const KNOWN = [
     fixed: (name, state) => state === WAITING && !/^(400|560|340)×/.test(name) },
   { claim: 'no text is cut off without an ellipsis', issue: 384, when: ({ cut }) => cut.every((c) => c.panel),
     fixed: (name, state) => name === '800×560' && !/long title/.test(state) },
-  { claim: 'a video shows no black bars', issue: 376, when: ({ bars }) => bars.filter((b) => b.share > LIMITS.bars).every((b) => b.focus),
-    fixed: (name, state) => state === MEDIA_STATE && !/^(400|560|340)×/.test(name) },
 ];
 
 // The states: how to bring the page there. Each one plays early in a track, before the current card starts to slide out.
