@@ -95,8 +95,8 @@ namespace AdhdPlayer.Native
             Action<string> focus = what =>
             {
                 IntPtr fg = Win.GetForegroundWindow();
-                Check("the display does not have the focus " + what, fg != osdHandle(), "foreground " + Who(fg));
-                if (fg != belowHandle()) Note("the window below lost the focus " + what + " to " + Who(fg));
+                Check("the window below keeps the focus " + what, fg == belowHandle(), "foreground " + Who(fg));
+                Note("moves kept inactive so far: " + osd.PositionsKeptInactive + ", activations given back: " + osd.ActivationsGivenBack);
             };
 
             then(900, delegate

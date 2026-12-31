@@ -293,6 +293,8 @@ namespace AdhdPlayer.Native
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref RECT l);
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] public struct WINDOWPOS { public IntPtr hwnd, hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 
         // The display is an indicator: it takes no click (WS_EX_TRANSPARENT passes the mouse to the window below), no
@@ -331,8 +333,45 @@ namespace AdhdPlayer.Native
             SizeToContent = SizeToContent.WidthAndHeight;
             Content = look.Root;
             Opacity = 0;
-            SourceInitialized += delegate { Win.MakeIndicator(this); };
+            SourceInitialized += delegate
+            {
+                Win.MakeIndicator(this);
+                HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(Keep);
+            };
             SizeChanged += delegate { Place(); };
+        }
+
+        // How often Windows or WPF tried to activate the display, and gave it back (the self-test reads these).
+        public int PositionsKeptInactive, ActivationsGivenBack;
+
+        // An indicator never has the focus, whoever moves or resizes it: WPF's own handling of a DPI change moved the
+        // display without SWP_NOACTIVATE and made it the foreground window (the self-test caught it on a CI runner).
+        // So every move keeps SWP_NOACTIVATE, a click never activates it, and if it is activated anyway it hands the
+        // focus straight back to the window that had it.
+        IntPtr Keep(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            const int WM_ACTIVATE = 0x0006, WM_WINDOWPOSCHANGING = 0x0046, WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
+            if (msg == WM_WINDOWPOSCHANGING)
+            {
+                var pos = (Win.WINDOWPOS)Marshal.PtrToStructure(lParam, typeof(Win.WINDOWPOS));
+                if ((pos.flags & Win.SWP_NOACTIVATE) == 0)
+                {
+                    pos.flags |= Win.SWP_NOACTIVATE;
+                    Marshal.StructureToPtr(pos, lParam, false);
+                    PositionsKeptInactive++;
+                }
+            }
+            else if (msg == WM_MOUSEACTIVATE)
+            {
+                handled = true;
+                return new IntPtr(MA_NOACTIVATE);
+            }
+            else if (msg == WM_ACTIVATE && ((long)wParam & 0xFFFF) != 0 && lParam != IntPtr.Zero)
+            {
+                ActivationsGivenBack++;
+                Win.SetForegroundWindow(lParam);
+            }
+            return IntPtr.Zero;
         }
 
         public void Place()
