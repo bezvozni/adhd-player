@@ -384,9 +384,13 @@ class _PyPaths:
         self.path, self.modules, self.found, self.module_envs = path, modules or {}, set(), {}
 
     def module_env(self, alias):
+        """The names a root module binds to paths; it may itself read another root module's (music.HERE is
+        player_paths.HERE), so its own imports resolve through the same map."""
         if alias not in self.module_envs:
             path, text = self.modules[alias]
-            inner = _PyPaths(path, {})
+            self.module_envs[alias] = {}                  # a module that imports itself back finds nothing
+            inner = _PyPaths(path, self.modules)
+            inner.module_envs = self.module_envs
             self.module_envs[alias] = inner.block(ast.parse(text).body, {})
         return self.module_envs[alias]
 
@@ -607,14 +611,18 @@ def launchers(tracked):
 
 
 def imported_root_modules(text, tracked):
-    """{name: (path, source)} for the repository's root modules a launcher imports (worker.py: music)."""
-    modules = {}
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                path = alias.name + ".py"
-                if "." not in alias.name and path in tracked:
-                    modules[alias.asname or alias.name] = (path, (ROOT / path).read_text(encoding="utf-8-sig"))
+    """{name: (path, source)} for the repository's root modules a launcher imports, and the root modules those import
+    in turn (worker.py: music, which takes HERE from player_paths)."""
+    modules, todo = {}, [text]
+    while todo:
+        for node in ast.walk(ast.parse(todo.pop())):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    path = alias.name + ".py"
+                    name = alias.asname or alias.name
+                    if "." not in alias.name and path in tracked and name not in modules:
+                        modules[name] = (path, (ROOT / path).read_text(encoding="utf-8-sig"))
+                        todo.append(modules[name][1])
     return modules
 
 
@@ -786,6 +794,11 @@ class TestPython(unittest.TestCase):
         music = ("music.py", "import os\nHERE = os.path.dirname(os.path.abspath(__file__))\n")
         self.assertEqual(launch_paths("worker.py", text, {"music": music}), {"music.py"})
         self.assertEqual(launch_paths("worker.py", text), set())
+        music = ("music.py", "import player_paths\nHERE = player_paths.HERE\n")
+        player_paths = ("player_paths.py", "from pathlib import Path\nROOT = Path(__file__).resolve().parent\n"
+                                           "HERE = str(ROOT)\n")
+        self.assertEqual(launch_paths("worker.py", text, {"music": music, "player_paths": player_paths}),
+                         {"music.py"})
 
     def test_a_local_folder_and_runtime_data(self):
         text = ('import os\ndef open_player(url):\n    if True:\n'

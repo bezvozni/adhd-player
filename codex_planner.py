@@ -10,11 +10,12 @@ import subprocess
 import threading
 import time
 
+import player_paths
 import catalog
 import intro
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = player_paths.ROOT
 USAGE_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
 WINDOWS = ('primary', 'secondary')
 QUOTA_REFRESH = threading.Event()

@@ -30,10 +30,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import player_paths
 import desktop
 from worklog import log
 
-HERE = Path(__file__).resolve().parent
+HERE = player_paths.ROOT
 # MUSIC_TOOLS: the exe points it at player\runtime\tools; a checkout keeps the shared tools folder beside the workspace.
 TOOLS = Path(os.environ.get("MUSIC_TOOLS") or HERE.parents[1] / "tools")
 SETTINGS = HERE / "state" / "ffmpeg.json"   # the listener's answer "leave it": {"keep": "<version text>"}

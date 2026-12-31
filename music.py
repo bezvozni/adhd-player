@@ -22,14 +22,15 @@ warnings.filterwarnings("ignore")
 if sys.stdout:  # None under pythonw (hidden worker)
     sys.stdout.reconfigure(encoding="utf-8")
 
+import player_paths  # noqa: E402  the player folder, the database path and the port
 import desktop  # noqa: E402  everything OS-specific: keys, volume, window, autostart, process flags
 import voice_audio  # noqa: E402  listening to a whole track (PANNs)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = player_paths.HERE
 # MUSIC_TOOLS: the Windows .exe points this at its tools folder (a separate copy of ffmpeg when there is one:
 # ffmpeg_tool.py); a checkout keeps the shared tools folder next to the workspace.
 TOOLS = os.environ.get("MUSIC_TOOLS") or os.path.abspath(os.path.join(HERE, "..", "..", "tools"))
-DB = os.path.join(HERE, "cache", "music.sqlite")
+DB = player_paths.DB
 
 MODERN_FROM = 2022            # The owner: modern = earliest known release 2022+; any earlier evidence -> out
 # Any lyrics text on YT Music = vocals.

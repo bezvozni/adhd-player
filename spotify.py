@@ -21,7 +21,9 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import player_paths
+
+HERE = player_paths.HERE
 AUTH = os.path.join(HERE, "auth")
 CID_FILE = os.path.join(AUTH, "spotify_client_id.txt")
 TOKEN_FILE = os.path.join(AUTH, "spotify_token.json")

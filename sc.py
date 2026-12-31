@@ -16,7 +16,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import player_paths
+
+HERE = player_paths.HERE
 CID_CACHE = os.path.join(HERE, "cache", "sc_client_id.txt")
 API = "https://api-v2.soundcloud.com"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36"

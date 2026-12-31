@@ -31,6 +31,7 @@ import time
 
 import numpy as np
 
+import player_paths
 import diversity
 import bet_forecast
 import intro
@@ -761,7 +762,7 @@ def health(con, lock):
         import time, os
         if time.time() - _alerted[0] > 7200:
             _alerted[0] = time.time()
-            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev", "INBOX.md")
+            path = os.path.join(player_paths.HERE, "dev", "INBOX.md")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "a", encoding="utf-8") as f:
                 f.write(f"\n- {time.strftime('%Y-%m-%d %H:%M')} · **система (авто)**: пропуски перестали улучшать выдачу — "

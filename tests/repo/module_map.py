@@ -124,6 +124,7 @@ HOME = {
     "source_graph.py": "data",
     # core
     "page_bus.py": "core",
+    "player_paths.py": "core",   # the player folder, the database path, the worker's lock and port (#337)
     "server.py": "core",
     "worker.py": "core",
     "worklog.py": "core",
