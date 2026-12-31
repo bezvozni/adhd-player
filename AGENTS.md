@@ -360,6 +360,10 @@ Read the listed files before you change an area. A rule with a date is the owner
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
   A module that `music.py` imports at load time must not `import music` (`music.py` runs as `__main__`).
+  `tests/repo/test_worker_contracts.py` pins every route with the function that answers it, the requests, answer keys
+  and actions the exe relies on, and the page's commands with who sends them (#334): moving a handler changes its
+  `ROUTES` entry on purpose, and a route, key or command that the exe, `keys.py`, the page or CI uses cannot
+  disappear unnoticed. An installed exe keeps its copy of the shell, so what it calls stays after the exe here stops.
 - **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
   listener controls the player with the two keys and config files, not by clicking in the window (2026-12-29, #266).
   The click targets that exist today (Play/Resume, timeline zoom, card details, the Drive sign-in row, the ffmpeg
