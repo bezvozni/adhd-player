@@ -220,16 +220,25 @@ def apply_token(root, sha, still=None):
 
 
 def write_tree(archive, root):
-    """Write a GitHub zipball (one top folder) over root; data folders are never written."""
+    """Write a GitHub zipball (one top folder) over root; data folders are never written. Only files whose bytes
+    differ are written, so an unchanged file keeps its modification time: the page and its UI blocks swap when theirs
+    moves (server.ui_version), and would otherwise swap after every update for nothing (#397). Returns how many files
+    it wrote."""
     written = 0
     for info in archive.infolist():
         name = info.filename.split("/", 1)[1] if "/" in info.filename else ""
         if not name or info.is_dir() or name.startswith(KEEP) or ".." in name.split("/"):
             continue
         dest = root / name
+        data = archive.read(info)
+        try:
+            if dest.stat().st_size == len(data) and dest.read_bytes() == data:
+                continue
+        except OSError:   # not there yet, or unreadable: write it
+            pass
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".update")
-        tmp.write_bytes(archive.read(info))
+        tmp.write_bytes(data)
         os.replace(tmp, dest)
         written += 1
     return written

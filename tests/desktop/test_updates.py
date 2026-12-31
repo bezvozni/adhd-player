@@ -1,6 +1,6 @@
 """Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, the
 button while music plays, zipball writing."""
-import io, json, subprocess, tempfile, threading, time, unittest, zipfile
+import io, json, os, subprocess, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -971,6 +971,33 @@ class Zipball(unittest.TestCase):
             self.assertEqual((root / "state" / "secret.txt").read_text(), "mine")
             self.assertFalse((root / "cache").exists())
             self.assertFalse((Path(d) / "evil").exists())
+
+    def test_only_files_that_changed_are_written(self):
+        # #397: an unchanged file keeps its modification time, so the open page does not swap to the same code.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("bezvozni-adhd-player-abc/player.html", "same page")
+            z.writestr("bezvozni-adhd-player-abc/ui/queue-view.js", "same block")
+            z.writestr("bezvozni-adhd-player-abc/music.py", "new worker")
+            z.writestr("bezvozni-adhd-player-abc/docs/a.md", "same length!")
+            z.writestr("bezvozni-adhd-player-abc/new.py", "added")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "player"
+            (root / "ui").mkdir(parents=True)
+            (root / "docs").mkdir()
+            old = {"player.html": "same page", "ui/queue-view.js": "same block", "music.py": "old worker",
+                   "docs/a.md": "other text!!"}
+            for name, text in old.items():
+                (root / name).write_text(text)
+                os.utime(root / name, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+            n = updates.write_tree(zipfile.ZipFile(buf), root)
+            self.assertEqual(n, 3, "music.py, docs/a.md (same size, other bytes) and new.py")
+            for name in ("player.html", "ui/queue-view.js"):
+                self.assertEqual((root / name).stat().st_mtime_ns, 1_000_000_000_000_000_000, name)
+            for name, text in (("music.py", "new worker"), ("docs/a.md", "same length!"), ("new.py", "added")):
+                self.assertEqual((root / name).read_text(), text)
+            self.assertNotEqual((root / "music.py").stat().st_mtime_ns, 1_000_000_000_000_000_000)
+            self.assertEqual(sorted(p.name for p in root.rglob("*.update")), [])
 
     def test_token_mode_needs_a_token_file(self):
         with tempfile.TemporaryDirectory() as d:
