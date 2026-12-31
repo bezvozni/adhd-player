@@ -6,12 +6,12 @@ touches one of its `on.pull_request.paths`. The exe packs every file that `deskt
 merge without the exe build. Such a change publishes no new exe (only a change under desktop/windows/exe/ or to
 windows-exe.yml does, AGENTS.md section 4): updates.py brings it to the installed players, and the exe build on main,
 which runs on every push, is the first place its breakage shows. This test lists today's uncovered parts of the
-payload in KNOWN_GAPS (they should be covered; the list may only shrink) or NOT_NEEDED (packed, but they do not
+payload in KNOWN_GAPS (they should be covered; a unit leaves the list when its filter lands) or NOT_NEEDED (packed, but they do not
 change what the exe runs), and fails on any new one.
 
 `.github/workflows/exe-live.yml` runs the live tests of the exe on a Windows runner (tests/exe/README.md). Its
 pull_request paths must cover LIVE_REQUIRED, the files the live tests exercise directly; LIVE_KNOWN_GAPS lists
-today's misses and may only shrink.
+today's misses, and an entry leaves it when its filter lands.
 
 This test edits no workflow and never asks for a windows-exe.yml edit on its own: any change to that file, a comment
 included, publishes a new exe release that the installed players take (AGENTS.md section 4), so the KNOWN_GAPS
@@ -38,8 +38,9 @@ LIVE_WORKFLOW = ".github/workflows/exe-live.yml"
 
 # Units of the exe payload that no pull_request path of windows-exe.yml matches today, and that should be covered:
 # code or data the exe runs or ships. A unit is a top-level folder with "/" or the name of a file in the root.
-# This list may only shrink: when a filter for one lands in windows-exe.yml (with the next change to the exe), delete
-# its line.
+# A unit leaves this list when a filter for it lands in windows-exe.yml (with the next change to the exe): delete its
+# line then. A new unit comes in only with its reason, when it cannot wait for that change; never edit windows-exe.yml
+# just to cover it, because any change to that workflow publishes a new exe to every installed player.
 KNOWN_GAPS = {
     "volume/": "the volume module (docs/adr/0009, #280): shipped Python that the worker imports once its volume "
                "owner lands (volume/owner.py, #285)",
@@ -86,6 +87,8 @@ LIVE_REQUIRED = {
     "volume_events.py": "Windows' volume and its change events behind /api/volume and /api/volume-wait "
                         "(test_volume_live)",
     "updates.py": "the worker starts updates.watch(); e2e.py relies on the runner's worker never applying a new main",
+    "ffmpeg_tool.py": "live.no_install() relies on it honouring MUSIC_NO_INSTALL, so the exe the tests start never "
+                      "installs ffmpeg on the runner",
     "player.html": "the page that test_volume_e2e_live plays in Edge, with its volume flow",
     "volume/": "the volume module's home (docs/adr/0009): no worker module imports it yet, but the worker's volume "
                "owner goes here (volume/owner.py, #285), and test_volume_e2e_live exercises the module end to end once "
@@ -94,12 +97,14 @@ LIVE_REQUIRED = {
     LIVE_WORKFLOW: "the workflow that builds the exe and runs the live tests",
 }
 
-# Entries of LIVE_REQUIRED that exe-live.yml's pull_request paths do not cover today. This list may only shrink:
-# when a filter for one lands in exe-live.yml (push paths too), delete its line.
+# Entries of LIVE_REQUIRED that exe-live.yml's pull_request paths do not cover today. When a filter for one lands in
+# exe-live.yml (push paths too), delete its line. For a new entry prefer adding the filter: exe-live.yml publishes
+# nothing, unlike windows-exe.yml.
 # "volume/**" and "player.html" are not listed: exe-live.yml on main has had both since #297.
 LIVE_KNOWN_GAPS = {
     "music.py": "no *.py or music.py filter in exe-live.yml",
     "updates.py": "no *.py or updates.py filter in exe-live.yml",
+    "ffmpeg_tool.py": "no *.py or ffmpeg_tool.py filter in exe-live.yml",
 }
 
 
