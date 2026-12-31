@@ -464,16 +464,55 @@ function platformLink(url,platform,label){
     return `<a href="${attr(u.href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
   }catch(error){ return text }
 }
-async function api(path, body){
+async function api(path, body, signal){
   if(!LIVE.alive()&&path!=='/api/event') throw new Error('replaced by a newer page');
   const response=await fetch(path, body?{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)
-  }:{});
+  }:signal?{signal}:{});
   if(!response.ok) throw new Error('HTTP '+response.status);
   return response.json();
 }
+
+/* ---- the window's own reads share one connection (#364) ----
+   Chromium opens at most six connections to the worker, and the worker answers one request per connection. The long
+   polls (/api/cmd, /api/volume/state) always hold two and the live-host's /api/ui-version check often a third, while
+   /api/next, the event chain and the audio fetch (#346) each need theirs when they need it. The blocks' and the
+   diagnostics' reads (ui-blocks, stats, jev-usage, track-media, resources, the dev panel) only refresh what the window
+   shows, so they take turns on one connection, in the order asked: with a slow worker they once wanted four
+   connections between them. The current track's media read goes to the front (its lyrics and notes show while it
+   plays). A read that has not finished BACKGROUND_TURN_MS after its turn began is aborted, which frees its connection
+   too. A request that sends something (a click) does not wait for a turn. Each caller keeps one read open at a time. */
+const BACKGROUND_TURN_MS=20000;
+const backgroundQueue=[];
+let backgroundBusy=false;
+// ask(signal): the read, given an AbortSignal to pass to fetch (none where the page has no AbortController).
+function background(ask,first=false){
+  return new Promise((resolve,reject)=>{
+    const job={ask,resolve,reject};
+    if(first) backgroundQueue.unshift(job); else backgroundQueue.push(job);
+    nextBackground();
+  });
+}
+function nextBackground(){
+  if(backgroundBusy||!backgroundQueue.length) return;
+  backgroundBusy=true;
+  const job=backgroundQueue.shift(), control=typeof AbortController==='function'?new AbortController():null;
+  let over=false;
+  const finish=()=>{ if(over) return; over=true; clearTimeout(timer); backgroundBusy=false; nextBackground() };
+  const timer=setTimeout(()=>{ control?.abort(); finish() },BACKGROUND_TURN_MS);
+  Promise.resolve().then(()=>job.ask(control?.signal)).then(job.resolve,job.reject).finally(finish);
+}
+// The track screens' first read for the track on show goes first; its later reads (lyrics still being looked up)
+// wait their turn like the others, so the other panels keep half the slot no more.
+let mediaFirstFor='';
+function mediaOfShown(path){
+  const shown=shownTrack(), v=new URL(path,'http://localhost/').searchParams.get('v');
+  if(!shown||v!==shown.videoId||v===mediaFirstFor) return false;
+  mediaFirstFor=v; return true;
+}
+function backgroundApi(path,body,first=false){ return body?api(path,body):background(signal=>api(path,undefined,signal),first) }
 
 /* ---- dev mode: the diagnostics show with ?dev, never for a guest ---- */
 function applyMode(){ const on = !GUEST && DEV_PANELS;
@@ -775,14 +814,14 @@ async function refreshDev(){
   try{
     const track=cur, details=$('dev').open;
     if(track && (details || !W)){
-      const why=await api('/api/track?v='+encodeURIComponent(track.videoId));
+      const why=await backgroundApi('/api/track?v='+encodeURIComponent(track.videoId));
       if(cur===track) W=why;
     }
     if(details){
-      S=await api('/api/stats');
+      S=await backgroundApi('/api/stats');
       downloadState=null;
     }else if(track && queueVisible()){
-      const progress=await api('/api/downloads');
+      const progress=await backgroundApi('/api/downloads');
       if(Array.isArray(progress?.download_progress)) downloadState=progress;
     }
     fit();
@@ -806,19 +845,19 @@ function renderSelectionLab(){ callBlock('selection-lab','render') }
    the refill around it carry on (issue #168). ---- */
 const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
-    guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>api(...a),
+    guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>backgroundApi(...a),
     cur:()=>shownTrack(), selection:()=>selection}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>shownPlayback(), selection:()=>selection,
     choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
     queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),
     visibleQueue:()=>shownQueue(), listLayout:()=>listLayout()}),
-  'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
+  'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>backgroundApi(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
   'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
   // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
-  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(...a)=>api(...a), now:()=>Date.now(),
+  'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(path,body)=>backgroundApi(path,body,mediaOfShown(path)), now:()=>Date.now(),
     position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
@@ -860,13 +899,14 @@ async function loadBlock(name,version){
 // Load what is missing or changed. The worker says which version of each block it has (/api/ui-blocks).
 // One check at a time (#103): an unanswered check holds one of the browser's six connections to the worker, which the
 // next track's audio needs, so a tick while one is pending is skipped. A change pushed meanwhile is checked after it.
+// The check takes its turn with the window's other reads (#364).
 let blocksChecking=false, blocksPushed=false;
 async function checkBlocks(pushed){
   if(!LIVE.alive()) return;
   if(blocksChecking){ if(pushed===true) blocksPushed=true; return }
   blocksChecking=true; blocksPushed=false;
   let versions=null;
-  try{ const r=await fetch('/api/ui-blocks',{cache:'no-store'}); if(r.ok) versions=await r.json() }catch{}
+  try{ versions=await background(async signal=>{ const r=await fetch('/api/ui-blocks',signal?{cache:'no-store',signal}:{cache:'no-store'}); return r.ok?await r.json():null }) }catch{}
   finally{ blocksChecking=false }
   if(!LIVE.alive()) return;
   for(const name of Object.keys(BLOCK_HOSTS)){
