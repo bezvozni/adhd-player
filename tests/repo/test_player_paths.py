@@ -28,9 +28,10 @@ COPIES = {
 # Files that must not import player_paths (ADR-0010, rule 1): they run where an older player folder may lack it.
 INDEPENDENT = ("desktop/windows/hotkeys/keys.py", "updates.py", "desktop/__init__.py", "desktop/windows/__init__.py",
                "desktop/windows/volume.py")
-# Files that may still compute their own folder: player_paths itself, the files that run without it (INDEPENDENT,
-# keys.py and updates.py among them), desktop/windows/__init__.py and desktop/portable.py (their own folder, not the
-# player's root), and the developer tools, which are not part of the player.
+# Files that may still compute their own folder: player_paths itself; the files that run without it (INDEPENDENT:
+# keys.py, updates.py, and the desktop/ files keys.py loads, whose HERE is their own folder); desktop/portable.py,
+# which computes the player root itself because desktop/__init__.py loads it while it loads, so it must not load
+# player_paths either; and the developer tools, which are not part of the player.
 OWN_FOLDER = {MODULE, *INDEPENDENT, "desktop/portable.py", "desktop/windows/exe/build.py", "jev_tasks.py",
               "project_board.py"}
 # A literal port or lock file name in the player's own Python code, outside player_paths.py and COPIES, is a new copy.
