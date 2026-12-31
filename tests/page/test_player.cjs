@@ -1805,6 +1805,13 @@ async function testAlgorithmPanel(){
   page.run('started=true; X.audio.paused=false; like()');
   assert(page.run("blocks['algo-panel'].state().recheckAt")>0,'A like asks for a fresh read');
   assert.equal(page.run('selection.selection_trust'),62,'The panel only reads: the selection is untouched');
+  // #423: every rated play the worker sends (at most 15) and up to 20 sources; the window keeps the rows that fit.
+  page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{
+    bet_history:Array.from({length:18},(_,i)=>({title:'Bet '+i,bet_score:.1,reward:.2})),
+    sources:Array.from({length:25},(_,i)=>({platform:'youtube',source:'YouTube Music: радио '+i,ready:1}))}}); blocks['algo-panel'].render()`);
+  assert.equal((text('algo-recent').match(/<tr>/g)||[]).length,15,'The 15 newest bets');
+  assert(text('algo-recent').includes('Bet 17')&&!text('algo-recent').includes('>Bet 2<'),'Newest first, the oldest left out');
+  assert.equal((text('algo-sources').match(/<tr>/g)||[]).length,20,'Up to 20 sources');
 
   const guest=gestureHarness('?guest');
   guest.run('renderAlgoPanel()');
