@@ -7,7 +7,8 @@ database lock (`music._lock`) and a second set of globals, so two threads that e
 exclude each other. An `import music` inside a function is fine: it runs after main() put the alias in place.
 
 The check follows music.py's load-time imports (what load_time_imports() reads, and the packages a dotted import
-loads) through every production file they reach, and fails when one of those files imports music at load time. It reads source text only and imports nothing. Pure functions first, tested on made-up files.
+loads) through every production file they reach, and fails when one of those files imports music at load time. It
+reads source text only and imports nothing. Pure functions first, tested on made-up files.
 """
 
 import ast
