@@ -97,6 +97,21 @@ class KeyLogic(unittest.TestCase):
         r.press(P, hold=700)                   # pause on the right key: hold the next-track key
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
 
+    def test_a_skip_tap_says_when_its_key_went_down(self):
+        # #448: the page tells a quick second tap (restore the previous track) by the presses, not by when two late
+        # answers arrive back to back (#445): each skip command carries its key-down as wall-clock ms.
+        r = Rig()
+        r.k.wall = lambda: 1_700_000_000_000 + r.now
+        r.now = 1_000
+        r.down(P)
+        r.now = 1_120
+        r.up(P)
+        r.now = 1_920
+        r.down(P)
+        r.now = 1_990
+        r.up(P)
+        self.assertEqual(r.bodies, [{"cmd": "altx", "at": 1_700_000_001_000}, {"cmd": "altx", "at": 1_700_000_001_920}])
+
     def test_a_volume_tap_sends_volup_and_nothing_else(self):
         """#278: no Windows volume key presses (they moved the volume), no volume setter: only the command."""
         for answer in (NEW, OLD, None, K.REFUSED):
