@@ -38,6 +38,8 @@ import intro
 import source_graph
 import jev_mood
 import session_mood
+from rules import vocal
+import worklog
 
 _lock = threading.Lock()
 
@@ -460,6 +462,20 @@ def top_sources(con, limit=16):
     return proven[:limit]
 
 
+# Issue #447: the listener skips tracks with vocals. pick_by_source puts the tracks whose vocals are known (rules/
+# vocal.known, stored evidence only) after all the others and marks them vocal_last, unless the listener held their
+# artist well; play_queue.alternating_stakes keeps marked tracks out of the high/low alternation, behind every staked
+# one. Nothing is dropped, so a song still plays when nothing else is ready. A score penalty would not do: the queue
+# alternates the highest and the LOWEST stake, so penalised songs would be admitted on every low turn.
+_logged_once = set()
+
+
+def _log_once(key, text):
+    if key not in _logged_once:
+        _logged_once.add(key)
+        worklog.log(text)
+
+
 def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=False, **_):
     """M69 / M70: rank candidates purely by track provenance with hierarchical (platform, kind) and parent-shelf priors.
 
@@ -477,6 +493,11 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
     prepare_source_history(con)
     with (lock or _lock):
         prior, by_source, by_kind, by_parent, by_artist, by_pool = source_history(con)
+        try:   # an unreadable vocal record never stops a pick: the tracks are then ranked by source alone
+            vocal_scores = vocal.known(con, ids)
+        except Exception as e:
+            vocal_scores = {}
+            _log_once('vocal', f"selection: vocal evidence unreadable, picks ignore it ({type(e).__name__})")
         cand_sources = {}
         parent_by_child = {}
         if ids:
@@ -579,18 +600,25 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             bonus = random.gauss(0.0, 0.25 * exploration / math.sqrt(obs_n + 1))
         elif obs_n == 0:
             bonus = 0.08 * exploration
+        artist_n, artist_total = by_artist.get(artist) or (0, 0.0)
+        sung = vocal.sung(vocal_scores.get(vid)) and not (artist_n and artist_total / artist_n >= vocal.KEEP_ARTIST_MEAN)
         score = base + bonus
-        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label))
+        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label, sung))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
+    scored = [item for item in scored if not item[-1]] + [item for item in scored if item[-1]]
     out = []
-    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label in scored[:n]:
+    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label, sung in scored[:n]:
         c["bet_score"] = round(score, 6)
         comps = {"source": round(base, 6), "source_n": obs_n}
         if best_prior_reason:
             comps["source_prior"] = round(best_prior_reason[5], 6)
         c["bet_components"] = comps
         c["bet_contributions"] = {"source": round(score, 6)}
+        if sung:
+            c["vocal_last"] = True
+        else:
+            c.pop("vocal_last", None)
         for disabled in ("session_mood", "bet_mood", "bet_intro", "start_moment"):
             c.pop(disabled, None)
         if best_reason:
@@ -603,6 +631,8 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник · {any_label}"
         else:
             c["why_pick"] = f"по источникам {score:+.2f}: новый источник"
+        if sung:
+            c["why_pick"] += " · с вокалом: после всех без вокала"
         out.append(c)
     return out
 

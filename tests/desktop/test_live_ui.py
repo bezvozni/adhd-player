@@ -11,6 +11,11 @@ HERE = ROOT
 
 
 class LiveUi(unittest.TestCase):
+    def setUp(self):   # an update test elsewhere may have left this process holding the page (#455)
+        patch = mock.patch.dict(server.updates._page, held=False, snap=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_version_follows_the_page_file(self):
         tmp = HERE / "cache" / "live-ui-test.html"
         tmp.write_text("a")
@@ -22,6 +27,37 @@ class LiveUi(unittest.TestCase):
         tmp.unlink()
         with mock.patch.object(server, "PAGE_FILE", str(tmp)):
             self.assertEqual(server.ui_version(), "")
+
+    def test_a_worker_update_holds_the_page_its_blocks_and_their_versions(self):
+        tmp = HERE / "cache" / "live-ui-held"
+        (tmp / "ui").mkdir(parents=True, exist_ok=True)
+        (tmp / "app").mkdir(exist_ok=True)
+        page, block, video = tmp / "player.html", tmp / "ui" / "one.js", tmp / "app" / "video.html"
+        page.write_text("a"); block.write_text("a"); video.write_text("a")
+        try:
+            with mock.patch.object(server, "PAGE_FILE", page), mock.patch.object(server, "UI_DIR", tmp / "ui"), \
+                    mock.patch.object(server, "APP_DIR", tmp / "app"):
+                first = (server.ui_version(), server.ui_blocks())
+                server.updates.hold_page(tmp)   # the old worker begins to write an update it will not run
+                time.sleep(0.01)
+                page.write_text("bb"); block.write_text("bb"); video.write_text("bb")
+                self.assertEqual((server.ui_version(), server.ui_blocks()), first)   # the page does not swap
+                sent = []
+                handler = mock.Mock(path="/ui/one.js", server=mock.Mock(server_address=("127.0.0.1", 8791)))
+                handler._send = lambda code, body, ctype="application/json", headers=(): sent.append((code, body))
+                server.get_page(handler, {})
+                server.Handler.do_GET(handler)
+                handler.path = "/video"   # the card's video frame, which the held blocks talk to
+                server.Handler.do_GET(handler)
+                self.assertEqual(sent, [(200, b"a"), (200, b"a"), (200, b"a")])   # a reload or a new window too
+                server.updates._page.update(held=False, snap=None)   # as the new worker answers
+                newer = (server.ui_version(), server.ui_blocks())
+                self.assertNotEqual(newer[0], first[0])
+                self.assertNotEqual(newer[1], first[1])
+                self.assertEqual(server.ui_block("one"), b"bb")
+                self.assertEqual(server.app_file("video.html"), b"bb")
+        finally:
+            video.unlink(); block.unlink(); page.unlink(); (tmp / "app").rmdir(); (tmp / "ui").rmdir(); tmp.rmdir()
 
     def test_page_has_the_host_before_the_page_code(self):
         html = (HERE / "player.html").read_text(encoding="utf-8")

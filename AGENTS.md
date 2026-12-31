@@ -272,7 +272,9 @@ command is refused, because the repository is public; they write M-numbered card
 - On 2026-12-15 the owner allowed cloud sessions to merge their own PRs once a fresh review has passed and every check
   is green, without asking each time (recorded in #234 `## Отклонения`). A PC agent merges only on the owner's yes for
   that PR. Ask first anyway before a merge that changes the exe shell or the worker in a big way.
-- `main` has no branch protection, so GitHub enforces neither review nor green checks: the merging agent checks both.
+- `main` requires the checks `Playback guard`, `Python unittests`, `Player page contracts (node)` and Visual `Report`
+  to pass (the owner's choice of 2026-12-31, #434); GitHub enforces no review, so the merging agent checks the review
+  and the other checks.
 
 ### A merge to `main` reaches the owner's live player
 
@@ -282,10 +284,13 @@ command is refused, because the repository is public; they write M-numbered card
 - It looks at everything between the player's commit and `main` at once. When none of it needs a worker restart
   (`classify()`: `player.html`, `ui/`, `app/`, `*.md`, `docs/`, `dev/`, tests, `.github`, `experiments/`, the exe's
   sources under `desktop/windows/exe/`), `auto_web`, on by default, applies it and the open page swaps itself in place.
-  Once any pending commit needs a restart (any other file, an unknown kind included), nothing applies by itself,
-  later page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a
-  quiet minute, never at a track change (#368). `auto_core` and `auto_exe` are off by default; the owner turned all
-  three on (2026-12-31), and the owner's own settings live on the PC.
+  Once any pending commit needs a restart (any other file, an unknown kind included), nothing applies by itself, later
+  page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a quiet
+  minute, never at a track change (#368). From the first write of an update that needs a restart, the old worker serves
+  the page, its blocks, the `app/` files (the video frame included) and their versions as they were before it
+  (`updates.page_snapshot`, #455), so neither the open page nor a reload or a new window gets the new interface before
+  the new worker serves it; a page-only update written meanwhile waits for that restart too. `auto_core` and `auto_exe`
+  are off by default; the owner turned all three on (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
   comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Running exes swap to it
   only from the tray's manual exe update until the exe batch of #330: the automatic swap waited for track boundaries,
@@ -331,6 +336,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
 | Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
+| Playback guard (#434: start, skips and stalls in real Chromium against a worker as slow as the live one) | `playback.yml` | every PR, push to `main`, manual |
 | States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
@@ -361,6 +367,12 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 
 Read the listed files before you change an area. A rule with a date is the owner's decision.
 
+- **Playback never breaks** (2026-12-31, the owner's foundation rule, #434). Whoever changes the code, and however
+  often, the music starts at once, a skip sounds at once and a playing track never stalls; the next thing that must
+  never break is the recommendations. Every change that can touch playback keeps the playback guard green
+  (`tests/visual/playback/guard.mjs`, check `Playback guard`), with the page contracts, the Python suite and Visual.
+  Never weaken a limit of the guard, skip it or mark it known to get a change in: fix the change instead, and ask
+  the owner if the limit itself seems wrong. dev/SPEC.md H10.
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the
   database path live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`,
@@ -445,6 +457,12 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-31): a change here comes with a test that fails when the picks regress. New recordings reach the picks only
   through the archive (`recommendation_archive.py`); when none arrived for a day while recordings wait, the window's
   Drive row and `worker.log` say so (`stall()`, #430), because a silent three-week stall once made the picks stale.
+  The listener skips tracks with vocals (2026-12-31, #447): `pick_by_source` puts a track whose vocals are known from
+  stored evidence (`rules/vocal.known`) after all the others and marks it `vocal_last`, which keeps it out of the
+  queue's high/low alternation (`play_queue.stake_key`); an artist the listener holds well keeps their sung tracks.
+  Nothing is dropped, so a song still plays when nothing else is ready, and it is no score penalty, which the low
+  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`). A
+  pick never asks the network, and a broken vocal record never stops it.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline

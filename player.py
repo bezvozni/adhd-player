@@ -257,7 +257,11 @@ def _top_source_candidates(con, blocked, limit=48, per_source=4):
 
 
 def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
-    """Keep scored order while avoiding duplicate real sources or primary artists in one batch."""
+    """Keep scored order while avoiding duplicate real sources or primary artists in one batch. Tracks marked
+    vocal_last (#447: the listener skips songs) fill only what the others leave, so the page never chooses among
+    songs while another option exists."""
+    songs = [t for t in scored if t.get('vocal_last')]
+    scored = [t for t in scored if not t.get('vocal_last')]
     picked, rest = [], []
     seen_sources, seen_artists = set(), set()
     exploit_limit = limit - 1 if (reserve_explore and limit >= 4) else limit
@@ -291,7 +295,7 @@ def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
                 picked_ids.add(track['videoId'])
                 if len(picked) >= limit:
                     break
-    return picked
+    return picked + songs[:max(0, limit - len(picked))]
 
 
 def _start_fraction(track, rapid):

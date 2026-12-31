@@ -42,6 +42,7 @@ These rules come from the owner and override convenience in any rewrite:
 | H7 | **Personal accounts, listening history and media stay local.** Nothing personal goes to GitHub. | AGENTS.md; `data_scopes.py`; `dev/fork_check.py`; `test_fork_check.py`, `test_data_scopes.py` |
 | H8 | **Keys never swallow input.** Global keys only listen, so they still type in other apps. | `desktop/windows/hotkeys/keys.py`; `test_keys.py` |
 | H9 | **Updates never interrupt a track and never touch the listener's data folders.** | `updates.py`; `test_updates.py` |
+| H10 | **Playback never breaks, whoever changes the code** (2026-12-31). The music starts at once, a skip sounds at once (within 0.5 s when the page holds the file, 2.5 s at most), a playing track never stalls and never goes silent; the recommendations are the next thing that must never break. | `tests/visual/playback/guard.mjs` (`playback.yml`); AGENTS.md section 7 |
 
 ---
 
@@ -98,7 +99,7 @@ Behaviour:
 | `POST /api/volume-event` | an older page's raise with level, direction, second in track and queue occurrence; recorded while the owner follows, dropped while it leads (the flow records the likes itself) |
 | `POST /api/startup` | time from page open to first sound, logged once per page |
 | `POST /api/start-timing` | the page's record of the silence before a track start, or of a stall after it (a beacon); one worker log line each (2.1) |
-| `GET /api/ui-version` | the page file's version, for live UI swap |
+| `GET /api/ui-version` | the page file's version, for live UI swap; from the first write of an update that needs a restart, the old worker answers `/`, `/ui/<name>.js`, `/app/*`, `/video`, this and `/api/ui-blocks` from the files as they were before it, so the page swaps only once the new worker serves the new ones (#455) |
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
 | `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
 | `/api/stats`, `/api/resources`, `/api/downloads`, `/api/jev-usage` | diagnostics |
@@ -472,6 +473,13 @@ database starts with two tracks (README "Постоянная очередь"; `
   longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
   fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).
+- A track end has no track left that plays on, as a skip has (2.3). A held file that sat paused for minutes took
+  0.2-0.7 s to sound after `play()` in the window (`worker.log` `audio_ms` at `cause=end`), so three seconds before the
+  current track ends the next track's held file plays at -80 dB (`WARM_VOLUME`; not muted, since Chromium can give a
+  muted player no audio output) and pauses at its start as soon as it sounds, or after 2 s; the volume owner does not
+  count it as sounding, a new gain leaves it unheard, and a newer page waits for it before taking over. At the end
+  it starts awake. If the end comes first, the file is simply played, heard, from its start. A file that is not held
+  does not wake, since that would start loading it (#452, `test_player.cjs` `testTracksPlayFromMemory`).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
   file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's
