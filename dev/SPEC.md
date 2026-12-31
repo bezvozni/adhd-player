@@ -998,6 +998,13 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   lock file starts the worker anyway. It logs to `cache/update/helper.log` and never imports `music`
   (`test_update_helper.py`). A pid that Windows gave to another process after the old worker ended keeps the wait
   going for the whole 180 s.
+- One error never stops the updater for good (#386). Each step of the update loop's round is guarded: an exception
+  is logged and the next look runs. A token file that cannot be read clears the check's busy state like a network
+  error. When the restart helper cannot be started after the new files are written, busy clears, the error shows in
+  the update menu, and the restart is tried again at the next quiet moment without downloading or writing again. A
+  failed check keeps an update that was waiting, automatic or pressed, since the commit the last check saw is still
+  known. A press of the button while a check runs is answered at once and served when the check ends, on what it
+  found (`test_updates.py::NeverStops`).
 
 ---
 

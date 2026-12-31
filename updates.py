@@ -51,7 +51,10 @@ _lock = threading.Lock()
 # waiting: an update is to apply at its next moment (after_silence; a press also at the next track boundary);
 # pressed: because the listener pressed the button.
 _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
-          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0}
+          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0,
+          "queued": False, "restart_due": False}
+# queued: a press that came while a check ran, served when it ends; restart_due: the files are written but the helper
+# did not start, so the restart is tried again at the next quiet moment (#386).
 # started: when the worker's server began to listen (serving()), so pages could reach it; until then no automatic
 # worker update applies. awake: since when the update loop has looked every LOOK seconds with no gap (a sleep starts it
 # again); looked: its last look.
@@ -217,20 +220,22 @@ def status():
     with _lock:
         out = dict(_state)
     out["settings"] = settings()
-    out.pop("files", None)
+    for inner in ("files", "queued"):
+        out.pop(inner, None)
     return out
 
 
 def check(root=HERE):
-    m = mode(root)
     with _lock:
-        _state["mode"] = m
         busy = _state["busy"]
         if not busy:
             _state["busy"] = "check"
     if busy:   # still status(): the exe keeps this reply as its update state, and its menu reads the settings from it
         return status()
-    try:
+    try:   # mode() reads the token file too: a file in use must not leave busy set for ever (#386)
+        m = mode(root)
+        with _lock:
+            _state["mode"] = m
         found = check_git(root) if m == "git" else check_token(root) if m == "token" else {}
         error = "" if m != "none" else "нет входа в GitHub (кнопка в меню обновлений)"
     except Exception as e:  # network, auth, git: shown in the bar, retried next round
@@ -239,7 +244,10 @@ def check(root=HERE):
     with _lock:
         _state.update(found, error=error, checked=int(time.time()), busy="")
         _state["restart"] = needs_restart(_state.get("files") or []) or "?" in (_state.get("files") or [])
+        queued, _state["queued"] = _state["queued"], False
     auto(root)
+    if queued:   # the listener pressed while this check ran: serve the press now, on what it found
+        return apply(root)
     return status()
 
 
@@ -251,7 +259,8 @@ def auto(root=HERE):
             _state.update(waiting=False, pressed=False)
             return
         if _state["error"]:
-            _state["waiting"] = _state["pressed"]   # a failed check keeps a press: the commit it saw is still known
+            # A failed check keeps a waiting update, pressed or automatic: the commit it saw is still known (#386).
+            _state["waiting"] = _state["waiting"] or _state["pressed"]
             return
         if not _state["restart"]:
             go = s["auto_web"]
@@ -318,6 +327,15 @@ def after_silence(root=HERE):
     now = time.time()
     _look(now)
     with _lock:
+        due = _state["restart_due"] and not _state["busy"]
+        if due and quiet(now):
+            _state.update(restart_due=False, busy="restart")
+        else:
+            due = False
+    if due:
+        _restart()
+        return
+    with _lock:
         waiting, pressed, busy = _state["waiting"], _state["pressed"], _state["busy"]
     if not waiting or busy:
         return
@@ -345,7 +363,16 @@ def apply(root=HERE):
     """The button: "Обновить сейчас" in the exe's update menu (POST /api/update {action: apply}). An update that
     restarts the worker waits, while a page plays, for the next track boundary (track_boundary, or after_silence once
     the music has stopped), as auto_core does, whatever auto_core says. It is downloaded and written only then: written
-    now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109)."""
+    now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109). A press
+    while a check runs is kept and served when the check ends (#386)."""
+    with _lock:
+        if _state["busy"] == "check":
+            _state["queued"] = True
+            during_check = True
+        else:
+            during_check = False
+    if during_check:
+        return status()
     if mode(root) == "token" and not _state["latest_sha"]:
         check(root)   # no check since the worker started: learn which commit to write and whether it needs a restart
         if not _state["latest_sha"] or not _state["behind"]:
@@ -398,8 +425,18 @@ def apply_now(root=HERE, restart=None, still=None):
         _state.update(behind=0, subjects=[], files=[], error="", waiting=False, pressed=False,
                       busy="restart" if restart else "", current=_state["latest"] or _state["current"], restart=False)
     if restart:
-        threading.Thread(target=restart_worker, daemon=True).start()
+        threading.Thread(target=_restart, daemon=True).start()
     return status()
+
+
+def _restart():
+    """restart_worker, and when its helper does not start, an updater that goes on: busy is cleared, the error shown,
+    and the restart tried again at the next quiet moment (after_silence), since the new files are written (#386)."""
+    try:
+        restart_worker()
+    except Exception as e:
+        with _lock:
+            _state.update(busy="", restart_due=True, error=f"restart: {type(e).__name__}: {e}"[:200])
 
 
 def _retire_volume_owner():
@@ -463,17 +500,24 @@ def watch(root=HERE):
         started = _clock["started"]   # BOOT_WINDOW counts from the server's start, as booting() does
         return started is None or time.time() - started < BOOT_WINDOW
 
+    def safely(step):
+        """One round's step: an error is logged and the loop goes on, so the updater never stops for good (#386)."""
+        try:
+            step(root)
+        except Exception as e:
+            _log(f"{step.__name__}: {type(e).__name__}: {e}"[:200])
+
     def loop():
         while True:
-            check(root)
-            after_silence(root)
+            safely(check)
+            safely(after_silence)
             for _ in range(EVERY // LOOK):
                 time.sleep(LOOK)
                 with _lock:
                     failed = bool(_state["error"])
                 if failed and starting():
-                    check(root)
-                after_silence(root)
+                    safely(check)
+                safely(after_silence)
     threading.Thread(target=loop, daemon=True, name="updates").start()
 
 

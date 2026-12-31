@@ -30,7 +30,8 @@ class GitUpdates(unittest.TestCase):
                    mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
         for p in patches:
             p.start(); self.addCleanup(p.stop)
-        updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
+        updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
+                              queued=False, restart_due=False)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -106,7 +107,7 @@ class GitUpdates(unittest.TestCase):
         # The exe keeps the POST reply as its update state: without "settings" its menu shows every box unchecked.
         updates.save_settings({"auto_core": True})
         updates._state["busy"] = "check"
-        self.addCleanup(updates._state.update, busy="")
+        self.addCleanup(updates._state.update, busy="", queued=False)
         for action, reply in (("check", updates.check(self.root)), ("apply", updates.apply(self.root))):
             with self.subTest(action):
                 self.assertEqual(reply["busy"], "check")
@@ -142,7 +143,8 @@ class TokenUpdates(unittest.TestCase):
                    mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
         for p in patches:
             p.start(); self.addCleanup(p.stop)
-        fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False)
+        fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
+                     queued=False, restart_due=False)
         updates._state.update(fresh)
         self.addCleanup(updates._state.update, fresh)
 
@@ -236,7 +238,7 @@ class TokenHarness(unittest.TestCase):
 
         def inline(*args, **kwargs):
             # The update's own threads run inline; every other thread stays real.
-            if kwargs.get("target") in (updates.apply_now, updates.restart_worker) or kwargs.get("name") == "updates":
+            if kwargs.get("target") in (updates.apply_now, updates._restart) or kwargs.get("name") == "updates":
                 return mock.Mock(start=lambda: kwargs["target"](*kwargs.get("args", ())))
             return real_thread(*args, **kwargs)
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
@@ -256,7 +258,8 @@ class TokenHarness(unittest.TestCase):
             p.start(); self.addCleanup(p.stop)
         # The last check found a commit that changes the worker's Python: the button restarts the worker.
         self.fresh = dict(mode="token", current=A[:7], latest=B[:7], latest_sha=B, behind=1, subjects=["faster start"],
-                          files=["music.py"], restart=True, error="", busy="", waiting=False, pressed=False)
+                          files=["music.py"], restart=True, error="", busy="", waiting=False, pressed=False,
+                          queued=False, restart_due=False)
         updates._state.update(self.fresh)
         self.addCleanup(updates._state.update, dict(self.fresh, latest="", latest_sha="", behind=0, subjects=[],
                                                     files=[], restart=False))
@@ -635,6 +638,105 @@ class AutoCoreMoments(TokenHarness):
         self.look()
         self.quiet_minute()
         self.assertEqual(self.done, [])
+
+
+class NeverStops(TokenHarness):
+    """#386: one error never stops the updater for good. A round that raises is logged and the loop goes on; an
+    unreadable token clears busy; a helper that does not start clears busy and is tried again at the next quiet
+    moment; a failed check keeps an automatic update waiting; a press during a check is served when the check ends."""
+
+    def setUp(self):   # as AutoCoreMoments: auto_core on, a worker commit waiting, the update loop started at self.now
+        super().setUp()
+        updates.save_settings({"auto_core": True})
+        updates._state.update(waiting=True)
+        updates._clock.update(started=self.now, awake=self.now, looked=self.now)
+
+    look, poll = AutoCoreMoments.look, AutoCoreMoments.poll
+
+    def test_a_round_that_raises_keeps_the_loop_going(self):
+        rounds = []
+
+        def check(root):
+            rounds.append("check")
+            raise RuntimeError("boom")
+
+        def after_silence(root):
+            rounds.append("after")
+            if rounds.count("after") >= 3:
+                raise SystemExit   # ends the loop's thread, which runs inline here
+            raise ValueError("bang")
+        with mock.patch.object(updates, "check", check), \
+             mock.patch.object(updates, "after_silence", after_silence), \
+             mock.patch.object(updates, "EVERY", updates.LOOK * 2), \
+             mock.patch.object(updates.time, "sleep", lambda s: None):
+            with self.assertRaises(SystemExit):
+                updates.watch(self.root)
+        self.assertEqual(rounds, ["check", "after", "after", "after"])
+        logged = " ".join(str(c.args[0]) for c in updates._log.call_args_list)
+        self.assertIn("check: RuntimeError: boom", logged)
+        self.assertIn("after_silence: ValueError: bang", logged)
+
+    def test_an_unreadable_token_clears_busy(self):
+        with mock.patch.object(updates, "mode", side_effect=PermissionError("in use")):
+            s = updates.check(self.root)
+        self.assertEqual(s["busy"], "")
+        self.assertIn("PermissionError", s["error"])
+        self.assertEqual(updates.check(self.root)["busy"], "", "the next round checks again")
+
+    def test_a_helper_that_does_not_start_is_tried_again_at_a_quiet_moment(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            if len(starts) == 1:
+                raise OSError("no python")
+            self.done.append("restart")
+        updates.restart_worker.side_effect = restart_worker
+        self.look()                        # the player's start applies it, and the helper fails
+        self.assertEqual(self.done, ["download", "write"])
+        s = updates.status()
+        self.assertEqual((s["busy"], s["restart_due"], s["behind"]), ("", True, 0))
+        self.assertIn("restart: OSError: no python", s["error"])
+        self.poll()                        # music starts: no restart in the middle of it
+        for _ in range(3):
+            self.poll()
+            self.look()
+        self.assertEqual(len(starts), 1)
+        for _ in range(updates.QUIET_FOR // updates.LOOK + 1):
+            self.poll(playing=False)
+            self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"], "nothing is downloaded or written again")
+        s = updates.status()
+        self.assertEqual((s["busy"], s["restart_due"]), ("restart", False))
+
+    def test_a_failed_check_keeps_an_automatic_update_waiting(self):
+        self.poll()
+        self.look()                        # the start is over; the update waits for a quiet moment
+        self.offline = True
+        s = updates.check(self.root)
+        self.assertTrue(s["error"])
+        self.assertTrue(s["waiting"], "the commit the last check saw is still known")
+        self.offline = False
+        for _ in range(updates.QUIET_FOR // updates.LOOK + 1):
+            self.poll(playing=False)
+            self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_press_during_a_check_is_served_when_it_ends(self):
+        updates.save_settings({"auto_core": False})
+        updates._state.update(waiting=False, behind=0, latest_sha="", restart=False, files=[])
+        replies = []
+        real = self.github
+
+        def github(path, token, raw=False):
+            if path == "commits/main" and not replies:
+                replies.append(updates.apply(self.root))   # "Обновить сейчас" while the check runs
+            return real(path, token, raw)
+        updates.api.side_effect = github
+        updates.check(self.root)
+        self.assertEqual(replies[0]["busy"], "check", "the press is answered at once")
+        self.assertEqual(self.done, ["download", "write", "restart"], "and served on what the check found")
+        self.assertEqual(updates.status()["busy"], "restart")
 
 
 class Classify(unittest.TestCase):
