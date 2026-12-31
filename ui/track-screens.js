@@ -1,0 +1,436 @@
+// UI block: the media screens of the current track's card (#266). The owner 2026-12-29: more to look at in the track
+// block, so the eye stays on it; its four corners are four screens for different media about the track. The window is
+// an indicator: nothing here can be clicked, the screens change by themselves with the song.
+//
+//   top left   the music video          top right    a live performance
+//   bottom left the lyrics               bottom right Genius notes on what the lines mean
+//
+// One screen is large at a time, the others stay small in their corners; screens without content are left out. The
+// large lyrics show the current line with the word being sung lit and the Russian line under it, and beside it the
+// whole text, a page at a time; the small ones show the current word alone. A Genius note that does not fit ends with
+// an ellipsis, small or large. Videos are muted (the sound stays the
+// player's) and play in YouTube's own embedded player, inside /video (app/video.html): record labels' videos refuse a
+// page whose address is a bare IP, as the player's is, and that page is served from localhost. A video is shown once it
+// really plays; until then, and when it cannot, its still picture stays. Under reduced motion the focus stays put and
+// videos show still pictures. The clip starts near the song's position and is not moved again after a seek.
+// The worker finds the media (/api/track-media, track_media/ in the worker); without it the card keeps its cover.
+// See ui/README.md for what a block is. host.cur() is the track on show, host.position() its position in seconds,
+// host.playing() whether it is heard, host.next() the next track, host.api(path) asks the worker; the page hands the
+// messages of /video frames to heard(event). host.quiet: a guest or preview page, which asks the worker nothing.
+export function mount(host, saved){
+  const {$}=host;
+  const CORNERS=['clip','live','lyrics','genius'];                 // top left, top right, bottom left, bottom right
+  const PLACE={clip:[0,0],live:[1,0],lyrics:[0,1],genius:[1,1]};   // [column, row]
+  const LABEL={clip:'Clip',live:'Live',lyrics:'Lyrics',genius:'Genius'};
+  const SLOT=12;                    // seconds a screen keeps the focus
+  // The share of the stage the large screen takes: a video needs height, text needs width.
+  const BIG={clip:[.56,.76],live:[.56,.76],lyrics:[.66,.56],genius:[.6,.56]};
+  const GAP=6;
+  const ASK_EVERY=3000, MISSING_WAIT=60000;   // ms between asks while the worker is still looking; after a 404
+  const ANSWER_WAIT=60000;                    // ms after which an unanswered question no longer holds up the next
+  const VIDEO_ID=/^[A-Za-z0-9_-]{11}$/;
+
+  // What the worker said, per track key (a few, handed to a new version of this file).
+  const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
+  const asked=new Map();            // key -> time of the last ask
+  let asking=-Infinity;             // when the question to the worker that is not answered yet was asked
+  let missingUntil=0;               // the worker has no /api/track-media: ask again after this time
+  let shown=null;                   // {key, data, screens:{name:{node,...}}, focus, size, changed}
+  let disposed=false;               // a newer version of this file took over: a late answer is not drawn
+
+  const now=()=>host.now();
+  const keyOf=track=>String(track?.videoId??track?.queue_id??'');
+
+  // ---- what the worker found, in the shape the screens need ----
+  function videoOf(part){ return part&&typeof part.id==='string'&&VIDEO_ID.test(part.id)?part:null }
+  function linesOf(data){
+    const lines=Array.isArray(data?.lyrics?.lines)?data.lyrics.lines:[];
+    return lines.filter(l=>l&&typeof l.text==='string'&&l.text.trim());
+  }
+  function timedOf(data){ return !!data?.lyrics?.timed&&linesOf(data).every(l=>Number.isFinite(l.start)&&Number.isFinite(l.end)) }
+  function notesOf(data){
+    const notes=Array.isArray(data?.genius?.notes)?data.genius.notes:[];
+    return notes.filter(n=>n&&typeof n.text==='string'&&n.text.trim());
+  }
+  function present(data){
+    if(!data) return [];
+    const about=typeof data.genius?.about==='string'&&data.genius.about.trim();
+    return CORNERS.filter(name=>name==='clip'?videoOf(data.clip):name==='live'?videoOf(data.live):
+      name==='lyrics'?linesOf(data).length>0:notesOf(data).length>0||!!about);
+  }
+
+  // ---- which screen is large: a rule of the song's position alone, so the same moment always looks the same ----
+  // The song is cut into slots of SLOT seconds. While something is sung, every second slot is the lyrics; the slots
+  // between them go to a Genius note, when a line sung now or a slot ago has one, and to the videos in turn, never to
+  // Genius twice in a row. Without singing (the intro, a solo, the end) the videos take turns, and the song's
+  // description after them when Genius has no notes. Lyrics without times: every screen in turn.
+  function focusAt(t,data,screens=present(data)){
+    if(screens.length<2) return screens[0]??null;
+    const slot=Math.floor(Math.max(0,t)/SLOT), has=name=>screens.includes(name);
+    if(!timedOf(data)||!has('lyrics')){
+      const order=['clip','lyrics','live','genius'].filter(has);
+      return order[slot%order.length];
+    }
+    const lines=linesOf(data), notes=notesOf(data).filter(note=>lines[note.line]), videos=['clip','live'].filter(has), sung=new Set(), noted=new Set();
+    for(const line of lines) for(let s=Math.floor(line.start/SLOT);s<=slot&&s*SLOT<line.end;s++) sung.add(s);
+    for(const note of notes){
+      const s=Math.floor(lines[note.line].start/SLOT); noted.add(s).add(s+1);
+    }
+    let focus=null, side=null, turns=0;   // side: the last screen between the lyrics' own slots; turns: videos so far
+    for(let s=0;s<=slot;s++){
+      if(sung.has(s)&&focus!=='lyrics'){ focus='lyrics'; continue }
+      const genius=has('genius')&&side!=='genius'&&(notes.length?noted.has(s):!sung.has(s)&&turns>0&&turns%2===0);
+      if(genius) focus=side='genius';
+      else if(videos.length) focus=side=videos[turns++%videos.length];
+      else focus=side=sung.has(s)||!has('genius')?'lyrics':'genius';
+    }
+    return focus;
+  }
+
+  // ---- where each screen goes: always its own corner; the row with the large screen is taller, and that screen wider ----
+  function layout(screens,focus,width,height){
+    if(!screens.length||!focus) return {};
+    if(screens.length===1||width<460||height<190) return {[focus]:{x:0,y:0,w:width,h:height}};
+    const [bigW,bigH]=BIG[focus], fr=PLACE[focus][1];
+    const rows=[0,1].map(r=>screens.filter(name=>PLACE[name][1]===r)).filter(row=>row.length);
+    const rects={};
+    let y=0;
+    for(const row of rows){
+      const h=rows.length===1?height:(height-GAP)*(PLACE[row[0]][1]===fr?bigH:1-bigH);
+      let x=0;
+      for(const name of row){
+        const w=row.length===1?width:(width-GAP)*(name===focus?bigW:row.includes(focus)?1-bigW:.5);
+        rects[name]={x,y,w,h}; x+=w+GAP;
+      }
+      y+=h+GAP;
+    }
+    for(const rect of Object.values(rects)) for(const k of ['x','y','w','h']) rect[k]=Math.round(rect[k]);
+    return rects;
+  }
+
+  // ---- lyrics: the line being sung and the word in it ----
+  function lineAt(t,lines){
+    let index=-1;
+    for(let i=0;i<lines.length;i++){ if(lines[i].start<=t) index=i; else break }
+    return index;
+  }
+  function wordAt(t,line){
+    const words=Array.isArray(line?.words)?line.words:[];
+    let index=-1;
+    for(let i=0;i<words.length;i++){ if(Number.isFinite(words[i].start)&&words[i].start<=t) index=i; else break }
+    return index;
+  }
+
+  // ---- the embedded video: /video on localhost holds YouTube's player, muted, near the song's position ----
+  const videoOrigin=()=>'http://localhost'+(location.port?':'+location.port:'');
+  function embedUrl(id,start){
+    if(!VIDEO_ID.test(String(id))) return null;
+    return videoOrigin()+'/video?v='+id+'&start='+Math.max(0,Math.floor(start||0));
+  }
+  function posterUrl(id){ return VIDEO_ID.test(String(id))?'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg':null }
+  function command(frame,what){
+    try{ frame.contentWindow?.postMessage({video:what},videoOrigin()) }catch{}
+  }
+  // What a /video frame reports: it plays (show it) or it cannot (keep the still picture and drop the frame).
+  function heard(event){
+    if(!shown||event?.origin!==videoOrigin()||typeof event.data?.video!=='string') return;
+    const screen=Object.values(shown.screens).find(each=>each.frame&&each.frame.contentWindow===event.source);
+    if(!screen) return;
+    if(event.data.video==='ready') screen.sent=null;       // tell the new player whether to play on the next tick
+    else if(event.data.video==='playing') screen.node.dataset.playing='';
+    else if(event.data.video==='error'){ screen.failed=true; dropFrame(screen) }
+  }
+  function dropFrame(screen){ screen.frame?.remove(); screen.frame=null; screen.sent=null; delete screen.node.dataset.playing }
+
+  // ---- building the screens ----
+  const make=(tag,name)=>{ const node=document.createElement(tag); if(name) node.className=name; return node };
+  function buildScreen(name){
+    const node=make('div','track-screen');
+    node.dataset.screen=name;
+    const label=make('span','screen-label'); label.textContent=LABEL[name];
+    const body=make('div','screen-body');
+    node.appendChild(body); node.appendChild(label);
+    return {node,body,label};
+  }
+  function fillVideo(screen,part){
+    screen.video=part; screen.body.textContent='';
+    const poster=make('img','screen-poster');
+    poster.setAttribute('alt',''); poster.setAttribute('decoding','async'); poster.setAttribute('referrerpolicy','no-referrer');
+    poster.onerror=()=>{ poster.hidden=true };
+    poster.setAttribute('src',posterUrl(part.id));
+    screen.body.appendChild(poster);
+    const caption=make('div','screen-caption'); caption.textContent=part.title||'';
+    screen.body.appendChild(caption);
+    screen.frame=null;
+  }
+  // The player is made once the screen is big enough to see it, the window is shown, and motion is welcome.
+  function placeFrame(screen,rect,focused){
+    const wanted=!screen.failed&&!host.reducedMotion()&&document.visibilityState!=='hidden'&&rect.w>=120&&rect.h>=50;
+    if(wanted&&!screen.frame){
+      const url=embedUrl(screen.video.id,screen.name==='clip'?host.position():0);
+      if(url){
+        const frame=make('iframe','screen-frame');
+        frame.setAttribute('src',url);
+        frame.setAttribute('title',LABEL[screen.name]+': '+(screen.video.title||'video'));
+        frame.setAttribute('allow','autoplay; encrypted-media');
+        frame.setAttribute('tabindex','-1');
+        screen.frame=frame; screen.sent=null;
+        screen.body.insertBefore(frame,screen.body.children[1]||null);
+      }
+    }
+    if(!screen.frame) return;
+    // Large: the whole picture, centred. Small: the picture fills its corner and is cut at the edges.
+    const ratio=16/9, fill=focused?Math.min(rect.w/ratio,rect.h):Math.max(rect.w/ratio,rect.h);
+    const h=Math.round(fill), w=Math.round(fill*ratio);
+    Object.assign(screen.frame.style,{width:w+'px',height:h+'px',left:Math.round((rect.w-w)/2)+'px',top:Math.round((rect.h-h)/2)+'px'});
+  }
+  function fillLyrics(screen,data){
+    screen.lines=linesOf(data); screen.timed=timedOf(data);
+    screen.credit=data.lyrics?.credit||data.lyrics?.source||'';
+    screen.drawn=null;
+  }
+  // The whole text in columns, a page at a time: the page with the current line, or without timings the page by the
+  // share of the song that has passed.
+  function drawSheet(screen,i,share,width,height){
+    const lines=screen.lines, double=!screen.timed&&width>=300&&lines.some(line=>line.ru);
+    const columns=Math.max(1,Math.floor(width/230)), rows=Math.max(1,Math.floor((height-36)/(double?34:18))), per=columns*rows;
+    const page=screen.timed?Math.floor(Math.max(0,i)/per):Math.min(Math.ceil(lines.length/per)-1,Math.floor(share*lines.length/per));
+    const sheet=make('div','sheet');
+    for(let c=0;c<columns;c++){
+      const column=make('div','sheet-column');
+      for(let k=page*per+c*rows;k<Math.min(lines.length,page*per+(c+1)*rows);k++){
+        const row=make('div','sheet-line'); row.textContent=lines[k].text;
+        if(screen.timed&&k===i) row.dataset.now='';
+        column.appendChild(row);
+        if(double){ const ru=make('div','sheet-line'); ru.dataset.ru=''; ru.textContent=lines[k].ru||' '; column.appendChild(ru) }
+      }
+      sheet.appendChild(column);
+    }
+    return sheet;
+  }
+  function drawLyrics(screen,t,focused){
+    const lines=screen.lines, i=screen.timed?lineAt(t,lines):-1, {w,h}=screen.rect;
+    const line=lines[i], gap=screen.timed&&(!line||t>line.end+1.5);
+    const j=line&&!gap?wordAt(t,line):-1;
+    const length=Number(host.cur()?.duration_s), share=screen.timed||!(length>0)?0:Math.min(1,Math.floor(100*t/length)/100);
+    const signature=[focused,i,j,gap,share,w,h].join(' ');
+    if(screen.drawn===signature) return;
+    screen.drawn=signature;
+    const body=screen.body; body.textContent='';
+    if(!screen.timed) body.appendChild(drawSheet(screen,-1,share,w-24,h));
+    else if(!focused){
+      // Small: one word at a time, large, in one place (RSVP), the Russian line under it.
+      const box=make('div','lyrics-word');
+      const word=make('div','rsvp');
+      const words=Array.isArray(line?.words)?line.words:[];
+      word.textContent=gap?(lines[i+1]?.text.split(/\s+/)[0]||'♪'):(words[j]?.text??words[0]?.text??line?.text??'♪');
+      if(gap) word.dataset.upcoming='';
+      box.appendChild(word);
+      const ru=make('div','lyric-ru'); ru.textContent=gap?'':(line?.ru||'');
+      if(ru.textContent) box.appendChild(ru);
+      body.appendChild(box);
+      return;
+    }else{
+      const box=make('div','lyrics');
+      const from=Math.max(0,(i<0?0:i)-1), to=Math.min(lines.length,(i<0?0:i)+3);
+      for(let k=from;k<to;k++){
+        const each=lines[k], row=make('div','lyric-line');
+        if(k===i&&!gap){
+          row.dataset.now='';
+          const words=Array.isArray(each.words)&&each.words.length?each.words:[{text:each.text}];
+          words.forEach((word,n)=>{
+            const span=make('span','lyric-word'); span.textContent=word.text+(n<words.length-1?' ':'');
+            if(n<j) span.dataset.sung=''; else if(n===j) span.dataset.now='';
+            row.appendChild(span);
+          });
+        }else{
+          row.textContent=each.text;
+          if(k<=i) row.dataset.past='';
+        }
+        box.appendChild(row);
+        if(k===i&&!gap&&each.ru){ const ru=make('div','lyric-ru'); ru.dataset.now=''; ru.textContent=each.ru; box.appendChild(ru) }
+      }
+      body.appendChild(box);
+      if(w>=600&&h>=120){ box.dataset.beside=''; body.appendChild(drawSheet(screen,i,0,w*.42,h)) }
+    }
+    if(screen.credit){ const credit=make('div','screen-credit'); credit.textContent=screen.credit; body.appendChild(credit) }
+  }
+  function fillGenius(screen,data){
+    screen.notes=notesOf(data); screen.lines=linesOf(data); screen.timed=timedOf(data);
+    screen.about=String(data.genius?.about_ru||data.genius?.about||'').trim();
+    screen.drawn=null;
+  }
+  // The note on the line just sung (or the last one before it); before any note, the song's description.
+  // Without line times the notes go by the share of the song that has passed.
+  function noteAt(t,screen){
+    if(!screen.timed&&screen.notes.length){
+      const length=Number(host.cur()?.duration_s), share=length>0?Math.min(1,Math.max(0,t/length)):0;
+      return screen.notes[Math.min(screen.notes.length-1,Math.floor(share*screen.notes.length))];
+    }
+    const i=screen.timed?lineAt(t,screen.lines):-1;
+    let best=null;
+    for(const note of screen.notes){
+      if(!Number.isInteger(note.line)||note.line>i) continue;
+      if(!best||note.line>=best.line) best=note;
+    }
+    if(!best&&!screen.about) best=screen.notes[0]??null;
+    return best;
+  }
+  function drawGenius(screen,t,focused){
+    const note=noteAt(t,screen), {w,h}=screen.rect;
+    const signature=[focused,note?screen.notes.indexOf(note):-1,w,h].join(' ');
+    if(screen.drawn===signature) return;
+    screen.drawn=signature;
+    const body=screen.body; body.textContent='';
+    const box=make('div','genius'); body.appendChild(box);
+    let room=h-(focused?40:26);   // less the paddings
+    if(note?.fragment){
+      const quote=make('div','genius-fragment'); quote.textContent='«'+String(note.fragment).trim()+'»';
+      box.appendChild(quote); room-=(quote.offsetHeight||0)+(focused?8:3);
+    }
+    // Whole lines only: the rows that fit, the last one with an ellipsis. The sizes are those of .genius-note.
+    const size=focused?Math.min(15,Math.max(11,h*.055)):11, rows=Math.floor(room/(size*1.4));
+    if(rows>0||!note?.fragment){
+      const text=make('div','genius-note'); text.textContent=note?note.ru||note.text:screen.about;
+      text.style.webkitLineClamp=String(Math.max(1,rows)); box.appendChild(text);
+    }
+    if(focused){ const credit=make('div','screen-credit'); credit.textContent='Genius'; body.appendChild(credit) }
+  }
+
+  // ---- the stage ----
+  function stageSize(){
+    const box=$('track-screens').getBoundingClientRect?.();
+    return box?{w:Math.round(box.width),h:Math.round(box.height)}:{w:0,h:0};
+  }
+  function clear(){
+    const stage=$('track-screens');
+    for(const screen of Object.values(shown?.screens||{})) screen.node.remove();
+    stage.textContent='';
+    delete $('track-current').dataset.screens;
+    shown=null;
+  }
+  const same=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
+  // Show this data. The worker finds the parts one by one: a screen whose part stayed the same is kept as it is, so a
+  // playing video goes on while the rest is still being looked for.
+  function build(key,data){
+    if(shown?.key!==key) clear();
+    const old=shown?.screens??{}, before=shown?.data, screens={};
+    for(const name of present(data)){
+      let screen=old[name];
+      if(screen?.video&&screen.video.id!==data[name].id){ dropFrame(screen); screen.node.remove(); screen=null }
+      const fresh=!screen;
+      if(fresh){ screen=buildScreen(name); screen.name=name }
+      if(name==='clip'||name==='live'){ if(fresh) fillVideo(screen,videoOf(data[name])) }
+      else if(name==='lyrics'){ if(fresh||!same(before.lyrics,data.lyrics)) fillLyrics(screen,data) }
+      else if(fresh||!same(before.genius,data.genius)||!same(before.lyrics,data.lyrics)) fillGenius(screen,data);
+      screens[name]=screen;
+    }
+    for(const [name,screen] of Object.entries(old)) if(!screens[name]){ dropFrame(screen); screen.node.remove() }
+    const changed=!!shown&&!same(Object.keys(old),Object.keys(screens));
+    shown={key,data,screens,focus:shown?.focus??null,size:shown?.size??null,changed};
+  }
+  function hide(screen){ if(screen.video) dropFrame(screen); screen.node.remove(); screen.rect=null }
+  // Put every screen in its place. A new focus or a new screen moves the others to their new places over 0.6 s.
+  function place(t,force){
+    const names=Object.keys(shown.screens), row=$('track-current');
+    const focus=host.reducedMotion()?(names.includes('lyrics')?'lyrics':names[0]):focusAt(t,shown.data,names);
+    row.dataset.screens='';   // the stage takes the cover's room; measured, and given back when it is too small
+    const size=stageSize();
+    if(size.w<200||size.h<110||!names.length){
+      delete row.dataset.screens;
+      for(const screen of Object.values(shown.screens)) hide(screen);
+      shown.focus=null; shown.size=null; return;
+    }
+    if(!force&&focus===shown.focus&&shown.size?.w===size.w&&shown.size?.h===size.h) return;
+    const animate=shown.focus&&(focus!==shown.focus||shown.changed)&&!host.reducedMotion();
+    const rects=layout(names,focus,size.w,size.h), stage=$('track-screens');
+    for(const name of names){
+      const screen=shown.screens[name], rect=rects[name], before=screen.rect;
+      if(!rect){ hide(screen); continue }
+      if(screen.node.parentNode!==stage) stage.appendChild(screen.node);
+      const focused=name===focus;
+      screen.node.dataset.focus=String(focused);
+      Object.assign(screen.node.style,{left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'});
+      const glide=animate&&before&&screen.node.animate?.([
+        {left:before.x+'px',top:before.y+'px',width:before.w+'px',height:before.h+'px'},
+        {left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'}],{duration:600,easing:'ease-in-out'});
+      if(glide) glide.onfinish=()=>{ screen.drawn=null };   // text is measured again in the settled screen
+      screen.rect=rect; screen.drawn=null;
+      if(screen.video) placeFrame(screen,rect,focused);
+    }
+    shown.focus=focus; shown.size=size; shown.changed=false;
+  }
+  function draw(){
+    if(!shown) return;
+    const t=host.position();
+    place(t,false);
+    if(!shown.focus) return;
+    for(const [name,screen] of Object.entries(shown.screens)){
+      if(!screen.rect) continue;
+      const focused=name===shown.focus;
+      if(name==='lyrics') drawLyrics(screen,t,focused);
+      else if(name==='genius') drawGenius(screen,t,focused);
+      else if(screen.frame){
+        // The video plays while the song is heard and the window is shown, and waits while it is not.
+        const play=host.playing()&&document.visibilityState!=='hidden';
+        if(screen.sent!==play){ command(screen.frame,play?'play':'pause'); screen.sent=play }
+      }
+    }
+  }
+  function render(){
+    const track=host.cur();
+    if(!track){ if(shown) clear(); return }
+    const key=keyOf(track), data=media.get(key);
+    if(!shown||shown.key!==key||shown.data!==data){
+      if(!data||!present(data).length){ if(shown) clear(); shown=null; return }
+      build(key,data);
+    }
+    place(host.position(),true);
+    draw();
+  }
+
+  // ---- asking the worker ----
+  async function ask(track){
+    const key=keyOf(track);
+    if(!key) return;
+    asked.set(key,now());
+    const params={v:track.videoId??key,artist:track.artists||'',title:track.title||''};
+    if(Number.isFinite(track.duration_s)) params.duration=track.duration_s;
+    const query=Object.entries(params).map(([name,value])=>name+'='+encodeURIComponent(value)).join('&');
+    try{
+      const data=await host.api('/api/track-media?'+query);
+      if(disposed||!data||typeof data!=='object'||same(media.get(key),data)) return;
+      const current=keyOf(host.cur());
+      media.delete(key); media.set(key,data);
+      for(const old of [...media.keys()]) if(media.size>6&&old!==current) media.delete(old);
+      if(current===key) render();
+    }catch(error){
+      if(String(error?.message||error).includes('404')) missingUntil=now()+MISSING_WAIT;
+    }
+  }
+  function due(track){
+    const key=keyOf(track);
+    if(!key) return false;
+    const data=media.get(key), last=asked.get(key)??-Infinity;
+    if(data&&!(Array.isArray(data.pending)&&data.pending.length)) return false;
+    return now()-last>=ASK_EVERY;
+  }
+  // The page calls this twice a second: the current track first, then the next one, so its media are ready. A track is
+  // asked about when it is new, and then every ASK_EVERY while the worker still looks for something. One question at a
+  // time: a browser opens six connections to the worker, and a slow worker must not have them all held by questions
+  // while the next track's sound waits.
+  async function refresh(){
+    if(host.quiet||now()-asking<ANSWER_WAIT||now()<missingUntil) return;
+    const track=host.cur(), next=host.next();
+    const wanted=track&&due(track)?track:next&&!media.has(keyOf(next))&&due(next)?next:null;
+    if(!wanted) return;
+    const mine=asking=now();
+    try{ await ask(wanted) }finally{ if(asking===mine) asking=-Infinity }
+  }
+  function dispose(){ disposed=true; clear() }
+  return {render, refresh, tick:draw, heard, dispose, remounted(){ disposed=false; render() },
+    state:()=>({media:Object.fromEntries(media)}),
+    focusAt, layout, lineAt, wordAt, embedUrl, present, noteAt:(t,data)=>noteAt(t,{notes:notesOf(data),lines:linesOf(data),
+      timed:timedOf(data),about:String(data?.genius?.about_ru||data?.genius?.about||'').trim()}),
+    shownFocus:()=>shown?.focus??null};
+}

@@ -74,10 +74,12 @@ def _start_background_jobs(started):
     import jev_mood
     import local_audio
     import recommendation_archive
+    import retention
     import server
     import sources
     server.WORKER_STARTED = started
     _thread(server.serve, args=(server.open_server(),))
+    _thread(retention.warm_source_history, 'music-source-history', (music.DB,))   # the first /api/next reads it (#83)
     _thread(ffmpeg_tool.maintain, 'music-ffmpeg')   # the exe carries no ffmpeg: find the system one or install one
     _thread(codex_planner.monitor_quota, 'music-codex-quota')
     _thread(local_audio.maintain, 'music-audio-reserve')
