@@ -53,6 +53,8 @@ class EventsWithoutSelectionLockTests(unittest.TestCase):
         self.enterContext(patch.object(music, 'log'))
         self.enterContext(patch.object(player.local_audio, 'finish'))
         self.enterContext(patch.object(player.feedback, 'submit'))
+        # These tests time a full selection; a page's first ask is answered from the options offered last (#396).
+        self.enterContext(patch.object(player, '_remembered_options', return_value=None))
         self.con = music.db()
         self.addCleanup(self.con.close)
         player._tables(self.con)
