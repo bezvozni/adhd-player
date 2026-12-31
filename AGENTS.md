@@ -364,7 +364,7 @@ Read the listed files before you change an area. A rule with a date is the owner
   worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
-  `import music` (`music.py` runs as `__main__`).
+  `import music` at its own load time (`music.py` runs as `__main__`; `tests/repo/test_music_load_imports.py`).
   `tests/repo/test_worker_contracts.py` pins every route with the function that answers it, the requests, answer keys,
   body keys and actions the exe relies on, the page's commands with who sends them, the volume key's commands that the
   volume owner takes, and the answer keys `keys.py` reads (#334, #348): moving a handler changes its `ROUTES` entry on
@@ -439,7 +439,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   number after the highest in docs/adr/; 0004 is kept free, probably for the unpublished #66 work (see #66). Every
   production Python file has a module in the module map, `tests/repo/module_map.py` (the plan in #14, 2026-12-31):
   `tests/repo/test_module_boundaries.py` fails on a new file without one, on an import between modules that the map
-  does not allow, and when a listed crossing disappears (#335).
+  does not allow, and when a listed crossing disappears (#335). [ADR-0010](docs/adr/0010-module-map.md) says what each
+  of the 14 modules alone owns and the rules for moving code: files started by path stay put, a moved module leaves a
+  `sys.modules` stub at its old place, and the window-worker contract works both ways.
 - **Old numbers.** This repository was recreated clean on 2026-12-09. Issue and PR numbers in older text point to the
   deleted repository and collide with unrelated items here. M-numbers (M01, M54 ...) without an issue here are
   explained by the code comment, dev/SPEC.md and [docs/notes-2026.md](docs/notes-2026.md).
