@@ -19,7 +19,7 @@ from unittest import mock
 from tests.paths import ROOT
 from tests.updater.test_stage import BASE, OTHER, SHA, zipball
 from tests.updater.test_swap import OLD, PAST, Died, Swap, tree
-from updater import boot, source, stage, swap
+from updater import boot, rules, source, stage, swap
 
 
 class Clock:
@@ -148,16 +148,67 @@ class Recover(Started):
     def test_the_journal_and_the_heartbeat_are_read_again_under_the_mark(self):
         self.installed()
         self.cut_off()
-        real_take, clock, undone = boot._take, Clock(), []
+        real_take, clock, undone = boot.Mark.take, Clock(), []
 
-        def take(root, now):   # between this start's look and its mark, a writer began to beat
-            self.heartbeat(clock.now)
-            return real_take(root, now)
-        with mock.patch.object(boot, "_take", side_effect=take), \
+        def take(mark, now):   # between this start's look and its mark, a writer beat once, and then died
+            if not undone and not (self.root / boot.HEARTBEAT).exists() and clock.now == PAST:
+                self.heartbeat(clock.now)
+            return real_take(mark, now)
+        with mock.patch.object(boot.Mark, "take", take), \
                 mock.patch.object(swap, "undo", side_effect=undone.append):
             self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock),
-                             "busy")
-        self.assertEqual(undone, [])
+                             "undo")
+        self.assertEqual(len(undone), 1)
+        self.assertGreaterEqual(clock.now - PAST, rules.HEARTBEAT_LIVE)   # its heartbeat was waited out, not removed
+
+    def test_a_mark_from_the_future_goes_stale_too(self):
+        self.installed()
+        self.cut_off()
+        lock = self.root / boot.LOCK
+        lock.mkdir(parents=True)
+        os.utime(lock, (PAST + 3600, PAST + 3600))   # made before the clock was set back an hour
+        clock = Clock()
+        self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock), "undo")
+        self.assertEqual(clock.now, PAST)
+
+    def test_of_two_starts_that_saw_a_stale_mark_only_one_takes_it(self):
+        lock = self.root / boot.LOCK
+        lock.mkdir(parents=True)
+        (lock / "owner").write_text("dead", encoding="utf-8")
+        for path in (lock / "owner", lock):
+            os.utime(path, (PAST, PAST))
+        first, second = boot.Mark(self.root), boot.Mark(self.root)
+        real = boot.Mark._touched
+
+        def touched(mark, path):   # the second looked, then the first took the mark over before it acted
+            seen = real(mark, path)
+            if mark is second and not first.held:
+                self.assertTrue(first.take(time.time()))
+            return seen
+        with mock.patch.object(boot.Mark, "_touched", touched):
+            self.assertFalse(second.take(time.time()))
+        self.assertEqual((lock / "owner").read_text(encoding="utf-8"), first.name)
+        self.assertEqual([p.name for p in lock.parent.iterdir() if p.name.startswith("recover.lock.")], [])
+        second.held = True    # even believing it holds the mark, a start removes only its own
+        second.release()
+        self.assertTrue(lock.exists())
+        first.release()
+        self.assertFalse(lock.exists())
+
+    def test_a_long_recovery_keeps_its_mark_fresh(self):
+        self.installed()
+        self.cut_off()
+        lock, stamps = self.root / boot.LOCK, []
+
+        def slow_undo(root):
+            for _ in range(2):
+                stamps.append((os.stat(lock).st_mtime_ns, os.stat(self.root / boot.HEARTBEAT).st_mtime_ns))
+                time.sleep(0.25)
+        with mock.patch.object(boot, "BEAT_EVERY", 0.05), mock.patch.object(swap, "undo", side_effect=slow_undo):
+            self.assertEqual(boot.recover_at_start(self.root), "undo")
+        self.assertLess(stamps[0][0], stamps[1][0])   # the mark was touched while the undo ran
+        self.assertLess(stamps[0][1], stamps[1][1])   # and the heartbeat
+        self.assertFalse(lock.exists())
 
     def test_a_failure_is_logged_and_never_raised(self):
         self.installed()
@@ -207,7 +258,7 @@ class Boot(Started):
     def test_another_start_waits_while_this_one_swaps(self):
         self.installed()
         self.on()
-        real, seen = boot._beat, []
+        real, seen = boot._beat, []   # swap.swap beats through _beat after each file
 
         def beat(root):
             real(root)
@@ -222,8 +273,20 @@ class Boot(Started):
         self.assertEqual(swap.journal(self.root)["phase"], "done")
         self.assertFalse((self.root / boot.LOCK).exists())
         self.assertFalse((self.root / boot.HEARTBEAT).exists())
-        with mock.patch.object(boot, "_take", return_value=False):
+        with mock.patch.object(boot.Mark, "take", return_value=False):
             self.assertEqual(boot.boot(self.root, **self.github(sha=OTHER))["result"], "busy")
+
+    def test_what_the_folder_holds_is_read_again_under_the_mark(self):
+        self.installed()
+        self.on()
+        real = boot.Mark.take
+
+        def take(mark, now):   # another start swapped the same commit in while this one downloaded
+            (self.root / ".source-sha").write_text(SHA, encoding="utf-8")
+            return real(mark, now)
+        with mock.patch.object(boot.Mark, "take", take), mock.patch.object(swap, "swap") as swapped:
+            self.assertEqual(boot.boot(self.root, **self.github())["result"], "current")
+        swapped.assert_not_called()
 
     def test_a_stage_made_while_music_played_is_used_as_it_is(self):
         self.installed()

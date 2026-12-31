@@ -25,8 +25,11 @@ it).
 
 import json
 import os
+import shutil
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 
 if __name__ == "__main__":   # run by path: the player folder is the parent of this one
@@ -37,6 +40,7 @@ from updater import rules, source, stage, swap  # noqa: E402
 HEARTBEAT = swap.UPDATE / "helper.heartbeat"   # every writer of a swap touches it while it works
 LOCK = swap.UPDATE / "recover.lock"   # a folder: whoever made it is recovering or swapping right now
 LOCK_STALE = 60            # seconds without a beat after which LOCK was left by a process that died
+BEAT_EVERY = 5             # seconds between the beats of whoever holds LOCK
 AHEAD = 2                  # seconds a heartbeat may lie in the future (another clock's rounding) and still count
 LOG = swap.UPDATE / "boot.log"
 SETTINGS = Path("state") / "update-settings.json"
@@ -80,34 +84,91 @@ def _beat(root):
         pass
 
 
-def _take(root, now):
-    """Make LOCK, the one-at-a-time mark of whoever recovers or swaps; a mark not touched for LOCK_STALE seconds was
-    left by a process that died and is taken over. True when this process holds it."""
-    path = Path(root) / LOCK
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
-        try:
-            os.mkdir(path)
-            return True
-        except FileExistsError:
-            try:
-                if abs(now - os.stat(path).st_mtime) < LOCK_STALE:
-                    return False
-                os.rmdir(path)
-            except OSError:
-                return False
-    return False
+class Mark:
+    """LOCK, the one-at-a-time mark of whoever recovers or swaps: a folder holding the holder's own random name in
+    `owner`. A mark that nobody has touched for LOCK_STALE seconds (either way, for a clock set back) was left by a
+    process that died, and is taken over by renaming it aside first, so that of two starts that both saw it stale only
+    one wins. While it works, the holder beats the heartbeat and the mark every BEAT_EVERY seconds from a thread, so
+    a long undo or swap never looks left behind. It removes only its own mark, and its heartbeat only if it beat."""
 
+    def __init__(self, root):
+        self.root = Path(root)
+        self.path = self.root / LOCK
+        self.name = uuid.uuid4().hex
+        self.held = False
+        self._stop = None
 
-def _release(root, beaten=False):
-    """Drop LOCK, and the heartbeat this process beat (a fresh one left behind would make the next start wait)."""
-    for path, remove in ((HEARTBEAT, os.remove), (LOCK, os.rmdir)):
-        if path == HEARTBEAT and not beaten:
-            continue
+    def _owner(self, path):
         try:
-            remove(Path(root) / path)
+            return (path / "owner").read_text(encoding="utf-8").strip()
         except OSError:
-            pass
+            return None
+
+    def _touched(self, path):
+        times = []
+        for each in (path, path / "owner"):
+            try:
+                times.append(os.stat(each).st_mtime)
+            except OSError:
+                pass
+        return max(times) if times else None
+
+    def take(self, now):
+        """True when this process holds the mark now."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                os.mkdir(self.path)
+            except FileExistsError:
+                seen, touched = self._owner(self.path), self._touched(self.path)
+                if touched is None or abs(now - touched) < LOCK_STALE:
+                    return False
+                aside = self.path.with_name(f"{self.path.name}.dead-{self.name}")
+                try:
+                    os.rename(self.path, aside)
+                except OSError:          # another start renamed it first
+                    return False
+                if self._owner(aside) != seen:   # it was a fresh mark, made after this start looked: put it back
+                    try:
+                        os.rename(aside, self.path)
+                    except OSError:
+                        pass
+                    return False
+                shutil.rmtree(aside, ignore_errors=True)
+                continue
+            try:
+                (self.path / "owner").write_text(self.name, encoding="utf-8")
+            except OSError:
+                shutil.rmtree(self.path, ignore_errors=True)
+                return False
+            self.held = True
+            return True
+        return False
+
+    def beat(self):
+        """Start beating: now, and every BEAT_EVERY seconds until release()."""
+        _beat(self.root)
+        self._stop = threading.Event()
+        stop = self._stop
+
+        def run():
+            while not stop.wait(BEAT_EVERY):
+                try:
+                    _beat(self.root)
+                except OSError:
+                    pass
+        threading.Thread(target=run, name="update-beat", daemon=True).start()
+
+    def release(self):
+        if self._stop is not None:
+            self._stop.set()
+            try:
+                os.remove(self.root / HEARTBEAT)
+            except OSError:
+                pass
+        if self.held and self._owner(self.path) == self.name:
+            shutil.rmtree(self.path, ignore_errors=True)
+        self.held = False
 
 
 def recover_at_start(root, sleep=time.sleep, clock=time.time, monotonic=time.monotonic):
@@ -122,21 +183,20 @@ def recover_at_start(root, sleep=time.sleep, clock=time.time, monotonic=time.mon
             action = rules.recover_action(swap.journal(root), swap._key(root), heartbeat_age(root, clock()))
             if action == "none":
                 return "none"
-            if action != "wait" and _take(root, clock()):
-                beaten = False
+            mark = Mark(root)
+            if action != "wait" and mark.take(clock()):
                 try:   # read again under the mark: another start may have recovered it in between
                     action = rules.recover_action(swap.journal(root), swap._key(root), heartbeat_age(root, clock()))
                     if action == "none":
                         return "none"
                     if action != "wait":
-                        beaten = True
-                        _beat(root)
+                        mark.beat()
                         done = swap.recover(root, None)
                         _log(root, f"recover: {done} of the swap to "
                                    f"{(swap.journal(root) or {}).get('sha', '?')[:12]}")
                         return done
                 finally:
-                    _release(root, beaten)
+                    mark.release()
             if monotonic() - began >= WAIT_FOR_HELPER:
                 _log(root, f"recover: a writer is still at work after {WAIT_FOR_HELPER} s; starting without it")
                 return "busy"
@@ -190,16 +250,20 @@ def boot(root, latest=source.latest, zipball=source.zipball, now=None):
         if current and sha.startswith(current):
             return {"result": "current", "sha": sha}
         folder = stage.staged(root, sha) or stage.stage(zipball(sha, token, timeout=DOWNLOAD_TIMEOUT), sha, root)
-        plan = stage.plan(folder, root)
-        if "packages" in plan["classes"]:
-            return {"result": "packages", "sha": sha}
-        if not _take(root, time.time()):
+        mark = Mark(root)
+        if not mark.take(time.time()):
             return {"result": "busy", "sha": sha}
-        try:
-            _beat(root)
+        try:   # what the folder holds is read again under the mark: another start may have swapped it meanwhile
+            current = _current(root)
+            if current and sha.startswith(current):
+                return {"result": "current", "sha": sha}
+            plan = stage.plan(folder, root)
+            if "packages" in plan["classes"]:
+                return {"result": "packages", "sha": sha}
+            mark.beat()
             done = swap.swap(folder, root, plan=plan, now=now, beat=lambda: _beat(root))
         finally:
-            _release(root, beaten=True)
+            mark.release()
         _log(root, f"boot: swapped {current[:12] or '?'} -> {sha[:12]} ({done['written']} written, "
                    f"{done['deleted']} deleted): {subject}")
         return {"result": "swapped", "sha": sha, "written": done["written"], "deleted": done["deleted"]}
