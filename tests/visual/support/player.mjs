@@ -10,6 +10,7 @@ const VOLUME_STORE = 'adhd-player.volume-flow';
 
 // Runs in the page: everything a listener can read in the window, and whether each text can really be read.
 function readWindow() {
+  const INK = 2;   // px an inline text draws below its box: ui/queue-view.js INK_PX
   const node = (id) => document.getElementById(id);
   const seen = (el) => {
     if (!el || !el.textContent.trim()) return 'no';
@@ -19,11 +20,23 @@ function readWindow() {
     if (box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight) return 'no';
     const own = getComputedStyle(el);
     if (own.display !== 'inline' && own.overflow !== 'visible' && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) return 'cut';
+    // An inline text draws the tails of g, j, p, q, y and the marks under letters below its box: an edge that cuts them
+    // cuts the text. A block's box holds its lines whole.
+    let bottom = box.bottom + (own.display === 'inline' ? INK : 0);
     for (let up = el.parentElement; up; up = up.parentElement) {
       const style = getComputedStyle(up);
       if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
       const frame = up.getBoundingClientRect();
-      if (box.left < frame.left - 1 || box.right > frame.right + 1 || box.top < frame.top - 1 || box.bottom > frame.bottom + 1) return 'cut';
+      // A line clamp (the playlist's title and artist, #112) ends its last line with an ellipsis: text that starts
+      // inside it is shown shortened, which reads, and ends where the clamp ends; text wholly past it is not shown.
+      // Chromium draws the clamp only on a vertical -webkit-box, whose display it reports as flow-root.
+      const clamped = style.getPropertyValue('-webkit-line-clamp') !== 'none' &&
+        style.getPropertyValue('-webkit-box-orient') === 'vertical' && /^(flow-root|-webkit-box|-webkit-inline-box)$/.test(style.display);
+      if (clamped) {
+        if (box.top >= frame.bottom - 1) return 'no';
+        bottom = Math.min(bottom, frame.bottom);
+      }
+      if (box.left < frame.left - 1 || box.right > frame.right + 1 || box.top < frame.top - 1 || bottom > frame.bottom + 1) return 'cut';
     }
     return 'yes';
   };
@@ -45,6 +58,32 @@ function readWindow() {
       gain: share(node('volume-heard'), node('volume-ours')),
       mine: node('volume-mine').hidden ? null : parseFloat(node('volume-mine').style.left) },
     queue: [...document.querySelectorAll('#track-list .track-row:not(#track-current) .track-title')].map((el) => el.textContent.trim()),
+    // The playlist card of the current track: its height, and where its title's row and its clock's row end,
+    // measured from its top edge (issue #112: a row goes whole when the card is lower than its end). A name the clamp
+    // shortens is one row: its title ends where the clamp does. Otherwise the title's text ends INK px lower than its
+    // box (the tails of g, j, p, q, y and the marks under letters), at most at the clamp's edge.
+    room: shell.dataset.layout !== 'list' || !node('track-current') ? null : (() => {
+      const card = node('track-current'), top = card.getBoundingClientRect().top, line = node('track-line');
+      const end = (el) => (el ? el.getBoundingClientRect().bottom - top : Infinity);
+      const shortened = !!line && [...line.children].some((part) => part.textContent.trim() && end(part) > end(line) + 0.5);
+      return { height: card.hidden ? 0 : card.getBoundingClientRect().height,
+        title: shortened ? end(line) : Math.min(end(node('title')) + INK, end(line)), clock: end(card.querySelector('.position')) };
+    })(),
+    // Every text of the playlist's cards that shows only in part (issue #112): a row there goes whole or stays. A
+    // clamped line that has lost its title or its artist must not keep its ellipsis: alone, it is a cut text too.
+    cut: shell.dataset.layout !== 'list' ? [] : [...document.querySelectorAll('#track-list .track-row:not([hidden]) ' +
+      ':is(.track-title, .track-artist, .position, .track-reasons, .track-components)')]
+      .filter((el) => seen(el) === 'cut').map((el) => el.textContent.trim()).concat(
+        [...document.querySelectorAll('#track-list .track-row:not([hidden]) .track-line')]
+          .filter((line) => {
+            const parts = [...line.children].filter((part) => part.textContent.trim());
+            const shown = parts.filter((part) => part.checkVisibility({ checkVisibilityCSS: true }));
+            if (!line.checkVisibility({ checkVisibilityCSS: true }) || line.scrollHeight <= line.clientHeight + 1 || shown.length === parts.length) return false;
+            // The ellipsis stands for the text past the clamp: it is a shown part's only while that part runs past it.
+            const edge = line.getBoundingClientRect().bottom;
+            return !shown.some((part) => part.getBoundingClientRect().bottom > edge + 0.5);
+          })
+          .map((line) => '… (the ellipsis of "' + [...line.children].map((part) => part.textContent.trim()).filter(Boolean).join(' · ') + '")')),
     overflow: { x: document.documentElement.scrollWidth - innerWidth, y: document.documentElement.scrollHeight - innerHeight },
   };
 }

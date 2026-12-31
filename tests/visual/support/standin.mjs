@@ -21,6 +21,20 @@ export const TRACKS = [
   ['fjord', 'Fjord Lights', 'Sable North', 'youtube', 192, 880, 0.27, 'bright'],
   ['gale', 'Gale Warning', 'Kite Assembly', 'spotify', 168, 990, -0.2, 'intense'],
   ['harbor', 'Harbor Glass', 'Nine Lanterns', 'youtube', 210, 1100, 0.12, 'sad'],
+  // A title and an artist too long for one line of a playlist card (issue #112). The long names go last: they play only
+  // in a test that asks for them, or after many skips.
+  ['ivory', 'Ivory Tower Lights (Extended Night Drive Version)', 'Northern Relay feat. Mira Holt Trio', 'spotify', 196, 1210, 0.22, 'calm'],
+  // A title too long for the two lines a playlist card gives the title and the artist: it ends with an ellipsis (#112).
+  ['jasper', 'Jasper Coast Suite No. 3 in D Minor, Op. 41: IV. Finale – Allegro assai (Live at the Old Exchange Hall, 2019 Remaster, Extended Night Edit)',
+    'Okta Vale', 'youtube', 205, 1320, 0.09, 'calm'],
+  // A short title and an artist that wraps past the two lines: the artist's row goes before the title's (#112).
+  ['kestrel', 'Kestrel', 'The Northern Relay Ensemble with the Mira Holt Trio, Okta Vale, Sable North, the Quiet Fuses and the Old Exchange Hall Choir',
+    'soundcloud', 200, 1430, 0.14, 'bright'],
+  // A title on two lines whose second line the same long artist shares: the ellipsis ends the title's own line (#112).
+  ['linden', 'Linden Hall Lights (Extended Night Drive Version) Two Three', 'The Northern Relay Ensemble with the Mira Holt Trio, Okta Vale, Sable North, the Quiet Fuses and the Old Exchange Hall Choir',
+    'youtube', 200, 1540, 0.11, 'calm'],
+  // Tails below the letters (g, j, p, y) and marks under them (ș, ţ, ç): a card edge at the text's box would cut them (#112).
+  ['mistral', 'Gypsy Jig, Șoaptă', 'Ştefan Çağlar', 'spotify', 200, 1650, 0.08, 'calm'],
 ].map(([videoId, title, artists, platform, duration_s, hz, bet_score, bet_mood], index) => ({
   videoId, queue_id: index + 1, title, artists, platform, duration_s, hz, bet_score, bet_mood,
   audio_url: '/api/audio?v=' + videoId,
@@ -44,7 +58,7 @@ const USAGE = { input_tokens: 184200, last_minute_input_tokens: 0, pending_reque
   drive_archive: { tracks: 54120, auth: 'ok', mbps: 11.4, tracks_per_second: 0.31, window_seconds: 60 },
   codex: null, ffmpeg: { state: 'ok', version: '7.1' } };
 
-const cover = (track) => `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+const cover = (track, fill) => fill ? `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="${fill === 'spots' ? '#101010' : fill}"/>${fill === 'spots' ? '<path fill="#fff" d="M20 20h80v80h-80zM60 250h300v40h-300zM380 60h40v40h-40z"/>' : ''}</svg>` : `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
 <rect width="480" height="360" fill="hsl(${track.hz % 360} 35% 22%)"/><circle cx="${120 + track.queue_id * 30}" cy="180" r="90" fill="hsl(${(track.hz + 140) % 360} 45% 55%)"/>
 <rect x="40" y="290" width="400" height="14" fill="hsl(${(track.hz + 220) % 360} 40% 70%)"/></svg>`;
 
@@ -61,6 +75,7 @@ export class StandIn {
     this.started = new Set();          // tracks the page reported as started: the worker does not offer them again
     this.mode = { next: 'answer', event: 'answer', volumeSet: 'answer' };
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
+    this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     this.events = [];                  // what the page reported to /api/event
     this.timings = [];                 // the page's records of the silence before each track start (/api/start-timing)
@@ -139,7 +154,7 @@ export class StandIn {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     if (url.host === COVER_HOST) {
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
-      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track) }) : route.fulfill({ status: 404, body: '' });
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill) }) : route.fulfill({ status: 404, body: '' });
     }
     if (url.origin !== ORIGIN) { this.unknown.push(request.url()); return route.abort() }
     this.asked.set(path, (this.asked.get(path) ?? 0) + 1);
