@@ -11,8 +11,10 @@ launchers start or read, and fails when one of them is not a tracked file. Three
   1. every path a launcher names is tracked (test_every_launch_path_is_tracked);
   2. the extractor still finds what each launcher starts today (REQUIRED), so a rewritten launcher that the extractor
      no longer understands fails here instead of passing with nothing to check (test_the_extractor_still_finds_...);
+     the same test fails on a source-file literal in a C# source that the extractor cannot place (a Path.Combine
+     chain over a base it does not know), since nothing would check that file;
   3. FROZEN files stay tracked at their path whatever today's sources say, because exes and processes already
-     running in the field start them by that path.
+     running in the field start or import them by that path (FROZEN says which, file by file).
 
 The extractors are pure functions over text and are tested with small synthetic inputs first.
 """
@@ -52,7 +54,8 @@ REQUIRED = {
 }
 
 # Files that stay tracked at this path whatever the current sources say: something already installed or already
-# running starts them by this path. Each value says what.
+# running starts or imports them by this path. Each value says what, and frozen_message prints it as the reason, so
+# keep every value true for its own file.
 FROZEN = {
     "music.py": "the exe starts <root>\\music.py ensure-worker (Shell.cs EnsureWorker) and finds a running worker "
                 "by it in the process command line (FindWorkerProcess); the Task Scheduler entry from "
@@ -122,6 +125,12 @@ def outside_repository(path):
 # Source = Root\desktop\windows) becomes a name for that folder too.
 CS_ROOTS = {"Root", "Program.Root", "root"}
 
+# Source-file literals that csharp_unplaced reports but that name no player source, as {(file, literal): reason}: for
+# a file outside the player folder (Program Files, the exe's own folder) that the extractor cannot tell apart from one
+# inside it. Empty today: every source-file literal in the exe sources sits in a chain over CS_ROOTS. An entry that
+# no longer matches anything fails the test, so the list only shrinks with the code it explains.
+CS_UNPLACED_KNOWN = {}
+
 _CS_TOKEN = re.compile(r'''
       (?P<space>\s+)
     | (?P<comment>//[^\n]*|/\*.*?\*/)
@@ -132,16 +141,22 @@ _CS_TOKEN = re.compile(r'''
     | (?P<other>.)
 ''', re.S | re.X)
 _CS_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+_SOURCE_EXTENSION = r"\.(?:py|pyw|json|ps1|cmd|bat|html|js)"
 # A string literal that is a relative path to a source file, such as @"desktop\windows\hotkeys\keys.py".
-_SOURCE_LITERAL = re.compile(r"(?:[\w.-]+[\\/])+[\w.-]+\.(?:py|pyw|json|ps1|cmd|bat|html|js)")
+_SOURCE_LITERAL = re.compile(r"(?:[\w.-]+[\\/])+[\w.-]+" + _SOURCE_EXTENSION)
+# A string literal shaped like a file name or a path that ends in a source file: "music.py", @"..\x.py", "\\keys.py".
+# A message that only mentions a file ("runtime_packages.py exited with ") has spaces and is not one.
+_SOURCE_FILE = re.compile(r"[^\s\"'<>|*?]*" + _SOURCE_EXTENSION)
 
 
 def _cs_tokens(text):
-    tokens = []
+    """([(kind, value)], [offset in text]) for every token but spaces and comments."""
+    tokens, offsets = [], []
     for match in _CS_TOKEN.finditer(text):
         kind, value = match.lastgroup, match.group()
         if kind in ("space", "comment"):
             continue
+        offsets.append(match.start())
         if kind == "verbatim":
             tokens.append(("str", value[2:-1].replace('""', '"')))
         elif kind == "string":
@@ -150,11 +165,12 @@ def _cs_tokens(text):
             tokens.append(("name", re.sub(r"\s+", "", value).lstrip("@")))
         else:
             tokens.append(("other", value))
-    return tokens
+    return tokens, offsets
 
 
 class _CsParse:
-    """Every Path.Combine call of one file, parsed into ("call", [args], start) nodes."""
+    """Every Path.Combine call of one file, parsed into ("call", [args], start) nodes; a single-token argument is
+    ("str" or "name", value, token index)."""
 
     def __init__(self, tokens):
         self.tokens, self.calls, self.consumed = tokens, [], set()
@@ -198,7 +214,7 @@ class _CsParse:
         if end - begin == 1 and self.tokens[begin][0] in ("str", "name"):
             if self.tokens[begin][0] == "str":
                 self.consumed.add(begin)
-            return self.tokens[begin]
+            return self.tokens[begin] + (begin,)
         if end - begin > 1 and self.is_combine(begin):
             call, after = self.call(begin)
             if after == end:
@@ -232,9 +248,27 @@ def _cs_value(node, aliases):
     return _join(base, *(arg[1] for arg in node[1][1:]))
 
 
-def csharp_launch_paths(text):
-    """Repository paths a C# source names: Path.Combine chains over the player folder, and source-file literals."""
-    parse = _CsParse(_cs_tokens(text))
+def _cs_literals(node):
+    """[(literal, token index)] for every string literal of a parsed Path.Combine chain, in order."""
+    if node[0] == "str":
+        return [(node[1], node[2])]
+    if node[0] == "call":
+        return [found for arg in node[1] for found in _cs_literals(arg)]
+    return []
+
+
+def _names_runtime_data(literals, name):
+    """True when the literals of one path put the file `name` in a runtime folder, or name a runtime file."""
+    parts = [part for literal in literals for part in re.split(r"[\\/]", literal)]
+    return any(part in RUNTIME_FOLDERS for part in parts) or name in RUNTIME_FILES or name.startswith(".")
+
+
+def _cs_analyse(text):
+    """(paths, unplaced) of one C# source: the repository paths it names, and [(line, literal)] for every literal that
+    names a source file somewhere the extractor cannot place: in a Path.Combine chain whose base is not the player
+    folder as far as it knows, or alone without the form of a path inside the player folder."""
+    tokens, offsets = _cs_tokens(text)
+    parse = _CsParse(tokens)
     named = [(parse.alias(call), call) for call in parse.calls]
     aliases = {}
     for _ in range(10):                   # a property may use one defined below it
@@ -247,11 +281,40 @@ def csharp_launch_paths(text):
         if resolved == aliases:
             break
         aliases = resolved
-    paths = {_cs_value(call, aliases) for call in parse.calls}
-    for index, (kind, value) in enumerate(parse.tokens):
-        if kind == "str" and index not in parse.consumed and _SOURCE_LITERAL.fullmatch(value):
-            paths.add(_join("", value))
-    return {path for path in paths if path}
+
+    def line(index):
+        return text.count("\n", 0, offsets[index]) + 1
+
+    paths, unplaced = set(), set()
+    for call in parse.calls:
+        value = _cs_value(call, aliases)
+        if value is not None:
+            paths.add(value)
+            continue
+        literals = _cs_literals(call)
+        for literal, index in literals:
+            name = re.split(r"[\\/]", literal)[-1]
+            if _SOURCE_FILE.fullmatch(literal) and not _names_runtime_data([lit for lit, _ in literals], name):
+                unplaced.add((line(index), literal))
+    for index, (kind, value) in enumerate(tokens):
+        if kind != "str" or index in parse.consumed or not _SOURCE_FILE.fullmatch(value):
+            continue
+        path = _join("", value) if _SOURCE_LITERAL.fullmatch(value) else None
+        if path is not None and not outside_repository(path):
+            paths.add(path)
+        elif not _names_runtime_data([value], re.split(r"[\\/]", value)[-1]):
+            unplaced.add((line(index), value))
+    return {path for path in paths if path}, sorted(unplaced)
+
+
+def csharp_launch_paths(text):
+    """Repository paths a C# source names: Path.Combine chains over the player folder, and source-file literals."""
+    return _cs_analyse(text)[0]
+
+
+def csharp_unplaced(text):
+    """[(line, literal)]: source-file literals of a C# source that csharp_launch_paths cannot place, so cannot check."""
+    return _cs_analyse(text)[1]
 
 
 # ---- PowerShell (install-startup.ps1) --------------------------------------------------------------------------------
@@ -477,6 +540,15 @@ def parser_rot(found, required):
                   for path in paths if path not in found.get(launcher, set()))
 
 
+def unplaced_sources(unplaced, known):
+    """([(launcher, line, literal)] that no entry of known explains, [(launcher, literal)] entries of known that
+    explain nothing any more); unplaced is {launcher: csharp_unplaced(its text)}."""
+    new = sorted((launcher, line, literal) for launcher, found in unplaced.items() for line, literal in found
+                 if (launcher, literal) not in known)
+    seen = {(launcher, literal) for launcher, found in unplaced.items() for _, literal in found}
+    return new, sorted(set(known) - seen)
+
+
 def missing_frozen(frozen, tracked):
     return sorted(path for path in frozen if path not in tracked)
 
@@ -496,16 +568,28 @@ def rot_message(rot):
     return ("\n".join(lines) + f"\nThese launchers started these files by path when REQUIRED in {THIS} was written. "
             "If a launcher's code was rewritten, update csharp_launch_paths, powershell_launch_paths or "
             "python_launch_paths there so it reads the new form; only if the launcher really stopped starting the "
-            "file, or now starts it at another path, change REQUIRED (and keep a file in FROZEN where it is). A root "
-            "module a launcher imports that moved (worker.py reads music.HERE from music.py) shows here too: fix the "
-            "other failures of this file first.")
+            "file, or now starts it at another path, change REQUIRED (and keep a file in FROZEN where it is). A "
+            "launcher that is no longer tracked, or a root module a launcher imports that moved (worker.py reads "
+            "music.HERE from music.py), shows here too: fix the other failures of this file first.")
+
+
+def unplaced_message(new, stale):
+    lines = [f"  {launcher} line {line}: {literal!r} names a source file, but the extractor cannot tell which folder "
+             "it is in, so nothing checks that the file exists" for launcher, line, literal in new]
+    lines += [f"  CS_UNPLACED_KNOWN lists {literal!r} in {launcher}, which no longer has it: remove the entry"
+              for launcher, literal in stale]
+    return ("\n".join(lines) + f"\nFor each unplaced literal above, in {THIS}: if its Path.Combine chain starts from "
+            "the player folder under a base the extractor does not know (such as Path.Combine(Program.Home, "
+            "\"player\")), teach csharp_launch_paths that base (a plain name goes into CS_ROOTS, another form into "
+            "_cs_value), or build the chain from Root in the exe source; if it is runtime data, add its folder or file "
+            "name to RUNTIME_FOLDERS or RUNTIME_FILES; if it lies outside the player folder, add (file, literal) to "
+            "CS_UNPLACED_KNOWN with the reason.")
 
 
 def frozen_message(missing, frozen):
-    lines = [f"  {path}: {frozen[path]}" for path in missing]
-    return ("These files are no longer tracked at their path:\n" + "\n".join(lines) + "\nInstalled exes start these "
-            "files by path (FROZEN in " + THIS + " says how). Moving one needs a stub left at the old path and an exe "
-            "release first (" + SECTION + ").")
+    lines = [f"  {path} is no longer tracked at this path, but {frozen[path]}" for path in missing]
+    return ("\n".join(lines) + "\nMoving such a file needs a stub left at the old path and an exe release first ("
+            + SECTION + "); FROZEN in " + THIS + " records why each file is pinned.")
 
 
 # ---- the real repository ---------------------------------------------------------------------------------------------
@@ -530,6 +614,11 @@ def imported_root_modules(text, tracked):
                 if "." not in alias.name and path in tracked:
                     modules[alias.asname or alias.name] = (path, (ROOT / path).read_text(encoding="utf-8-sig"))
     return modules
+
+
+def repository_unplaced(tracked):
+    return {name: csharp_unplaced((ROOT / name).read_text(encoding="utf-8-sig"))
+            for name in launchers(tracked) if name.endswith(".cs") and name in tracked}
 
 
 def repository_launch_paths(tracked):
@@ -594,6 +683,8 @@ class TestCSharp(unittest.TestCase):
             Log("keys: missing " + script + " runtime_packages.py exited");
         '''
         self.assertEqual(self.paths(text), set())
+        # Of these, only the .py under a base the extractor does not know is reported as a file it cannot place.
+        self.assertEqual(csharp_unplaced(text), [(6, r"player\shell.py")])
 
     def test_an_ambiguous_name_is_not_a_folder(self):
         text = '''
@@ -601,6 +692,39 @@ class TestCSharp(unittest.TestCase):
             void B() { string base = Path.Combine(Root, "two"); Start(Path.Combine(base, "x.py")); }
         '''
         self.assertEqual(self.paths(text), {"one", "two"})
+        self.assertEqual(csharp_unplaced(text), [(3, "x.py")])
+
+    def test_a_source_literal_the_extractor_cannot_place(self):
+        text = r'''
+            string player = Path.Combine(Program.Home, "player");
+            Start(Path.Combine(player, "music.py"));
+            Start(Path.Combine(Root, name, "keys.py"));
+            Start(Path.Combine(GetRoot(),
+                               "desktop\\windows\\volume.py"));
+            const string Script = "worker.py";
+            Start(Path.Combine(Root, "desktop") + @"\keys.py");
+            Start(@"..\music.py");
+        '''
+        self.assertEqual(csharp_unplaced(text), [(3, "music.py"), (4, "keys.py"), (6, r"desktop\windows\volume.py"),
+                                                 (7, "worker.py"), (8, r"\keys.py"), (9, r"..\music.py")])
+        self.assertEqual(self.paths(text), {"desktop"})
+
+    def test_what_the_unplaced_check_lets_pass(self):
+        text = r'''
+            Start(Path.Combine(Root, "music.py"));
+            string keys = @"desktop\windows\hotkeys\keys.py";
+            Path.Combine(Path.Combine(Program.Home, "player"), "state", "drive.json");
+            Path.Combine(Program.Home, "cookies.json");
+            Path.Combine(player, ".payload.json");
+            Path.Combine(Folder, "python.exe");
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ADHD Player keys");
+            Log("runtime_packages.py exited with " + code);
+            Tip("put the JSON in player\\state\\drive\\oauth-client.json");
+            Regex.Match(line, @"(?:^|\s)([A-Za-z]:\\\S*?)\\music\.py\s+(ensure-worker|worker)\b");
+            // Start(Path.Combine(Home, "commented.py"));
+        '''
+        self.assertEqual(csharp_unplaced(text), [])
+        self.assertEqual(self.paths(text), {"music.py", "desktop/windows/hotkeys/keys.py"})
 
     def test_a_moved_keys_path_is_reported_missing(self):
         # Mutation (b) of #333 as a lasting test: Shell.cs pointing at a keys.py that is not tracked.
@@ -698,11 +822,28 @@ class TestChecks(unittest.TestCase):
                          [("desktop/windows/exe/Shell.cs", "music.py"), ("gone.cs", "x.py")])
         self.assertIn("update csharp_launch_paths", rot_message(parser_rot(found, required)))
 
+    def test_unplaced(self):
+        unplaced = {"a.cs": [(7, "music.py"), (9, "helper.py")], "b.cs": []}
+        known = {("a.cs", "helper.py"): "in Program Files", ("b.cs", "gone.py"): "removed since"}
+        new, stale = unplaced_sources(unplaced, known)
+        self.assertEqual(new, [("a.cs", 7, "music.py")])
+        self.assertEqual(stale, [("b.cs", "gone.py")])
+        message = unplaced_message(new, stale)
+        self.assertIn("a.cs line 7: 'music.py' names a source file", message)
+        self.assertIn("teach csharp_launch_paths that base", message)
+        self.assertIn("CS_UNPLACED_KNOWN lists 'gone.py' in b.cs", message)
+
     def test_frozen(self):
-        frozen = {"music.py": "the exe starts it", "desktop/windows/volume.py": "keys.py imports it"}
-        self.assertEqual(missing_frozen(frozen, {"music.py", "volume/flow.py"}), ["desktop/windows/volume.py"])
-        message = frozen_message(["desktop/windows/volume.py"], frozen)
-        self.assertIn("desktop/windows/volume.py: keys.py imports it", message)
+        frozen = {"music.py": "the exe starts it", "desktop/windows/volume.py": "keys.py imports it",
+                  "updates.py": "an old worker starts it"}
+        self.assertEqual(missing_frozen(frozen, {"music.py", "volume/flow.py"}),
+                         ["desktop/windows/volume.py", "updates.py"])
+        message = frozen_message(["desktop/windows/volume.py", "updates.py"], frozen)
+        # Each file gives its own reason; no claim that applies to only some of them is made about all of them.
+        self.assertIn("desktop/windows/volume.py is no longer tracked at this path, but keys.py imports it", message)
+        self.assertIn("updates.py is no longer tracked at this path, but an old worker starts it", message)
+        self.assertNotIn("the exe starts it", message)
+        self.assertNotIn("nstalled exes start", message)
         self.assertIn("stub left at the old path and an exe release first", message)
 
 
@@ -713,12 +854,17 @@ class TestRepository(unittest.TestCase):
     def setUpClass(cls):
         cls.tracked = tracked_files()
         cls.found = repository_launch_paths(cls.tracked)
+        cls.unplaced = repository_unplaced(cls.tracked)
 
     def test_every_launcher_is_tracked(self):
         gone = sorted({*LAUNCHERS, *REQUIRED} - self.tracked)
-        self.assertEqual(gone, [], f"these launchers are not tracked any more; if one moved, update LAUNCHERS and "
+        self.assertEqual(gone, [], f"these launchers are not tracked any more. If one moved, update LAUNCHERS and "
                                    f"REQUIRED in {THIS} to its new path (and check that installed exes do not start "
-                                   f"it by the old one)")
+                                   f"it by the old one). If one was deleted on purpose, take it out of LAUNCHERS and "
+                                   f"REQUIRED there, and first make sure nothing already installed or running still "
+                                   f"starts it: an installed exe (desktop/windows/exe/*.cs at its release), the Task "
+                                   f"Scheduler entry from install-startup.ps1, or an old worker's restart code "
+                                   f"(updates.py); if something does, leave a stub at its path ({SECTION}).")
 
     def test_every_launch_path_is_tracked(self):
         missing = missing_launch_paths(self.found, self.tracked)
@@ -726,9 +872,12 @@ class TestRepository(unittest.TestCase):
 
     def test_the_extractor_still_finds_what_each_launcher_starts(self):
         rot = parser_rot(self.found, REQUIRED)
-        self.assertFalse(rot, rot_message(rot))
+        new, stale = unplaced_sources(self.unplaced, CS_UNPLACED_KNOWN)
+        messages = ([rot_message(rot)] if rot else []) + ([unplaced_message(new, stale)] if new or stale else [])
+        if messages:
+            self.fail("\n\n".join(messages))
 
-    def test_frozen_files_stay_where_installed_exes_start_them(self):
+    def test_frozen_files_stay_at_their_paths(self):
         missing = missing_frozen(FROZEN, self.tracked)
         self.assertFalse(missing, frozen_message(missing, FROZEN))
 
