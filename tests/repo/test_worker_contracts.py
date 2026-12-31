@@ -1,4 +1,5 @@
-"""What the exe, the keys and the page rely on when they talk to the worker (#334, step 0.3 of the module plan, #14).
+"""What the exe, the keys and the page rely on when they talk to the worker (#334 and #348, step 0.3 of the module
+plan, #14).
 
 The worker (server.py) answers HTTP on 127.0.0.1:8791. The programs that call it do not change together with it: an
 installed exe keeps its copy of the shell until it updates itself (auto_exe is off by default, AGENTS.md section 4),
@@ -15,6 +16,8 @@ sure such a move cannot silently drop or rename what one of them uses.
   UPDATE_REPLIES   the updates functions whose answer the exe keeps as its update state: each answers with status()
   COMMANDS         the commands the page accepts from GET /api/cmd, COMMAND_SENDERS, who sends them, and COMMAND_KEY,
                    the key that carries a command to the page and from keys.py
+  OWNER_COMMANDS   the volume key's commands, which the worker hands to its volume owner (volume/owner.py COMMANDS,
+                   server.post_cmd), and KEYS_READS, the keys of the POST /api/cmd answer that keys.py reads
   FOREIGN_API_PATHS  production Python files whose "/api/..." strings name another service's API
 
 EXE_READERS, SETTINGS_READERS and SEND_READERS are the patterns that find the exe's reads and bodies in its C#: a new
@@ -22,13 +25,14 @@ way of reading or sending there needs its pattern. The test also checks that eve
 UI blocks, app/*.html, the Electron shell (desktop/*.js), the production Python, the exe sources and the CI workflows
 is a route the worker answers.
 
-Not yet here: the /api/volume* routes in ROUTES and what they answer, the volume key commands (volup, voldown,
-volcancel) and the answers of POST /api/cmd that keys.py reads. They come with #348; the path check above already sees
-that the volume paths the page names are served, and tests/volume/test_keys_contract.py pins the keys' side. Nor are
-these here: the keys the page reads from the worker's answers (the page tests and the visual tests run the page against
-a stand-in worker), the values the exe compares answers with, the /app/ files (tests/desktop/test_app_window.py), and
-that the worker accepts the exe's posts without an Origin header (tests/desktop/test_foreign_pages.py for /api/update,
-tests/desktop/test_ffmpeg_tool.py for /api/ffmpeg; the two sign-in routes are #355).
+Not here, because other tests pin them: what the volume owner answers and how the keys act on each answer
+(tests/volume/test_keys_contract.py, with a real owner), and that the volume routes reach the owner and carry
+"volume": "owner" and "said" (tests/desktop/test_volume_routes.py); this test checks that the routes, the commands and
+the keys exist on both ends. Nor are these here: the keys the page reads from the worker's answers (the page tests and
+the visual tests run the page against a stand-in worker), the values the exe compares answers with, the /app/ files
+(tests/desktop/test_app_window.py), and that the worker accepts the exe's posts without an Origin header
+(tests/desktop/test_foreign_pages.py for /api/update, tests/desktop/test_ffmpeg_tool.py for /api/ffmpeg; the two
+sign-in routes are #355).
 
 Every reader here is static (the syntax tree of the Python sources, the text of the C#, HTML and JavaScript ones),
 except two: the /api/update answer comes from calling updates.status() with no settings file, and what the exe posts to
@@ -55,9 +59,6 @@ EXE = "desktop/windows/exe/"
 NOT_PRODUCTION = ("tests/", "dev/", "experiments/", ".github/")
 SECTION = "AGENTS.md section 4, \"A merge to main reaches the owner's live player\""
 
-# Left out until #348; see the module docstring.
-VOLUME_PATHS = "/api/volume"          # a prefix: /api/volume, /api/volume-wait, /api/volume-event, /api/volume/...
-VOLUME_COMMANDS = {"volup", "voldown", "volcancel"}
 
 # {"METHOD path": "module.function"}: the function that does the work, for a lambda the first function it calls, for a
 # wrapper such as in_background(player.on_rate) the function it wraps. "/app/*" and "/ui/*" are the folders the page's
@@ -102,6 +103,13 @@ ROUTES = {
     "GET /api/jev-usage": "server.get_jev_usage",
     "GET /api/downloads": "local_audio.download_progress",
     "GET /api/resources": "resource_usage.snapshot",
+    # the volume: the page's long poll for the volume owner's state and its report, and an older page's routes
+    "GET /api/volume/state": "server.get_volume_state",
+    "POST /api/volume/page": "server.post_volume_page",
+    "GET /api/volume": "server.get_volume",
+    "GET /api/volume-wait": "server.get_volume_wait",
+    "POST /api/volume": "server.post_volume",
+    "POST /api/volume-event": "server.post_volume_event",
 }
 
 # The requests the exe sends, as {"METHOD path": where and why}. The test reads which paths the exe sources name; the
@@ -169,6 +177,8 @@ SEND_READERS = [
 # have no sender in the player today; tests send four of them, and the page keeps them until an issue removes them.
 COMMANDS = {
     "altx": "keys.py: a tap on the skip key; a second tap within 200 ms restores the previous track (the page)",
+    "volup": "keys.py: a tap on the volume key, which the volume owner takes (OWNER_COMMANDS); the page raises when "
+             "no owner runs, and when the owner hands the tap on while the page leads (volume/owner.py)",
     "pausetoggle": "keys.py: the skip key held 600 ms",
     "yield": "the worker: when a page starts playing, page_bus.set_active tells every other page to step back",
     "pause": "no sender in the player; tests/page and tests/visual send it",
@@ -180,11 +190,34 @@ COMMANDS = {
 # The production files that send page commands, and which. keys.py posts {"cmd": ...} to /api/cmd, which the worker
 # hands to the active page (server.post_cmd); page_bus puts "yield" into the other pages' queues itself.
 COMMAND_SENDERS = {
-    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle"},
+    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup", "voldown", "volcancel"},
     "page_bus.py": {"yield"},
+    "volume/owner.py": {"volup"},
 }
 # The key of the GET /api/cmd answer that carries the command; the page reads it as c.cmd.
 COMMAND_KEY = "cmd"
+
+# The volume key's commands. server.post_cmd hands each command in volume/owner.py's COMMANDS to the worker's volume
+# owner while one runs; the rest go to the page. Only volup is also the page's (COMMANDS): with no owner (an older
+# worker) the page raises, and the keys lower Windows themselves for a hold (dev/SPEC.md section 10).
+OWNER_COMMANDS = {
+    "volup": "a tap of the volume key: louder",
+    "voldown": "a hold of the volume key, about every 90 ms: quieter",
+    "volcancel": "the end of a hold",
+}
+OWNER_MODULE = "volume.owner"
+# The keys of the POST /api/cmd answer that keys.py reads, found by KEYS_READER: the worker or its volume owner must
+# still send each one (as a dict key or a JSON key in volume/owner.py or server.py). An entry outlives its last reader
+# for as long as an older keys.py may run.
+KEYS_READS = {
+    "ok": "the command was taken (server.py's default answer, the owner's answers)",
+    "error": "what went wrong: no page open (409), a bad command (400), a busy owner (503)",
+    "volume": '"owner": the volume owner answered, so a hold is the owner\'s to lower',
+    "said": "what the owner did with a volume command; the keys' corner label comes from it",
+    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel",
+}
+KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*\.\s*get\(\s*"(\w+)"'
+KEYS = "desktop/windows/hotkeys/keys.py"
 
 # The exe keeps the answer of POST /api/update as its update state, as it keeps that of GET /api/update: the
 # functions of updates.py whose answer the function that answers POST /api/update gives back, each of which must
@@ -399,10 +432,6 @@ def served_routes(source, module="server"):
                 if path:
                     routes.setdefault(f"{method} {path}", answer)
     return routes
-
-
-def is_volume(route):
-    return route.split(" ", 1)[-1].startswith(VOLUME_PATHS)
 
 
 def route_problems(found, pinned):
@@ -1107,9 +1136,75 @@ def python_commands(path, source):
     return found
 
 
-def command_problems(handled, senders, pinned, pinned_senders):
-    """handled: page_commands() without the volume ones; senders: {file: commands} without the volume ones;
-    pinned: COMMANDS; pinned_senders: COMMAND_SENDERS."""
+def owner_commands(source):
+    """The commands volume/owner.py's COMMANDS tuple, list or set literal names, or None when it is not one."""
+    for node in _module_statements(ast.parse(source)):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "COMMANDS" for t in node.targets):
+            if isinstance(node.value, (ast.Tuple, ast.List, ast.Set)) and all(
+                    isinstance(item, ast.Constant) and isinstance(item.value, str) for item in node.value.elts):
+                return {item.value for item in node.value.elts}
+            return None
+    return None
+
+
+def hands_to_owner(answer, owner_module=OWNER_MODULE):
+    """True when the function that answers POST /api/cmd names <owner_module>.COMMANDS (through the name its module
+    imports the module or COMMANDS by), as server.post_cmd does to hand those commands to the volume owner."""
+    path, function = function_node(answer)
+    if function is None:
+        return False
+    imported = imported_names(ast.parse(read(path)))
+    for node in _own_nodes(function):
+        dotted = _dotted(node) if isinstance(node, (ast.Attribute, ast.Name)) else None
+        if dotted and "." not in dotted:
+            if imported.get(dotted) == owner_module + ".COMMANDS":       # from volume.owner import COMMANDS
+                return True
+        elif dotted:
+            first, _, rest = dotted.partition(".")
+            if imported.get(first, first) + "." + rest == owner_module + ".COMMANDS":
+                return True
+    return False
+
+
+def answer_key_literals(source):
+    """The string keys a Python file puts into answers: dict literal keys, x["key"] = ... assignments, and the keys of
+    JSON objects written as string constants ('{"ok":true}')."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Dict):
+            found.update(k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str))
+        elif isinstance(node, ast.Assign):
+            found.update(t.slice.value for t in node.targets if isinstance(t, ast.Subscript)
+                         and isinstance(t.slice, ast.Constant) and isinstance(t.slice.value, str))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("{"):
+            try:
+                value = json.loads(node.value)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                found.update(value)
+    return found
+
+
+def keys_read_problems(found, pinned, sent):
+    """found: {key: [lines]} keys.py reads from POST /api/cmd answers (KEYS_READER); pinned: KEYS_READS; sent:
+    answer_key_literals() of volume/owner.py and server.py."""
+    problems = []
+    for key in sorted(set(found) - set(pinned)):
+        problems.append(f"{KEYS}:{found[key][0]} reads '{key}' from the answer of POST /api/cmd, which KEYS_READS in "
+                        f"{THIS} does not list: add it, so the worker cannot stop sending it unnoticed. If that is not "
+                        f"an answer the worker gives, leave its variable out of KEYS_READER.")
+    for key in sorted(set(pinned) - set(sent)):
+        problems.append(f"Neither volume/owner.py nor server.py puts '{key}' into an answer any more, and {KEYS} reads "
+                        f"it from the answer of POST /api/cmd ({pinned[key]}): send it again. If it is sent in a new "
+                        f"way, teach answer_key_literals() in {THIS}.")
+    return problems
+
+
+def command_problems(handled, senders, pinned, pinned_senders, owner=frozenset()):
+    """handled: page_commands(); senders: {file: commands} (python_commands()); pinned: COMMANDS; pinned_senders:
+    COMMAND_SENDERS; owner: the commands the worker's volume owner takes instead of the page (OWNER_COMMANDS that
+    volume/owner.py takes), which the page need not accept."""
     problems = []
     for command in sorted(set(handled) - set(pinned)):
         problems.append(f"{PAGE} accepts the command '{command}', which COMMANDS in {THIS} does not list: add it with "
@@ -1128,7 +1223,7 @@ def command_problems(handled, senders, pinned, pinned_senders):
             problems.append(f"COMMAND_SENDERS['{name}'] in {THIS} lists '{command}', but {name} no longer sends it: "
                             f"delete it there, and say in COMMANDS who sends it now. If {name} still sends it (through "
                             f"a helper, say), python_commands() in {THIS} cannot read the new form: teach it instead.")
-        for command in sorted(sent - set(handled)):
+        for command in sorted(sent - set(handled) - set(owner)):
             problems.append(f"{name} sends the page command '{command}', which {PAGE} does not accept: the page "
                             f"ignores it silently. Handle it in function command(c), or stop sending it.")
     return problems
@@ -1295,10 +1390,8 @@ class Handler:
         self.assertEqual(answer_keys("/api/gone", {})[1], "the worker does not serve GET /api/gone")
 
     def test_volume_routes_are_left_for_later(self):
-        self.assertTrue(is_volume("GET /api/volume"))
-        self.assertTrue(is_volume("POST /api/volume-event"))
-        self.assertTrue(is_volume("GET /api/volume/state"))
-        self.assertFalse(is_volume("GET /video"))
+        self.assertEqual(owner_commands('COMMANDS = ("volup", "voldown")\n'), {"volup", "voldown"})
+        self.assertIsNone(owner_commands('COMMANDS = make()\n'))
 
     def test_a_deleted_or_popped_route_cannot_be_read(self):
         for change in ('del GET_ROUTES["/a"]\n', '_gone = GET_ROUTES.pop("/a")\n'):
@@ -1521,6 +1614,37 @@ function command(c){
 function after(c){ if(c.cmd==='later')y() }
 '''
 
+    def test_a_volume_command_the_owner_takes_need_not_reach_the_page(self):
+        senders = {"keys.py": {"volup", "voldown"}}
+        problems = command_problems({"volup"}, senders, {"volup": "keys"}, {"keys.py": {"volup", "voldown"}},
+                                    {"volup", "voldown"})
+        self.assertEqual(problems, [])
+        problems = command_problems({"volup"}, senders, {"volup": "keys"}, {"keys.py": {"volup", "voldown"}})
+        self.assertTrue(any("'voldown'" in p and "does not accept" in p for p in problems), problems)
+
+    def test_the_owners_hand_over_is_read_through_the_import(self):
+        source = ('from volume import owner as vo\n'
+                  'def post_cmd(h, body):\n    if body.get("cmd") in vo.COMMANDS:\n        return 1\n'
+                  'def other(h, body):\n    return COMMANDS\n')
+        by_name = 'from volume.owner import COMMANDS as TAKEN\ndef post_cmd(h, body):\n    return body in TAKEN\n'
+        with mock.patch(f"{__name__}.read", return_value=by_name), \
+                mock.patch(f"{__name__}.function_node", return_value=("server.py", ast.parse(by_name).body[1])):
+            self.assertTrue(hands_to_owner("server.post_cmd"))
+        tree = ast.parse(source)
+        for name, expected in (("post_cmd", True), ("other", False)):
+            function = next(node for node in tree.body if getattr(node, "name", "") == name)
+            with self.subTest(name=name), mock.patch(f"{__name__}.read", return_value=source), \
+                    mock.patch(f"{__name__}.function_node", return_value=("server.py", function)):
+                self.assertEqual(hands_to_owner(f"server.{name}"), expected)
+
+    def test_the_keys_keys_py_reads_must_be_sent(self):
+        sent = answer_key_literals('A = {"said": 1}\nanswer["steps"] = 2\nB = \'{"ok":true}\'\n')
+        self.assertEqual(sent, {"said", "steps", "ok"})
+        problems = keys_read_problems({"said": [3], "new": [9]}, {"said": "x", "gone": "y"}, sent)
+        self.assertTrue(any(":9 reads 'new'" in p for p in problems), problems)
+        self.assertTrue(any("'gone'" in p and "send it again" in p for p in problems), problems)
+        self.assertEqual(keys_read_problems({"said": [3]}, {"said": "x", "steps": "y"}, sent), [])
+
     def test_the_dispatcher_and_only_the_dispatcher_is_read(self):
         self.assertEqual(page_commands(self.PAGE), ({"pause", "next", "reload"}, True))
 
@@ -1588,7 +1712,7 @@ class TestWorkerContracts(unittest.TestCase):
         cls.production = [name for name in cls.tracked if name.endswith(".py") and not name.startswith(NOT_PRODUCTION)]
 
     def test_the_route_snapshot_matches_the_worker(self):
-        found = {route: answer for route, answer in self.routes.items() if not is_volume(route)}
+        found = dict(self.routes)
         self.assertGreater(len(found), 20, "served_routes() found almost no routes in server.py: has the route table "
                                            "changed shape?")
         problems = route_problems(found, ROUTES)
@@ -1747,11 +1871,42 @@ class TestWorkerContracts(unittest.TestCase):
                       f"posts ({{\"{COMMAND_KEY}\": ...}}), or body_keys_of() in {THIS} cannot follow it.")
         senders = {}
         for name in self.production:
-            sent = python_commands(name, read(name)) - VOLUME_COMMANDS
+            sent = python_commands(name, read(name))
             if sent:
                 senders[name] = sent
-        problems = command_problems(handled - VOLUME_COMMANDS, senders, COMMANDS, COMMAND_SENDERS)
+        taken = owner_commands(read(module_file(OWNER_MODULE))) or set()
+        problems = command_problems(handled, senders, COMMANDS, COMMAND_SENDERS, taken & set(OWNER_COMMANDS))
         self.assertFalse(problems, "\n".join(problems))
+
+    def test_the_worker_hands_the_volume_keys_commands_to_its_owner(self):
+        taken = owner_commands(read(module_file(OWNER_MODULE)))
+        self.assertIsNotNone(taken, f"volume/owner.py has no COMMANDS literal any more: owner_commands() in {THIS} "
+                                    f"cannot tell which commands the volume owner takes")
+        problems = [f"The volume owner (volume/owner.py COMMANDS) no longer takes '{command}' ({why}), which keys.py "
+                    f"sends: the worker would hand it to the page, which ignores it. Take it again, or say in "
+                    f"OWNER_COMMANDS in {THIS} who answers it now."
+                    for command, why in sorted(OWNER_COMMANDS.items()) if command not in taken]
+        problems += [f"volume/owner.py COMMANDS has '{command}', which OWNER_COMMANDS in {THIS} does not list: add it "
+                     f"with what it does, and to COMMAND_SENDERS once something sends it."
+                     for command in sorted(taken - set(OWNER_COMMANDS))]
+        if not hands_to_owner(self.routes.get("POST /api/cmd")):
+            problems.append(f"The function that answers POST /api/cmd ({self.routes.get('POST /api/cmd')}) no longer "
+                            f"names {OWNER_MODULE}.COMMANDS, so the volume key's commands may not reach the volume "
+                            f"owner. Hand them over again, or teach hands_to_owner() in {THIS} the new form.")
+        if problems:
+            self.fail("\n".join(problems))
+
+    def test_the_worker_sends_the_keys_that_keys_py_reads(self):
+        found = {}
+        for line, text in enumerate(read(KEYS).splitlines(), 1):
+            for key in re.findall(KEYS_READER, text):
+                found.setdefault(key, []).append(line)
+        self.assertIn("said", found, f"KEYS_READER in {THIS} finds no key keys.py reads from its answers: has the way "
+                                     f"it reads them changed?")
+        sent = answer_key_literals(read(module_file(OWNER_MODULE))) | answer_key_literals(read(SERVER))
+        problems = keys_read_problems(found, KEYS_READS, sent)
+        if problems:
+            self.fail("\n".join(problems))
 
     def test_every_worker_path_the_player_names_is_served(self):
         routes_by_path = {route.split(" ", 1)[1] for route in [*self.routes, *ROUTES]}
