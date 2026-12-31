@@ -173,7 +173,8 @@ together and in the wrong order, as when the worker was slow; they are two skips
 Once a run, a minute in, four presses come a second apart: before the worker's spares (#441) they used every option
 of its last answer and a skip waited for the worker's next one, 6-20 s. Every press after a track is named must end
 in a skip: a press that comes while a skip still waits for its track is kept and skips that track once it sounds
-(#479); before that the page dropped it, and the guard failed with a 10 s skip when the next press came. A skip is
+(#479), and that skip is timed from when it is taken; before that the page dropped such a press, and the guard
+failed with a 10 s skip when the next press came. A skip is
 timed from its first press, also when two reach the page within one 50 ms look (more presses before it sounds join
 it), and it has sounded only when the page's current track
 advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. Each run

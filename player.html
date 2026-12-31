@@ -1794,6 +1794,7 @@ const ALTX_AGAIN_MS=200;
 // A press older than LATER_SKIP_MS is dropped: the listener has stopped waiting for it.
 function takeLaterSkip(){
   while(laterSkips.length&&performance.now()-laterSkips[0].t>LATER_SKIP_MS) laterSkips.shift();
+  // Taken once the hand-off is over and the track has started; otherwise the next begun() takes it.
   if(!laterSkips.length||handoff||!started||emergencyPaused) return;
   altx(laterSkips.shift().c);
 }
@@ -2126,7 +2127,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],laterSkips:[...laterSkips],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -2148,6 +2149,7 @@ function liveAdopt(s){
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
   spareOptions.push(...(s.spareOptions||[]));   // nor one from before #441 its spares
+  laterSkips.push(...(s.laterSkips||[]));   // presses kept for a track that has not sounded (#479); same window, same clock
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;

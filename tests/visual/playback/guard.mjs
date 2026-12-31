@@ -145,7 +145,8 @@ async function run(media, seed) {
       // It has sounded once the page's current element advances and is none of the tracks heard or named at that
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
       const c = window.__cmd; window.__cmd = null;
-      if (c && skip) skip.presses += c.n;
+      if (c?.kept && skip) window.__cmd = c;   // a kept press's skip waits for the skip before it to sound
+      else if (c && skip) skip.presses += c.n;
       else if (c) {
         let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
         skip = { t: c.t, presses: c.n, early: firstSound == null, held: new Set(held),
@@ -169,11 +170,17 @@ async function run(media, seed) {
     command = function (c) {
       if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
       if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = window.__cmd ? { ...window.__cmd, n: window.__cmd.n + 1 } : { t: performance.now(), from: cur?.videoId, n: 1 };
-      return real.apply(this, arguments);
+      window.__inCommand = true;
+      try { return real.apply(this, arguments) } finally { window.__inCommand = false }
     };
     // What the page did with each press, from its own worker log line (#479): every press must end in a skip.
     const record = keyRecord;
-    keyRecord = function (c, did) { window.__guard.push({ k: 'key', did, t: performance.now() }); return record.apply(this, arguments) };
+    // A kept press skips later, outside any command: that skip is timed from when it is taken, as a skip of its own.
+    keyRecord = function (c, did) {
+      window.__guard.push({ k: 'key', did, t: performance.now() });
+      if (did === 'skip' && !window.__inCommand) window.__cmd ??= { t: performance.now(), from: cur?.videoId, n: 1, kept: true };
+      return record.apply(this, arguments);
+    };
     // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
     const undo = restoreAltx;
     restoreAltx = function () { window.__guard.push({ k: 'undo', t: performance.now() }); return undo.apply(this, arguments) };

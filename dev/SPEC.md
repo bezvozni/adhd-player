@@ -211,7 +211,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   ```
 - Every skip key command the page gets leaves one line, sent the same way with `kind: 'key'` (issue #445;
   `tests/desktop/test_start_timing.py` `KeyLine`, `test_player.cjs` `testSkipKeyJudgedByPressTimes`). `did`: `skip`,
-  `restore`, or why it was ignored (`waiting`: a skip still waits for its next track; `paused`; `empty`);
+  `restore`, `later` (kept while a skip still waits for its next track; once that track sounds the press skips it
+  and leaves a second line, `skip`, with its own press time, so its `gap_ms` can be below 0; #479), or why it was
+  ignored (`paused`; `empty`; `waiting` only from a page before #479, which dropped such a press);
   `to_worker_ms`: from the press to the worker, `-` from an older keys.py; `to_page_ms`: from the worker to the page;
   `gap_ms`: from the press before. With keys.log (`tap skip`, and lines for presses that end without a tap) it shows
   where a press the listener says did nothing was lost.

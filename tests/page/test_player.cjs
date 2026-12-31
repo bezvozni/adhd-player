@@ -4060,6 +4060,25 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   stale.tick(31000); stale.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
   stale.tick(1); await settle();
   assert.deepEqual([stale.run('cur.videoId'),stale.run('laterSkips.length')],['b',0],'A press kept for over 30 s is dropped');
+  // A quick second tap takes a kept press back, by the press times: with neither track held, two presses 0.8 s apart
+  // and a third 0.1 s after the second skip the named track once, and the next track plays on.
+  const taken=page(); await taken.start();
+  taken.run("var left=X.audio; silentFile('b'); silentFile('c'); var at=Date.now(); altx({at,got:at}); "+
+    "altx({at:at+800,got:at+800}); altx({at:at+900,got:at+900})"); await settle();
+  assert.equal(taken.run('laterSkips.length'),0,'The quick second tap takes the kept press back');
+  assert.deepEqual(taken.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later","restore"]');
+  taken.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  taken.tick(1); await settle(); taken.tick(300); await settle();
+  assert.equal(taken.run('cur.videoId'),'b','and the named track plays on');
+  // A page swapped in place keeps a kept press. Today a swap waits while the skip's transition is open, which lasts
+  // until the named track sounds; the hand-over keeps the press should that wait ever end sooner.
+  const swapped=page(); await swapped.start();
+  swapped.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  await swapped.runOut('left');
+  assert.deepEqual([swapped.run('!!handoff'),swapped.run('laterSkips.length')],[false,1]);
+  assert.equal(swapped.run('LIVE.handover()'),null,'The swap waits for the open transition');
+  swapped.run('cancelAltxTransition(); var handed=LIVE.handover(); poll=async()=>{}; laterSkips.length=0; liveAdopt(handed)');
+  assert.equal(swapped.run('laterSkips.length'),1,'A swapped page keeps the kept press');
   const stopped=page(); await stopped.start();
   stopped.run("silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
   assert.equal(stopped.run('laterSkips.length'),1);
