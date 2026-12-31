@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import queue
 import re
+import sqlite3
 import stat
 import subprocess
 import threading
 import time
+from contextlib import closing
 from functools import lru_cache
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
@@ -48,13 +50,41 @@ _retention_retried = {}   # (videoId, source_path, target_path) -> time.monotoni
 
 def maintain():
     """Refill the disk reserve even while a full browser queue needs no requests."""
-    import player
     while True:
-        try:
-            player.next_tracks(0, explore=True)
-        except Exception as e:
-            music.log('audio: reserve update failed', type(e).__name__)
+        maintain_once()
         time.sleep(2)
+
+
+def maintain_once():
+    """One reserve pass, unless it would only hold up the page (#87). Returns whether it ran.
+
+    A pass is a whole selection, player.next_tracks(0): it holds the selection lock that the page's /api/next waits
+    for, and with a thin reserve it ranks the whole pool. So it yields:
+    - while the worker picks its first track (no answer to /api/next yet, at most 90 s after the start; the same gate
+      holds back /api/stats, player._first_pick_running). The first pass would otherwise start with the server;
+    - while a selection holds the lock: a page's request goes first, and the loop tries again 2 s later;
+    - with Drive as the only store, while the Drive sign-in is expired: there a pass only queues Drive prefetches,
+      which cannot download until the next sign-in (drive_audio.fill_once waits for it too)."""
+    import player
+    if player._first_pick_running() or player._selection_lock.locked():
+        return False
+    if drive_audio.auth_state() != 'ok' and _drive_is_the_store():
+        return False
+    try:
+        player.next_tracks(0, explore=True)
+    except Exception as e:
+        music.log('audio: reserve update failed', type(e).__name__)
+    return True
+
+
+def _drive_is_the_store():
+    """drive_audio.primary, read on a read-only connection so that a busy writer does not hold up the check."""
+    uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as con:
+            return drive_audio.primary(con)
+    except sqlite3.Error:
+        return False   # no database yet, or it is busy: the pass decides, as before
 
 
 def table(con):
@@ -905,7 +935,15 @@ def finish(con, e):
         con.commit()
 
 
+RANGE_CHUNK = 1024 * 1024
+
+
 def byte_range(value, size):
+    """(start, end, partial) for a Range header: no header is the whole file, a Range answer at most RANGE_CHUNK.
+
+    An audio element asks for `bytes=0-`. Sent the whole rest of a long file, Chromium stops reading a paused preload
+    once it holds about 3 MB and keeps the request open for about 15 s, holding one of the page's six connections to
+    the worker (#290). A 1 MiB answer is read to its end; the browser asks for the next range itself."""
     if not value:
         return 0, size - 1, False
     m = re.fullmatch(r'bytes=(\d*)-(\d*)', value)
@@ -916,4 +954,4 @@ def byte_range(value, size):
     end = min(int(b), size - 1) if a and b else size - 1
     if start >= size or start > end:
         raise ValueError('range outside file')
-    return start, end, True
+    return start, min(end, start + RANGE_CHUNK - 1), True

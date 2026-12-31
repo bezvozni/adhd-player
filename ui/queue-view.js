@@ -522,6 +522,6 @@ export function mount(host){
     for(const [key,n] of chartNodes){ n.g.remove(); n.segment.remove(); n.row?.remove(); chartNodes.delete(key) }
     view.chartTimeline=null; view.listState=null;
   }
-  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, trackCardShape, dispose,
+  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, trackArtwork, trackCardShape, dispose,
     remounted(){ fit() }};   // draw the queue again with the new code
 }

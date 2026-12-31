@@ -224,6 +224,35 @@ test.describe('sound', () => {
   });
 });
 
+// The card's background is the track's own cover (#264): its grey text (#aaa) stays readable on the brightest covers,
+// wherever in the card it stands.
+for (const fill of ['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots']) {
+  test('the card text is readable over a cover of ' + fill, async ({ player, standin, page }) => {
+    standin.coverFill = fill;
+    await player.open();
+    await player.untilHeard('amber');
+    await expect(page.locator('#track-ambient')).toHaveAttribute('data-cover', 'shown');
+    await expect(page.locator('.track-ambient-image')).toHaveCSS('opacity', '0.9');
+    await page.addStyleTag({ content: '#track-current .track-info{visibility:hidden}' });
+    const picture = (await page.locator('#track-current').screenshot({ animations: 'disabled' })).toString('base64');
+    const { brightest, contrast } = await page.evaluate(async (data) => {
+      const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+      const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+      const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+      const light = (rgb) => [...rgb].map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const edge = 8, { data: pixels } = context.getImageData(edge, edge, image.width - 2 * edge, image.height - 2 * edge);   // without the outline
+      let brightest = [0, 0, 0];
+      for (let i = 0; i < pixels.length; i += 4) {
+        const rgb = pixels.subarray(i, i + 3);
+        if (light(rgb) > light(brightest)) brightest = [...rgb];
+      }
+      return { brightest, contrast: (light([170, 170, 170]) + 0.05) / (light(brightest) + 0.05) };
+    }, picture);
+    expect(contrast, `grey text on rgb(${brightest})`).toBeGreaterThanOrEqual(4.5);
+  });
+}
+
 test.describe('silence', () => {
   test('the worker has not answered yet: waiting for the first track', async ({ player, standin }) => {
     standin.holdNext();

@@ -530,7 +530,17 @@ def ingest(con, sid, kind, key, title, rows, metadata):
             frontier(con, 'artist', browse, row, sid)
 
 
+def _fetched(con, sid, kind, now):
+    """Mark a collected job done, in the same transaction as the last rows it wrote."""
+    con.execute('update recommendation_frontier set next_fetch=?,error=null where source_id=?',
+                (now + REFRESH_SECONDS.get(kind, 21600), sid))
+
+
 def collect(con):
+    # Every write step runs as `with music._lock, con:`: committed before music._lock is released, rolled back
+    # there if it fails. A step left open kept SQLite's write lock while music._lock was free, so the next writer
+    # under music._lock (a skip, a queue request) waited out the busy timeout while this thread waited for
+    # music._lock to commit (#85).
     now = time.time()
     with music._lock:
         job = con.execute('select source_id,kind,source_key,metadata_json from recommendation_frontier '
@@ -545,7 +555,7 @@ def collect(con):
         y = music.api()
         if kind == 'home':
             data = y.get_home(limit=100)
-            with music._lock:
+            with music._lock, con:
                 for index, shelf in enumerate(data):
                     title = shelf.get('title') or f'Shelf {index}'
                     shelf_id = source_graph.register(con, 'youtube', 'recommendations', 'home:' + title, title)
@@ -554,6 +564,7 @@ def collect(con):
                                 (sid, shelf_id, now, now))
                     ingest(con, shelf_id, 'recommendations', 'home:' + title, title,
                            shelf.get('contents') or [], shelf)
+                _fetched(con, sid, kind, now)
         elif kind in ('explore', 'charts', 'moods'):
             _collect_surface(con, y, sid, kind, now)
         else:
@@ -564,14 +575,11 @@ def collect(con):
             if kind == 'artist':
                 for section in ('songs', 'videos'):
                     rows.extend((data.get(section) or {}).get('results') or [])
-            with music._lock:
+            with music._lock, con:
                 ingest(con, sid, kind, key, data.get('title') or json.loads(payload).get('title') or key, rows, data)
                 if kind in ('album', 'artist'):
                     catalog.capture_youtube_detail(con, 'release' if kind == 'album' else 'artist', key, data)
-        with music._lock:
-            con.execute('update recommendation_frontier set next_fetch=?,error=null where source_id=?',
-                        (now + REFRESH_SECONDS.get(kind, 21600), sid))
-            con.commit()
+                _fetched(con, sid, kind, now)
         return True
     except Exception as error:
         with music._lock:
@@ -602,17 +610,20 @@ def _collect_surface(con, y, sid, kind, now):
                   for item in group if isinstance(item, dict) and item.get('params')]
         for value in params[:MOOD_PLAYLIST_CATEGORIES]:
             playlists = y.get_mood_playlists(value) or []
-            with music._lock:
+            with music._lock, con:   # committed before the next category's network call
                 ingest(con, sid, 'moods', 'moods', 'YouTube Music Moods & genres', playlists, {})
+        with music._lock, con:
+            _fetched(con, sid, kind, now)
         return
     data = y.get_explore() if kind == 'explore' else y.get_charts()
-    with music._lock:
+    with music._lock, con:
         for key, rows in _surface_shelves(kind, data):
             shelf_id = source_graph.register(con, 'youtube', 'recommendations', key, key)
             con.execute('insert into recommendation_source_edges values(?,?,?,?) '
                         'on conflict(parent_id,child_id) do update set last_seen=excluded.last_seen',
                         (sid, shelf_id, now, now))
             ingest(con, shelf_id, kind, key, key, rows, {})
+        _fetched(con, sid, kind, now)
 
 
 def _active_platform_sql():

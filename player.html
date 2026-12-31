@@ -139,6 +139,20 @@
 .track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
 .track-row[data-inside] .track-details{block-size:100%}
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
+/* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
+   of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
+   colour from the track's name. Only plain colours and a blur filter. */
+#track-current[data-ambient]{background:#090909;contain:paint}   /* paint containment: the card holds its background also where it is not positioned (the playlist) */
+#track-current[data-ambient]>.track-ambient{display:block}
+.track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
+  background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
+/* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
+   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
+   shown as a small copy that the block has darkened itself. */
+.track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
+  transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
+.track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
+#track-current>.track-info{position:relative}
 .track-info{display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-block-size:100%}
 .track-secondary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));gap:6px 10px;align-items:start}
 .track-info>*,.track-secondary>*{min-inline-size:0}
@@ -289,7 +303,8 @@ summary{cursor:pointer}details p{margin:8px 0 3px}table{border-collapse:collapse
 th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow-wrap:anywhere}
 #wlog{font:9px/1.5 Consolas,monospace;overflow-wrap:anywhere}#platform-feedback{line-height:1.7}[hidden]{display:none!important}
 /* No CSS animation or transition anywhere. The only motion is made in the code with element.animate(): the page flip
-   of the track title and the Alt+X fade and slide of the queue, both left out under prefers-reduced-motion. */
+   of the track title, the Alt+X fade and slide of the queue, and the card's cover fading in, all left out under
+   prefers-reduced-motion. */
 *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 .bet-segment{fill-opacity:.3;stroke-opacity:.55}.bet-segment[data-phase="current"]{fill-opacity:.55}.bet-segment[data-duration="unknown"]{stroke-dasharray:3 3}
 /* Platform styles */
@@ -326,6 +341,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <ol id="track-list" role="list">
 <!-- The track card: the current track's is this markup; buildTrackCard() makes the same one for every other track. -->
 <li id="track-current" class="track-row" data-inside>
+<div id="track-ambient" class="track-ambient" aria-hidden="true"></div>
 <div class="track-info">
 <div class="track-identity">
 <div id="track-line" class="track-line"><strong id="title" class="track-title">…</strong><span id="artist" class="track-artist"></span></div>
@@ -748,6 +764,8 @@ const BLOCK_HOSTS={
   'usage-rows':()=>({$, guest:GUEST, preview:PREVIEW, api:(...a)=>api(...a)}),
   'selection-lab':()=>({$, esc, stakeText, queueKey, devPanels:DEV_PANELS, cur:()=>cur,
     guest:()=>new URL(location.search,'http://localhost/').searchParams.has('guest')}),
+  'track-stage':()=>({$, cur:()=>shownTrack(), artwork:t=>callBlock('queue-view','trackArtwork',t)||[],
+    reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};
 let blockMounting=null;   // the block whose new version mountBlock() is drawing: its errors go back to mountBlock()
@@ -801,6 +819,7 @@ if(globalThis.playerBlocks){ for(const name of Object.keys(BLOCK_HOSTS)) if(play
 else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=checkBlocks;   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
+function renderTrackStage(){ callBlock('track-stage','render') }
 function refreshAlgoStats(){ return callBlock('algo-panel','refresh') }
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshAlgoStats(); setInterval(refreshAlgoStats,2000) } });
 whenLoaded(()=>{setInterval(refreshResources,5000)});
@@ -841,6 +860,7 @@ function render(){
   }
   showQueueLine();
   renderChart();
+  renderTrackStage();
   finishAltxTransition();
   const progress=downloadState??S;
   const downloads=queueVisible()?progress?.download_progress||[]:[];
@@ -1310,7 +1330,11 @@ function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resu
       else if(c.cmd==='reload'&&!emergencyPaused) location.reload(); }
 LIVE.command=command;
 LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads the running generation
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID);
+// Each poll says whether this page's music sounds (issue #108): while it does, an update the listener asked for that
+// restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
+// poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
+function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':''));
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
@@ -1478,7 +1502,7 @@ LIVE.handover=()=>{
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
-    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,playVersion,trackLeft,
+    startSeek:B.local.startSeek,audible:audibleTime,emergencyPaused,emergencyResume,started_,firstSoundLogged,playVersion,trackLeft,
     raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb,status:$('status').textContent,yielding:yielding>0,
     // A play() that waits for the worker to name a track, or will ask it again: the newer page takes the wait over.
     trackWait:trackWait?.version===playVersion?{since:trackWait.since,failed:trackWait.failed}:null,retrying:retry!==null};
@@ -1490,6 +1514,9 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion,raiseTimes,lastDrainAt,gainDb,lastDb,ceilingDb}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
+  // that change does not hand it over: this page then logs its next track start.
+  firstSoundLogged=!!s.firstSoundLogged;
   // A page from before the volume flow worked hands over no gain: it played at full gain, so keep 0 dB.
   if(!Number.isFinite(gainDb)) gainDb=0;
   if(!Number.isFinite(lastDb)) lastDb=null;
