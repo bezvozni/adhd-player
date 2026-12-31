@@ -335,6 +335,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
 | build | `windows-exe.yml` | PRs touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**`, the workflow itself or `tests/desktop/test_exe_*.py` (not `ui/`); every push to `main`; `exe-v*` tags; manual |
 | The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
+| wpf-volume-scale (the native volume scale prototype, #352) | `native-ui-prototype.yml` | PRs touching `experiments/2026-12-native-desktop-ui/**` or the workflow itself; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
 ## 6. Continuous tests and the task loop

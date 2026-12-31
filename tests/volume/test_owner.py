@@ -664,10 +664,27 @@ class Commands(unittest.TestCase):
         self.assertEqual([c for c in rig.ep_since() if c[0] == 'set_pct'], [('set_pct', db_of(50.0), 48.0)])
         self.assertAlmostEqual(rig.ep.pct, 48.0, places=2)
 
+    def test_a_volcancel_says_how_many_steps_its_hold_took_windows_down(self):
+        # For the keys' log line (#340): the sets of this hold that moved Windows, counted afresh for each hold, and
+        # none for a hold that is not the owner's last one.
+        rig = Rig(self, pct=70.0)
+        rig.lead(applied=-6.0, level=db_of(70.0) - 3.0)
+        before = rig.ep.names().count('set_pct')
+        for n in range(1, 4):
+            rig.answer({'cmd': 'voldown', 'hold': 8, 'n': n})
+            rig.pump(80)
+        moved = rig.ep.names().count('set_pct') - before
+        self.assertGreaterEqual(moved, 2)
+        self.assertEqual(rig.answer({'cmd': 'volcancel', 'hold': 8}), (200, {'ok': True, 'volume': 'owner',
+                                                                             'steps': moved}))
+        rig.answer({'cmd': 'voldown', 'hold': 9, 'n': 1})
+        rig.answer({'cmd': 'volcancel', 'hold': 9})
+        self.assertEqual(rig.answer({'cmd': 'volcancel', 'hold': 8}), (200, {'ok': True, 'volume': 'owner'}))
+
     def test_a_voldown_of_a_cancelled_or_ended_hold_is_ignored(self):
         rig = Rig(self, active=None)
         rig.answer({'cmd': 'voldown', 'hold': 'h1'})
-        self.assertEqual(rig.answer({'cmd': 'volcancel', 'hold': 'h1'}), (200, {'ok': True, 'volume': 'owner'}))
+        self.assertEqual(rig.answer({'cmd': 'volcancel', 'hold': 'h1'}), (200, {'ok': True, 'volume': 'owner', 'steps': 1}))
         rig.mark()
         self.assertEqual(rig.answer({'cmd': 'voldown', 'hold': 'h1', 'n': 3})[1]['said'], 'ended')
         self.assertNotIn('key_down', rig.names())

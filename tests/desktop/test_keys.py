@@ -14,6 +14,7 @@ ESC, A = 0x1B, 0x41
 OLD = {"ok": True}             # what a worker without the volume module answers (every worker before #285)
 NEW = {"ok": True, "volume": "owner", "said": "raised"}
 LATER = object()               # Rig answer: the reply waits until the test calls Rig.answer_now()
+COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "hold volume ")
 
 
 class Rig:
@@ -27,9 +28,14 @@ class Rig:
         self.k = K.Keys(keys, send=self.send, volume=lambda: self.level, set_volume=self.set,
                         show=lambda t, f: self.shown.append(t), hide=lambda: self.shown.append(None),
                         save=self.saved.append, held=self.real.__contains__, hold_ids=itertools.count(1),
-                        log=self.lines.append,
+                        log=self.lines.append, clock=lambda: self.now,
                         peek=lambda: self.window.append("peek"), unpeek=lambda: self.window.append("unpeek"))
         self.now = 0
+
+    @property
+    def notes(self):
+        """The log lines other than the one line per tap, pause and hold start or end (#340)."""
+        return [line for line in self.lines if not line.startswith(COMMAND_LINES)]
 
     def send(self, body, reply=None):
         self.bodies.append(body)
@@ -39,9 +45,10 @@ class Rig:
             answer = self.answer(body) if callable(self.answer) else self.answer
             self.waiting.append((body, reply)) if answer is LATER else reply(answer)
 
-    def answer_now(self, answer, hold=None):
-        """Answer the commands still waiting (only those of one hold, when given)."""
-        for body, reply in [w for w in self.waiting if hold is None or w[0].get("hold") == hold]:
+    def answer_now(self, answer, hold=None, cmd=None):
+        """Answer the commands still waiting (only those of one hold, or one command, when given)."""
+        for body, reply in [w for w in self.waiting if (hold is None or w[0].get("hold") == hold)
+                            and (cmd is None or w[0]["cmd"] == cmd)]:
             reply(answer)
             self.waiting.remove((body, reply))
 
@@ -578,6 +585,249 @@ class KeyLogic(unittest.TestCase):
             self.assertEqual(K.load_keys(path), (162, 163))
             path.write_text("5,5", encoding="utf-8")
             self.assertEqual(K.load_keys(path), K.DEFAULTS)
+
+
+class TapLog(unittest.TestCase):
+    """#340: a key that "does nothing" can be told apart in cache/keys.log. Every tap of the volume key and of the skip
+    key, and every pause, leaves one line with the worker's answer and how long it took; a hold leaves one line when it
+    starts and one when it ends, not one per voldown."""
+
+    def commands(self, r):
+        return [line for line in r.lines if line.startswith(COMMAND_LINES)]
+
+    def test_a_volume_tap_leaves_one_line_with_what_the_worker_said_and_how_long_it_took(self):
+        r = Rig(answer=lambda body: LATER)
+        r.press(Q)
+        r.run(150)
+        r.answer_now(NEW)
+        r.run(30)
+        self.assertEqual(self.commands(r), ["tap volume: said raised, 150 ms"])
+        self.assertEqual(r.shown[-1], K.LOUDER)        # the label still shows the answer
+
+    def test_every_kind_of_answer_to_a_volume_tap_reads_plainly(self):
+        cases = [
+            (NEW, "said raised"),
+            ({"ok": True, "volume": "owner", "said": "no_room"}, "said no_room"),
+            (OLD, "ok, no volume module"),
+            ({"error": K.NO_PAGE, "volume": "owner"}, "error no player page open"),
+            ({"error": "volume owner failed", "volume": "owner"}, "error volume owner failed"),
+            ({"error": K.NO_PAGE}, "error no player page open, no volume module"),
+            (K.REFUSED, "no worker"),
+            (None, "no answer"),
+            ({}, "an empty or unreadable answer"),
+        ]
+        for answer, said in cases:
+            with self.subTest(said):
+                r = Rig(answer=answer)
+                r.press(Q)
+                r.run(30)
+                self.assertEqual(self.commands(r), [f"tap volume: {said}, 0 ms"])
+
+    def test_a_skip_tap_and_a_pause_leave_one_line_each(self):
+        r = Rig(answer=lambda body: LATER)
+        r.press(P)
+        r.run(60)
+        r.answer_now({"ok": True})
+        r.run(30)
+        r.press(P, hold=700)                           # hold the skip key: pause at 720 ms, let go at 810
+        r.answer_now({"error": K.NO_PAGE})
+        r.run(30)
+        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        self.assertEqual(self.commands(r), ["tap skip: ok, 60 ms", "pause: error no player page open, 90 ms"])
+
+    def test_a_hold_leaves_a_line_when_it_starts_and_one_when_its_volcancel_is_answered(self):
+        owner = {"ok": True, "volume": "owner", "said": "lowering"}
+        r = Rig(answer=lambda body: {"ok": True, "volume": "owner", "steps": 14} if body["cmd"] == "volcancel" else owner)
+        r.down(Q)
+        r.run(3000)                                     # the hold starts at 510 ms, a voldown every 90 ms
+        r.up(Q)
+        r.run(300)
+        self.assertEqual(r.sent.count("voldown"), 28)
+        self.assertEqual(r.sent[-1], "volcancel")
+        self.assertEqual(self.commands(r), ["hold volume 1 started",
+                                            "hold volume 1 ended after 2490 ms: 28 voldown sent, 28 answered, "
+                                            "28 taken by the volume module (14 steps down), slowest answer 0 ms"])
+
+    def test_a_hold_counts_the_answers_to_its_voldowns_until_its_volcancel_is_answered(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(600)                                      # the hold starts at 510 ms: voldown 1, then 2 at 600
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
+        r.run(90)                                       # voldown 3 at 690, still on its way at the release
+        r.run(30)
+        r.up(Q)                                         # at 720 ms: the key was held 210 ms after the hold began
+        r.answer_now({"ok": True, "volume": "owner", "said": "ended"}, cmd="voldown")
+        r.run(30)
+        self.assertEqual(self.commands(r), ["hold volume 1 started"], "the line waits for the volcancel's answer")
+        r.answer_now({"ok": True, "volume": "owner", "steps": 2}, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r), ["hold volume 1 started",
+                                            "hold volume 1 ended after 210 ms: 3 voldown sent, 3 answered, "
+                                            "2 taken by the volume module (2 steps down), slowest answer 90 ms"])
+
+    def test_an_answer_read_after_the_release_still_counts(self):
+        # The answer came before the release but is read on the next tick, after it.
+        r = Rig(answer=lambda body: LATER if body["cmd"] == "voldown" else {"ok": True, "volume": "owner", "steps": 1})
+        r.down(Q)
+        r.run(510)                                      # voldown 1 at 510
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
+        r.up(Q)
+        r.run(60)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                               "1 taken by the volume module (1 steps down), slowest answer 0 ms")
+
+    def test_no_answer_and_no_worker_are_counted_apart_from_the_answers(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(600)                                      # voldowns 1 and 2
+        r.answer_now(None)                              # both timed out
+        r.run(30)
+        r.up(Q)
+        r.answer_now(None, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 120 ms: 2 voldown sent, 0 answered, "
+                                               "2 no answer, 0 taken by the volume module, slowest answer 90 ms; "
+                                               "volcancel: no answer")
+        r = Rig(volume=50, answer=K.REFUSED)
+        r.down(Q)
+        r.run(600)                                      # voldown 1 refused: the keys lower Windows once by 600
+        r.up(Q)
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 90 ms: 1 voldown sent, 0 answered, "
+                                               "1 no worker, 0 taken by the volume module, slowest answer 0 ms; "
+                                               "volcancel: no worker; the keys lowered Windows 1 steps themselves")
+
+    def test_a_volcancel_never_answered_still_leaves_the_line_after_the_wait(self):
+        r = Rig(answer=lambda body: {"ok": True, "volume": "owner", "said": "lowering"} if body["cmd"] == "voldown"
+                else LATER)
+        r.down(Q)
+        r.run(510)
+        r.up(Q)
+        r.run(K.END_WAIT_MS - 30)
+        self.assertEqual(self.commands(r), ["hold volume 1 started"])
+        r.run(60)
+        self.assertEqual(self.commands(r), ["hold volume 1 started",
+                                            "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                            "1 taken by the volume module, slowest answer 0 ms; volcancel not answered"])
+        r.answer_now({"ok": True, "volume": "owner", "steps": 1})          # too late: no second line
+        r.run(30)
+        self.assertEqual(len([line for line in self.commands(r) if "ended" in line]), 1)
+
+    def test_voldowns_dropped_as_stale_are_counted_apart(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(600)                                      # voldowns 1 and 2
+        r.answer_now(K.DROPPED, cmd="voldown")          # what Sender replies for a voldown it dropped
+        r.up(Q)
+        r.answer_now({"ok": True, "volume": "owner", "steps": 0}, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 90 ms: 2 voldown sent, 2 of them dropped "
+                                               "as stale, 0 answered, 0 taken by the volume module (0 steps down), slowest answer 0 ms")
+
+    def test_the_wait_for_a_volcancel_runs_from_the_last_answer_read(self):
+        # A slow worker works through earlier holds' volcancels first: while their answers keep coming, this hold's
+        # line waits for its own answer instead of saying it never came.
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(510)
+        r.up(Q)                                         # hold 1 ends at 510; its voldown and volcancel wait
+        r.run(K.END_WAIT_MS - 1000)
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"}, cmd="voldown")
+        r.run(K.END_WAIT_MS - 1000)                     # past the end + END_WAIT_MS, but not past the last answer's
+        self.assertEqual(self.commands(r), ["hold volume 1 started"])
+        r.answer_now({"ok": True, "volume": "owner", "steps": 1}, cmd="volcancel")
+        r.run(30)
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                               "1 taken by the volume module (1 steps down), slowest answer 7980 ms")
+
+    def test_a_late_answer_of_an_earlier_hold_counts_for_that_hold(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(Q)
+        r.run(510)                                      # hold 1: voldown 1
+        r.up(Q)
+        r.run(30)
+        r.down(Q)
+        r.run(510)                                      # hold 2: its voldown 1
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"}, hold=1, cmd="voldown")
+        r.answer_now({"ok": True, "volume": "owner", "steps": 1}, hold=1, cmd="volcancel")
+        r.run(30)
+        r.up(Q)
+        r.answer_now({"ok": True, "volume": "owner", "said": "ended"}, hold=2)
+        r.run(30)
+        ends = [line for line in self.commands(r) if "ended" in line]
+        self.assertEqual(ends, ["hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
+                                "1 taken by the volume module (1 steps down), slowest answer 540 ms",
+                                "hold volume 2 ended after 30 ms: 1 voldown sent, 1 answered, "
+                                "0 taken by the volume module, slowest answer 30 ms"])
+
+    def test_a_hold_the_keys_lower_themselves_says_how_many_steps_they_took(self):
+        r = Rig(volume=50, answer=OLD)
+        r.down(Q)
+        r.run(505, step=5)
+        r.run(225, step=5)
+        r.up(Q)
+        r.run(30)
+        self.assertEqual(r.sets, [48, 46, 44, 42])
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 230 ms: 1 voldown sent, 1 answered, "
+                                               "0 taken by the volume module, slowest answer 0 ms; "
+                                               "the keys lowered Windows 4 steps themselves")
+
+    def test_a_tap_cancelled_by_another_key_leaves_no_line(self):
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.k.key_down(0x43, r.now)                       # Ctrl+C
+        r.k.key_up(0x43, r.now)
+        r.up(Q)
+        r.run(60)
+        self.assertEqual((r.sent, self.commands(r)), ([], []))
+
+
+class KeysLogFile(unittest.TestCase):
+    """keys.log stays small: at its cap it moves to keys.log.1, one older file kept, as cache/volume.log does."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.path = self.dir / "cache" / "keys.log"
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_the_log_moves_aside_at_its_cap_and_keeps_one_older_file(self):
+        for i in range(12):
+            K.log(f"line {i:02d}", path=self.path, max_bytes=120)
+        older = self.path.with_name("keys.log.1")
+        self.assertTrue(older.is_file())
+        self.assertLessEqual(self.path.stat().st_size, 120)
+        self.assertLessEqual(older.stat().st_size, 120)
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), ["keys.log", "keys.log.1"])
+        self.assertTrue(self.path.read_text(encoding="utf-8").rstrip().endswith("line 11"))
+
+    def test_a_log_held_open_by_a_reader_still_takes_lines_and_starts_over_past_twice_the_cap(self):
+        from unittest.mock import patch
+        with patch.object(K.os, "replace", side_effect=PermissionError("held by a reader")):
+            for i in range(30):
+                K.log(f"line {i:02d}", path=self.path, max_bytes=120)
+                self.assertLessEqual(self.path.stat().st_size, 2 * 120)
+        self.assertFalse(self.path.with_name("keys.log.1").exists())
+        self.assertTrue(self.path.read_text(encoding="utf-8").rstrip().endswith("line 29"))
+
+    def test_a_held_log_grows_past_its_cap_and_starts_over_only_past_twice_the_cap(self):
+        from unittest.mock import patch
+        with patch.object(K.os, "replace", side_effect=PermissionError("held by a reader")):
+            K.log("first", path=self.path, max_bytes=100)
+            sizes = []
+            for _ in range(20):                         # each line is 31 bytes: 20 of time, 10 x, a newline
+                K.log("x" * 10, path=self.path, max_bytes=100)
+                sizes.append(self.path.stat().st_size)
+                if "first" not in self.path.read_text(encoding="utf-8"):
+                    break
+            self.assertLessEqual(max(sizes), 200)
+            self.assertGreater(max(sizes), 100, "past the cap, under twice it, the held file keeps its lines")
+            self.assertNotIn("first", self.path.read_text(encoding="utf-8"), "past twice the cap it starts over")
+
+    def test_the_keys_write_their_log_where_the_live_tests_read_it(self):
+        self.assertEqual(K.KEYS_LOG, K.ROOT / "cache" / "keys.log")
 
 
 class KeysFileChanges(unittest.TestCase):
@@ -1234,11 +1484,11 @@ class ReleaseNeverCame(unittest.TestCase):
         r.k.key_up(S, r.now)
         r.k.key_down(V, r.now), r.k.key_down(S, r.now), r.run(1600)
         self.assertTrue(r.k.assigning)
-        self.assertEqual((r.sent, r.lines), (["altx", "pausetoggle"], []))
+        self.assertEqual((r.sent, r.notes), (["altx", "pausetoggle"], []))
         r = Rig(keys=(V, S), answer=NEW)                           # left Ctrl as an ordinary key: as before too
         r.k.key_down(Q, r.now)
         r.run(300)
-        self.assertEqual((r.k.down, r.lines), ({Q}, []))
+        self.assertEqual((r.k.down, r.notes), ({Q}, []))
 
     def test_a_ctrl_press_the_keyboard_never_shows_down_is_forgotten(self):
         """Sixth review, the one-tick race: left or right Ctrl pressed in an ordinary window, and before the next tick
@@ -1268,7 +1518,7 @@ class ReleaseNeverCame(unittest.TestCase):
         r.down(Q)
         r.run(3000)
         r.up(Q)
-        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.lines), (28, "volcancel", []))
+        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.notes), (28, "volcancel", []))
 
     def test_a_handed_shortcut_whose_release_is_lost_is_forgotten_too(self):
         """The repeat rule covers a handed volume key that is down, not only a hold: one whose tap a mouse button or
@@ -1562,15 +1812,17 @@ class Sending(unittest.TestCase):
         send, replies = K.Sender(self.worker(slow=down[0])), []
         send(down[0], reply=lambda outcome: replies.append(1))
         self.assertTrue(self.started.wait(5))                      # the first voldown is with a slow worker
-        send(down[1], reply=lambda outcome: replies.append(2))
-        send(down[2], reply=lambda outcome: replies.append(3))
+        self.outcomes = []
+        send(down[1], reply=lambda outcome: (replies.append(2), self.outcomes.append(outcome)))
+        send(down[2], reply=lambda outcome: (replies.append(3), self.outcomes.append(outcome)))
         send(cancel)
         threading.Event().wait(0.1)
         self.assertEqual(self.arrived, [down[0]])                  # nothing reaches the worker before its answer
         self.go.set()
         self.settle(2)
         self.assertEqual(self.arrived, [down[0], cancel])          # the stale voldowns 2 and 3 were dropped
-        self.assertEqual(replies, [1])                             # a dropped voldown never answers
+        self.assertEqual(replies, [2, 3, 1])                       # a dropped voldown is told so at once ...
+        self.assertEqual(self.outcomes[:2], [K.DROPPED, K.DROPPED])  # ... and never reaches the worker
 
     def test_a_volcancel_is_never_dropped_and_a_newer_voldown_replaces_a_waiting_one(self):
         first = {"cmd": "voldown", "hold": 1, "n": 4}
@@ -1612,15 +1864,44 @@ class Sending(unittest.TestCase):
         send(first, reply=replies.append)
         self.assertTrue(started.wait(5))
         later = [{"cmd": "volcancel", "hold": 1}, {"cmd": "voldown", "hold": 2, "n": 1}]
-        send(later[0])
+        cancelled = []
+        send(later[0], reply=cancelled.append)
         send(later[1], reply=replies.append)
         go.set()
         self.settle(2)
         self.assertEqual(self.arrived, [first, later[1]])
         self.assertEqual(replies, [K.REFUSED, K.REFUSED])
+        self.assertEqual(cancelled, [K.REFUSED])                   # the dropped volcancel is told there is no worker
         send({"cmd": "volcancel", "hold": 2})                      # it was not waiting during a refusal: it goes
         self.settle(3)
         self.assertEqual(self.arrived[2:], [{"cmd": "volcancel", "hold": 2}])
+
+    def test_a_refused_tap_drops_no_volcancel(self):
+        """A tap goes on a thread of its own: refused while a voldown is still on its way, it leaves the volcancel
+        waiting, so the hold's line still counts that voldown's answer before its volcancel's."""
+        first, cancel = {"cmd": "voldown", "hold": 1, "n": 1}, {"cmd": "volcancel", "hold": 1}
+        self.arrived, started, go = [], threading.Event(), threading.Event()
+
+        def deliver(body):
+            self.arrived.append(body)
+            if body == first:
+                started.set()
+                go.wait(10)
+            return K.REFUSED
+        self.addCleanup(go.set)
+        send, replies, tapped = K.Sender(deliver), [], threading.Event()
+        send(first, reply=lambda outcome: replies.append(("voldown", outcome)))
+        self.assertTrue(started.wait(5))
+        send(cancel, reply=lambda outcome: replies.append(("volcancel", outcome)))
+        send({"cmd": "volup"}, reply=lambda outcome: tapped.set())
+        self.assertTrue(tapped.wait(5))
+        threading.Event().wait(0.05)
+        self.assertEqual(replies, [], "the tap's refusal dropped nothing")
+        go.set()
+        self.settle(3)
+        # The voldown's own refusal then drops the volcancel, which is told so after the voldown's answer.
+        self.assertEqual(replies, [("voldown", K.REFUSED), ("volcancel", K.REFUSED)])
+        self.assertNotIn(cancel, self.arrived)
 
     def test_a_timeout_drops_no_volcancel(self):
         """A worker that does not answer in time is still there, and its hold has to end: the volcancel waiting behind
