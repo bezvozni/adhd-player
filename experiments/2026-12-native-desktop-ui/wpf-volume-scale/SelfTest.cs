@@ -149,6 +149,12 @@ namespace AdhdPlayer.Native
                 Check("on a 150 % monitor the display draws at 150 %", Math.Abs(dpi.DpiScaleX - 1.5) < 0.01, "scale " + F(dpi.DpiScaleX));
                 Check("on a 150 % monitor the display is 1.5 times as many pixels wide", Math.Abs(width - osd.ActualWidth * 1.5) <= 2,
                       F(width) + " px for " + F(osd.ActualWidth) + " DIP");
+                Win.RECT work;
+                Win.WorkArea(osdHandle(), out work);
+                Check("on a 150 % monitor the display stays on the screen, bottom centre",
+                      r.Left >= work.Left && r.Right <= work.Right && r.Top >= work.Top && r.Bottom <= work.Bottom
+                      && Math.Abs((r.Left - work.Left) - (work.Right - r.Right)) <= 2 && Math.Abs((work.Bottom - r.Bottom) - 72) <= 2,
+                      "display " + r.Left + "," + r.Top + "-" + r.Right + "," + r.Bottom + " px, work area " + work.Left + "," + work.Top + "-" + work.Right + "," + work.Bottom);
                 Shot(osd, device(), 40, Path.Combine(dir, "osd-at-150.png"));
                 focus("after a DPI change");
                 Win.GetWindowRect(osdHandle(), out r);

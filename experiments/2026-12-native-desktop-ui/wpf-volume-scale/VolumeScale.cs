@@ -296,6 +296,22 @@ namespace AdhdPlayer.Native
         [StructLayout(LayoutKind.Sequential)] public struct WINDOWPOS { public IntPtr hwnd, hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public int dwFlags; }
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, int flags);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, int flags);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+
+        // The work area, in physical pixels, of the monitor the window is on (the primary one before it has a handle).
+        public static bool WorkArea(IntPtr window, out RECT work)
+        {
+            const int MONITOR_DEFAULTTOPRIMARY = 1;
+            IntPtr monitor = window != IntPtr.Zero ? MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY)
+                                                   : MonitorFromPoint(new POINT(), MONITOR_DEFAULTTOPRIMARY);
+            var info = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+            bool ok = monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info);
+            work = info.rcWork;
+            return ok && work.Right > work.Left;
+        }
 
         // The display is an indicator: it takes no click (WS_EX_TRANSPARENT passes the mouse to the window below), no
         // focus (WS_EX_NOACTIVATE) and no taskbar button or Alt+Tab entry (WS_EX_TOOLWINDOW).
@@ -339,6 +355,8 @@ namespace AdhdPlayer.Native
                 HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(Keep);
             };
             SizeChanged += delegate { Place(); };
+            // The size in DIP stays the same on another monitor, so a DPI change places it again once WPF has moved it.
+            DpiChanged += delegate { Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(Place)); };
         }
 
         // How often Windows or WPF tried to activate the display, and gave it back (the self-test reads these).
@@ -374,11 +392,22 @@ namespace AdhdPlayer.Native
             return IntPtr.Zero;
         }
 
+        // Bottom centre of the work area of the monitor the display is on, 48 DIP above its bottom. The work area comes in
+        // physical pixels and becomes DIP at the display's own DPI: SystemParameters.WorkArea is the primary monitor at the
+        // system DPI, and on a 150 % monitor it put the display below the screen (the self-test caught it on a CI runner).
         public void Place()
         {
-            var area = SystemParameters.WorkArea;
-            Left = area.Left + (area.Width - ActualWidth) / 2;
-            Top = area.Bottom - ActualHeight - 48;
+            Win.RECT work;
+            if (!Win.WorkArea(new WindowInteropHelper(this).Handle, out work))
+            {
+                var area = SystemParameters.WorkArea;
+                Left = area.Left + (area.Width - ActualWidth) / 2;
+                Top = area.Bottom - ActualHeight - 48;
+                return;
+            }
+            var dpi = VisualTreeHelper.GetDpi(this);
+            Left = (work.Left + (work.Right - work.Left - ActualWidth * dpi.DpiScaleX) / 2) / dpi.DpiScaleX;
+            Top = work.Bottom / dpi.DpiScaleY - ActualHeight - 48;
         }
 
         public void Swap()
