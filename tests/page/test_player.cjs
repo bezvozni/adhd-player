@@ -3460,14 +3460,38 @@ async function testTracksPlayFromMemory(){
   // (7) A newer page generation fetches what is not held yet; the older page's answer changes nothing.
   const r=page(); r.run('exploration=null');
   await r.run('play()'); await drain();
-  r.run(`var handed=LIVE.handover(); poll=async()=>{}; B.local.fetching=new Map(); liveAdopt(handed)`); await drain();
+  assert.equal(r.dom.get('startbtn').hidden,true);
+  r.run(`var handed=LIVE.handover(); poll=async()=>{}; liveAdopt(handed)`); await drain();
+  assert.equal(r.fetches.filter(f=>f.url==='/audio/a')[0].aborted,true,'The older page\'s fetch stops with it');
   assert.equal(r.fetches.filter(f=>f.url==='/audio/a').length,2,'The newer page fetches the track to start itself');
+  assert.equal(r.dom.get('startbtn').hidden,true,'A track waiting for its bytes needs no Play button after the swap');
+  assert.equal(r.run('stuckTimer!==null'),true,'and its start is watched again (#98)');
   r.fetches.filter(f=>f.url==='/audio/a')[1].answer(); await drain();
   assert.equal(r.f('a').paused,false); const src=r.f('a').src;
   r.fetches.filter(f=>f.url==='/audio/a')[0].answer(); await drain();
   assert.equal(r.f('a').src,src,'The older fetch does not change the playing track\'s source (H9)');
   r.run('LIVE.alive=()=>false'); await r.answer('b'); r.run('LIVE.alive=()=>true');
   assert.equal(r.f('b').src,null,'A retired generation touches no element (#93)');
+
+  // (8) An emergency pause while a track waits for its bytes: it stays paused when they come, and Resume plays it.
+  const e=page(); e.run('exploration=null');
+  await e.run('play()'); await drain();
+  e.run('emergencyPause()');
+  await e.answer('a');
+  assert.equal(e.f('a').paused,true,'The bytes coming in do not start a paused player');
+  assert.equal(e.f('a').wantPlay,false);
+  await e.run('resumePlayback()'); await drain();
+  assert.equal(e.f('a').paused,false,'Resume plays the held track');
+
+  // (9) Past 512 MiB held in all, a further file plays from the worker's address.
+  const m=page(); m.run('exploration=null');
+  await m.run('play()'); await drain(); await m.answer('a',96*1024*1024);
+  m.run(`var more=['e','f','g'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
+    B.local.prime([cur,...q,...more])`);
+  for(const id of ['b','c','d','e']){ await drain(); await m.answer(id,96*1024*1024) }
+  await drain(); await m.answer('f',96*1024*1024);
+  assert.deepEqual(['a','b','c','d','e'].map(id=>m.f(id).held),[true,true,true,true,true]);
+  assert.equal(m.f('f').streaming,true,'The sixth file of 96 MiB is over the budget and streams');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){

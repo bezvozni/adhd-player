@@ -412,11 +412,12 @@ database starts with two tracks (README "Постоянная очередь"; `
   all but the first 32 KiB, while `readyState` still reads 4. Played, such a track sounded for a second, asked the
   worker for the rest and waited 12-23 s behind the page's own requests for one of the browser's six connections. A
   held track starts with no request. A track to start that is not held yet waits for its bytes, fetched beside any
-  preload's fetch, and the track left by a skip sounds on meanwhile (2.3). A file over 96 MiB, or an answer that is
-  not the whole file (not 200, or fewer bytes than its Content-Length), plays from the worker's address as before;
+  preload's fetch, and the track left by a skip sounds on meanwhile (2.3); a page replaced in place shows no Play
+  button for it and watches its start again (2.1). A file over 96 MiB, a file past 512 MiB held in all, or an answer
+  that is not the whole file (not 200, or fewer bytes than its Content-Length), plays from the worker's address as before;
   a failure there reads as before (H2), and a failed track is fetched afresh when it is chosen again. A track no
-  longer prepared has its fetch aborted and its memory let go; a page replaced in place fetches what is not held
-  yet, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
+  longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
+  fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).
 - `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
   the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
