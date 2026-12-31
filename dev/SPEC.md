@@ -80,7 +80,7 @@ Behaviour:
 | `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
-| `GET/POST /api/cmd` | the page long-polls for 25 s; keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner whenever it runs, and its answer says `volume: "owner"` and what the tap did (`said`); with no Windows endpoint it answers a new hold without `volume: "owner"`, so the keys lower Windows themselves |
+| `GET/POST /api/cmd` | the page long-polls for 25 s, with `playing=1` while its music sounds (see 13); keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`; `volup`, `voldown` and `volcancel` go to the volume owner whenever it runs, and its answer says `volume: "owner"` and what the tap did (`said`); with no Windows endpoint it answers a new hold without `volume: "owner"`, so the keys lower Windows themselves |
 | `GET /api/volume/state?token=` | the volume owner's state (section 9); an empty, stale or other-boot token answers at once, the current one waits up to 10 s for the next change; 404 when no owner runs |
 | `POST /api/volume/page` | the page's report `{pid, gen, protocol, sounding, appliedGainDb, moment, store, leaving?}`; `{ok: true}` at once, 400 on bad types, 404 when no owner runs |
 | `GET/POST /api/volume` | system volume `{volume 0–100, db}`, read on the owner thread; POST sets `db` or level only while the owner follows an older page, and sets nothing while it leads |
@@ -95,7 +95,7 @@ Behaviour:
 | `/api/guest`, `/api/guest-active` | guest catalogue and activation |
 | `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
 | `/api/track` | details of one track |
-| `/api/audio` | the audio bytes, with Range |
+| `/api/audio` | the audio bytes, with Range; one answer to a Range request carries at most 1 MiB (see 3.7) |
 
 Only the player itself may call the API: its page (its own Origin on this server's port, `Sec-Fetch-Site: same-origin`)
 and programs on this machine that send no Origin (the exe, the keys). A foreign or `null` Origin, a cross-site or
@@ -110,6 +110,22 @@ track (no answer to `/api/next` yet, at most 90 s after it started) it starts no
 The panel reads from its first second, with or without a track, and counts its 15 s between reads from the end of the
 previous one (`test_player.cjs`).
 
+An answer slower than 1 s, or one that fails, leaves one line in `cache/worker.log` (#288): `server: slow GET
+/api/ping 2370 ms`, or `server: failed GET /api/next 303 ms, OperationalError`. It names the method, the path without
+its query string (`/app/*`, `/ui/*` for the page's files, `(no route)` for any other path), the time and counts: never
+a track id, a title or the exception's message (the traceback stays in `cache/worker.err`). One line per method, path
+and outcome (slow, or failed with that error) every 10 s at most; the next one ends with `(+N more)`. The page's long
+polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
+not in this log. A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
+queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
+`retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
+that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
+the Drive sign-in state. After a new database's first request the page's `/api/next` writes nothing, so another
+connection's open write transaction does not make it wait (#86, `test_play_queue.py`). The clock starts when the
+handler does, so time before that (the connection, the thread start) shows only on the client's side
+(`test_slow_answers.py`, `test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of
+`worker.log`, so during a stall these lines fill it: each path the page polls can add one every 10 s.
+
 ---
 
 ## 2. Playback page (player.html)
@@ -121,7 +137,8 @@ previous one (`test_player.cjs`).
   (README "Сохранённое поведение", "Browser startup checks"; `test_player.cjs`; `dev/check_player_startup.py`).
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
-- The time to first sound is logged once per page (`test_volume.py::first_sound_is_logged_once_per_page`).
+- The time to first sound is logged once per page, also when the page code is replaced in place (2.6, issue #101;
+  `test_volume.py::first_sound_is_logged_once_per_page`, `test_player.cjs`).
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
@@ -294,10 +311,19 @@ database starts with two tracks (README "Постоянная очередь"; `
 ### 3.7 Ready reserve and preparation
 
 - The page preloads the current file and the next five. The whole remaining tail opens separately (README).
+- `/api/audio` answers a Range request with at most 1 MiB (`local_audio.RANGE_CHUNK`), a request without Range with
+  the whole file. Chromium stops reading a paused preload once it holds about 3 MB; sent the whole rest of a long
+  file, it kept that connection for about 15 s, and with two connections taken by the long polls the next track's
+  request waited in the browser. A 1 MiB answer is read to its end (`test_audio_ranges.py`, #290).
 - Idle preparation expands new audio without changing the committed queue. The library does not count toward the
   new-audio target. A full idle reserve starts no more downloads (`test_play_queue.py::idle_*`, `library_does_not_satisfy_battle_new_audio_target`).
 - If no new files are ready, a previously saved, never-disliked library track plays (`retained_fallback_keeps_soundcloud_supplemental_and_excludes_playing_track`).
 - Full-queue requests do not call the recommender or the downloader (`full_queue_requests_do_not_invoke_recommender_or_downloader`).
+- The worker's background reserve pass (`local_audio.maintain`, every 2 s) yields to the page (#87). It waits while
+  the worker picks its first track (no answer to `/api/next` yet, at most 90 s after the start), skips its turn while
+  a selection holds the selection lock, and, with Drive as the only store, waits while the Drive sign-in is expired,
+  because then it could only queue prefetches that cannot download. A worker with no page tops up its reserve once the
+  90 s are over (`test_preparation.py::ReserveLoopYieldsTests`).
 
 ---
 
@@ -393,6 +419,14 @@ database starts with two tracks (README "Постоянная очередь"; `
   - opening/intro similarity, session mood, Jev mood, forecast calibration;
   - a small tie-breaker from pool rank.
   After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
+- Live selection is `source_only` (`player.selection_mode()`): `retention.pick_by_source()` ranks the candidates by
+  the rewards of earlier plays per source, source kind, parent shelf, pool source and artist, and the exploration
+  options start from the best proven sources (`retention.top_sources()`). These play totals stay in memory (#83). They
+  are read whole once, at worker start or by the first pick, on a read-only connection and without `music._lock`.
+  Before each pick, keyed reads add the plays rows recorded since, so a pick counts every play, the latest included.
+  A whole read in the background, at most every 5 minutes, brings in what changes without a play: a played track's
+  new source links or shelves, its pool row, a source's title. An emptied or replaced `plays` table is read whole
+  again. The picks are those a whole read gives (`test_source_selection.py`).
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
@@ -690,7 +724,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   factors move into one line; then only the stake number; then nothing. Short wide strips keep one line; thin tall
   strips turn the text sideways; below 16 px nothing is shown (`test_player.cjs`; `dev/check_column_layout.py`).
 - Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
-  pixels at 1× and 2×. No automatic video.
+  pixels at 1× and 2×.
 - Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
   factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
 - Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
@@ -700,7 +734,24 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 ### 11.5 Look
 
 - Black and grey palette (`background:#090909`), own CSS and SVG. Reduced motion disables all motion.
-  No CSS gradients. Specific animations are agreed with the owner first.
+  No CSS gradients. Specific animations are agreed with the owner first; since 2026-12-29 the owner leaves most of the
+  design to the agents.
+- The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a blurred, darkened copy of
+  its own cover tinted with a colour read from that cover; a track without a readable cover gets a colour from its
+  artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
+  (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened
+  so that the card's grey text keeps a contrast of at least 4.5:1.
+- Media screens (#266, `ui/track-screens.js`; the owner 2026-12-29, replacing the earlier "no automatic video"): the
+  card's four corners hold a music video, a live performance, the lyrics and Genius notes, as far as the worker found
+  them (`/api/track-media`). One screen is large at a time and the song's position picks it, in 12 s slots; nothing is
+  clicked. While something is sung every second slot is the lyrics, and between them come a Genius note, when a line
+  just sung has one, and the videos in turn. Large lyrics show the word being sung, the Russian line and the whole
+  text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
+  Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
+  0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
+  without room (the docked playlist) or a track without media keeps its cover.
+- Videos play in `/video` (`app/video.html`), framed from `http://localhost`: YouTube refuses many labels' videos to a
+  page at `http://127.0.0.1` (error 150). It is the only page another origin may frame, and only this machine's pages.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
 ### 11.6 Algorithm panel (M73, draft PR #42)
@@ -773,6 +824,14 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   - `auto_core` (off by default): Python changes apply at the next track boundary (right after an end or a skip),
     then the worker restarts.
   - `auto_exe`: the exe updates itself from Releases between tracks.
+- The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
+  While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
+  each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,
+  whatever `auto_core` says, and is downloaded, written and restarted only then: written at once, the open page would
+  swap to the new code and talk to the old worker for the rest of the track (#109). Once no page has sounded for a
+  minute (paused, closed), the update loop applies it within 10 s (`after_silence`). With no music, and for a
+  page-only update, the button applies at once (`test_updates.py::PressWhileMusicPlays`, `test_player.cjs`
+  `testPollSaysWhetherMusicSounds`).
 - A restart is needed only for worker code. A token folder without a token reports it (`token_mode_needs_a_token_file`).
 
 ---
@@ -829,7 +888,7 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 | Learning | `test_dislike_decay.py`, `test_misskip.py`, `test_bet_forecast.py`, `test_intro.py`, `test_session_mood.py`, `test_section_audio.py`, `test_many_ids.py`, `test_audio_features.py` |
 | Feedback | `test_feedback.py`, `test_sc.py`, `test_platform_scope.py` |
 | Sources, catalogue | `test_feeds.py`, `test_source_choose.py`, `test_source_worker.py`, `test_source_graph.py`, `test_catalog.py`, `test_recording_identity.py`, `test_public_youtube.py`, `test_tiktok.py`, `test_recommendation_archive.py`, `test_route_gateway.py`, `test_preparation.py` |
-| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py` |
+| Audio | `test_local_audio.py`, `test_drive_audio.py`, `test_drive_disk_cache.py`, `test_audio_staging.py`, `test_audio_ranges.py` |
 | Volume, keys, desktop | `tests/volume/` (`test_flow.py`, `test_flow_invariants.py`, `test_mutations.py`, `test_owner.py`, `test_owner_endpoint.py`, `test_keys_contract.py`, `test_one_writer.py`), `test_volume_routes.py`, `test_volume.py`, `test_windows_volume.py`, `test_keys.py`, `test_desktop.py`, `test_worker_keys.py`, `test_windows_exe.py`, `test_updates.py` |
 | Data, accounts, guests | `test_data_scopes.py`, `test_fork_check.py`, `test_accounts.py`, `test_guest_catalog.py`, `test_resource_usage.py` |
 | Recovery and filters | `test_recovery.py` |

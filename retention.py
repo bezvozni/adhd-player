@@ -19,12 +19,15 @@ Its move (pick): for each ready candidate
     rank       the quality / taste order of the ready pool (a small tie-breaker).
 After fast skips in a row it gets bolder (more exploration); after a long hold it stays close.
 Since M69 the live player ranks by source instead: player.selection_mode() is 'source_only' unless
-MUSIC_SELECTION_MODE names another mode (e.g. full), and in source_only pick() hands over to pick_by_source().
+MUSIC_SELECTION_MODE names another mode (e.g. full), and in source_only pick() hands over to pick_by_source(), whose
+play history per source comes from memory (source_history(), #83).
 """
 import json
 import math
 import random
+import sqlite3
 import threading
+import time
 
 import numpy as np
 
@@ -212,11 +215,256 @@ def _source_history(con):
     return prior, by_source, by_kind, by_parent, by_artist, by_pool
 
 
+# The source-history memo (#83). _source_history() joins every rated play to its sources, shelves and pool rows: seconds
+# on a live-sized library, which every /api/next spent under the database lock while events waited. Now each
+# database's aggregates stay in memory. They are read whole once, at worker start or by the first pick, on a read-only
+# connection of their own and without the lock. Before each pick, keyed reads add only the plays rows that came since,
+# so a pick counts every play, the latest included. What changes without a new play (a played track's new source links
+# or shelves, its pool row, a source's title) comes in with a whole read in the background, at most every
+# SOURCE_HISTORY_REFRESH_S. Plays rows are only ever added (player.on_event); a table emptied or replaced is read whole.
+SOURCE_HISTORY_REFRESH_S = 300.0
+_MEMO_DATABASES = 8            # databases kept in memory at once; the worker has one, a test run has many
+
+
+class _Memo:
+    """One database's aggregates: totals (rated plays, their reward sum, then the five tables of _source_history) up
+    to and including plays row mark; read whole at read (time.monotonic())."""
+    __slots__ = ('mark', 'totals', 'read')
+
+    def __init__(self, mark, totals, read):
+        self.mark, self.totals, self.read = mark, totals, read
+
+
+_memos = {}                    # database file -> _Memo
+_memo_lock = threading.Lock()  # guards the dicts here; never held during a query
+_whole_reads = {}              # database file -> Lock held while its history is read whole on its own connection
+_refreshes = {}                # database file -> thread of its latest background read
+_refresh_due = {}              # database file -> time.monotonic() before which no new background read starts
+
+
+def _database(con):
+    """The file of con's main database, '' for one in memory (which keeps no memo)."""
+    return next((path for _, name, path in con.execute('pragma database_list') if name == 'main'), '') or ''
+
+
+def _plays_mark(con):
+    """(id, videoId, at) of the newest plays row, None when there is none: changes with every row added."""
+    if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
+        return None
+    return con.execute('select id, videoId, at from plays where id = (select max(id) from plays)').fetchone()
+
+
+def _outcome_ok(con, alias):
+    cols = {r[1] for r in con.execute("pragma table_info(plays)")}
+    return f"and coalesce({alias}outcome, '') != 'unheard'" if "outcome" in cols else ""
+
+
+def _with_prior(totals):
+    n, total, *tables = totals
+    return (total / n if n else 0.0, *tables)
+
+
+def _read_whole(con):
+    """A _Memo of con's database read whole in one snapshot: _source_history() and the counts behind its prior."""
+    read = time.monotonic()
+    began = not con.in_transaction
+    if began:
+        con.execute('begin')
+    try:
+        mark = _plays_mark(con)
+        tables = _source_history(con)[1:]
+        n, total = con.execute(f"select count(*), coalesce(sum(p.reward), 0.0) from plays p "
+                               f"where p.reward is not null {_outcome_ok(con, 'p.')}").fetchone() if mark else (0, 0.0)
+        return _Memo(mark, (int(n or 0), float(total or 0.0), *tables), read)
+    finally:
+        if began:
+            con.rollback()
+
+
+def _json(values):
+    return json.dumps(sorted(set(values)))
+
+
+def _forward(con, memo, mark):
+    """memo's totals with the plays rows after memo.mark up to mark added, by the rules of _source_history() and read
+    by keyed queries. None when they cannot be added: the rows memo counted are no longer all there."""
+    if mark is None or (memo.mark is not None and (
+            mark[0] < memo.mark[0] or
+            con.execute('select id, videoId, at from plays where id = ?', (memo.mark[0],)).fetchone() != memo.mark)):
+        return None
+    rows = con.execute(f"select videoId, artists, reward from plays where id > ? and id <= ? and reward is not null "
+                       f"{_outcome_ok(con, '')}", (memo.mark[0] if memo.mark else 0, mark[0])).fetchall()
+    if not rows:
+        return memo.totals
+    n, total, *tables = memo.totals
+    by_source, by_kind, by_parent, by_artist, by_pool = (dict(table) for table in tables)
+    links = {}
+    for vid, sid, counted, platform, kind, title in con.execute("""
+        select ts.videoId, ts.source_id, s.source_id is not null and s.kind != 'historical',
+               coalesce(s.platform, ''), coalesce(s.kind, ''), coalesce(s.title, s.key, '')
+        from track_sources ts left join sources s on s.source_id = ts.source_id
+        where ts.videoId in (select value from json_each(?))
+    """, (_json(v for v, _, _ in rows if v is not None),)):
+        links.setdefault(vid, []).append((sid, counted, platform, kind, title))
+    parents, titles = {}, {}
+    sids = [sid for found in links.values() for sid, *_ in found]
+    exists = {r[0] for r in con.execute("select name from sqlite_master where type='table' and "
+                                        "name in ('recommendation_source_edges', 'pool')")}
+    if sids and 'recommendation_source_edges' in exists:
+        for child, parent in con.execute("select child_id, parent_id from recommendation_source_edges "
+                                         "where child_id in (select value from json_each(?))", (_json(sids),)):
+            parents.setdefault(child, []).append(parent)
+        titles = dict(con.execute("select source_id, coalesce(title, key, '') from sources "
+                                  "where source_id in (select value from json_each(?))",
+                                  (_json(p for found in parents.values() for p in found),)))
+    pooled = {}
+    if 'pool' in exists:
+        pooled = {vid: src for vid, src in con.execute(
+            "select videoId, source from pool where videoId in (select value from json_each(?))",
+            (_json(v for v, _, _ in rows if v is not None),)) if src is not None and src not in _GENERIC_SOURCES}
+
+    def add(table, key, reward, *labels):
+        cnt, tot = table[key][:2] if key in table else (0, 0.0)
+        table[key] = (cnt + 1, tot + reward, *labels)
+
+    for vid, artists, reward in rows:
+        n, total = n + 1, total + reward
+        for sid, counted, platform, kind, title in links.get(vid, ()):
+            if counted:
+                add(by_source, sid, reward, kind, title or sid[:12])
+                if kind:
+                    add(by_kind, (platform, kind), reward)
+            for parent in parents.get(sid, ()):
+                add(by_parent, parent, reward, titles.get(parent, '') or parent[:12])
+        if vid in pooled:
+            add(by_pool, pooled[vid], reward)
+        if artists is not None and artists != '' and (key := diversity._a0({"artists": artists})):
+            add(by_artist, key, reward)
+    return n, total, by_source, by_kind, by_parent, by_artist, by_pool
+
+
+def _keep(path, memo):
+    """Keep memo for path unless a later whole read is kept already (a forward from before it is dropped)."""
+    with _memo_lock:
+        kept = _memos.get(path)
+        if kept is None or memo.read >= kept.read:
+            _memos.pop(path, None)
+            _memos[path] = memo   # the database used last goes last; the one unused longest goes first
+        while len(_memos) > _MEMO_DATABASES:
+            del _memos[next(iter(_memos))]
+
+
+def _bring_forward(con, path):
+    """path's memo with every plays row con sees counted; None when there is none or it cannot be brought forward."""
+    with _memo_lock:
+        memo = _memos.get(path)
+    if memo is None:
+        return None
+    mark = _plays_mark(con)
+    if mark == memo.mark:
+        return memo
+    totals = _forward(con, memo, mark)
+    if totals is None:
+        return None
+    memo = _Memo(mark, totals, memo.read)
+    _keep(path, memo)
+    return memo
+
+
+def _read_alone(path, replace=False, wait=True):
+    """Read path's history whole on a read-only connection of its own, without the database lock, and keep it. A whole
+    read already running is waited for (wait) or left to bring it; after waiting, a memo it kept stands unless replace.
+    A database that cannot be read so (no source tables yet) is left to source_history(), which reads it on its
+    caller's connection."""
+    try:
+        con = sqlite3.connect(path, timeout=120)
+    except sqlite3.Error:
+        return
+    try:
+        con.execute('pragma query_only = 1')
+        key = _database(con)
+        with _memo_lock:
+            reading = _whole_reads.setdefault(key, threading.Lock())
+        if not reading.acquire(blocking=wait):
+            return
+        try:
+            with _memo_lock:
+                if not replace and key in _memos:
+                    return
+            _keep(key, _read_whole(con))
+        finally:
+            reading.release()
+    except sqlite3.Error:
+        return
+    finally:
+        con.close()
+
+
+def warm_source_history(path):
+    """Worker start (worker.py): read the source history of the database at path into memory, so that the first
+    /api/next finds it there."""
+    _read_alone(path)
+
+
+def prepare_source_history(con):
+    """Call before taking the database lock for source_history(con). The first time for a database it reads the history
+    whole on a connection of its own (or waits for the read running since worker start); otherwise it adds on con the
+    plays rows that came since. source_history() under the lock then finds nothing to read, or a row that came between."""
+    path = _database(con)
+    if not path:
+        return
+    source_graph.ensure(con)   # the read-only connection cannot create the tables
+    if _bring_forward(con, path) is None:
+        with _memo_lock:
+            kept = path in _memos   # kept but not to be brought forward: the plays table was emptied or replaced
+        _read_alone(path, replace=kept)
+        _bring_forward(con, path)
+
+
+def _refresh_when_due(path):
+    now = time.monotonic()
+    with _memo_lock:
+        memo = _memos.get(path)
+        if memo is None or now - memo.read < SOURCE_HISTORY_REFRESH_S or now < _refresh_due.get(path, 0.0):
+            return
+        _refresh_due[path] = now + SOURCE_HISTORY_REFRESH_S
+        thread = _refreshes[path] = threading.Thread(target=_read_alone, args=(path, True, False), daemon=True,
+                                                     name='music-source-history')
+    thread.start()
+
+
+def source_history(con):
+    """What _source_history(con) returns, from memory, with every plays row con sees counted (#83). The caller holds
+    the database lock, as it did for _source_history(); prepare_source_history(con) before it keeps the work here to a
+    few keyed reads. Without a memo, or when the plays table was emptied or replaced, it reads whole on con."""
+    source_graph.ensure(con)
+    path = _database(con)
+    if not path:
+        return _source_history(con)
+    memo = _bring_forward(con, path)
+    if memo is None:
+        memo = _read_whole(con)
+        _keep(path, memo)
+    _refresh_when_due(path)
+    return _with_prior(memo.totals)
+
+
+def top_sources(con, limit=16):
+    """Real sources with at least two rated plays and a mean reward above 0.1, best by reward sum / (plays + 3) first,
+    from source_history(): what player._top_source_candidates() asked the database for before #83, ties in source_id
+    order as SQLite gave them. The caller holds the database lock."""
+    by_source = source_history(con)[1]
+    proven = sorted(sid for sid, (n, total, *_) in by_source.items() if n >= 2 and total / n > 0.1)
+    proven.sort(key=lambda sid: (by_source[sid][1] + 0.0) / (by_source[sid][0] + 3.0), reverse=True)
+    return proven[:limit]
+
+
 def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=False, **_):
     """M69 / M70: rank candidates purely by track provenance with hierarchical (platform, kind) and parent-shelf priors.
 
     Other scoring signals (jev_mood, temb/embeddings, intro, session_mood, bet_forecast) are
     deliberately disabled here so selection reflects where each platform guesses right vs wrong.
+    The play history per source comes from memory (source_history, #83), not from a read of every play under the lock.
     """
     cands = [c for c in cands[:top]]
     if not cands:
@@ -225,8 +473,9 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
     kind_prior_strength = 5.0
     parent_prior_strength = 4.0
     ids = [c["videoId"] for c in cands if c.get("videoId")]
+    prepare_source_history(con)
     with (lock or _lock):
-        prior, by_source, by_kind, by_parent, by_artist, by_pool = _source_history(con)
+        prior, by_source, by_kind, by_parent, by_artist, by_pool = source_history(con)
         cand_sources = {}
         parent_by_child = {}
         if ids:

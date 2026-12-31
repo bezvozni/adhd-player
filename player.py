@@ -121,6 +121,44 @@ def _open_view():
             _open_views -= 1
 
 
+# What this thread's latest next_tracks spent its time on, for the worker log's line about a slow or failed /api/next
+# (server.note_slow, issue #288): seconds per step while it runs, then the total, the tracks offered, the Drive sign-in.
+_timing = threading.local()
+_TIMED_STEPS = ('view', 'selection lock', 'music lock', 'policy')
+
+
+def _spent(step, seconds):
+    steps = getattr(_timing, 'running', None)
+    if steps is not None:
+        steps[step] = steps.get(step, 0.0) + seconds
+
+
+def _timed(step, work, *args):
+    """work(*args), its time counted under step, also when it raises."""
+    began = time.monotonic()
+    try:
+        return work(*args)
+    finally:
+        _spent(step, time.monotonic() - began)
+
+
+def next_timing():
+    """This thread's latest next_tracks for the worker log, '' when it has made none: 'view 2 ms, selection lock
+    310 ms, music lock 0 ms, policy 1 ms, selection 95 ms, 3 options, Drive ok'. music lock counts every wait of the
+    full selection for music._lock, local_audio's and retention's included (music._Lock); selection is the rest of its
+    time. A quick answer from the committed queue has only view; there are no options when it failed."""
+    steps = getattr(_timing, 'steps', None)
+    if not steps or 'total' not in steps:
+        return ''
+    parts = [f'{step} {round(steps[step] * 1000)} ms' for step in _TIMED_STEPS if step in steps]
+    if 'music lock' in steps:   # the full selection ran, or began
+        rest = steps['total'] - sum(steps.get(step, 0.0) for step in _TIMED_STEPS)
+        parts.append(f'selection {round(max(0.0, rest) * 1000)} ms')
+    if 'options' in steps:
+        parts.append(f"{steps['options']} option{'' if steps['options'] == 1 else 's'}")
+    return ', '.join(parts + [f"Drive {steps['drive']}"])
+
+
 def selection_mode():
     """Active live selection algorithm (M69: source_only by default; MUSIC_SELECTION_MODE=full restores all signals)."""
     return (os.environ.get('MUSIC_SELECTION_MODE') or 'source_only').strip().lower()
@@ -155,27 +193,15 @@ def _real_sources(con, video_ids):
 
 
 def _top_source_candidates(con, blocked, limit=48, per_source=4):
-    """Fetch unplayed ready tracks directly from proven positive-reward real sources (M69)."""
+    """Fetch unplayed ready tracks directly from proven positive-reward real sources (M69), best source first
+    (retention.top_sources: from the source-history memo, #83). The caller holds music._lock."""
     if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
         return []
-    source_graph.ensure(con)
-    cols = {r[1] for r in con.execute('pragma table_info(plays)')}
-    outcome_ok = "and coalesce(p.outcome, '') != 'unheard'" if 'outcome' in cols else ''
-    top_sources = con.execute(f"""
-        select ts.source_id
-        from plays p
-        join track_sources ts on ts.videoId = p.videoId
-        join sources s on s.source_id = ts.source_id
-        where p.reward is not null {outcome_ok} and s.kind != 'historical'
-        group by ts.source_id
-        having count(*) >= 2 and avg(p.reward) > 0.1
-        order by (sum(p.reward) + 0.0) / (count(*) + 3.0) desc
-        limit 16
-    """).fetchall()
+    top_sources = retention.top_sources(con)
     if not top_sources:
         return []
     out, seen = [], set()
-    for (sid,) in top_sources:
+    for sid in top_sources:
         rows = con.execute("""
             select a.videoId, a.title, a.artists
             from track_sources ts
@@ -247,6 +273,8 @@ def _start_fraction(track, rapid):
 def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile, playable):
     """Return playable options and their distances, without admitting a next track."""
     mode = selection_mode()
+    if mode == 'source_only':
+        retention.prepare_source_history(con)   # without the lock, so that the top sources below come from memory
     with music._lock:
         top_rows = _top_source_candidates(con, blocked) if mode == 'source_only' else []
         rows = con.execute('''select a.videoId,a.title,a.artists from local_audio a
@@ -384,16 +412,35 @@ def _ready_queue_view(current, settled):
 
 
 def next_tracks(n=None, current='', view=False, explore=False, settled=False):
-    """Fill the queue to the current trust depth without discarding admitted tracks."""
+    """Fill the queue to the current trust depth without discarding admitted tracks. Also notes for this thread what
+    the call waited for and how long its steps took (next_timing)."""
+    steps = _timing.steps = _timing.running = {}
+    began = time.monotonic()
+    try:
+        answer = _next_tracks(n, current, view, explore, settled)
+        steps['options'] = (len(answer.get('tracks', ())) + len(answer.get('exploration', ()))
+                            if isinstance(answer, dict) else len(answer))
+        return answer
+    finally:
+        if (waited := getattr(music.lock_waits, 'seconds', None)) is not None:
+            steps['music lock'] = waited
+        music.lock_waits.seconds = _timing.running = None
+        steps.update(total=time.monotonic() - began, drive=drive_audio.auth_state())
+
+
+def _next_tracks(n, current, view, explore, settled):
     if view and explore and n != 0 and (not current or _selection_lock.locked()):
         with _open_view():
-            ready = _ready_queue_view(current, settled)
+            ready = _timed('view', _ready_queue_view, current, settled)
         if ready:
             return ready
+    music.lock_waits.seconds = 0.0   # from here each wait of this thread for music._lock counts (music._Lock)
     con = music.db()
     try:
         _tables(con)
+        waiting = time.monotonic()
         with _selection_lock:
+            _spent('selection lock', time.monotonic() - waiting)
             with music._lock:
                 unavailable = _blocked(con)
                 _forget_started()
@@ -401,10 +448,10 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False):
             files = local_audio.status(con, unavailable | {current}, playable)
             with music._lock:
                 now = time.time()
-                plan = play_queue.policy(con, now)
+                plan = _timed('policy', play_queue.policy, con, now)
+                con.commit()   # a new database's first policy row; no write transaction stays open across the reads
                 src = dict(con.execute('select videoId,source from pool'))
                 profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], len(src))
-                con.commit()
                 committed = play_queue.snapshot(con)
                 parked = {t['videoId'] for t in committed}
                 blocked = unavailable | {current} | parked

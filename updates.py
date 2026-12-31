@@ -15,24 +15,32 @@ After an update the worker restarts itself (a detached helper waits for its lock
 player.html changes reach the open page by themselves (live UI, /api/ui-version). When the update changed the exe's
 package lock, that helper installs the packages before the worker starts (sync_packages).
 
-  GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy}
+Updates never interrupt a track (dev/SPEC.md H9). The button ("Обновить сейчас", action apply) for an update that
+restarts the worker waits, while music plays, for the next track boundary, and then downloads, writes and restarts
+in one go (issue #108); with no music for a minute it applies at once.
+
+  GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy, waiting, pressed}
   POST /api/update {action: check|apply}
 """
 import importlib.util, io, json, os, subprocess, sys, threading, time, zipfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+import page_bus
+
 HERE = Path(__file__).resolve().parent
 REPO = "bezvozni/adhd-player"
 BRANCH = "main"
 EVERY = 600            # seconds between checks
+LOOK = 10              # seconds between looks whether a pressed update may apply because the music has stopped
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Never written by a token update, even if a future main ever held them.
 KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
 
 _lock = threading.Lock()
+# waiting: an update is to apply at the next track boundary; pressed: because the listener pressed the button.
 _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
-          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "boundary_at": 0.0}
+          "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0}
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
 #   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
@@ -216,16 +224,19 @@ def auto(root=HERE):
     """Apply what the settings allow: page-only changes at once, worker changes at the next track boundary."""
     s = settings()
     with _lock:
-        if not _state["behind"] or _state["error"]:
-            _state["waiting"] = False
+        if not _state["behind"]:
+            _state.update(waiting=False, pressed=False)
+            return
+        if _state["error"]:
+            _state["waiting"] = _state["pressed"]   # a failed check keeps a press: the commit it saw is still known
             return
         if not _state["restart"]:
             go = s["auto_web"]
         else:
             go = False
-            _state["waiting"] = s["auto_core"]   # applied by track_boundary()
+            _state["waiting"] = s["auto_core"] or _state["pressed"]   # applied by track_boundary()
     if go:
-        apply(root, restart=False)
+        apply_now(root, restart=False)
 
 
 def track_boundary(root=HERE):
@@ -233,17 +244,48 @@ def track_boundary(root=HERE):
     with _lock:
         _state["boundary_at"] = time.time()
         ready = _state["waiting"] and not _state["busy"]
-        _state["waiting"] = False
-    if ready and settings()["auto_core"]:
-        threading.Thread(target=apply, args=(root,), daemon=True).start()
+        pressed = _state["pressed"]
+        if ready or not pressed:   # a press waits on through a check that runs right now
+            _state.update(waiting=False, pressed=False)
+    if ready and (pressed or settings()["auto_core"]):
+        threading.Thread(target=apply_now, args=(root,), daemon=True).start()
 
 
-def apply(root=HERE, restart=None):
-    """restart None: restart the worker only when the update changes code it runs."""
+def after_silence(root=HERE):
+    """A pressed update does not wait for ever: once no page has sounded for page_bus.PLAYED_FOR seconds (the listener
+    paused, or closed the window), it applies. The update loop calls this every LOOK seconds."""
+    if page_bus.playing():
+        return
+    with _lock:
+        ready = _state["waiting"] and _state["pressed"] and not _state["busy"]
+        if ready:
+            _state.update(waiting=False, pressed=False)
+    if ready:
+        apply_now(root)
+
+
+def apply(root=HERE):
+    """The button: "Обновить сейчас" in the exe's update menu (POST /api/update {action: apply}). An update that
+    restarts the worker waits, while a page plays, for the next track boundary (track_boundary, or after_silence once
+    the music has stopped), as auto_core does, whatever auto_core says. It is downloaded and written only then: written
+    now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109)."""
     if mode(root) == "token" and not _state["latest_sha"]:
         check(root)   # no check since the worker started: learn which commit to write and whether it needs a restart
         if not _state["latest_sha"] or not _state["behind"]:
             return status()   # the check failed, found nothing new, or auto() has already applied it
+    with _lock:
+        restarts = _state["behind"] and _state["restart"] and not _state["busy"]
+    if restarts and page_bus.playing():
+        with _lock:
+            _state.update(waiting=True, pressed=True)
+        _log("update waits for the end of the track")
+        return status()
+    return apply_now(root)
+
+
+def apply_now(root=HERE, restart=None):
+    """Download, write and, when needed, restart, now. restart None: restart the worker only when the update changes
+    code it runs. Its callers come after a check: apply() makes sure of one in a token folder."""
     with _lock:
         busy = _state["busy"]
         if not busy:
@@ -268,8 +310,8 @@ def apply(root=HERE, restart=None):
     with _lock:
         if restart is None:
             restart = _state["restart"]
-        _state.update(behind=0, subjects=[], files=[], error="", waiting=False, busy="restart" if restart else "",
-                      current=_state["latest"] or _state["current"], restart=False)
+        _state.update(behind=0, subjects=[], files=[], error="", waiting=False, pressed=False,
+                      busy="restart" if restart else "", current=_state["latest"] or _state["current"], restart=False)
     if restart:
         threading.Thread(target=restart_worker, daemon=True).start()
     return status()
@@ -321,12 +363,15 @@ def restart_worker(root=HERE):
 
 
 def watch(root=HERE):
-    """Worker thread: check at start and every EVERY seconds."""
+    """Worker thread: check at start and every EVERY seconds; in between, every LOOK seconds, apply a pressed update
+    once the music has stopped (after_silence)."""
     def loop():
         time.sleep(20)
         while True:
             check(root)
-            time.sleep(EVERY)
+            for _ in range(EVERY // LOOK):
+                time.sleep(LOOK)
+                after_silence(root)
     threading.Thread(target=loop, daemon=True, name="updates").start()
 
 

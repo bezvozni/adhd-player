@@ -1,11 +1,12 @@
 import io
 import json
 import hashlib
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 import threading
@@ -15,8 +16,9 @@ import wave
 import numpy as np
 
 import catalog
+import player
 import recommendation_archive as archive
-from tests.paths import ROOT
+from tests.paths import CACHE, ROOT
 from tests.paths import ROOT
 
 
@@ -571,6 +573,162 @@ class RecommendationArchiveTests(unittest.TestCase):
         plan = ' '.join(row[3] for row in self.con.execute('explain query plan ' + sql, params))
         self.assertIn('recommendation_audio_pending', plan)
         self.assertNotIn('TEMP B-TREE', plan)
+
+    def collect_noting_open_writes(self, api):
+        """One collect with a music._lock that notes, at each release, whether the collector left a write open."""
+        open_at_release, real, con = [], threading.Lock(), self.con
+
+        class Lock:
+            def __enter__(self):
+                real.acquire()
+
+            def __exit__(self, *exc):
+                open_at_release.append(con.in_transaction)
+                real.release()
+
+        with patch.object(archive.music, '_lock', Lock()), patch.object(archive.music, 'api', return_value=api):
+            return archive.collect(self.con), open_at_release
+
+    def due_only(self, sid):
+        self.con.execute('update recommendation_frontier set next_fetch=9999999999')
+        self.con.execute('update recommendation_frontier set next_fetch=0 where source_id=?', (sid,))
+        self.con.commit()
+
+    def test_collector_commits_before_it_releases_the_music_lock(self):
+        # Issue #85: an ingest left uncommitted kept SQLite's write lock while music._lock was free. The next thread
+        # to write under music._lock (a skip, a queue request) then waited out the busy timeout, and the collector,
+        # which needed music._lock to commit, waited for it.
+        track = dict(videoId='AbCdEf123_-', title='Track', artists=[dict(id='artist', name='Artist')])
+        api = Mock()
+        api.get_home.return_value = [dict(title='Quick picks', contents=[track, dict(playlistId='RDhome', title='M')]),
+                                     dict(title='Albums', contents=[dict(browseId='MPREhome', title='Album')])]
+        api.get_watch_playlist.return_value = dict(title='Mix', tracks=[track])
+        api.get_playlist.return_value = dict(title='Playlist', tracks=[track])
+        api.get_album.return_value = dict(title='Album', year='2024', tracks=[track])
+        api.get_artist.return_value = dict(name='Artist', songs=dict(results=[track]))
+        api.get_explore.return_value = dict(top_songs=dict(items=[track]))
+        api.get_charts.return_value = dict(videos=[dict(playlistId='PLchart', title='Top videos')])
+        api.get_mood_categories.return_value = {'Moods': [dict(title=f'm{i}', params=f'p{i}') for i in range(3)]}
+        api.get_mood_playlists.side_effect = lambda params: [dict(playlistId='PLmood' + params, title=params)]
+        roots = dict(self.con.execute("select kind,source_id from recommendation_frontier "
+                                      "where kind in ('home','explore','charts','moods')").fetchall())
+        jobs = [('home', roots['home']), ('explore', roots['explore']), ('charts', roots['charts']),
+                ('moods', roots['moods'])] + [
+            (kind, archive.frontier(self.con, kind, key, dict(title=kind)))
+            for kind, key in (('mix', 'RDfixture'), ('playlist', 'PLfixture'), ('album', 'MPREfixture'),
+                              ('artist', 'UCfixture'))]
+        for kind, sid in jobs:
+            with self.subTest(kind=kind):
+                self.due_only(sid)
+                before = time.time()
+                collected, open_at_release = self.collect_noting_open_writes(api)
+                self.assertTrue(collected)
+                self.assertTrue(open_at_release)
+                self.assertNotIn(True, open_at_release)
+                error, next_fetch = self.con.execute('select error,next_fetch from recommendation_frontier '
+                                                     'where source_id=?', (sid,)).fetchone()
+                self.assertIsNone(error)
+                self.assertGreaterEqual(next_fetch, before + archive.REFRESH_SECONDS[kind])
+        self.assertEqual(api.get_mood_playlists.call_count, 3)
+
+        # A step that fails under the lock is rolled back before the lock is released; the error is still noted,
+        # and the retry a minute later fetches the album again.
+        broken = archive.frontier(self.con, 'album', 'MPREbroken', dict(title='Broken'))
+        api.get_album.return_value = dict(title='Broken', tracks=[dict(videoId='Broken00001', title='Lost')])
+        self.due_only(broken)
+        with patch.object(archive.catalog, 'capture_youtube_detail', side_effect=RuntimeError('detail failed')):
+            collected, open_at_release = self.collect_noting_open_writes(api)
+        self.assertFalse(collected)
+        self.assertNotIn(True, open_at_release)
+        self.assertEqual(self.con.execute('select error from recommendation_frontier where source_id=?',
+                                          (broken,)).fetchone()[0], 'RuntimeError')
+        self.assertIsNone(self.con.execute("select 1 from recommendation_audio where videoId='Broken00001'").fetchone())
+
+        # A Moods category that fails on the network keeps the categories already ingested.
+        self.con.execute("delete from recommendation_frontier where source_key like 'PLmood%'")
+        self.con.commit()
+        api.get_mood_playlists.side_effect = [[dict(playlistId='PLmoodkept', title='Kept')], OSError('offline')]
+        self.due_only(roots['moods'])
+        collected, open_at_release = self.collect_noting_open_writes(api)
+        self.assertFalse(collected)
+        self.assertNotIn(True, open_at_release)
+        self.assertEqual(self.con.execute("select source_key from recommendation_frontier "
+                                          "where source_key like 'PLmood%'").fetchall(), [('PLmoodkept',)])
+        self.assertEqual(self.con.execute('select error from recommendation_frontier where source_id=?',
+                                          (roots['moods'],)).fetchone()[0], 'OSError')
+
+
+class CollectorBesideListeningTests(unittest.TestCase):
+    """Issue #85 as the listener meets it: a skip and a queue request arrive while Moods are being collected."""
+    BUSY_SECONDS = 2.0   # the worker waits 120 s (music.db); a short wait keeps the failure on the old code quick
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory(prefix='collector-', dir=CACHE))
+        self.enterContext(patch.object(archive.music, 'DB', str(Path(directory) / 'music.sqlite')))
+        self.enterContext(patch.object(archive.music, 'HERE', directory))
+        self.enterContext(patch.object(archive.music, 'log'))
+        self.enterContext(patch.object(player.feedback, 'submit'))
+        with closing(archive.music.db()) as con:
+            player._tables(con)
+            player.local_audio.table(con)
+            archive.ensure(con)
+            con.execute('update recommendation_frontier set next_fetch=9999999999')
+            con.execute("update recommendation_frontier set next_fetch=0 where kind='moods'")
+            con.commit()
+        real_db = archive.music.db
+
+        def db():
+            con = real_db()
+            con.execute(f'pragma busy_timeout={int(self.BUSY_SECONDS * 1000)}')
+            return con
+        self.enterContext(patch.object(archive.music, 'db', db))
+
+    def test_skip_and_queue_request_during_moods_collection_do_not_wait_out_the_busy_timeout(self):
+        second = threading.Event()
+        asked = []
+
+        def mood_playlists(params):
+            asked.append(params)
+            if len(asked) == 2:
+                second.set()
+            time.sleep(.3)   # the network call between two categories
+            return [dict(playlistId='PLmood' + params, title=params)]
+        api = Mock()
+        api.get_mood_categories.return_value = {'Moods': [dict(title=f'm{i}', params=f'p{i}') for i in range(4)]}
+        api.get_mood_playlists.side_effect = mood_playlists
+        collected = []
+
+        def collect():
+            with closing(archive.music.db()) as con:
+                collected.append(archive.collect(con))
+        calls = (('queue request', lambda: player.next_tracks(view=True, explore=True)),
+                 ('skip', lambda: player.on_event(dict(kind='early', manual_switch=True, videoId='sc:1', queue_id=1,
+                                                      dur=100, dwell=.5))))
+        outcomes = {}
+        with patch.object(archive.music, 'api', return_value=api):
+            collector = threading.Thread(target=collect, daemon=True)
+            collector.start()
+            self.assertTrue(second.wait(10))
+            for name, call in calls:
+                started = time.monotonic()
+                try:
+                    call()
+                    error = None
+                except sqlite3.OperationalError as failure:
+                    error = str(failure)
+                outcomes[name] = (error, time.monotonic() - started)
+            collector.join(30)
+        self.assertFalse(collector.is_alive())
+        for name, (error, seconds) in outcomes.items():
+            with self.subTest(name):
+                self.assertIsNone(error)
+                self.assertLess(seconds, self.BUSY_SECONDS / 2)
+        self.assertEqual(collected, [True])
+        with closing(sqlite3.connect(archive.music.DB)) as con:
+            self.assertEqual(con.execute("select count(*) from recommendation_frontier "
+                                         "where source_key like 'PLmood%'").fetchone()[0], 4)
+            self.assertIsNone(con.execute("select error from recommendation_frontier where kind='moods'").fetchone()[0])
+            self.assertEqual(con.execute("select count(*) from queue_transitions").fetchone()[0], 1)
 
 
 if __name__ == '__main__':
