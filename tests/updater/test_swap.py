@@ -501,6 +501,50 @@ class Shape(Swap):
             swap.restore(self.root, result["backup"])
         self.assertEqual(sorted(os.listdir(outside)), ["card.js", "new.js"])
 
+    def test_a_name_too_long_for_its_temporary_file_is_refused(self):
+        self.installed()
+        name = "ui/" + "n" * (swap.NAME_MAX - len(swap.TMP)) + ".js"
+        with self.assertRaises(swap.SwapError):
+            swap.swap(self.staged(dict(BASE, **{name: "n()\n"})), self.root)
+        self.assertIsNone(swap.journal(self.root))
+
+    def test_a_folder_where_a_temporary_file_goes_stops_a_swap_and_a_restore(self):
+        self.installed()
+        (self.root / ("music.py" + swap.TMP)).mkdir()
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
+        os.rmdir(self.root / ("music.py" + swap.TMP))
+        result = swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
+        (self.root / ("music.py" + swap.TMP)).mkdir()
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.restore(self.root, result["backup"])
+        self.assertEqual(swap.recover(self.root), "none")
+
+    def test_a_link_where_a_restored_files_folder_goes_stops_the_restore(self):
+        self.installed(dict(BASE, **{"x/a.py": "a = 1\n"}))
+        result = swap.swap(self.staged(dict(BASE, **{"x": "a file\n"})), self.root)
+        self.put({"mine/a.py": "mine\n"})
+        os.remove(self.root / "x")
+        for target in ("nowhere", self.root / "mine"):
+            with self.subTest(target=str(target)):
+                if os.path.lexists(self.root / "x"):
+                    os.remove(self.root / "x")
+                (self.root / "x").symlink_to(target, target_is_directory=True)
+                with self.assertRaisesRegex(swap.SwapError, "stands where"):
+                    swap.restore(self.root, result["backup"])
+                self.assertEqual((self.root / "mine/a.py").read_text(encoding="utf-8"), "mine\n")
+                self.assertEqual(swap.recover(self.root), "none")
+
+    def test_a_link_where_a_deleted_files_folder_goes_back_stops_the_restore(self):
+        self.installed(dict(BASE, **{"y/a.py": "a = 1\n"}))
+        result = swap.swap(self.staged(), self.root)
+        self.assertFalse(os.path.lexists(self.root / "y"))
+        self.put({"mine/a.py": "mine\n"})
+        (self.root / "y").symlink_to(self.root / "mine", target_is_directory=True)
+        with self.assertRaisesRegex(swap.SwapError, "stands where"):
+            swap.restore(self.root, result["backup"])
+        self.assertEqual((self.root / "mine/a.py").read_text(encoding="utf-8"), "mine\n")
+
     def test_a_link_in_a_folder_that_becomes_a_file_stops_the_swap(self):
         self.installed(dict(BASE, **{"x/a.py": "a = 1\n"}))
         elsewhere = self.root.parent / "elsewhere"

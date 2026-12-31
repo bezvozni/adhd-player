@@ -44,6 +44,7 @@ SOURCE_MANIFEST = ".source-manifest"
 TMP = ".swap-tmp"
 TRIES = 5          # a file another process holds open for a moment (Windows refuses to replace it) is tried again
 TRY_AFTER = 0.2
+NAME_MAX = 255     # bytes of one name on NTFS and most Linux disks (names here are ASCII)
 NUMBER = re.compile(r"(\d{6})-")
 HEX = re.compile(r"[0-9a-f]{7,40}")
 
@@ -272,8 +273,8 @@ def _refused(root, plan, files):
     writes, deletes = plan["writes"], plan["deletes"]
     previous = stage.previous_manifest(root)
     kept = {f.lower() for f in files}
-    for path in writes:
-        if path not in files or not _inside(root, path):
+    for path in writes:   # the temporary name beside it must fit in a name too
+        if path not in files or not _inside(root, path) or len(path.rsplit("/", 1)[-1] + TMP) > NAME_MAX:
             return path
     for path in deletes:   # U8: only what the previous update brought, and never a file of the new commit
         if path not in previous or path.lower() in kept or not _inside(root, path):
@@ -302,6 +303,10 @@ def _in_the_way(root, writes, deletes):
     for path in deletes:   # a file the previous update brought that has become a folder since
         name, _ = stage.on_disk(root, path)
         if name is not None and (Path(root) / name).is_dir():
+            return path
+    for path in writes:   # a folder (or anything but a file) where the write's temporary file goes
+        tmp = Path(root) / (path + TMP)
+        if os.path.lexists(tmp) and (_link(tmp) or not tmp.is_file()):
             return path
     return None
 
@@ -388,8 +393,8 @@ def swap(folder, root, plan=None, now=None, beat=None):
     except Exception as error:   # a failed write, a bad stage file, or a beat that raised
         try:
             undo(root)
-        except (OSError, SwapError):
-            pass   # the journal still says "begun": the next start undoes it
+        except (OSError, SwapError) as failed:   # the journal still says "begun": the next start undoes it
+            raise SwapError(f"the swap failed ({error}); its undo too ({failed}), the next start undoes it") from None
         raise SwapError(f"the swap failed and was undone: {error}") from None
     try:
         finish(root)
@@ -429,14 +434,23 @@ def _put_back_blocked(root, record):
     for path in record["writes"] + record["saved"]:
         if not _inside(root, path):   # a folder turned into a link since the swap
             return path
+    for path in record["writes"]:   # a written file that became a link: the restore would write through it
+        if _link(root / path):
+            return path
     for path in record["saved"]:
         target = root / path
         if target.is_dir():
             if _link(target) or any(f"{path}/{p}".lower() not in written for p in _held(target)):
                 return path
+        tmp = root / (path + TMP)
+        if os.path.lexists(tmp) and (_link(tmp) or not tmp.is_file()):
+            return path
         parts = path.split("/")
-        for end in range(1, len(parts)):
-            if root.joinpath(*parts[:end]).is_file() and "/".join(parts[:end]).lower() not in written:
+        for end in range(1, len(parts)):   # each folder it goes back into: absent, or a plain folder
+            parent = root.joinpath(*parts[:end])
+            if "/".join(parts[:end]).lower() in written or not os.path.lexists(parent):
+                continue
+            if _link(parent) or not parent.is_dir():
                 return path
     return None
 
@@ -445,12 +459,15 @@ def _put_back(root, record, backup):
     """Undo what `record` describes, from `backup`. Safe to run again after it was cut off."""
     root = Path(root)
     for path in record["writes"] + record["saved"] + record["meta"]:
-        try:   # a temporary file a cut-off write left behind; one that cannot go yet fails the undo, to try again
-            _retry(os.remove, root / (path + TMP))
-        except (FileNotFoundError, NotADirectoryError):
-            pass
+        tmp = root / (path + TMP)
+        try:   # a temporary file a cut-off write left behind; one that is there but cannot go yet fails the undo
+            _unlock(tmp)
+            _retry(os.remove, tmp)
+        except OSError:
+            if os.path.lexists(tmp):
+                raise
     for path in record["writes"]:
-        if not (root / path).is_dir():   # a folder there is the old one the update had not cleared yet
+        if _link(root / path) or not (root / path).is_dir():   # a folder there is the old one, not cleared yet
             _remove(root, path)
     for path in record["saved"]:   # a folder of the swap where a file goes back: it holds no file by now
         if (root / path).is_dir():
