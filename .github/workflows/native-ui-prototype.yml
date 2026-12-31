@@ -44,6 +44,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\VolumeScale.exe --render out\stills-no-motion --fps 1 --seconds 15 --scale 1 --no-motion
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\VolumeScale.exe --render out\compare --fps 12.5 --seconds 15 --scale 1 --compare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
           if ($ffmpeg) {
             & ffmpeg -hide_banner -loglevel error -framerate 25 -i out\frames\frame-%05d.png -c:v libx264 -pix_fmt yuv420p -crf 20 out\demo.mp4

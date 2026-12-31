@@ -12,11 +12,14 @@
 // WS_EX_TOOLWINDOW on a per-pixel transparent window. Edit a .xaml file while it runs and the look changes at once,
 // without a restart (FileSystemWatcher + XamlReader.Load); the values it shows stay.
 //
-// What it draws, the same formulas as player.html renderVolume() (dev/volume-flow.md):
+// What it draws (dev/volume-flow.md), every mark on one axis, the Windows slider's (VolumeState.Marks):
 //   Windows part   windowsPct
-//   heard part     windowsPct * 10^(gainDb/20)               (what is heard = Windows x the player's gain)
-//   level mark     windowsPct * 10^((levelDb - windowsDb)/20) (the listener's own level), capped at 100
-//   home mark      50 %                                        (where Windows returns to, volume/flow.py WINDOWS_HOME)
+//   heard part     windowsPct * 10^(gainDb/34.6)               (what is heard = Windows + the player's gain, in dB)
+//   level mark     windowsPct * 10^((levelDb - windowsDb)/34.6) (the listener's own level), capped at 100
+//   home mark      50 %                                         (where Windows returns to, volume/flow.py WINDOWS_HOME)
+// 34.6 dB per tenfold is Windows' slider taper (about -10.4 dB at 50 %). player.html renderVolume() uses 20 there (the
+// gain as amplitude against the slider's percent), so its heard part shrinks while Windows returns to 50 % with the
+// gain making up for it, though nothing sounds different; --page-formula shows that formula for comparison.
 // Values move to their new place with a short exponential glide (about 0.1 s); the display fades in and out. Both
 // are animations, which need the owner's agreement before they reach the player (AGENTS.md section 7): --no-motion
 // shows every change at once.
@@ -27,7 +30,8 @@
 //   VolumeScale.exe --render DIR     renders the demo offscreen, frame by frame, to DIR\frame-00000.png (no window)
 //   VolumeScale.exe --selftest DIR   on a real desktop: shows the display over a test window and checks that it never
 //                                    takes the focus or a click and that a XAML edit applies live; writes screenshots
-// Options: --no-motion, --fps N, --seconds N, --scale N (render pixel density).
+// Options: --no-motion, --page-formula, --compare (render: today's formula and one axis, one above the other),
+//          --fps N, --seconds N, --scale N (render pixel density).
 //
 // C# 5 only (the csc.exe that ships with Windows). Synthetic data only; nothing here touches the player.
 using System;
@@ -66,16 +70,22 @@ namespace AdhdPlayer.Native
 
         public bool Known { get { return !double.IsNaN(WindowsPct) && !double.IsNaN(WindowsDb); } }
 
-        // The three marks, as fractions of the scale's width (player.html renderVolume).
-        public double WindowsFrac { get { return Clamp(WindowsPct / 100.0); } }
-        public double HeardFrac { get { return Clamp(WindowsPct / 100.0 * Math.Pow(10, Math.Min(0, GainDb) / 20.0)); } }
-        public double LevelFrac
+        // The marks as fractions of the scale's width, on ONE axis: the Windows volume slider's. Windows' slider is an
+        // audio taper (about -10.4 dB at 50 %, so one dB moves it by the same share everywhere: Taper dB per tenfold),
+        // so every mark is placed by its loudness in dB on that taper, measured from where Windows stands now:
+        //   x(dB) = windowsPct * 10^((dB - windowsDb) / Taper)
+        // The Windows part sits exactly at windowsPct; heard, the level and 50 % keep their place when Windows moves
+        // and the gain makes up for it (the return to 50 %), which is what the scale has to show (#24).
+        // pageFormula: today's web scale instead (player.html renderVolume: the gain and the level as amplitude,
+        // 10^(dB/20), against the slider's percent), where heard and the level drift while Windows returns.
+        public const double Taper = 34.6;
+
+        public void Marks(bool pageFormula, out double windows, out double heard, out double level)
         {
-            get
-            {
-                if (double.IsNaN(LevelDb) || !Known) return double.NaN;
-                return Clamp(WindowsPct / 100.0 * Math.Pow(10, (LevelDb - WindowsDb) / 20.0));
-            }
+            windows = Clamp(WindowsPct / 100.0);
+            double per = pageFormula ? 20.0 : Taper;
+            heard = Clamp(WindowsPct / 100.0 * Math.Pow(10, Math.Min(0, GainDb) / per));
+            level = double.IsNaN(LevelDb) || !Known ? double.NaN : Clamp(WindowsPct / 100.0 * Math.Pow(10, (LevelDb - WindowsDb) / per));
         }
 
         public static double Clamp(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -85,16 +95,17 @@ namespace AdhdPlayer.Native
     sealed class Glide
     {
         public double Windows, Heard, Level = double.NaN;
-        public bool Motion = true;
+        public bool Motion = true, PageFormula;
         const double TauMs = 90;
 
         public bool Step(VolumeState s, double dtMs)
         {
             double k = Motion ? 1 - Math.Exp(-dtMs / TauMs) : 1;
             bool moving = false;
-            Windows = Toward(Windows, s.WindowsFrac, k, ref moving);
-            Heard = Toward(Heard, s.HeardFrac, k, ref moving);
-            double level = s.LevelFrac;
+            double windows, heard, level;
+            s.Marks(PageFormula, out windows, out heard, out level);
+            Windows = Toward(Windows, windows, k, ref moving);
+            Heard = Toward(Heard, heard, k, ref moving);
             if (double.IsNaN(level)) Level = double.NaN;
             else Level = double.IsNaN(Level) ? level : Toward(Level, level, k, ref moving);
             return moving;
@@ -422,16 +433,17 @@ namespace AdhdPlayer.Native
         [STAThread]
         static int Main(string[] args)
         {
-            bool motion = Array.IndexOf(args, "--no-motion") < 0;
+            bool motion = Array.IndexOf(args, "--no-motion") < 0, pageFormula = Array.IndexOf(args, "--page-formula") >= 0;
+            bool compare = Array.IndexOf(args, "--compare") >= 0;
             try
             {
                 if (Array.IndexOf(args, "--render") >= 0)
                     return Render(Arg(args, "--render", "frames"), double.Parse(Arg(args, "--fps", "25"), CultureInfo.InvariantCulture),
                                   double.Parse(Arg(args, "--seconds", "15"), CultureInfo.InvariantCulture),
-                                  double.Parse(Arg(args, "--scale", "1"), CultureInfo.InvariantCulture), motion);
+                                  double.Parse(Arg(args, "--scale", "1"), CultureInfo.InvariantCulture), motion, pageFormula, compare);
                 if (Array.IndexOf(args, "--selftest") >= 0)
                     return SelfTest.Run(Arg(args, "--selftest", "selftest"));
-                return Run(Array.IndexOf(args, "--live") >= 0, motion);
+                return Run(Array.IndexOf(args, "--live") >= 0, motion, pageFormula);
             }
             catch (Exception e)
             {
@@ -441,7 +453,7 @@ namespace AdhdPlayer.Native
         }
 
         // The demo or the live scale: the display over the screen and, for comparison, the strip in a small window.
-        static int Run(bool live, bool motion)
+        static int Run(bool live, bool motion, bool pageFormula)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var osd = new OsdWindow(new Look(System.IO.Path.Combine(Here, "osd.xaml")));
@@ -454,8 +466,8 @@ namespace AdhdPlayer.Native
             strip.Closed += delegate { app.Shutdown(); };
 
             var state = Demo.Start();
-            var glide = new Glide { Motion = motion };
-            var stripGlide = new Glide { Motion = motion };
+            var glide = new Glide { Motion = motion, PageFormula = pageFormula };
+            var stripGlide = new Glide { Motion = motion, PageFormula = pageFormula };
             var presence = new Presence { Motion = motion };
             var clock = Stopwatch.StartNew();
             double last = 0;
@@ -530,21 +542,23 @@ namespace AdhdPlayer.Native
         }
 
         // Frame by frame, offscreen: the display and the strip on a plain background with a caption of what happens.
-        static int Render(string dir, double fps, double seconds, double scale, bool motion)
+        static int Render(string dir, double fps, double seconds, double scale, bool motion, bool pageFormula, bool compare)
         {
             Directory.CreateDirectory(dir);
             var osd = new Look(System.IO.Path.Combine(Here, "osd.xaml"));
             var strip = new Look(System.IO.Path.Combine(Here, "strip.xaml"));
+            var oldStrip = compare ? new Look(System.IO.Path.Combine(Here, "strip.xaml")) : null;
             if (osd.Error != null) throw osd.Error;
             if (strip.Error != null) throw strip.Error;
-            var parts = Stage(osd, strip);
+            var parts = Stage(osd, strip, oldStrip);
             var stage = parts.Root;
             var caption = parts.Caption;
             var osdHost = parts.OsdHost;
 
             var state = Demo.Start();
-            var glide = new Glide { Motion = motion };
-            var stripGlide = new Glide { Motion = motion };
+            var glide = new Glide { Motion = motion, PageFormula = pageFormula };
+            var stripGlide = new Glide { Motion = motion, PageFormula = pageFormula };
+            var oldGlide = new Glide { Motion = motion, PageFormula = true };
             var presence = new Presence { Motion = motion };
             var script = Demo.Script();
             int next = 0, frames = (int)Math.Round(seconds * fps);
@@ -564,6 +578,7 @@ namespace AdhdPlayer.Native
                 }
                 glide.Step(state, dt);
                 stripGlide.Step(state, dt);
+                oldGlide.Step(state, dt);
                 presence.Step(now, dt);
                 caption.Text = text;
                 osdHost.Opacity = presence.Opacity;
@@ -572,6 +587,7 @@ namespace AdhdPlayer.Native
                 stage.UpdateLayout();
                 osd.Show(glide, presence.Said);
                 strip.Show(stripGlide, null);
+                if (oldStrip != null) oldStrip.Show(oldGlide, null);
                 stage.UpdateLayout();
                 Save(stage, scale, System.IO.Path.Combine(dir, string.Format(CultureInfo.InvariantCulture, "frame-{0:00000}.png", f)));
             }
@@ -583,7 +599,7 @@ namespace AdhdPlayer.Native
         // right, the display at the bottom centre, a caption at the top. Only for the frames; the real display is a window.
         sealed class StageParts { public Grid Root; public TextBlock Caption; public Border OsdHost; }
 
-        static StageParts Stage(Look osd, Look strip)
+        static StageParts Stage(Look osd, Look strip, Look oldStrip)
         {
             var parts = new StageParts();
             var stage = parts.Root = new Grid { Width = 960, Height = 300, Background = new SolidColorBrush(Color.FromRgb(0x1d, 0x23, 0x2b)) };
@@ -597,7 +613,7 @@ namespace AdhdPlayer.Native
 
             var window = new Border
             {
-                Width = 300, Height = 150, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+                Width = 300, Height = oldStrip == null ? 150 : 190, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(0, 0, 24, 24), Background = new SolidColorBrush(Color.FromRgb(0x09, 0x09, 0x09)),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x2a, 0x2a, 0x2a)), BorderThickness = new Thickness(1),
             };
@@ -611,6 +627,24 @@ namespace AdhdPlayer.Native
             DockPanel.SetDock(strip.Root, Dock.Bottom);
             inside.Children.Add(title);
             inside.Children.Add(strip.Root);
+            if (oldStrip != null)
+            {
+                // The same state drawn twice: today's web formula above, one axis below (in the frame's own strip).
+                title.Text = "сверху формула веб-шкалы сейчас, снизу одна ось";
+                Func<string, TextBlock> label = t => new TextBlock
+                {
+                    Text = t, FontFamily = new FontFamily("Segoe UI"), FontSize = 11, Margin = new Thickness(12, 6, 12, 2),
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x9a, 0x9a, 0x9a)),
+                };
+                var newLabel = label("одна ось: слышно и твой уровень стоят на месте");
+                DockPanel.SetDock(newLabel, Dock.Bottom);
+                inside.Children.Add(newLabel);
+                DockPanel.SetDock(oldStrip.Root, Dock.Bottom);
+                inside.Children.Add(oldStrip.Root);
+                var oldLabel = label("сейчас в вебе: слышно и уровень плывут, хотя звук тот же");
+                DockPanel.SetDock(oldLabel, Dock.Bottom);
+                inside.Children.Add(oldLabel);
+            }
             inside.Children.Add(new Border());
             window.Child = inside;
             stage.Children.Add(window);

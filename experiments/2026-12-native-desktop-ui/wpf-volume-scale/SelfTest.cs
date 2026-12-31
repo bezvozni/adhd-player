@@ -151,10 +151,19 @@ namespace AdhdPlayer.Native
             using (var bitmap = new Drawing.Bitmap(width, height))
             {
                 using (var g = Drawing.Graphics.FromImage(bitmap))
-                    g.CopyFromScreen(x, y, 0, 0, new Drawing.Size(width, height),
-                                     Drawing.CopyPixelOperation.SourceCopy | Drawing.CopyPixelOperation.CaptureBlt);
+                {
+                    // BitBlt with CAPTUREBLT, so layered (per-pixel transparent) windows are in the picture.
+                    IntPtr screen = GetDC(IntPtr.Zero), into = g.GetHdc();
+                    try { BitBlt(into, 0, 0, width, height, screen, x, y, 0x00CC0020 /* SRCCOPY */ | 0x40000000 /* CAPTUREBLT */); }
+                    finally { g.ReleaseHdc(into); ReleaseDC(IntPtr.Zero, screen); }
+                }
                 bitmap.Save(path, Drawing.Imaging.ImageFormat.Png);
             }
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+        static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int op);
     }
 }
