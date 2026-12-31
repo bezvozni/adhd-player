@@ -310,16 +310,17 @@ def vocal_label_ids(con, held, limit=VOCAL_LABEL_ROUND):
             break
         try:
             rows = json.loads(con.execute(
-                "select json_group_array(json_array(rowid, videoId)) from (select rowid, videoId from local_audio "
-                "where rowid > ? and state = 'ready' order by rowid limit ?)",
+                "select json_group_array(json_array(rowid, videoId, state)) from (select rowid, videoId, state "
+                "from local_audio where rowid > ? order by rowid limit ?)",   # one chunk read, however few are ready
                 (_vocal_archive_after[0], VOCAL_ARCHIVE_CHUNK)).fetchone()[0] or "[]")
         except sqlite3.OperationalError:   # no archive table yet
             break
         if not rows:
             _vocal_archive_after[0] = 0   # walked it all; the next round starts again from the first row
             break
-        fresh = set(vocal.unlabelled(con, [vid for _, vid in rows])) - _vocal_waiting.keys() - set(todo)
-        for rowid, vid in rows:
+        fresh = (set(vocal.unlabelled(con, [vid for _, vid, state in rows if state == 'ready']))
+                 - _vocal_waiting.keys() - set(todo))
+        for rowid, vid, _ in rows:
             if len(todo) >= limit:
                 break
             _vocal_archive_after[0] = rowid

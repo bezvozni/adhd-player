@@ -1,6 +1,7 @@
 """Issue #447: the live picks (retention.pick_by_source) put tracks whose vocals are known (rules/vocal) after all others, unless
 the listener held their artist well, and the worker stores the evidence in the background (worker.label_vocals)."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -195,6 +196,7 @@ class VocalLabelTests(unittest.TestCase):
         self.con.execute("update tracks set lyrics_chars=null where videoId='doneTrack01'")
         self.con.execute("insert into tracks(videoId,title,lyrics_chars) values('archTrack01','Done',0)")
         self.con.commit()
+        worker._vocal_waiting['archTrack05'] = time.monotonic() + 60   # failed a moment ago: waits
         asked = []
         def lyrics(vid):
             asked.append(vid)
@@ -205,9 +207,9 @@ class VocalLabelTests(unittest.TestCase):
             self.assertEqual(asked, ['latestPlay1', 'doneTrack01', 'olderPlay01', 'heldTrack01', 'archTrack00',
                                      'archTrack02'], 'plays, downloads, then the archive; labelled and broken rows skipped')
             worker.label_vocals(self.con, sleep=lambda s: None, lyrics=lyrics, limit=6)
-            self.assertEqual(asked[6:], ['archTrack04', 'archTrack05', 'archTrack06'], 'the walk goes on where it stopped')
+            self.assertEqual(asked[6:], ['archTrack04', 'archTrack06'], 'the walk goes on where it stopped, past a waiting one')
             self.assertEqual(worker._vocal_archive_after, [0], 'at the end it starts over')
-        self.assertEqual(vocal.unlabelled(self.con, archive), ['archTrack03'])
+        self.assertEqual(vocal.unlabelled(self.con, archive), ['archTrack03', 'archTrack05'])
 
     def test_only_youtube_ids_are_looked_up(self):
         self.assertEqual(vocal.unlabelled(self.con, ['sp:abc', 'sc:1', 'tt:2', 'latestPlay1', 'latestPlay1']),
