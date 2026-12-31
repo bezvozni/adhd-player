@@ -21,8 +21,8 @@ move the Windows volume, so they run only on a CI Windows machine, never on a PC
 ## Where they run
 
 `.github/workflows/exe-live.yml` (check **Exe**): on a pull request that touches `desktop/`, the worker's volume
-and key paths or this folder, on a push to `main`, and four times a day. It builds the exe, installs a virtual sound
-card, unpacks the exe and runs
+and key paths (`volume/` among them), `player.html` or this folder, on a push to `main`, and four times a day. It
+builds the exe, installs a virtual sound card, unpacks the exe and runs
 
     python -B -m tests.exe.run --report exe-report.json [names ...]
 
