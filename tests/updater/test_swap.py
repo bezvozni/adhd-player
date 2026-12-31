@@ -282,7 +282,7 @@ class Failures(Swap):
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(json.dumps({"root": "elsewhere", "phase": "begun", "backup": "x"}), encoding="utf-8")
         swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
-        self.assertEqual(swap.journal(self.root)["root"], str(self.root))
+        self.assertEqual(swap.journal(self.root)["root"], swap._key(self.root))
 
     def test_an_unfinished_stage_is_refused(self):
         self.installed()
@@ -432,6 +432,100 @@ class Guards(Swap):
         self.assertFalse(list(self.root.rglob("*" + swap.TMP)))
 
 
+class Shape(Swap):
+    """A commit may turn a file into a folder of the same name, or the reverse."""
+
+    def test_a_file_becomes_a_folder(self):
+        self.installed(dict(BASE, **{"ui/foo": "a file\n"}))
+        before = tree(self.root)
+        result = swap.swap(self.staged(dict(BASE, **{"ui/foo/a.js": "a()\n"})), self.root)
+        self.assertEqual((self.root / "ui/foo/a.js").read_text(encoding="utf-8"), "a()\n")
+        swap.restore(self.root, result["backup"])
+        self.assertEqual(tree(self.root), before)
+
+    def test_a_folder_becomes_a_file(self):
+        self.installed(dict(BASE, **{"x/a.py": "a = 1\n"}))
+        before = tree(self.root)
+        result = swap.swap(self.staged(dict(BASE, **{"x": "a file\n"})), self.root)
+        self.assertEqual((self.root / "x").read_text(encoding="utf-8"), "a file\n")
+        swap.restore(self.root, result["backup"])
+        self.assertEqual(tree(self.root), before)
+
+    def test_what_the_update_did_not_bring_in_the_way_is_refused_before_anything_changes(self):
+        for installed, mine, new in (({}, {"ui/foo": "mine\n"}, {"ui/foo/a.js": "a()\n"}),
+                                     ({"x/a.py": "a = 1\n"}, {"x/mine.txt": "mine\n"}, {"x": "a file\n"})):
+            with self.subTest(new=new):
+                self.setUp()
+                self.installed(dict(BASE, **installed))
+                self.put(mine)
+                before = tree(self.root)
+                with self.assertRaisesRegex(swap.SwapError, "stands where"):
+                    swap.swap(self.staged(dict(BASE, **new)), self.root)
+                self.assertEqual(tree(self.root), before)
+                self.assertIsNone(swap.journal(self.root))
+
+
+class Spelling(Swap):
+    def test_a_pending_journal_is_found_however_the_folder_is_written(self):
+        self.installed()
+        folder = self.staged(self.new_files(music_dot_py="m()\n", ui__new_dot_js="n()\n"))
+        beats = iter([None, Died()])
+
+        def beat():
+            step = next(beats)
+            if step:
+                raise step
+        with self.assertRaises(Died):
+            swap.swap(folder, self.root, beat=beat)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.root.parent)
+        with self.assertRaises(swap.SwapError):
+            swap.swap(folder, Path("player"))
+        self.assertTrue(swap.undo(Path("player")))
+
+    def test_a_read_only_file_is_backed_up_and_its_copy_can_go(self):
+        self.installed()
+        os.chmod(self.root / "music.py", 0o444)
+        result = swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
+        copy = self.root / swap.BACKUPS / result["backup"] / "files/music.py"
+        self.assertTrue(os.access(copy, os.W_OK) or os.geteuid() == 0)
+        self.assertTrue(copy.stat().st_mode & 0o200)
+
+    def test_a_beat_that_fails_is_undone_at_once(self):
+        self.installed()
+        before = tree(self.root)
+
+        def beat():
+            raise RuntimeError("the heartbeat file could not be written")
+        with self.assertRaises(swap.SwapError):
+            swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root, beat=beat)
+        self.assertEqual(tree(self.root), before)
+
+    def test_a_journal_without_a_backup_is_refused(self):
+        self.installed()
+        journal = self.root / swap.JOURNAL
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps({"root": swap._key(self.root), "phase": "begun"}), encoding="utf-8")
+        with self.assertRaises(swap.SwapError):
+            swap.undo(self.root)
+
+    def test_a_delete_of_a_file_the_new_commit_has_in_another_case_is_refused(self):
+        self.installed()
+        with self.assertRaises(swap.SwapError):
+            swap.swap(self.staged(), self.root, plan={"writes": [], "deletes": ["ui/Card.js"]})
+
+    def test_older_backups_without_a_number_go_first(self):
+        self.installed()
+        base = self.root / swap.BACKUPS
+        for n in range(3):
+            (base / f"2026123{n}T000000Z-{OLD[:12]}").mkdir(parents=True)
+            (base / f"2026123{n}T000000Z-{OLD[:12]}" / swap.RECORD).write_text("{}", encoding="utf-8")
+        result = swap.swap(self.staged(self.new_files(music_dot_py="m()\n")), self.root)
+        self.assertIn(result["backup"], os.listdir(base))
+        self.assertEqual(len(os.listdir(base)), 3)
+
+
 class RestoreGuards(Swap):
     def test_only_the_latest_swap_is_restored(self):
         self.installed()
@@ -440,6 +534,15 @@ class RestoreGuards(Swap):
         with self.assertRaises(swap.SwapError):
             swap.restore(self.root, first["backup"])
         self.assertTrue((self.root / "ui/new.js").exists())
+
+    def test_a_restore_goes_back_one_swap_only(self):
+        self.installed()
+        first = swap.swap(self.staged(self.new_files(music_dot_py="m1()\n")), self.root)
+        second = swap.swap(self.staged(self.new_files(music_dot_py="m2()\n"), sha=OTHER), self.root)
+        swap.restore(self.root, second["backup"])
+        with self.assertRaises(swap.SwapError):
+            swap.restore(self.root, first["backup"])
+        self.assertEqual((self.root / "music.py").read_text(encoding="utf-8"), "m1()\n")
 
     def test_a_pending_swap_is_recovered_before_any_restore(self):
         self.installed()
@@ -505,11 +608,17 @@ class KillAnywhere(Swap):
             self.installed(dict(old, **{"UI/Card.js": BASE["ui/card.js"], "UI/o.js": "o\n"}), manifest=False)
             self.put({"UI/mine.txt": "mine\n"})
             new = dict(BASE, **{"ui/o.js": "o2\n"})
-        else:
+        elif kind == "file case":
             old = dict(BASE)
             old["ui/Card.js"] = old.pop("ui/card.js")
             self.installed(old)
             new = dict(BASE, **{"music.py": "m3\n"})
+        elif kind == "file to folder":
+            self.installed(dict(BASE, **{"ui/foo": "a file\n"}))
+            new = dict(BASE, **{"ui/foo/a.js": "a()\n", "music.py": "m4\n"})
+        else:   # folder to file
+            self.installed(dict(BASE, **{"x/a.py": "a = 1\n", "x/b.py": "b = 1\n"}))
+            new = dict(BASE, **{"x": "now a file\n"})
         self.put({"mine.txt": "mine\n"})
         return root, self.staged(new)
 
@@ -559,7 +668,7 @@ class KillAnywhere(Swap):
             swap.undo(root)
 
     def test_every_point(self):
-        for kind in ("plain", "folder case", "file case"):
+        for kind in ("plain", "folder case", "file case", "file to folder", "folder to file"):
             root, folder = self.scenario(kind)
             before = self.snapshot(root)
             swap.swap(folder, root)

@@ -17,7 +17,9 @@ every file is, "done" at the end. A start that finds a journal of this folder th
 Each file is checked against the stage manifest's SHA-256 as it is copied, flushed to the disk, and goes in through a
 temporary file and os.replace, ui/ and app/ first and player.html last. Windows folds the case of ASCII letters: a
 folder or file that the disk holds under another case is renamed to the commit's spelling (an open-for-writing would
-keep the old case, and Python's import checks it). .source-sha is written last, and a restore gives it back its own
+keep the old case, and Python's import checks it). A file that becomes a folder of the same name, or the reverse, is
+deleted before the writes; anything the update did not bring standing in the way stops the swap before it starts.
+.source-sha is written last, and a restore gives it back its own
 modification time, which Payload.cs compares with the exe's build time.
 """
 
@@ -26,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 from pathlib import Path
 
@@ -76,6 +79,7 @@ def _write_bytes(path, data):
 
 def _copy(source, target):
     shutil.copy2(source, target)   # keeps the modification time
+    os.chmod(target, stat.S_IREAD | stat.S_IWRITE)   # a read-only copy could not be flushed, or removed on Windows
     _flush(target)
 
 
@@ -105,8 +109,14 @@ def _set_phase(root, record, phase):
     return record
 
 
+def _key(root):
+    """The folder as the journal names it: one spelling however a caller writes it (relative, another case on
+    Windows), so a pending journal is never missed."""
+    return os.path.normcase(os.path.realpath(root))
+
+
 def _pending(root):
-    return rules.recover_action(journal(root), str(root), None) != "none"
+    return rules.recover_action(journal(root), _key(root), None) != "none"
 
 
 def _inside(root, path):
@@ -135,7 +145,7 @@ def _remove(root, path):
     target = Path(root) / path
     try:
         _retry(os.remove, target)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):   # gone already, or a file stands where its folder would be
         pass
     folder = target.parent
     while folder != Path(root):
@@ -177,6 +187,11 @@ def _backups(root):
         return []
 
 
+def _number(name):
+    match = NUMBER.match(name)
+    return (int(match.group(1)) if match else -1, name)
+
+
 def _backup_name(root, now, old):
     numbers = [int(m.group(1)) for m in map(NUMBER.match, _backups(root)) if m]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
@@ -194,13 +209,35 @@ def _refused(root, plan, files):
     """The first path of `plan` the swap must not touch, or None."""
     writes, deletes = plan["writes"], plan["deletes"]
     previous = stage.previous_manifest(root)
-    written = {w.lower() for w in writes}
+    kept = {f.lower() for f in files}
     for path in writes:
         if path not in files or not _inside(root, path):
             return path
-    for path in deletes:   # U8: only what the previous update brought, and never a name the swap also writes
-        if path not in previous or path in files or path.lower() in written or not _inside(root, path):
+    for path in deletes:   # U8: only what the previous update brought, and never a file of the new commit
+        if path not in previous or path.lower() in kept or not _inside(root, path):
             return path
+    return None
+
+
+def _under(path, folder):
+    return path.lower().startswith(folder.lower() + "/")
+
+
+def _in_the_way(root, writes, deletes):
+    """A file of the commit whose place a folder holds, or a folder of the commit whose place a file holds, that the
+    deletes do not clear first (a listener's file in it, or one the previous update did not bring); or None."""
+    gone = {d.lower() for d in deletes}
+    for path in writes:
+        parts = path.split("/")
+        for end in range(1, len(parts)):
+            name, _ = stage.on_disk(root, "/".join(parts[:end]))
+            if name is not None and (Path(root) / name).is_file() and name.lower() not in gone:
+                return path
+        name, _ = stage.on_disk(root, path)
+        if name is not None and (Path(root) / name).is_dir():
+            inside = [p.relative_to(root).as_posix() for p in (Path(root) / name).rglob("*") if not p.is_dir()]
+            if any(p.lower() not in gone for p in inside):
+                return path
     return None
 
 
@@ -220,12 +257,18 @@ def swap(folder, root, plan=None, now=None, beat=None):
     refused = _refused(root, {"writes": writes, "deletes": deletes}, files)
     if refused is not None:
         raise SwapError(f"a path the swap refuses: {refused!r}")
+    blocked = _in_the_way(root, writes, deletes)
+    if blocked is not None:
+        raise SwapError(f"something the update did not bring stands where {blocked!r} goes")
+    # A file that becomes a folder, or the reverse: its delete runs before the writes.
+    first = [d for d in deletes if any(_under(w, d) or _under(d, w) for w in writes)]
+    later = [d for d in deletes if d not in first]
 
     # What to put back: every file on disk under a name the swap replaces or removes, in its own spelling.
     saved, cache = [], {}
     for path in writes + deletes:
         name, others = stage.on_disk(root, path, cache)
-        saved.extend(([name] if name is not None else []) + others)
+        saved.extend(p for p in ([name] if name is not None else []) + others if (root / p).is_file())
     saved = sorted(set(saved))
     renames = _renames(root, writes)
     for parent, old, new in renames:
@@ -234,7 +277,7 @@ def swap(folder, root, plan=None, now=None, beat=None):
     outside = [p for p in saved if not _inside(root, p)]
     if outside:
         raise SwapError(f"a path the swap refuses: {outside[0]!r}")
-    record = {"root": str(root), "sha": sha, "from": _old_sha(root), "at": now, "writes": writes, "deletes": deletes,
+    record = {"root": _key(root), "sha": sha, "from": _old_sha(root), "at": now, "writes": writes, "deletes": deletes,
               "saved": saved, "renames": renames,
               "meta": [name for name in rules.FINISH_ORDER if (root / name).is_file()]}
     name = _backup_name(root, now, record["from"])
@@ -252,6 +295,10 @@ def swap(folder, root, plan=None, now=None, beat=None):
         raise SwapError(f"the backup failed, nothing was written: {error}") from None
 
     try:
+        for path in first:
+            name_now, _ = stage.on_disk(root, path)
+            if name_now is not None:
+                _remove(root, name_now)
         for parent, old, new in renames:
             _retry(os.rename, root / parent / old, root / parent / new)
         for path in writes:
@@ -263,12 +310,12 @@ def swap(folder, root, plan=None, now=None, beat=None):
             _put(root, path, lambda tmp, data=data: _write_bytes(tmp, data))
             if beat:
                 beat()
-        for path in deletes:
+        for path in later:
             name_now, _ = stage.on_disk(root, path)
             if name_now is not None:
                 _remove(root, name_now)
         record = _set_phase(root, record, "written")
-    except (OSError, SwapError) as error:
+    except Exception as error:   # a failed write, a bad stage file, or a beat that raised
         try:
             undo(root)
         except (OSError, SwapError):
@@ -286,15 +333,15 @@ def finish(root):
     is done and backups beyond the newest BACKUPS_KEPT go, and any a cut-off swap left unfinished."""
     root = Path(root)
     record = journal(root)
-    if not record or record.get("root") != str(root) or record.get("phase") != "written":
+    if not record or record.get("root") != _key(root) or record.get("phase") != "written":
         raise SwapError("no written swap of this folder to finish")
     backup = root / BACKUPS / record["backup"]
     _atomic(root / SOURCE_MANIFEST, (backup / NEXT_MANIFEST).read_bytes())
     _atomic(root / SOURCE_SHA, record["sha"].encode("utf-8"))
     _set_phase(root, record, "done")
     base, names = root / BACKUPS, _backups(root)
-    whole = [n for n in names if (base / n / RECORD).is_file() or n == record["backup"]]
-    drop = [n for n in names if n not in whole] + rules.backups_to_drop(whole)
+    whole = sorted((n for n in names if (base / n / RECORD).is_file() or n == record["backup"]), key=_number)
+    drop = [n for n in names if n not in whole] + whole[:-rules.BACKUPS_KEPT]
     for old in drop:   # the journal's own backup has the highest number, so it is never among them
         shutil.rmtree(base / old, ignore_errors=True)
 
@@ -313,7 +360,8 @@ def _put_back(root, record, backup):
         except OSError:
             pass
     for path in record["writes"]:
-        _remove(root, path)
+        if not (root / path).is_dir():   # a folder there is the old one the update had not cleared yet
+            _remove(root, path)
     for parent, old, new in reversed(record["renames"]):
         names = stage._names(root / parent)
         if new in names and old not in names:
@@ -334,6 +382,8 @@ def undo(root):
     record = journal(root)
     if not _pending(root):
         return False
+    if not isinstance(record.get("backup"), str):
+        raise SwapError("the journal names no backup: nothing was put back")
     backup = root / BACKUPS / record["backup"]
     if not _whole(record, backup):
         raise SwapError("the backup is not whole: nothing was put back")
@@ -347,11 +397,12 @@ def restore(root, name):
     root = Path(root)
     backup = root / BACKUPS / name
     record = _json(backup / RECORD)
-    if not record or record.get("root") != str(root) or not _whole(record, backup):
+    if not record or record.get("root") != _key(root) or not _whole(record, backup):
         raise SwapError(f"no whole backup {name!r} of this folder")
     if _pending(root):
         raise SwapError("a swap that is not done waits for recovery")
-    if _old_sha(root) != record["sha"]:
+    last = journal(root) or {}
+    if last.get("backup") != name or last.get("undone") or _old_sha(root) != record["sha"]:
         raise SwapError(f"backup {name!r} is not of the latest swap")
     _set_phase(root, dict(record, backup=name, restoring=True), "begun")
     _put_back(root, record, backup)
