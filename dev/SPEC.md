@@ -795,7 +795,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   A change to the file applies within 2 s without a restart (`test_keys.py::settings_file`).
 - The worker starts one copy, replaces the old AutoHotkey script, and restarts keys after an update changed
   their code (`test_desktop.py::keys_start_once_and_replace_the_old_autohotkey_script`, `keys_started_before_an_update_are_restarted`).
-  An update writes every file anew, so the code decides, not the file times: the keys write which code they started
+  An update used to write every file anew (until #397), and a new exe's unpack still does, so the code decides, not
+  the file times: the keys write which code they started
   with (a digest of `keys.py` and `desktop/windows/volume.py`) into `cache/keys-code.json`, and an update that leaves
   both files as they were leaves the running keys alone; keys that wrote no such stamp (older copies) go by the file
   times (#339, `test_desktop.py` `KeysRestartOnlyForNewCode`).
@@ -960,6 +961,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (GitHub API with a read-only token from "Войти через GitHub"). A token update writes the commit of main the last
   check saw as a zip over the folder, so that check's restart decision fits what is written; a newer main waits for
   its own check, and an update asked for before the first check checks first (`test_updates.py::TokenUpdates`).
+  Only files whose bytes differ are written, so an unchanged file keeps its modification time and the open page does
+  not swap to the same code (#397, `test_updates.py::Zipball`).
 - `KEEP`: `cache/`, `auth/`, `state/`, `library/`, `browser/`, `runtime/`, `webview/`, `models/`, `.git/` are never
   written (`test_updates.py::data_folders_are_never_written`).
 - The other writer of that folder is a new exe. It always writes `runtime/`, and the player's own files only when

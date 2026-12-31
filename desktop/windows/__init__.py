@@ -153,8 +153,9 @@ def keys_code_time():
 
 
 def keys_code_id(paths=None):
-    """What the keys' code says, not when its files were written: an update writes every file anew (updates.write_tree),
-    so a file time moves while the code stays the same (#339). keys.py code_id() reads the same files the same way."""
+    """What the keys' code says, not when its files were written: a new exe's unpack writes every file anew (and
+    updates.write_tree did until #397), so a file time moves while the code stays the same (#339). keys.py code_id()
+    reads the same files the same way."""
     digest = hashlib.sha256()
     for path in KEYS_CODE if paths is None else paths:
         try:
