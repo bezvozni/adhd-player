@@ -6,8 +6,9 @@ fact about pages, keys, files and processes comes in as plain values, and every 
 pinned test in tests/updater/test_rules.py, invariant walks in test_rules_invariants.py check them from the plan
 alone, and tests/updater/test_mutations.py fails when breaking any one of them passes every test.
 
-This step covers U1, U2/U2a, U3, U5-U8, U11-U15, U17-U21 and U24. The rest are adapters' duties (U2b exit, U4 prepare
-first, U9/U10 the helper's order, U16 the snapshot, U22 old clients, U23 the history), which their own steps test;
+This step covers U1, U2/U2a, U3, U5-U8, U11-U15, U17-U21, U24 and U25 (aggressive updates, #444). The rest are
+adapters' duties (U2b exit, U4 prepare first, U9/U10 the helper's order, U16 the snapshot, U22 old clients, U23 the
+history), which their own steps test;
 U3's cap on a resume that starts paused waits for the page's pause reports (stage 4).
 """
 
@@ -56,6 +57,10 @@ LEASE_MAX = 180        # a swap-begin lease blocks worker swaps for at most this
 
 # U19 start paused
 START_PAUSED_WITHIN = 120   # a swap or reload the module made in the listener's pause this recently starts paused
+
+# U25 aggressive updates (#444): the listener's tray checkbox; every update applies as soon as it is seen
+CHECK_EVERY = 600       # seconds between two checks of main
+AGGRESSIVE_EVERY = 60   # and with aggressive updates on
 
 # U21 spacing
 RESTART_SPACING = 600  # two worker restarts at least this far apart, unless the second is a rollback
@@ -123,14 +128,17 @@ def boot_ready(now, started, ever_sounded):
     return booting(now, started, ever_sounded) and now - started >= BOOT_GRACE
 
 
-def worker_moment(is_boot_ready, is_quiet, event=None):
+def worker_moment(is_boot_ready, is_quiet, event=None, aggressive=False):
     """U2: "boot", "quiet" or "" (not now) for a worker update. A track event (early, alt_x, end) is never a moment by
     itself: the owner hardly ever pauses, so the start is the main moment, and a skipped track may still sound. `event`
-    is taken and never read, on purpose: the callers may pass it, and it changes nothing."""
+    is taken and never read, on purpose: the callers may pass it, and it changes nothing. U25: with aggressive updates
+    on, every moment that is neither is "aggressive": the update applies now, mid-track too."""
     if is_boot_ready:
         return "boot"
     if is_quiet:
         return "quiet"
+    if aggressive:
+        return "aggressive"
     return ""
 
 
@@ -354,9 +362,12 @@ def lease_live(now, lease_at):
     return lease_at is not None and now - lease_at < LEASE_MAX
 
 
-def exe_swap_allowed(moment, worker_busy, auto_exe):
-    """U18: a new exe may swap on the worker's grant: a U3 moment, no worker transaction, auto_exe on."""
-    return moment in ("pause", "no_page") and not worker_busy and auto_exe
+def exe_swap_allowed(moment, worker_busy, auto_exe, aggressive=False):
+    """U18: a new exe may swap on the worker's grant: a U3 moment, no worker transaction, auto_exe on. U25: with
+    aggressive updates on, at any moment and whatever auto_exe says, but still never during a worker transaction."""
+    if worker_busy:
+        return False
+    return aggressive or (moment in ("pause", "no_page") and auto_exe)
 
 
 def exe_swap_dead(now, started, last_answer, heartbeat_age, lease_at):
@@ -386,10 +397,11 @@ def start_paused(now, performed):
 
 # U20, U21 ---------------------------------------------------------------------------------------------------------
 
-def restart_spaced(now, last_restart, rollback=False, disk_changed_silent=False):
+def restart_spaced(now, last_restart, rollback=False, disk_changed_silent=False, aggressive=False, last_failed=False):
     """U21: two worker restarts are RESTART_SPACING apart, unless the second is a rollback, or (U20) the disk changed
-    under the worker and no page sounds."""
-    if rollback or disk_changed_silent or last_restart is None:
+    under the worker and no page sounds, or (U25) aggressive updates are on and the last restart did not fail (was not
+    rolled back): a commit whose worker never answers is not swapped in again every minute."""
+    if rollback or disk_changed_silent or (aggressive and not last_failed) or last_restart is None:
         return True
     return now - last_restart >= RESTART_SPACING
 
@@ -405,3 +417,15 @@ def next_action(period_used, worker_ready, exe_ready, exe_owed):
     if worker_ready:
         return "worker"
     return ""
+
+
+# U25 --------------------------------------------------------------------------------------------------------------
+
+def check_every(aggressive):
+    """U25: seconds between two checks of main: AGGRESSIVE_EVERY with aggressive updates on, else CHECK_EVERY."""
+    return AGGRESSIVE_EVERY if aggressive else CHECK_EVERY
+
+
+def page_applies(auto_web, aggressive):
+    """U25: a page-only update applies by itself when auto_web or aggressive updates are on."""
+    return bool(auto_web or aggressive)
