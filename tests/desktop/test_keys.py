@@ -14,7 +14,7 @@ ESC, A = 0x1B, 0x41
 OLD = {"ok": True}             # what a worker without the volume module answers (every worker before #285)
 NEW = {"ok": True, "volume": "owner", "said": "raised"}
 LATER = object()               # Rig answer: the reply waits until the test calls Rig.answer_now()
-COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "hold volume ")
+COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "hold volume ", "press skip: ")
 
 
 class Rig:
@@ -795,6 +795,52 @@ class TapLog(unittest.TestCase):
         r.up(Q)
         r.run(60)
         self.assertEqual((r.sent, self.commands(r)), ([], []))
+
+    def test_a_skip_press_that_ends_without_a_tap_says_why(self):
+        # #440: the listener pressed the skip key and nothing happened. Every press the keys heard and carried out
+        # leaves a "tap skip" line; one that ends without a tap leaves one with why, so a press with no line at all
+        # never reached the keys.
+        for name, steps, why in (
+                ("another key", lambda r: (r.k.key_down(A, r.now), r.k.key_up(A, r.now)),
+                 "another key (0x41) went down while it was held"),
+                ("the volume key", lambda r: (r.down(Q), r.up(Q)), "both player keys were down"),
+                ("a mouse button", lambda r: r.k.mouse(r.now), None)):
+            with self.subTest(name):
+                r = Rig(answer=NEW)
+                r.down(P)
+                steps(r)
+                r.up(P)
+                r.run(60)
+                self.assertEqual(r.sent, [] if why else ["altx"])
+                lines = [line for line in r.lines if line.startswith("press skip: ")]
+                self.assertEqual(lines, [f"press skip: no tap, {why}"] if why else [],
+                                 "a mouse button cancels only the volume key's tap")
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.down(P)
+        r.up(Q)
+        r.up(P)
+        self.assertIn("press skip: no tap, both player keys were down", r.lines, "the skip key went down second")
+        r = Rig(answer=NEW)
+        r.down(P)
+        r.up(P)
+        r.run(60)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [], "a tap leaves only its own line")
+        self.assertEqual(r.sent, ["altx"])
+        r.down(Q)
+        r.k.key_down(A, r.now)
+        r.k.key_up(A, r.now)
+        r.up(Q)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
+                         "the volume key's Ctrl+C leaves no line")
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.down(P)
+        r.run(K.ASSIGN_AFTER_MS + 100)                  # the reassign prompt opens
+        r.up(P)
+        r.up(Q)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
+                         "a release while the reassign prompt shows leaves no line")
 
 
 class KeysLogFile(unittest.TestCase):

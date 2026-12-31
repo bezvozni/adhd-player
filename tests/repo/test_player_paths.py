@@ -31,9 +31,10 @@ INDEPENDENT = ("desktop/windows/hotkeys/keys.py", "updates.py", "desktop/__init_
 # Files that may still compute their own folder: player_paths itself; the files that run without it (INDEPENDENT:
 # keys.py, updates.py, and the desktop/ files keys.py loads, whose HERE is their own folder); desktop/portable.py,
 # which computes the player root itself because desktop/__init__.py loads it while it loads, so it must not load
-# player_paths either; and the developer tools, which are not part of the player.
+# player_paths either; updater/boot.py, which the exe and the restart helper will start by path in a folder that may
+# be half swapped (#435); and the developer tools, which are not part of the player.
 OWN_FOLDER = {MODULE, *INDEPENDENT, "desktop/portable.py", "desktop/windows/exe/build.py", "jev_tasks.py",
-              "project_board.py"}
+              "project_board.py", "updater/boot.py"}
 # A literal port or lock file name in the player's own Python code, outside player_paths.py and COPIES, is a new copy.
 ADDRESS = re.compile(r"\b8791\b|worker\.lock")
 NOT_PRODUCTION = ("tests/", "dev/", "experiments/", ".github/")

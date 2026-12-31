@@ -139,6 +139,7 @@ HOME = {
     "updater/source.py": "shell",
     "updater/stage.py": "shell",
     "updater/swap.py": "shell",
+    "updater/boot.py": "shell",
     # diagnostics
     "resource_usage.py": "diagnostics",
     # start_timing.py (#287, #311) measures the silence before each track start and the worker's own answer times,

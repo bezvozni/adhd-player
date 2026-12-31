@@ -841,10 +841,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   the ones the keys dropped as stale before they went out, answered, timed out (`no answer`) and refused (`no
   worker`), how many the volume module took (answered `lowering`) and the steps it moved Windows down by (the
   `steps` of its `volcancel` answer), the slowest answer, and the steps the keys took themselves when they lower
-  Windows. So a press with no line never reached the keys as a tap (Windows gave it
-  to an administrator window without the helper, or another key or the mouse cancelled it), and a line with `no
-  answer` or a long time says the worker was too slow. At 1 MB the file moves to `keys.log.1` (`test_keys.py`
-  `TapLog`, `KeysLogFile`).
+  Windows. A press of the skip key that ends without a tap leaves one line with why (#440): `press skip: no tap,
+  another key (0x41) went down while it was held`, `... both player keys were down`; the volume key leaves none, since
+  every Ctrl+C would. So a skip press with no line never reached the keys (Windows gave it to an administrator window
+  without the helper, or another program took it first), a volume press with no line never reached them or another key
+  or the mouse cancelled it, and a line with `no answer` or a long time says the worker was too slow. At 1 MB the file moves to `keys.log.1` (`test_keys.py`
+  `TapLog`, `KeysLogFile`, `test_a_skip_press_that_ends_without_a_tap_says_why`).
 - **Gaps:** README "Сохранённое поведение" and "Как сменить горячие клавиши" still describe
   Alt+X / Alt+C / Alt+V and a three-key AutoHotkey rebind (PR #51 rewrites the README). A settings file with a third value (an older pause key) is read for two keys only.
 
