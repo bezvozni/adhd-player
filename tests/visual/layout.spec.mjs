@@ -4,7 +4,7 @@
 // repeats the fixed sizes; a scheduled run adds LAYOUT_SIZES new ones drawn from LAYOUT_SEED.
 //   npx playwright test layout                                     # the fixed sizes
 //   LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout        # and four new ones
-//   npx playwright test layout -g "1100×620"                       # one size
+//   npx playwright test layout -g "1100×620 on 1920×1080"          # one size
 import { writeFileSync } from 'node:fs';
 import { test, expect, TRACKS } from './support/player.mjs';
 import { MEDIA } from './support/standin.mjs';
@@ -41,20 +41,27 @@ export function drawSizes(seed, count) {
 
 const seed = Number(process.env.LAYOUT_SEED) || 0;
 const keyOf = (size) => `${size.width}×${size.height}@${size.screen.join('×')}`;
-const SIZES = [...FIXED, ...(seed ? drawSizes(seed, Number(process.env.LAYOUT_SIZES) || 4).map((size) => ({ ...size, drawn: seed })) : [])]
+const count = Number(process.env.LAYOUT_SIZES) || 4;
+const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...size, drawn: `LAYOUT_SEED=${seed} LAYOUT_SIZES=${count}` })) : [])]
   .filter((size, i, all) => all.findIndex((other) => keyOf(other) === keyOf(size)) === i);   // a size drawn twice is judged once
 
-// Claims that do not hold today, each with its issue and where it shows (`when` gets the measured facts and the
-// state). On a fixed size a marked claim that holds fails the test, so the mark leaves with the fix; on a drawn size
-// it is only not reported.
-const WAITING = 'waiting for the first track';
+// Claims that do not hold today, each with its issue. `when` tells the weak spot from the measured facts and the
+// state, wherever it shows, so a drawn size that meets it files no second issue. `fixed` names the fixed sizes and
+// states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
+const WAITING = 'waiting for the first track', MEDIA_STATE = 'the music video is large';
 const KNOWN = [
-  { claim: 'the window has no large empty area', issue: 382, when: ({ layout }) => layout === 'list' },
-  { claim: 'the window has no large empty area', issue: 383, when: ({ layout, size }, state) => layout === 'timeline' && state !== WAITING && size.height >= 900 },
-  { claim: 'the window has no large empty area', issue: 385, when: ({ layout }, state) => layout === 'timeline' && state === WAITING },
-  { claim: 'no text is cut off without an ellipsis', issue: 384, when: ({ layout, size }, state) => layout === 'timeline' && size.height < 600 && size.width < 1000 && !/long title/.test(state) },
+  { claim: 'the window has no large empty area', issue: 382, when: ({ layout }) => layout === 'list',
+    fixed: (name) => /^(400|560|340)×/.test(name) },
+  { claim: 'the window has no large empty area', issue: 383,
+    when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.algo && empty.box.top >= regions.algo.top - LIMITS.margin,
+    fixed: (name, state) => state !== WAITING && /^(1400×900|1920×1040|2560×1400)$/.test(name) },
+  { claim: 'the window has no large empty area', issue: 385, when: ({ layout }, state) => layout === 'timeline' && state === WAITING,
+    fixed: (name, state) => state === WAITING && !/^(400|560|340)×/.test(name) },
+  { claim: 'no text is cut off without an ellipsis', issue: 384, when: ({ cut }) => cut.every((c) => c.panel),
+    fixed: (name, state) => name === '800×560' && !/long title/.test(state) },
+  { claim: 'a video shows no black bars', issue: 376, when: ({ bars }) => bars.filter((b) => b.share > LIMITS.bars).every((b) => b.focus),
+    fixed: (name, state) => state === MEDIA_STATE && !/^(400|560|340)×/.test(name) },
 ];
-const markOf = (claim, facts, state) => KNOWN.find((k) => k.claim === claim && k.when(facts, state));
 
 // The states: how to bring the page there. Each one plays early in a track, before the current card starts to slide out.
 const STATES = {
@@ -71,7 +78,21 @@ const STATES = {
     await player.untilDrawn();
     await page.evaluate(() => window.__ear.jump(42));
     await expect.poll(() => standin.asked.get('/api/track-media') ?? 0, { message: 'the page asked for the media' }).toBeGreaterThan(0);
+    if (await page.locator('.track-screen').count()) {   // the docked playlist shows no screens
+      await expect(page.locator('.track-screen[data-screen="clip"]')).toHaveAttribute('data-focus', 'true');
+      // The large video plays once its screen is big enough for a player (ui/track-screens.js placeFrame).
+      const clip = page.locator('.track-screen[data-screen="clip"]'), box = await clip.boundingBox();
+      if (box.width >= 120 && box.height >= 50) await expect(clip, 'the music video plays').toHaveAttribute('data-playing', /.*/);
+    }
     await page.waitForTimeout(800);   // the screens glide into place in 0.6 s
+  },
+  'the listener pauses': async ({ player, standin, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(42));
+    await standin.press('pausetoggle');
+    await player.untilSilent();
   },
   'a track with a long title plays': async ({ player, standin, page }) => {
     const long = TRACKS.find((track) => track.videoId === 'jasper');
@@ -89,7 +110,8 @@ const STATES = {
 };
 
 for (const size of SIZES) {
-  const name = `${size.width}×${size.height} on ${size.screen.join('×')}` + (size.drawn ? ` (drawn from ${size.drawn})` : '');
+  const where = `${size.width}×${size.height} on ${size.screen.join('×')}`;
+  const name = where + (size.drawn ? ` (drawn: ${size.drawn})` : '');
   test.describe(name, () => {
     test.use({ viewport: { width: size.width, height: size.height }, contextOptions: { screen: { width: size.screen[0], height: size.screen[1] } } });
     for (const [state, reach] of Object.entries(STATES)) {
@@ -105,16 +127,17 @@ for (const size of SIZES) {
         await info.attach('layout.json', { path: measured, contentType: 'application/json' });
         const wrong = [];
         for (const verdict of verdicts) {
-          const mark = markOf(verdict.claim, facts, state);
-          if (mark && verdict.ok && !size.drawn) wrong.push(`${verdict.claim}: holds now, so issue #${mark.issue} looks fixed. Remove its mark from layout.spec.mjs.`);
-          if (!mark && !verdict.ok) wrong.push(`${verdict.claim}: ${verdict.why}`);
+          const marks = KNOWN.filter((k) => k.claim === verdict.claim);
+          const expected = size.drawn ? null : marks.find((k) => k.fixed(`${size.width}×${size.height}`, state));
+          if (verdict.ok && expected) wrong.push(`${verdict.claim}: holds now, so issue #${expected.issue} looks fixed. Remove its mark from layout.spec.mjs.`);
+          if (!verdict.ok && !marks.some((k) => k.when(facts, state))) wrong.push(`${verdict.claim}: ${verdict.why}`);
         }
         if (wrong.length) {
           const picture = info.outputPath('layout.png');
           await page.screenshot({ path: picture });
           await info.attach('layout.png', { path: picture, contentType: 'image/png' });
         }
-        expect(wrong, `the layout of "${state}" in a window of ${size.width}×${size.height} (${facts.layout}) uses its room well (${score(facts)})`).toEqual([]);
+        expect(wrong, `the layout of "${state}" in a window of ${where} (${facts.layout}) uses its room well (${score(facts)})`).toEqual([]);
       });
     }
   });

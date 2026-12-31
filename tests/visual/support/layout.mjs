@@ -12,7 +12,7 @@ export const LIMITS = {
   margin: 12,
   // Two texts lay over each other when their boxes share more than this many px in both directions.
   overlap: 2,
-  // A video may show black bars over at most this share of its visible frame (#376).
+  // A playing video may leave at most this share of its screen to bars around its picture (#376).
   bars: 0.02,
 };
 
@@ -126,7 +126,7 @@ export function readLayout(limits) {
     for (let j = i + 1; j < texts.length; j++) {
       const a = texts[i], b = texts[j];
       if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue;
-      const both = cut(a.seen, b.seen);
+      const both = cut(a.seen, b.seen);   // glyph boxes: lines set tighter than their font would count, none are today
       if (both && both.right - both.left > limits.overlap && both.bottom - both.top > limits.overlap) {
         overlaps.push({ a: a.text.slice(0, 60), b: b.text.slice(0, 60), box: plain(both) });
         break;
@@ -147,30 +147,32 @@ export function readLayout(limits) {
   const cuts = [];
   for (const t of texts) {
     const lost = (t.rect.right - t.rect.left) - (t.seen.right - t.seen.left) > 1.5 || (t.rect.bottom - t.rect.top) - (t.seen.bottom - t.seen.top) > 1.5;
-    if (lost && !shortened(t.el) && !cuts.some((c) => c.text === t.text)) cuts.push({ text: t.text.slice(0, 80), box: plain(t.seen) });
+    if (lost && !shortened(t.el) && !cuts.some((c) => c.text === t.text)) cuts.push({ text: t.text.slice(0, 80), box: plain(t.seen), panel: !!t.el.closest('#algo-panel') });
   }
   // A text that is laid out but wholly outside what can be seen is gone, not cut: the window decides what to show.
 
-  // 5. Black bars of a video (#376): the embedded player draws a 16:9 picture as large as fits into its frame, so the
-  // rest of the visible frame is bars.
+  // 5. Black bars of a video (#376): what of a playing video's screen its frame leaves uncovered. The large screen
+  // fits the whole 16:9 picture inside itself (ui/track-screens.js placeFrame), so a screen of another shape shows the
+  // dimmed poster around it as bars. (Bars inside a video's own picture cannot be seen from the page.)
   const bars = [];
-  for (const frame of document.querySelectorAll('iframe')) {
-    if (!shown(frame)) continue;
-    const box = frame.getBoundingClientRect(), seen = visible(box, frame);
-    if (!seen) continue;
-    const scale = Math.min(box.width / 16, box.height / 9), w = 16 * scale, h = 9 * scale;
-    const picture = { left: box.left + (box.width - w) / 2, top: box.top + (box.height - h) / 2 };
-    picture.right = picture.left + w; picture.bottom = picture.top + h;
-    const area = (r) => (r ? (r.right - r.left) * (r.bottom - r.top) : 0);
-    const share = 1 - area(cut(picture, seen)) / area(seen);
-    bars.push({ screen: frame.closest('[data-screen]')?.dataset.screen ?? 'video', share, box: plain(seen) });
+  const area = (r) => (r ? (r.right - r.left) * (r.bottom - r.top) : 0);
+  for (const room of document.querySelectorAll('.track-screen')) {
+    const frame = room.querySelector('iframe');
+    if (!frame || !shown(frame)) continue;
+    const screenSeen = visible(room.getBoundingClientRect(), room), frameSeen = visible(frame.getBoundingClientRect(), frame);
+    if (!screenSeen || area(screenSeen) < 1) continue;
+    const share = 1 - area(frameSeen && cut(frameSeen, screenSeen)) / area(screenSeen);
+    bars.push({ screen: room.dataset.screen ?? 'video', focus: room.dataset.focus === 'true', share, box: plain(screenSeen) });
   }
+  // Where the parts of the window are, so that a known weak spot can be told from a new one (layout.spec.mjs KNOWN).
+  const regionOf = (id) => { const el = document.getElementById(id); return el && shown(el) ? plain(el.getBoundingClientRect()) : null };
+  const regions = { algo: regionOf('algo-panel'), cards: regionOf('track-list') };
 
   return {
     size: { width: W, height: H, screen: { width: screen.width, height: screen.height } },
     layout: document.getElementById('player-shell')?.dataset.layout ?? 'timeline',
     empty: { ...empty, box: empty.box && plain(empty.box) },
-    overlaps, cut: cuts, bars,
+    overlaps, cut: cuts, bars, regions,
     overflow: { x: document.documentElement.scrollWidth - W, y: document.documentElement.scrollHeight - H },
   };
 }
@@ -193,7 +195,7 @@ export const LAYOUT_CLAIMS = {
   },
   'a video shows no black bars': ({ bars }) => {
     const worst = bars.filter((b) => b.share > LIMITS.bars);
-    if (worst.length) return worst.map((b) => `the ${b.screen} video shows black bars over ${pct(b.share)} of its ${at(b.box)} frame`).join('; ');
+    if (worst.length) return worst.map((b) => `the ${b.screen} video leaves ${pct(b.share)} of its ${at(b.box)} screen to bars`).join('; ');
   },
 };
 

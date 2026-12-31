@@ -23,7 +23,8 @@ const claimOf = (line) => [...Object.keys(CLAIMS), ...Object.keys(LAYOUT_CLAIMS)
 function claimsIn(text) {
   return [...text.matchAll(/^\+\s+"(.*)",?$/gm)].map((m) => m[1].replace(/\\"/g, '"')).flatMap((line) => {
     const claim = claimOf(line);
-    return claim ? [{ claim, why: line.slice(claim.length + 2) }] : [];
+    // A marked claim that holds now is a fix that kept its mark: the pull request's own check shows it, no issue.
+    return claim && !line.startsWith(claim + ': holds now, so issue #') ? [{ claim, why: line.slice(claim.length + 2) }] : [];
   });
 }
 
@@ -37,7 +38,7 @@ function read(text, title) {
       seed: Number(walk[1]), after: walk[2], seen: walk[3], steps: walk[4].split('\n').map((line) => line.trim()), repeat: walk[5].trim() }));
   }
   // layout.spec.mjs (#378): one finding for a state and a claim, whatever window sizes show it.
-  const layout = /the layout of "([^"]+)" in a window of (\d+×\d+) \((\w+)\) uses its room well \(([^\n]*)\)/.exec(text);
+  const layout = /the layout of "([^"]+)" in a window of (\d+×\d+ on \d+×\d+) \((\w+)\) uses its room well \(([^\n]*)\)/.exec(text);
   if (layout) return claimsIn(text).map(({ claim, why }) => ({ key: `layout:${layout[1]}|${claim}`, kind: 'layout', name: layout[1], claim, why, size: layout[2], seen: `${layout[2]} window: ${layout[4]}` }));
   const picture = /the picture of the state "([^"]+)"/.exec(text);
   if (picture) return [{ key: `picture:${picture[1]}`, kind: 'picture', name: picture[1], why: /(\d+ pixels[^\n]*different)/.exec(text)?.[1] ?? 'the picture differs from its baseline' }];
@@ -82,8 +83,8 @@ function told(f, run) {
   lines.push('**What is wrong:** ' + first.why, '');
   if (first.seen) lines.push('**Heard and shown:** ' + first.seen, '');
   if (f.kind === 'layout') {
-    const drawn = /drawn from (\d+)/.exec(first.suite ?? '')?.[1];
-    lines.push('Repeat it: `cd tests/visual && ' + (drawn ? `LAYOUT_SEED=${drawn} ` : '') + 'npx playwright test layout -g "' + first.size + '"`', '',
+    const drawn = /\(drawn: ([^)]+)\)/.exec(first.suite ?? '')?.[1];
+    lines.push('Repeat it: `cd tests/visual && ' + (drawn ? drawn + ' ' : '') + 'npx playwright test layout -g "' + first.size + '"`', '',
       'The `visual-report` artifact of the run has the picture and the measures (`layout.json`). A fix makes the window use its room better at these sizes; it must not trade the claim for another one.', '');
   } else if (f.kind === 'walk') lines.push(`**The walk** (seed ${f.seed}), wrong after ${f.after}:`, '', ...first.steps, '', 'Repeat it: `cd tests/visual && ' + first.repeat + '`', '');
   else lines.push('Repeat it: `cd tests/visual && npx playwright test -g "' + first.test.replace(/"/g, '\\"') + '" --project=' + first.window + '`', '');

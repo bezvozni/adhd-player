@@ -91,10 +91,11 @@ not a step of the walks yet (issue #138; #79 and #92, which it would have report
 ## The window's layout
 
 The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty
-space, nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens a few states (a track
-plays, the media screens, a long title, waiting for the first track) in a sweep of window sizes, each on a screen of
-its own, so both the timeline and the docked playlist are judged. `support/layout.mjs` measures in the page what can
-be seen and judges it:
+space, nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens five states (a track
+plays, the music video is large, the listener pauses, a long title, waiting for the first track) in a sweep of
+window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged. Every state
+stands early in its track, before the current track's card starts to slide out, which drops its rows by design.
+`support/layout.mjs` measures in the page what can be seen and judges it:
 
 - **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
   leaves margins leaves them empty), video, drawn shape or bar in it, with a 12 px margin around each, covers at most
@@ -102,18 +103,21 @@ be seen and judges it:
 - **no text lies over another text**;
 - **no text is cut off without an ellipsis** (a text that goes whole is not cut);
 - **the page fits the window**;
-- **a video shows no black bars** around the 16:9 picture the embedded player draws into its frame (#376).
+- **a video shows no black bars**: a playing video leaves at most 2% of its screen to the dimmed poster around its
+  picture (#376). Bars inside a video's own picture cannot be seen from the page.
 
 ```
-npx playwright test layout                                   # the fixed sizes
-LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout      # and four sizes drawn from a seed
-npx playwright test layout -g "1100×620"                     # one size
+npx playwright test layout                                      # the fixed sizes
+LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout         # and four sizes drawn from a seed
+npx playwright test layout -g "1100×620 on 1920×1080"           # one size
 ```
 
 Every test leaves its measures as `layout.json` and a one-line score in the run's summary, and a failing one leaves
-a picture. A claim that fails today carries a mark in `KNOWN` with its issue and the sizes and states where it shows;
-on a fixed size the test fails once the claim holds, so the fix removes the mark and tightens `LIMITS` where it can.
-A scheduled run adds six sizes drawn from its run number, and what they find becomes an issue like any finding.
+a picture. A claim that fails today carries a mark in `KNOWN` with its issue: `when` tells that weak spot from the
+measured facts wherever it shows, so a drawn size that meets it files no second issue, and `fixed` names the fixed
+sizes and states where it shows today, where the test fails once the claim holds. So the fix removes the mark and
+tightens `LIMITS` where it can. A scheduled run adds six sizes drawn from its run number, and what they find
+becomes an issue like any finding.
 
 ## The page replaced in place
 
