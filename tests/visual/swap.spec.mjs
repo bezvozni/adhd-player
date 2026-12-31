@@ -216,3 +216,75 @@ test.describe('the page replaced while it waits for a track', () => {
     });
   }
 });
+
+// Issue #178: the safety paths of an update in place. New page code that throws must not stop the music: the #live-host
+// script runs the previous code again on the same state, says so, and the next good version swaps in as usual.
+test.describe('new page code that fails', () => {
+  const broken = (where) => (html) => where === 'start'
+    ? html.replace("const APP_NAME='ADHD Player';", "const APP_NAME='ADHD Player'; throw new Error('broken update at the start');")
+    : html.replace('applyMode();\n</script>', "applyMode();\nthrow new Error('broken update at the end');\n</script>");
+  const fixed = (html) => html.replace("const APP_NAME='ADHD Player';", "const APP_NAME='ADHD Player';  /* the fixed version */");
+
+  // At the start the new code fails before it takes over; at the end it has taken the playing track over (liveAdopt)
+  // and must give it back without a second voice.
+  for (const [where, generations] of [['start', 2], ['end', 3]]) {
+    test(`at the ${where}: the previous code plays on, the keys work, and a fixed version swaps in`, async ({ player, standin, page }) => {
+      player.expectError(/live update failed/);
+      player.expectError(new RegExp(`broken update at the ${where}`));
+      await player.open();
+      await player.untilHeard('amber');
+      await hostKnowsVersion(standin);
+      standin.editPage(broken(where));
+      await untilVersion(page, generations);
+      expect(await page.evaluate(() => playerLive.lastError), 'the host keeps the error').toContain(`broken update at the ${where}`);
+      await player.untilShown('notice', `Update failed: Error: broken update at the ${where}`);
+      await keepsPlaying(player, 'amber', 3);
+      await standin.press('next');                 // the previous code, run again, still takes the keys
+      await player.untilHeard('basalt');
+      standin.pageEdits.length = 0;                 // the next commit fixes it
+      standin.editPage(fixed);
+      await untilVersion(page, generations + 1);
+      expect(await page.evaluate(() => playerLive.lastError), 'a good version clears the error').toBeNull();
+      await keepsPlaying(player, 'basalt', 3);
+    });
+  }
+});
+
+// Issue #178: a changed UI block (ui/<name>.js) is loaded and mounted with the state of the block it replaces, and the
+// page code is not replaced. A new block version that fails to mount leaves the previous one in place.
+test.describe('a changed UI block', () => {
+  const asked = (standin, name) => standin.asked.get(`/ui/${name}.js`) ?? 0;
+
+  test('is mounted with the old block\'s state while the music plays on', async ({ player, standin, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await until('the page loaded the blocks', () => asked(standin, 'track-stage') >= 1 && asked(standin, 'queue-view') >= 1);
+    const queueViewLoads = asked(standin, 'queue-view');
+    standin.editBlock('track-stage', (code) => code.replace('export function mount(host, saved){',
+      'export function mount(host, saved){ globalThis.__trackStageV2 = { saved };'));
+    await until('the new block is mounted', () => page.evaluate(() => !!globalThis.__trackStageV2));
+    const saved = await page.evaluate(() => globalThis.__trackStageV2.saved);
+    expect(saved && typeof saved === 'object' && 'covers' in saved, 'it got the old block\'s state()').toBe(true);
+    expect(await page.evaluate(() => playerLive.generations), 'the page code was not replaced').toBe(1);
+    expect(asked(standin, 'queue-view'), 'the other blocks were not loaded again').toBe(queueViewLoads);
+    await keepsPlaying(player, 'amber', 3);
+  });
+
+  test('that fails to mount leaves the previous version drawing', async ({ player, standin, page }) => {
+    player.expectError(/UI block track-stage failed to mount/);
+    await player.open();
+    await player.untilHeard('amber');
+    await until('the page loaded the block', () => asked(standin, 'track-stage') >= 1);
+    // The track stage draws the cover behind the current track; mounting a new version first disposes the old one.
+    const covers = () => page.evaluate(() => document.getElementById('track-ambient').children.length);
+    await until('the track stage draws the cover', async () => (await covers()) > 0);
+    standin.editBlock('track-stage', (code) => code.replace('export function mount(host, saved){',
+      "export function mount(host, saved){ globalThis.__trackStageTried = true; throw new Error('broken block');"));
+    await until('the new block was tried', () => page.evaluate(() => !!globalThis.__trackStageTried));
+    await until('the previous version draws the cover again', async () => (await covers()) > 0);
+    await page.waitForTimeout(2500);   // past the next block check (every 2 s): the previous version stays
+    expect(await covers(), 'the cover is still drawn').toBeGreaterThan(0);
+    await keepsPlaying(player, 'amber', 2);
+    expect(await page.evaluate(() => playerLive.generations), 'the page code was not replaced').toBe(1);
+  });
+});
