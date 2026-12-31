@@ -116,11 +116,13 @@ and outcome (slow, or failed with that error) every 10 s at most; the next one e
 polls (`GET /api/cmd`, `GET /api/volume-wait`) and `GET /api/audio` write none, so the time to the audio's headers is
 not in this log. A slow or failed `/api/next` adds what it waited for: `view` (the quick answer from the committed
 queue, when tried), `selection lock`, `music lock` (every wait for `music._lock`, also where `local_audio` or
-`retention` takes it), `policy` (the queue policy write, where a busy database makes it wait), `selection` (the rest of
-its time), the number of options it offered and the Drive sign-in state. The clock starts when the handler does, so
-time before that (the connection, the thread start) shows only on the client's side (`test_slow_answers.py`,
-`test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of `worker.log`, so during a
-stall these lines fill it: each path the page polls can add one every 10 s.
+`retention` takes it), `policy` (reading the queue policy; only a new database's first request writes its row, so only
+that one can wait there for a busy database), `selection` (the rest of its time), the number of options it offered and
+the Drive sign-in state. After a new database's first request the page's `/api/next` writes nothing, so another
+connection's open write transaction does not make it wait (#86, `test_play_queue.py`). The clock starts when the
+handler does, so time before that (the connection, the thread start) shows only on the client's side
+(`test_slow_answers.py`, `test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of
+`worker.log`, so during a stall these lines fill it: each path the page polls can add one every 10 s.
 
 ---
 
@@ -448,6 +450,14 @@ database starts with two tracks (README "Постоянная очередь"; `
   - opening/intro similarity, session mood, Jev mood, forecast calibration;
   - a small tie-breaker from pool rank.
   After fast skips it explores more; after a long hold it stays close (`retention.py`; `test_play_queue.py`).
+- Live selection is `source_only` (`player.selection_mode()`): `retention.pick_by_source()` ranks the candidates by
+  the rewards of earlier plays per source, source kind, parent shelf, pool source and artist, and the exploration
+  options start from the best proven sources (`retention.top_sources()`). These play totals stay in memory (#83). They
+  are read whole once, at worker start or by the first pick, on a read-only connection and without `music._lock`.
+  Before each pick, keyed reads add the plays rows recorded since, so a pick counts every play, the latest included.
+  A whole read in the background, at most every 5 minutes, brings in what changes without a play: a played track's
+  new source links or shelves, its pool row, a source's title. An emptied or replaced `plays` table is read whole
+  again. The picks are those a whole read gives (`test_source_selection.py`).
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
@@ -674,7 +684,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   factors move into one line; then only the stake number; then nothing. Short wide strips keep one line; thin tall
   strips turn the text sideways; below 16 px nothing is shown (`test_player.cjs`; `dev/check_column_layout.py`).
 - Artwork: up to three verified images (release, recording, artist). A 48×32 image occupies at most 48×32 physical
-  pixels at 1× and 2×. No automatic video.
+  pixels at 1× and 2×.
 - Stake shown as 0–100 points: raw 0 → 50, raw 0.2 → 60. Not a calibrated probability. Arrows show whether each
   factor raised or lowered the stake (`stakePoints`, `choiceReasons`). `Opening` / `Excerpt` show acoustic factors.
 - Small monochrome platform and source-type marks; tooltips give full provenance and the real audio source.
@@ -691,6 +701,17 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
   (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened
   so that the card's grey text keeps a contrast of at least 4.5:1.
+- Media screens (#266, `ui/track-screens.js`; the owner 2026-12-29, replacing the earlier "no automatic video"): the
+  card's four corners hold a music video, a live performance, the lyrics and Genius notes, as far as the worker found
+  them (`/api/track-media`). One screen is large at a time and the song's position picks it, in 12 s slots; nothing is
+  clicked. While something is sung every second slot is the lyrics, and between them come a Genius note, when a line
+  just sung has one, and the videos in turn. Large lyrics show the word being sung, the Russian line and the whole
+  text; small ones the word alone. A Genius note that does not fit ends with an ellipsis.
+  Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
+  0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
+  without room (the docked playlist) or a track without media keeps its cover.
+- Videos play in `/video` (`app/video.html`), framed from `http://localhost`: YouTube refuses many labels' videos to a
+  page at `http://127.0.0.1` (error 150). It is the only page another origin may frame, and only this machine's pages.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
 ### 11.6 Algorithm panel (M73, draft PR #42)

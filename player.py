@@ -193,27 +193,15 @@ def _real_sources(con, video_ids):
 
 
 def _top_source_candidates(con, blocked, limit=48, per_source=4):
-    """Fetch unplayed ready tracks directly from proven positive-reward real sources (M69)."""
+    """Fetch unplayed ready tracks directly from proven positive-reward real sources (M69), best source first
+    (retention.top_sources: from the source-history memo, #83). The caller holds music._lock."""
     if not con.execute("select 1 from sqlite_master where type='table' and name='plays'").fetchone():
         return []
-    source_graph.ensure(con)
-    cols = {r[1] for r in con.execute('pragma table_info(plays)')}
-    outcome_ok = "and coalesce(p.outcome, '') != 'unheard'" if 'outcome' in cols else ''
-    top_sources = con.execute(f"""
-        select ts.source_id
-        from plays p
-        join track_sources ts on ts.videoId = p.videoId
-        join sources s on s.source_id = ts.source_id
-        where p.reward is not null {outcome_ok} and s.kind != 'historical'
-        group by ts.source_id
-        having count(*) >= 2 and avg(p.reward) > 0.1
-        order by (sum(p.reward) + 0.0) / (count(*) + 3.0) desc
-        limit 16
-    """).fetchall()
+    top_sources = retention.top_sources(con)
     if not top_sources:
         return []
     out, seen = [], set()
-    for (sid,) in top_sources:
+    for sid in top_sources:
         rows = con.execute("""
             select a.videoId, a.title, a.artists
             from track_sources ts
@@ -285,6 +273,8 @@ def _start_fraction(track, rapid):
 def _exploration_options(con, current, source_by_id, blocked, parked, plan, profile, playable):
     """Return playable options and their distances, without admitting a next track."""
     mode = selection_mode()
+    if mode == 'source_only':
+        retention.prepare_source_history(con)   # without the lock, so that the top sources below come from memory
     with music._lock:
         top_rows = _top_source_candidates(con, blocked) if mode == 'source_only' else []
         rows = con.execute('''select a.videoId,a.title,a.artists from local_audio a
@@ -459,9 +449,9 @@ def _next_tracks(n, current, view, explore, settled):
             with music._lock:
                 now = time.time()
                 plan = _timed('policy', play_queue.policy, con, now)
+                con.commit()   # a new database's first policy row; no write transaction stays open across the reads
                 src = dict(con.execute('select videoId,source from pool'))
                 profile = play_queue.trust_profile(con, now, plan['queue_target'], files['available'], len(src))
-                con.commit()
                 committed = play_queue.snapshot(con)
                 parked = {t['videoId'] for t in committed}
                 blocked = unavailable | {current} | parked

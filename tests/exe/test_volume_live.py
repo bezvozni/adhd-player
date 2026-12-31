@@ -256,7 +256,9 @@ class ExeWorker(unittest.TestCase):
     def setUpClass(cls):
         live.stop_player()
         before = len(live.keys_log_lines())
-        started = subprocess.run([str(live.EXE), "--no-window", "--wait", "150"], cwd=str(live.EXE_DIR), timeout=200)
+        with live.no_install():                          # the worker installs no ffmpeg under the later tests
+            started = subprocess.run([str(live.EXE), "--no-window", "--wait", "150"], cwd=str(live.EXE_DIR),
+                                     timeout=200)
         if started.returncode != 0:
             raise AssertionError("ADHDPlayer.exe --no-window: the worker did not answer (exit %d)" % started.returncode)
         cls.keys_started = live.wait_until(
