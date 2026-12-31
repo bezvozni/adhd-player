@@ -1109,7 +1109,8 @@ function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('
 // the worker would otherwise take for a track left before its end (local_audio.finish keeps full listens).
 function endEarly(){
   const a=X.audio, dur=X.dur(); maxPos=Math.max(maxPos,dur);
-  if(audibleTime?.audio===a&&audibleTime.observed){ audibleTime.checkpoint(); if(dur>a.currentTime) audibleTime.covered.push([a.currentTime,dur]) }
+  if(audibleTime?.audio===a&&audibleTime.since!==null){   // only while it sounds: a stalled or muted tail is not heard
+    audibleTime.checkpoint(); if(dur>a.currentTime) audibleTime.covered.push([a.currentTime,dur]) }
   updateChartProgress(); nextTrack('end',false,true);
 }
 function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }

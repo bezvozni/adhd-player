@@ -4048,6 +4048,25 @@ async function testTracksPlayFromMemory(){
   assert.notEqual(eswap.run('sa.endLead'),null);
   eswap.run('cancelAltxTransition(); var handedEnd=LIVE.handover(); poll=async()=>{}; liveAdopt(handedEnd)');
   assert.equal(eswap.run('sa.endLead'),null,'A newer page sets its own timer');
+  eswap.run('sa.listeners.timeupdate(); sa.currentTime=99.6'); eswap.tick(700);
+  assert.equal(eswap.run('cur.videoId'),'b','and ends the track early');
+  // The next file let go meanwhile, an emergency pause, or a page not started: the timer does nothing.
+  const egone=ending();
+  await egone.run('play()'); await drain(); await egone.answer('b'); await egone.answer('c');
+  egone.run('startLatencies.push(400)');
+  egone.run("X.audio.currentTime=98.9; X.audio.listeners.timeupdate(); B.local.files.get('b').held=false; X.audio.currentTime=99.6"); egone.tick(700);
+  assert.equal(egone.run('cur.videoId'),'a','A next file no longer held is not started early');
+  const epause=ending();
+  await epause.run('play()'); await drain(); await epause.answer('b'); await epause.answer('c');
+  epause.run('startLatencies.push(400)');
+  epause.run('var pa=X.audio; pa.currentTime=98.9; pa.listeners.timeupdate(); emergencyPaused=true; pa.currentTime=99.6'); epause.tick(700);
+  assert.equal(epause.run('cur.videoId'),'a','An emergency pause leaves the timer nothing to do');
+  epause.run('pa.listeners.timeupdate()');
+  assert.equal(epause.run('pa.endLead'),null,'and no timer is set while it lasts');
+  epause.run('emergencyPaused=false; started=false; pa.currentTime=99.2; pa.listeners.timeupdate()');
+  assert.equal(epause.run('pa.endLead'),null,'nor while the page has not started');
+  epause.run('started=true; pa.listeners.timeupdate(); started=false; pa.currentTime=99.6'); epause.tick(700);
+  assert.equal(epause.run('cur.videoId'),'a','A timer that finds the page not started does nothing');
   // A next track that is not held does not start early: it would only begin loading.
   const enh=ending();
   await enh.run('play()'); await drain();
