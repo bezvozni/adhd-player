@@ -296,9 +296,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   (2.1, issue #100). The old event is held for 200 ms.
 - "Within 200 ms" is measured between the key presses, never between the commands' arrival (issue #445): keys.py
   sends the press time with `altx` (`at`, ms since the epoch), the worker adds its own receipt time (`got`), and a
-  busy worker that hands two presses 0.8 s apart to the page back to back gives two skips, not a skip and its undo.
-  A command the worker stamped without `at` (an older keys.py) is always a skip; a later press after the gesture
-  commits is a skip of its own, ignored while a skip still waits for its next track to sound
+  busy worker that hands two presses 0.8 s apart to the page back to back, in either order, never undoes the skip.
+  A command the worker stamped without `at` (an older keys.py) never restores; a later press commits the gesture and
+  is a skip of its own, ignored while a skip still waits for its next track to sound
   (`test_player.cjs` `testSkipKeyJudgedByPressTimes`).
 - Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
   `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records

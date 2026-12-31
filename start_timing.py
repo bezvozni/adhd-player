@@ -70,6 +70,13 @@ def _number(value):
     return int(round(value)) if 0 <= value <= LIMIT else None
 
 
+def _signed(value):
+    """A difference that may be below 0, such as a press that reached the page before an earlier one (#445)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(round(value)) if -LIMIT <= value <= LIMIT else None
+
+
 def _choice(value, allowed):
     return value if isinstance(value, str) and value in allowed else None
 
@@ -165,7 +172,8 @@ def stall(body, up_s=None):
 def key(body, up_s=None):
     """The worker log line for one skip key command the page got (issue #445), or None when the body is not a key
     record. to_worker_ms: from the key press to the worker (at, got); to_page_ms: from the worker to the page (got,
-    page), all in ms since the epoch on the one computer; gap_ms: from the press before. A command from an older
+    page), all in ms since the epoch on the one computer; gap_ms: from the press before, below 0 when this press came
+    first and reached the page second. A command from an older
     keys.py has no press time, and its to_worker_ms and gap_ms are '-'."""
     if not isinstance(body, dict) or body.get("kind") != "key":
         return None
@@ -176,7 +184,7 @@ def key(body, up_s=None):
     stamp = lambda value: not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
     between = lambda a, b: _number(b - a) if stamp(a) and stamp(b) else None
     values = dict(cmd=_token(body.get("cmd"), 20), did=did, to_worker_ms=between(at, got), to_page_ms=between(got, page),
-                  gap_ms=_number(body.get("gap_ms")),
+                  gap_ms=_signed(body.get("gap_ms")),
                   up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
                   v=_token(body.get("v"), 40))
     return "player: key " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in KEY_LINE)

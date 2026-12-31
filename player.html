@@ -1718,7 +1718,8 @@ function altx(c={}){
   if(emergencyPaused) return keyRecord(c,'paused');
   if(altxGesture){
     const first=altxGesture.at;
-    const again=Number.isFinite(c.at)&&Number.isFinite(first)?c.at-first<ALTX_AGAIN_MS:!Number.isFinite(c.got);
+    // abs: the keys send each press on its own thread, so the earlier press may reach the page second
+    const again=Number.isFinite(c.at)&&Number.isFinite(first)?Math.abs(c.at-first)<ALTX_AGAIN_MS:!Number.isFinite(c.got);
     if(again){ keyRecord(c,'restore'); restoreAltx(); return }
     commitAltx();   // a later press is a skip of its own
   }

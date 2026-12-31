@@ -3163,12 +3163,20 @@ async function testSkipKeyJudgedByPressTimes(){
   const late=gestureHarness(); await late.start(); watch(late);
   late.run("command({cmd:'altx',at:1000,got:3600})");
   assert.equal(late.run('cur.videoId'),'b');
-  late.tick(10); late.run("B.local.files.get('b').listeners.playing?.()");
+  late.tick(10);
   late.run("command({cmd:'altx',at:1800,got:3610})");
   assert.notEqual(late.run('cur.videoId'),'a','Presses 0.8 s apart that arrive together are never an undo');
-  assert.deepEqual(keys(late).map(k=>k.did),['skip',late.run('handoff')?'waiting':'skip']);
+  assert.equal(late.run('cur.videoId'),'c','The later press is a skip of its own once the first committed');
+  assert.deepEqual(keys(late).map(k=>k.did),['skip','skip']);
   assert.equal(keys(late)[0].at,1000); assert.equal(keys(late)[0].got,3600); assert.equal(keys(late)[1].gap_ms,800);
   assert.equal(typeof keys(late)[0].page,'number');
+
+  // The keys send each press on its own thread: the later press may reach the page first.
+  const swapped=gestureHarness(); await swapped.start(); watch(swapped);
+  swapped.run("command({cmd:'altx',at:1800,got:3600})"); swapped.tick(10);
+  swapped.run("command({cmd:'altx',at:1000,got:3610})");
+  assert.notEqual(swapped.run('cur.videoId'),'a','An earlier press that arrives second is no undo either');
+  assert.equal(keys(swapped)[1].gap_ms,-800);
 
   const quick=gestureHarness(); await quick.start(); watch(quick);
   quick.run("command({cmd:'altx',at:1000,got:1010})"); quick.tick(100);
