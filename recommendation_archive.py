@@ -8,6 +8,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -400,20 +401,30 @@ def stall(con, now=None):
     newest recording on Drive, its time, and the latest failure's name (or None). Read-only, two cheap reads."""
     global _stall_memo
     clock = time.monotonic()
-    if now is None and _stall_memo and clock - _stall_memo[0] < STALL_KEEP_S:
+    memo = now is None          # an answer for a given moment (tests, the hourly line) is not kept for the polls
+    if memo and _stall_memo and clock - _stall_memo[0] < STALL_KEEP_S:
         return _stall_memo[1]
     now = time.time() if now is None else now
     tables = {r[0] for r in con.execute("select name from sqlite_master where type='table' "
                                         "and name in ('recommendation_audio','drive_audio')")}
     answer = None
-    if tables == {'recommendation_audio', 'drive_audio'} and con.execute(
-            "select 1 from recommendation_audio where state<>'archived' limit 1").fetchone():
+    if tables == {'recommendation_audio', 'drive_audio'} and _archivable(con):
         newest = con.execute('select max(verified_at) from drive_audio').fetchone()[0]
         if newest is not None and now - float(newest) >= STALL_AFTER_S:
             answer = dict(days=int((now - float(newest)) // 86400), since=float(newest),
                           error=_last_failure[1] if _last_failure else None)
-    _stall_memo = (clock, answer)
+    if memo:
+        _stall_memo = (clock, answer)
     return answer
+
+
+def _archivable(con):
+    """Does a recording wait that archive_one would take (its priority and platform filters, any retry time)? Deep
+    album and artist rows (priority 4) and rows of switched-off platforms wait for good by design: they are no stall."""
+    max_priority = 4 if settings().get('archive_deep_sources') else MAX_AUDIO_PRIORITY
+    platforms_sql, platforms = _active_platform_sql()
+    return con.execute("select 1 from recommendation_audio where state<>'archived' "
+                       f'and priority<=? and {platforms_sql} limit 1', (max_priority, *platforms)).fetchone() is not None
 
 
 def note_stall(con, now=None):
@@ -424,7 +435,12 @@ def note_stall(con, now=None):
         if now - _stall_logged < STALL_LOG_EVERY_S:
             return None
         _stall_logged = now
-    found = stall(con, now=now)
+    try:
+        found = stall(con, now=now)
+    except Exception:           # a busy database or the like: the alarm never stops the archive; try again next time
+        with _stall_lock:
+            _stall_logged = 0.0
+        return None
     if found:
         music.log(f"recommendations: no new recording for {found['days']} d while recordings wait"
                   f" (last error {found['error'] or 'unknown'})")

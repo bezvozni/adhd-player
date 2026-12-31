@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import time
 import queue
 from types import SimpleNamespace
 import unittest
@@ -857,6 +858,31 @@ class LocalAudioTests(unittest.TestCase):
         self.assertEqual(payload['drive_archive']['window_seconds'], 60)
         self.assertGreater(payload['drive_archive']['tracks_per_second'], 0)
         self.assertGreaterEqual(payload['drive_archive']['mbps'], 0)
+        self.assertIsNone(payload['drive_archive']['stalled'], 'recordings arrived just now')
+
+    def test_jev_usage_endpoint_says_when_no_new_recording_arrived_for_days(self):
+        # Issue #430: a three-week archive stall went unsaid; the window's Drive row reads drive_archive.stalled.
+        import recommendation_archive
+        sha = hashlib.sha256(self.data).hexdigest()
+        drive_audio.register_verified(self.con, 'vidA', dict(name='a.webm', file_id='fA', size=len(self.data), sha256=sha, duration=100.0))
+        recommendation_archive.ensure(self.con)
+        self.con.execute('update drive_audio set verified_at=?', (time.time() - 3 * 86400 - 60,))
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.con.commit()
+        h = server.Handler.__new__(server.Handler)
+        h.path = '/api/jev-usage'
+        h.headers = {}
+        h.wfile = io.BytesIO(); result = {}
+        h.send_response = lambda n: result.update(status=n)
+        h.send_header = lambda k, v: None
+        h.end_headers = lambda: None
+        with patch.object(recommendation_archive, '_stall_memo', None), \
+             patch.object(recommendation_archive, '_last_failure', (time.time(), 'RouteAcquisitionUnknown')), \
+             music._lock:
+            h.do_GET()
+        self.assertEqual(result['status'], 200)
+        stalled = json.loads(h.wfile.getvalue().decode('utf-8'))['drive_archive']['stalled']
+        self.assertEqual((stalled['days'], stalled['error']), (3, 'RouteAcquisitionUnknown'))
 
     def test_fetch_stream_bytes_reads_range_chunks_in_ram_and_enforces_budget(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer

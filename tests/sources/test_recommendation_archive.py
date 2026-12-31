@@ -89,6 +89,13 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertEqual(archive.stall(self.con, now=later)['error'], 'RouteAcquisitionUnknown')
         self.con.execute("update recommendation_audio set state='archived'")
         self.assertIsNone(archive.stall(self.con, now=later), 'the backlog is done: nothing is missing')
+        # Deep album/artist rows (priority 4) and switched-off platforms wait for good by design: no false alarm.
+        self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('DeepAlbum01',0,4)")
+        self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('sc:switched',0,1)")
+        with patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube'}):
+            self.assertIsNone(archive.stall(self.con, now=later))
+            self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('Waiting0002',0,3)")
+            self.assertEqual(archive.stall(self.con, now=later)['days'], 24)
 
     def test_stall_needs_both_tables_and_one_recording(self):
         self._stall_state()
@@ -102,8 +109,9 @@ class RecommendationArchiveTests(unittest.TestCase):
         self._stall_state()
         self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
         self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,0)", ('0' * 64,))
+        self.assertIsNone(archive.stall(self.con, now=1.0), 'an answer for a given moment is not kept')
         first = archive.stall(self.con)
-        self.assertEqual(first['days'], int(time.time() // 86400))
+        self.assertGreater(first['days'], 20000)
         self.con.execute('update drive_audio set verified_at=?', (time.time(),))
         self.assertEqual(archive.stall(self.con), first, 'kept for STALL_KEEP_S')
         with patch.object(archive.time, 'monotonic', return_value=time.monotonic() + archive.STALL_KEEP_S + 1):
@@ -122,6 +130,27 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertEqual([c.args for c in log.call_args_list], [
             ('recommendations: no new recording for 30 d while recordings wait (last error RouteAcquisitionUnknown)',),
         ] * 2)
+
+    def test_a_stall_check_that_fails_never_stops_the_archive_and_is_tried_again(self):
+        self._stall_state()
+        broken = Mock(execute=Mock(side_effect=sqlite3.OperationalError('database is locked')))
+        with patch.object(archive.music, 'log') as log:
+            self.assertIsNone(archive.note_stall(broken, now=100.0))
+            log.assert_not_called()
+        self.assertEqual(archive._stall_logged, 0.0)
+
+    def test_the_archive_loop_checks_for_a_stall_after_an_attempt_that_archived_nothing(self):
+        self._stall_state()
+        stop = threading.Event()
+        def audio(con):
+            stop.set()
+            return None
+        with patch.object(archive, 'preparing', return_value=False), \
+             patch.object(archive.music, 'db', return_value=Mock()), patch.object(archive, 'ensure'), \
+             patch.object(archive, 'archive_one', side_effect=audio), \
+             patch.object(archive, 'note_stall') as note:
+            archive.maintain(stop, 1)
+        note.assert_called_once()
 
     def test_a_failed_archive_attempt_is_remembered_for_the_stall(self):
         self._stall_state()

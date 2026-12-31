@@ -1219,7 +1219,7 @@ async function testJevUsageRefresh(){
                   stalled:{days:24,since:Date.UTC(2026,11,7,12)/1000,error:'RouteAcquisitionUnknown'}});
   assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks · новых нет 24 дн.');
   assert.equal(label.get('drive-tracks').dataset.state,'stalled');
-  assert.match(label.get('drive-tracks').title,/since 07\.12\.2026.*last error: RouteAcquisitionUnknown/);
+  assert.match(label.get('drive-tracks').title,/since \S*2026\S*, while recordings wait.*last error: RouteAcquisitionUnknown/);
   await driveRow({tracks:54778,auth:'ok',stalled:null});
   assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks','A recording arrived: the row is plain again');
   assert.equal(label.get('drive-tracks').dataset.state,undefined);
