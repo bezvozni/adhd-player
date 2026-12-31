@@ -162,7 +162,8 @@ def boundary_problems(found, allowed, known):
         if (a, b) not in found:
             problems.append(
                 f"('{a}', '{b}') in KNOWN_CROSSINGS in {MAP}: the crossing is gone (no file of {a} imports a file of "
-                f"{b} any more): delete it from KNOWN_CROSSINGS, so it cannot come back unnoticed.")
+                f"{b} any more): delete it from KNOWN_CROSSINGS, so it cannot come back unnoticed, and fix the comment "
+                f"above it if that comment also explains other pairs.")
         if b in allowed.get(a, ()):
             problems.append(
                 f"('{a}', '{b}') is in KNOWN_CROSSINGS and ALLOWED['{a}'] allows '{b}' in {MAP}: an allowed link is "
@@ -224,6 +225,9 @@ def map_problems(production, modules, home, mixed, allowed, known):
         for module in pair:
             if module not in modules:
                 problems.append(f"KNOWN_CROSSINGS in {MAP} has {pair}: '{module}' is not a key of MODULES.")
+        if pair[1] == "tools" and pair[0] != "tools":
+            problems.append(f"KNOWN_CROSSINGS in {MAP} has {pair}: nothing in the player imports the developer tools, "
+                            f"so no crossing into 'tools' can be listed; move the shared code into a player module.")
     return problems
 
 
@@ -239,6 +243,10 @@ _API = re.compile(r"/api(?:/[A-Za-z0-9_\-./]*)?(?![A-Za-z0-9_])")
 # served at /, and fetch, an iframe's src and the like resolve a relative URL against the page, not against the
 # block's own /ui/<name>.js, so 'api/x', './api/x' and '../api/x' all reach /api/x.
 _LOOPBACK = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?=/)")
+# An origin (scheme://host or //host) right before an /api path: the path is on that server, which is the worker only
+# when the host is this machine.
+_ORIGIN_BEFORE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//([^/\s]*)$")
+_LOOPBACK_HOST = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?")
 _DOTS = re.compile(r"(?:\.\.?/)+")
 _PATH = re.compile(r"/?[A-Za-z0-9_\-./]*")
 
@@ -348,10 +356,15 @@ def worker_routes(server_source):
 
 def string_worker_paths(text, routes):
     """The worker paths one JavaScript string (or one literal part of a template) reaches, query strings dropped:
-    an /api path anywhere in it; and at its start, after the worker's own address or ./ and ../, an /api path or a
+    an /api path anywhere in it, unless another server's origin stands right before it; and at its start, after the worker's own address or ./ and ../, an /api path or a
     route of the worker (routes: worker_routes()), with or without its leading "/". A relative path without a "/" or
     a "?" ('video', 'api') is a word, not a URL."""
-    found = {match.group() for match in _API.finditer(text)}
+    found = set()
+    for match in _API.finditer(text):
+        origin = _ORIGIN_BEFORE.search(text, 0, match.start())
+        if origin and not _LOOPBACK_HOST.fullmatch(origin.group(1)):
+            continue
+        found.add(match.group())
     rest = text
     for lead in (_LOOPBACK, _DOTS):
         match = lead.match(rest)
@@ -547,6 +560,7 @@ class TestBoundariesOnMadeUpMaps(unittest.TestCase):
         [problem] = boundary_problems({}, self.ALLOWED, {("keys", "volume")})
         self.assertIn("the crossing is gone", problem)
         self.assertIn("delete it from KNOWN_CROSSINGS", problem)
+        self.assertIn("fix the comment above it", problem)
 
     def test_a_known_crossing_that_is_allowed_is_redundant(self):
         found = crossings([("keys.py", 9, "core.py")], self.HOME)
@@ -571,6 +585,8 @@ class TestBoundariesOnMadeUpMaps(unittest.TestCase):
         self.assertIn("MIXED in " + MAP + " lists lost.py", text)
         self.assertIn("ALLOWED['core'] in " + MAP + " allows 'tools'", text)
         self.assertIn("('keys', 'sound'): 'sound' is not a key of MODULES", text)
+        [problem] = map_problems(sorted(self.HOME), modules, self.HOME, {}, allowed, {("keys", "tools")})
+        self.assertIn("no crossing into 'tools' can be listed", problem)
         self.assertEqual(len(map_problems([], modules, {}, {}, {"keys": set()}, set())), 3)   # no rows for 3 modules
 
     def test_a_new_file_gets_the_line_to_add(self):
@@ -621,6 +637,11 @@ class TestUiOnMadeUpBlocks(unittest.TestCase):
     def test_a_url_with_the_path_inside_counts_and_a_lookalike_does_not(self):
         self.assertEqual(self.paths("x('http://127.0.0.1:8791/api/x');y('/apikey');z('/api')\n"),
                          {"/api/x": [1], "/api": [1]})
+
+    def test_an_api_path_on_another_server_does_not_count(self):
+        source = ("a('https://example.com/api/x');b('//cdn.example.com/api/y');\n"
+                  "c('http://localhost:8791/api/z');d('see /api/w here');\n")
+        self.assertEqual(self.paths(source), {"/api/z": [2], "/api/w": [2]})
 
     def test_a_path_relative_to_the_page_counts(self):
         # The page is served at /, so 'api/x' reaches /api/x; a lone word is not a URL.
