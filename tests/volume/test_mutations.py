@@ -51,7 +51,7 @@ MUTANTS = [
     ('R3 a smaller raise is a like', 'RAISE_DB = 0.5 ', 'RAISE_DB = 0.45 '),
     ('R3 RAISE_DB applied to lowerings', "if record['net_db'] <= -LOWER_DB:", "if record['net_db'] <= -RAISE_DB:"),
     ('R3 a raise lowers the level after the drain (no max)',
-     'return heard if level is None else max(level, heard)', 'return heard'),
+     'level = heard if level is None else max(level, heard)', 'level = heard'),
     ('R3 a gesture counts without sound', 'heard_now = self.sounding and not muted', 'heard_now = not muted'),
     ('R3 sound later in the gesture does not count', '            if heard_now:\n',
      '            if heard_now and opened:\n'),
@@ -99,9 +99,35 @@ MUTANTS = [
      "                # The listener comes first",
      "if False:\n                # The listener comes first"),
     ('R5 a half instead of a third', '(1 - r) / 3', '(1 - r) / 2'),
-    ('R5 the gain takes everything', 'to_gain = min(up, -gain)', 'to_gain = up'),
+    ('R5 the gain takes everything', 'to_gain = max(0.0, -gain if up >= -gain - 1e-9 else up)', 'to_gain = up'),
     ('R5 a tap near the level still raises', 'AT_LEVEL_DB = 0.05', 'AT_LEVEL_DB = 0.0'),
-    ('R5 Windows rises at 100%', 'if not self.routed or self.windows_pct >= 100 or', 'if not self.routed or'),
+    ('R5 a tap at the level plans Windows past 100%', 'room = self._top_db() - windows', 'room = math.inf'),
+    ('R5 a third under TAP_MIN_DB is taken as it is', 'return top - heard if third < TAP_MIN_DB else third',
+     'return third'),
+    ('R5 at the level a tap does nothing', '        over = to_gain + to_windows < TAP_MIN_DB - EPS_DB\n',
+     '        over = False\n'),
+    ('R5 a plan the increments cut below TAP_MIN_DB stays under the level',
+     '        over = to_gain + to_windows < TAP_MIN_DB - EPS_DB\n', '        over = to_gain + to_windows <= EPS_DB\n'),
+    ('R5 a tap at the level whose set went unseen raises nothing at the next reading',
+     "            if landed > EPS_DB:\n                self._tap_level(tap, tap['windows'] + landed + tap['gain'], out)",
+     "            pass"),
+    ('R5 a tap at the level raises the level by its plan, not by what landed',
+     "        if tap['over'] and landed > EPS_DB:\n            self._tap_level(tap, windows + tap['gain'], out)",
+     "        pass"),
+    ('R5 a lowering after a tap at the level inside a gesture keeps the tap\'s level',
+     "            if later is not None and later['heard_db'] <= tapped - LOWER_DB:",
+     "            if False:"),
+    ('R5 a change after a tap at the level inside a gesture is judged from the gesture\'s start',
+     "                if self.gesture['tap_level'] is not None:\n                    self.gesture['tap_after'] = 'heard'",
+     "                if self.gesture['tap_level'] is not None:\n                    self.gesture['tap_level'] = None"),
+    ('R5 increments that cut the third below TAP_MIN_DB send the tap over the level',
+     "                if need <= min(limit - to_gain, room) + 1e-9:", "                if False:"),
+    ('R5 the least increments may end past the level',
+     "                if need <= min(limit - to_gain, room) + 1e-9:", "                if need <= room + 1e-9:"),
+    ('R5 follow() drops a tap at the level whose set waits',
+     "                             'follow': True, 'tap': over}", "                             'follow': True, 'tap': None}"),
+    ('R5 a tap\'s level raised while following is lost at the next lead entry',
+     "                self._follow_level = {'key': self._key, 'was': was, 'level': heard}", "                pass"),
     ('R5 the tap publishes its gain after the Set', 'isinstance(action, (SetWindows, SetWindowsPct, Like))]',
      'isinstance(action, Like)]'),
     ('R5 a tap while silent', "        if not self.audible:\n            # Windows unknown",
@@ -197,8 +223,8 @@ MUTANTS = [
     ('R4 a step that moved part of the way still grows the next', 'if gave < EPS_DB else 0', 'if gave < 0.2 else 0'),
     # The second review of #282: the 'unknown' paths it found untested (its extra mutants that survived).
     ('unknown: a tap has a Windows part while a set waits for its read-back',
-     'if not self.routed or self.windows_pct >= 100 or self.readback is not None:',
-     'if not self.routed or self.windows_pct >= 100:'),
+     'if not self.routed or self.windows_pct >= 100 or self.readback is not None:\n            return to_gain',
+     'if not self.routed or self.windows_pct >= 100:\n            return to_gain'),
     ('unknown: follow does not end the wait for a read-back',
      '        self.lead = False\n        self.gain_db = self.applied_db = None\n'
      '        self.gesture = self.pending = self.hold = self.readback = None',
@@ -606,8 +632,7 @@ MUTANTS = [
      "with no like.\n            return [], 'no_room'", "with no like.\n            self.pending = None\n"
      "            return [], 'no_room'"),
     ("R5 a Windows part of a hundredth or less is still sent",
-     "        if to_windows <= EPS_DB:\n            to_windows = 0.0\n",
-     "        if to_windows <= 0:\n            to_windows = 0.0\n"),
+     "(to_windows if to_windows > EPS_DB else 0.0)", "(to_windows if to_windows > 0 else 0.0)"),
     # The eleventh review of #282 (probe11 R1): a Windows raise made in silence is clamped at its reading.
     ("R7 a Windows raise made in silence waits for the next tick's clamp (a restart right after it keeps it)",
      "        elif rose and self.lead and not self.audible:\n", "        elif False:\n"),
@@ -733,7 +758,9 @@ class MutationGate(unittest.TestCase):
         for rule, old, new in MUTANTS:
             with self.subTest(rule):
                 self.assertEqual(source.count(old), 1, 'the mutant no longer applies to flow.py: update it')
-                first = sorted(killers, key=lambda key: times.get(key, 0.0))
+                # A slow killer (the random walks, which run all their seeds before they report) goes with the rest,
+                # by its time: first it would cost every later mutant its full run (#354, 750 s instead of 50).
+                first = sorted((key for key in killers if times.get(key, 0.0) < 1.0), key=lambda key: times.get(key, 0.0))
                 result = run_suites(source.replace(old, new), first=first, times=times)
                 self.assertTrue(result.failures, 'no test assertion fails when this rule is broken'
                                 + (f' (only errors: {result.errors[0][0].id()})' if result.errors else ''))
