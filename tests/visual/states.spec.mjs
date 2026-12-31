@@ -363,7 +363,7 @@ test.describe('media screens', () => {
     }
   });
 
-  test('a video that never names its quality is shown as one of 480 lines', async ({ player, standin, page }) => {
+  test('a video that never names its quality is shown as one of 360 lines', async ({ player, standin, page }) => {
     test.setTimeout(60_000);
     standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, quality: null } });
     await player.open();
@@ -372,8 +372,8 @@ test.describe('media screens', () => {
     await expect(screenOf(page, 'clip')).toHaveAttribute('data-playing', /.*/, { timeout: 15_000 });
     await settled(page);
     const box = await screenOf(page, 'clip').boundingBox();
-    expect(box.width).toBeLessThanOrEqual(854);
-    expect(box.height).toBeLessThanOrEqual(480);
+    expect(box.width).toBeLessThanOrEqual(640);
+    expect(box.height).toBeLessThanOrEqual(360);
   });
 
   test('YouTube is asked for a sharp stream: its player is large and stays so', async ({ player, standin, page }, info) => {
@@ -387,6 +387,19 @@ test.describe('media screens', () => {
     await settled(page);
     expect(await sizes(), 'a change of the large screen does not resize it').toEqual(before);
   });
+
+  // A small wide cover without a large file: the docked playlist cuts it to 4:3, and must not stretch it for that.
+  for (const size of [[320, 180], [400, 225], [120, 90]]) {
+    test('a cover of ' + size.join('×') + ' is not stretched', async ({ player, standin, page }) => {
+      standin.largeCovers = false; standin.coverSize = size;
+      player.expectError(/Failed to load resource.* 404/);
+      await player.open();
+      await player.untilHeard('amber');
+      if (!await page.locator('#track-current-artwork').isVisible()) return;
+      await expect.poll(() => page.locator('#track-current-artwork img').first().evaluate((img) => img.naturalWidth)).toBe(size[0]);
+      expect(stretched(await drawnNow({ player, standin, page }))).toBeUndefined();
+    });
+  }
 
   test('a cover without a large file falls back to the one the worker names', async ({ player, standin, page }) => {
     standin.largeCovers = false;
@@ -442,6 +455,35 @@ test.describe('a dense display', () => {
       expect(stretched(drawn)).toBeUndefined();
     });
   }
+  // An upright video with only the usual still: too small for a screen here, but the video itself is sharp.
+  test('a video with a poor still is shown once it plays', async ({ player, standin, page }) => {
+    player.expectError(/Failed to load resource.* 404/);
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, shape: 'upright', stills: false } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    const clip = page.locator('.track-screen[data-screen="clip"]');
+    await expect(clip).toHaveAttribute('data-playing', /.*/, { timeout: 10_000 });
+    await page.waitForTimeout(1500);
+    await expect(clip, 'and stays').toHaveAttribute('data-playing', /.*/);
+    await player.settle();
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+    expect((await clip.boundingBox()).width, 'at a size its stream can fill').toBeGreaterThan(200);
+  });
+  // Neither the still nor the stream can fill the smallest screen: the video leaves, once and for all.
+  test('a video that is poor in every way leaves its room to the others', async ({ player, standin, page }) => {
+    test.setTimeout(60_000);
+    player.expectError(/Failed to load resource.* 404/);
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, shape: 'upright', stills: false, quality: 'tiny' } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    await expect(page.locator('.track-screen')).toHaveCount(4);
+    await expect(page.locator('.track-screen')).toHaveCount(3, { timeout: 15_000 });
+    await page.waitForTimeout(2000);
+    await expect(page.locator('.track-screen')).toHaveCount(3);
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+  });
   test('nothing is stretched while a track without media plays', async ({ player, standin, page }) => {
     await player.open();
     await player.untilHeard('amber');

@@ -351,7 +351,7 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 .list-stage>.track-artwork{flex:none;justify-items:start}
 .list-stage>.track-artwork:not([hidden]) img{block-size:auto;max-block-size:var(--stage-room,100dvh)!important;object-position:left top}
 /* A cover wider than 4:3 (a video's still) fills a 4:3 box, cut at its sides: at its own shape it left the window empty. */
-.list-stage>.track-artwork:not([hidden]) img[data-wide]{inline-size:min(100%,var(--stage-room,100dvh)*4/3);aspect-ratio:4/3;object-fit:cover;object-position:center}
+.list-stage>.track-artwork:not([hidden]) img[data-wide]{inline-size:min(100%,var(--stage-room,100dvh)*4/3,var(--sharp-width,100%));aspect-ratio:4/3;object-fit:cover;object-position:center}
 #player-shell:has(#track-current[data-screens]) .list-stage>.track-artwork,
 #player-shell:not(:has(#track-current[data-screens])) .list-stage>.track-screens{display:none!important}
 @container algo (max-height:110px){#algo-columns{display:none}}

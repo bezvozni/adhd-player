@@ -99,7 +99,11 @@ export function mount(host){
       };
       image.onload=()=>{
         if(large&&image.naturalWidth<=120&&stored()) return;   // YouTube's grey picture for a still that does not exist
-        if(image.naturalWidth>image.naturalHeight*1.4) image.dataset.wide='';   // a wide one is cut to 4:3 in the docked playlist
+        // A wide one is cut to 4:3 in the docked playlist, at most as large as its own height allows.
+        if(image.naturalWidth>image.naturalHeight*1.4){
+          image.dataset.wide='';
+          image.style.setProperty?.('--sharp-width',Math.min(image.naturalWidth,image.naturalHeight*4/3)/density+'px');
+        }
         image.style.maxInlineSize=image.naturalWidth/density+'px';
         image.style.maxBlockSize=image.naturalHeight/density+'px';
       };

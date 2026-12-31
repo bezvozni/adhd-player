@@ -48,7 +48,7 @@ export function mount(host, saved){
   const LINES={tiny:144,small:240,medium:360,large:480,hd720:720,hd1080:1080,hd1440:1440,hd2160:2160,highres:4320};
   const PLAYER_WIDTH=1280;          // YouTube picks the quality by the player's size: it is laid out this large at least
   const SHARP_WAIT=8000;            // ms a video that plays has to become sharp enough for its screen
-  const ENOUGH=360, UNNAMED=480;    // the fewest lines worth showing in place of a sharp still; a quality never named
+  const ENOUGH=360;                 // the fewest lines worth showing in place of a sharp still, and those of a quality never named
 
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
@@ -225,7 +225,8 @@ export function mount(host, saved){
   const density=()=>Math.max(1,globalThis.devicePixelRatio||1);
   const covers=(limit,rect)=>limit.w>=rect.w&&limit.h>=rect.h;
   const stillLimit=screen=>screen.poster?.naturalWidth>0?largest(screen.posterBars,screen.poster.naturalWidth,screen.posterShape,density()):null;
-  const videoLimit=screen=>largest(screen.bars,streamWidth(screen.lines??UNNAMED,screen.bars,screen.shape),FRAME,density());
+  // Before a video is measured it counts as 4:3, the narrowest stream of its lines but for upright ones.
+  const videoLimit=screen=>largest(screen.bars,streamWidth(screen.lines??ENOUGH,screen.measured?screen.bars:{x:0,y:0},screen.shape),FRAME,density());
   const limitOf=screen=>!screen.video?null:screen.moving?videoLimit(screen):stillLimit(screen);
   function readBars(image){
     try{
@@ -260,7 +261,7 @@ export function mount(host, saved){
   }
   // The sharpest still there is.
   function findPoster(screen,at=0){
-    if(at>=STILLS.length) return;
+    if(at>=STILLS.length){ screen.bare=true; return settle() }
     still(STILLS[at],screen.video.id,image=>{
       if(!image) return findPoster(screen,at+1);
       const shape=screen.posterShape=image.naturalWidth/image.naturalHeight||FRAME;
@@ -275,14 +276,15 @@ export function mount(host, saved){
   // seconds; a video that stays low is shown smaller, unless it is hardly a picture and the still is better.
   function reveal(screen){
     if(!screen.frame||screen.glide||screen.plays==null||!screen.rect) return;
-    const waited=now()-screen.plays, sharp=videoLimit(screen), still=stillLimit(screen), lines=screen.lines??UNNAMED;
-    const best=lines>=ENOUGH||!still||sharp.w>=still.w;
+    const waited=now()-screen.plays, sharp=videoLimit(screen), still=stillLimit(screen), lines=screen.lines??ENOUGH;
+    const some=covers(sharp,SMALLEST), best=lines>=ENOUGH||!still||sharp.w>=still.w;
     if(!screen.moving){
       if(!screen.measured&&waited<=MEASURE_WAIT) return;
-      const enough=waited>SHARP_WAIT?best&&covers(sharp,SMALLEST):screen.lines!=null&&lines>=ENOUGH&&covers(sharp,screen.rect);
+      if(waited>SHARP_WAIT&&!some&&!screen.poor){ screen.poor=true; settle() }
+      const enough=waited>SHARP_WAIT?best&&some:screen.lines!=null&&lines>=ENOUGH&&covers(sharp,screen.rect);
       if(!enough) return;
       screen.moving=true;
-    }else if(!best){ screen.moving=false; screen.plays=now() }   // it dropped: the still again, and another wait
+    }else if(!best||!some){ screen.moving=false; screen.plays=now() }   // it dropped: the still again, and another wait
     settle();
   }
   // A picture came, or a stream became sharper or less sharp: the screens find their places again when that changes them.
@@ -523,10 +525,20 @@ export function mount(host, saved){
   // Put every screen in its place. A new focus or a new screen moves the others to their new places over 0.6 s.
   function arrange(t,size){
     const limits={};
-    for(const screen of Object.values(shown.screens)){ const limit=limitOf(screen); if(limit) limits[screen.name]=limit }
-    const names=Object.keys(shown.screens).filter(name=>!limits[name]||covers(limits[name],SMALLEST));
-    const focus=(host.reducedMotion()?(names.includes('lyrics')?'lyrics':names[0]):focusAt(t,shown.data,names))??null;
-    return {focus,rects:layout(names,focus,size.w,size.h,limits)};
+    // A video whose still is too small for any screen, or that has none, keeps a small one until it is known that the
+    // video itself cannot fill that either (`poor`), cannot play, or is not wanted.
+    const names=Object.keys(shown.screens).filter(name=>{
+      const screen=shown.screens[name], limit=limitOf(screen);
+      if(!screen.video||(limit?covers(limit,SMALLEST):!screen.bare)){ if(limit) limits[name]=limit; return true }
+      limits[name]=SMALLEST;
+      return !screen.failed&&!screen.poor&&!host.reducedMotion();
+    });
+    let focus=(host.reducedMotion()?(names.includes('lyrics')?'lyrics':names[0]):focusAt(t,shown.data,names))??null;
+    let rects=layout(names,focus,size.w,size.h,limits);
+    // A card with room for one screen does not stay mostly empty around a small picture while there is a text to show.
+    const alone=Object.values(rects), text=['lyrics','genius'].find(name=>names.includes(name));
+    if(text&&alone.length===1&&limits[focus]&&alone[0].w*alone[0].h<size.w*size.h/2){ focus=text; rects=layout(names,focus,size.w,size.h,limits) }
+    return {focus,rects};
   }
   function place(t,force){
     const row=$('track-current');

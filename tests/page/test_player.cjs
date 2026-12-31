@@ -2808,6 +2808,11 @@ async function testTrackCardMediaScreens(){
   alone.dataset.playing=''; at.t=3; block.tick();
   assert.deepEqual(stage.children.map(each=>each.dataset.screen),['lyrics']);
   assert.equal(inside(alone,'screen-frame').length,0); assert.equal(alone.dataset.playing,undefined);
+  // A picture that would leave most of that one room empty gives it to a text.
+  size={width:1200,height:150}; at.t=26; at.now+=3000; at.cur={videoId:'poor',title:'S'}; reply=()=>({...all,clip:{id:'clipclip009',title:'Old'},live:null}); await block.refresh();
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['clip']);
+  arrive(images.findLast(each=>/clipclip009\/maxres/.test(each.getAttribute('src'))),320,240);
+  assert.deepEqual(stage.children.map(each=>each.dataset.screen),['lyrics']);
   size={width:1200,height:400};
 
   // A hidden window loads no video and pauses the ones it has.

@@ -918,10 +918,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   Videos and their still pictures fill their screens edge to edge and never show black bars (the owner 2026-12-31): the
   bars of each video, its own ones included, are measured on YouTube's still frames and cut off with what does not fit.
   Nothing is drawn larger than its source, in the pixels of the screen (the owner 2026-12-31, #408). A screen takes the
-  sharpest still YouTube has. YouTube's player is laid out at least 1280 px wide and scaled down to its screen, because
+  largest still YouTube has (`maxresdefault`, else a frame in the video's own size, else the usual ones). YouTube's player is laid out at least 1280 px wide and scaled down to its screen, because
   YouTube picks a stream by the size of its player. A video replaces its still once its stream is sharp enough for its
   screen; after 8 s it is shown at the size it has, unless it has fewer than 360 lines and the still is sharper. A
-  screen whose source is too small becomes smaller in its corner, and its neighbours take the room.
+  screen whose source is too small becomes smaller in its corner, and the text screens and a video beside it take the
+  room; a card with room for one screen only shows a text instead when the picture would leave most of it empty.
   Videos are muted, follow play and pause, and appear once they really play. The change of the large screen glides over
   0.6 s (agreed with the owner on 2026-12-30). Reduced motion keeps one screen large and shows still pictures. A card
   without room (the docked playlist) or a track without media keeps its cover.

@@ -119,14 +119,14 @@ const stillOf = (video, name) => {
   return { status: 200, body: picture(480, 360, scene(video), video.shape === 'upright' && name !== 'hqdefault' ? '#456' : '#000') };
 };
 // It speaks the messages of YouTube's player: it says it is ready, that it plays once it is told to, and how sharp its
-// stream is. `quality` is that, or a list of [ms after the start, quality] for a stream that climbs or drops; null: it
+// stream is, as an event or, for the live video, among its facts: YouTube does both. `quality` is that, or a list of [ms after the start, quality] for a stream that climbs or drops; null: it
 // never says.
 const streams = (quality = 'hd1080') => quality === null ? [] : Array.isArray(quality) ? quality : [[0, quality]];
 const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
 <script>window.commands=[];const plan=${JSON.stringify(streams(video.quality))};let begun=false;
 onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
 const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
-if(m.event==='listening')say('onReady',null);if(m.func==='playVideo'){say('onStateChange',1);if(!begun){begun=true;for(const [after,quality] of plan)setTimeout(()=>{window.quality=quality;say('onPlaybackQualityChange',quality)},after)}}if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
+if(m.event==='listening'){say('initialDelivery',{playbackQuality:'unknown'});say('onReady',null)}if(m.func==='playVideo'){say('onStateChange',1);if(!begun){begun=true;for(const [after,quality] of plan)setTimeout(()=>{window.quality=quality;${video.id.includes('Live') ? "say('infoDelivery',{currentTime:1,playbackQuality:quality})" : "say('onPlaybackQualityChange',quality)"}},after)}}if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
 
 const wavs = new Map();
 function wav(track) {
@@ -143,6 +143,7 @@ export class StandIn {
     this.audio = new Map();            // videoId -> 'hold' | 'missing'
     this.media = new Map();            // videoId -> what the worker found about the track; nothing by default
     this.largeCovers = true;           // whether the covers' 1280x720 files exist
+    this.coverSize = null;             // [width, height] of the covers the worker names, instead of 480x360
     this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
@@ -310,7 +311,7 @@ export class StandIn {
       }
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
       if (track && !this.largeCovers && path.endsWith('/maxresdefault.jpg')) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
-      return track ? route.fulfill({ contentType: 'image/svg+xml', body: cover(track, this.coverFill, path.endsWith('/maxresdefault.jpg')) }) : route.fulfill({ status: 404, body: '' });
+      return track ? route.fulfill({ contentType: 'image/svg+xml', body: this.coverSize && !path.endsWith('/maxresdefault.jpg') ? picture(...this.coverSize, '', '#4a6') : cover(track, this.coverFill, path.endsWith('/maxresdefault.jpg')) }) : route.fulfill({ status: 404, body: '' });
     }
     if (url.origin === VIDEO_ORIGIN && path === '/video') {   // the worker's own page, under its other name
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync(ROOT + 'app/video.html', 'utf8') });
