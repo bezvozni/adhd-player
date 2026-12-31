@@ -272,7 +272,9 @@ command is refused, because the repository is public; they write M-numbered card
 - On 2026-12-15 the owner allowed cloud sessions to merge their own PRs once a fresh review has passed and every check
   is green, without asking each time (recorded in #234 `## Отклонения`). A PC agent merges only on the owner's yes for
   that PR. Ask first anyway before a merge that changes the exe shell or the worker in a big way.
-- `main` has no branch protection, so GitHub enforces neither review nor green checks: the merging agent checks both.
+- `main` requires the checks `Playback guard`, `Python unittests`, `Player page contracts (node)` and Visual `Report`
+  to pass (the owner's choice of 2026-12-31, #434); GitHub enforces no review, so the merging agent checks the review
+  and the other checks.
 
 ### A merge to `main` reaches the owner's live player
 
