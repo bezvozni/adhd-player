@@ -1240,18 +1240,26 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   // began for one of those two is never stopped for another (control.first), so a queue whose top flips back and
   // forth cannot keep restarting them; only drop() and stream() end it.
   pump(){
-    if(!HOLD||!LIVE.alive()||this.starting) return;
+    if(!HOLD||!LIVE.alive()||this.starting||this.waitingForStream()) return;
     const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
     if(!next||this.fetching.has(next)) return;
     if(this.fetching.size&&!this.order.slice(0,2).includes(next)) return;
     for(const [id,control] of this.fetching) if(!control.first){ control.abort(); this.fetching.delete(id) }
     if(!this.fetching.size) this.hold(next,this.files.get(next));
   },
-  // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379).
+  // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379). Until it
+  // sounds, no other track is fetched either, and the fetches on their way stop: they took the browser's six
+  // connections and the worker's bandwidth from the one track the listener waits for, and a skip took 2.7 s (#453).
+  // They come again when it sounds ('playing'), fails, or another track is loaded.
   stream(a){
-    for(const [id,file] of this.files) if(file===a){ this.fetching.get(id)?.abort(); this.fetching.delete(id) }
+    for(const control of this.fetching.values()) control.abort();
+    this.fetching.clear();
     a.streaming=true; a.src=a.holdUrl; a.load();
     this.pump();
+  },
+  waitingForStream(){
+    const a=this.audio;
+    return !!a&&a.streaming&&!Number.isFinite(a.soundedAt)&&!a.error&&!a.preloadFailed&&a!==handoff?.audio;
   },
   async hold(id,a){
     const control=new AbortController(); this.fetching.set(id,control);
@@ -1294,7 +1302,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
         stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
-        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now() }
+        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now(); this.pump() }
       });
       a.addEventListener('pause',()=>{
         stallEnded(a,t.videoId,'left');
