@@ -98,7 +98,7 @@ def verify(archive, found):
         if path.endswith(".py") and rules.classify(path) == "worker":
             try:
                 compile(archive.read(info), path, "exec", dont_inherit=True)
-            except (SyntaxError, ValueError) as error:
+            except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
                 raise StageError(f"{path} does not compile: {error}") from None
 
 
@@ -164,6 +164,10 @@ def stage(data, sha, root, disk_usage=shutil.disk_usage, write=_write):
         raise
     for other in base.iterdir():
         if other.name != sha:
+            try:   # the manifest first: a removal that a locked file stops halfway never leaves a stage that counts
+                (other / MANIFEST).unlink()
+            except OSError:
+                pass
             shutil.rmtree(other, ignore_errors=True)
     return folder
 

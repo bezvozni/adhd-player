@@ -13,6 +13,7 @@ import tempfile
 import threading
 import types
 import unittest
+import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -178,9 +179,28 @@ class Source(unittest.TestCase):
         self.addCleanup(setattr, Redirect, "to", "")
         Redirect.to = f"http://localhost:{other}/elsewhere"      # another host name
         source.latest("SECRET", f"http://127.0.0.1:{first}")
-        Redirect.to = f"http://127.0.0.1:{other}/same-host"      # the same host keeps it
+        Redirect.to = f"http://127.0.0.1:{first}/same-origin"    # the same scheme, host and port keep it
         source.latest("SECRET", f"http://127.0.0.1:{first}")
         self.assertEqual(Redirect.seen, [None, "Bearer SECRET"])
+
+    def test_every_redirect_code_drops_the_token_off_its_origin(self):
+        handler = source.TokenStaysHome()
+        for code in (301, 302, 303, 307, 308):
+            for start, target, kept in (("https://api.github.com/x", "https://api.github.com/y", True),
+                                        ("https://api.github.com/x", "https://codeload.github.com/y", False),
+                                        ("https://api.github.com/x", "http://api.github.com/y", False),
+                                        ("https://api.github.com/x", "https://api.github.com:8443/y", False),
+                                        ("https://api.github.com/x", "https://API.github.com:443/y", True)):
+                request = urllib.request.Request(start, headers={"Authorization": "Bearer SECRET"})
+                new = handler.redirect_request(request, None, code, "moved", {}, target)
+                self.assertEqual(new.has_header("Authorization"), kept, (code, target))
+
+    def test_an_answer_that_is_not_a_commit_is_refused(self):
+        for head in ({"sha": SHA + "0"}, [SHA], "text"):
+            with self.subTest(head=head):
+                StandIn.head = head
+                with self.assertRaises(ValueError):
+                    source.latest("", self.base)
 
     def test_a_stand_in_elsewhere_is_never_used(self):
         self.assertEqual(source.api_base({"ADHD_UPDATE_API": "http://example.com"}), source.API)
@@ -259,6 +279,7 @@ class Stage(Folder):
     def test_a_name_that_is_a_file_and_a_folder(self):
         self.refused(zipball(dict(BASE, **{"ui/card.js/x.js": "x\n"})), words="file and a folder")
         self.refused(zipball(dict(BASE, **{"UI/card.js/x.js": "x\n"})), words="file and a folder")
+        self.refused(zipball(dict(BASE, **{"music.py/x.js": "x\n"})), words="file and a folder")
 
     def test_an_unreadable_member_is_a_bad_archive(self):
         original = zipfile.ZipFile.testzip
@@ -270,9 +291,17 @@ class Stage(Folder):
         self.refused(zipball(), words="unreadable")
 
     def test_the_files_a_worker_needs(self):
-        files = dict(BASE)
-        del files["server.py"]
-        self.refused(zipball(files), words="server.py")
+        for name in ("music.py", "updates.py", "server.py", "player.html"):
+            files = dict(BASE)
+            del files[name]
+            self.refused(zipball(files), words=name)
+
+    def test_a_stale_partial_is_cleared_first(self):
+        junk = self.stage_folder() / (SHA + ".partial") / "files" / "junk.py"
+        junk.parent.mkdir(parents=True)
+        junk.write_text("left from a cut-off stage\n", encoding="utf-8")
+        folder = stage.stage(zipball(), SHA, self.root)
+        self.assertFalse((folder / "files" / "junk.py").exists())
 
     def test_worker_code_must_compile(self):
         self.refused(zipball(dict(BASE, **{"volume/flow.py": "def broken(:\n"})), words="volume/flow.py")
@@ -339,6 +368,12 @@ class Plan(Folder):
         folder = stage.stage(zipball(), SHA, self.root)
         result = stage.plan(folder, self.root)
         self.assertEqual((result["writes"], result["deletes"], result["classes"]), ([], ["old.py"], ["worker"]))
+
+    def test_a_file_the_previous_update_brought_that_is_already_gone(self):
+        self.put(BASE)
+        (self.root / ".source-manifest").write_text(json.dumps({"files": sorted(BASE) + ["gone.py"]}), encoding="utf-8")
+        folder = stage.stage(zipball(), SHA, self.root)
+        self.assertEqual((stage.plan(folder, self.root)["deletes"], stage.plan(folder, self.root)["classes"]), ([], []))
 
     def test_a_live_host_change_is_its_own_class(self):
         self.put(BASE)

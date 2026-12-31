@@ -230,9 +230,14 @@ def writable(path):
 def exact_writes(previous_manifest, new_files, current):
     """U8: (writes, deletes). `new_files` and `current` map paths to content hashes, the staged commit's and what the
     disk holds now. Only files whose bytes differ are written; only files in the previous manifest that the new
-    commit no longer has are deleted, never a file the update did not bring; nothing in KEEP either way."""
-    writes = sorted(p for p, h in new_files.items() if current.get(p) != h and writable(p))
-    deletes = sorted(p for p in previous_manifest if p not in new_files and p in current and writable(p))
+    commit no longer has are deleted, never a file the update did not bring; nothing in KEEP either way. Windows
+    folds case: a path the new commit has under another case is never deleted (it is the same file there), and the
+    new name is written, so the disk follows the commit."""
+    folded = {p.casefold(): p for p in new_files}
+    renamed = {folded[p.casefold()] for p in previous_manifest if p not in new_files and p.casefold() in folded}
+    writes = sorted(p for p, h in new_files.items() if (current.get(p) != h or p in renamed) and writable(p))
+    deletes = sorted(p for p in previous_manifest
+                     if p not in new_files and p.casefold() not in folded and p in current and writable(p))
     return writes, deletes
 
 

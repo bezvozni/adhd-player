@@ -182,6 +182,12 @@ class U8U24Writes(unittest.TestCase):
         writes, deletes = r.exact_writes({"state/x"}, {"cache/y": "1"}, {"state/x": "2"})
         self.assertEqual((writes, deletes), ([], []))
 
+    def test_a_rename_that_only_changes_case(self):
+        # Windows sees one file under both names: deleting the old name would delete the new commit's file
+        both = {"ui/Card2.js": "1", "ui/card2.js": "1"}
+        self.assertEqual(r.exact_writes({"ui/Card2.js"}, {"ui/card2.js": "1"}, both), (["ui/card2.js"], []))
+        self.assertEqual(r.exact_writes({"ui/card2.js"}, {"ui/card2.js": "1"}, both), ([], []))
+
     def test_source_sha_last(self):
         self.assertEqual(r.FINISH_ORDER, (".source-manifest", ".source-sha"))
 

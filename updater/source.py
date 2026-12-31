@@ -50,14 +50,21 @@ def read_token(root):
 
 
 class TokenStaysHome(HTTPRedirectHandler):
-    """urllib copies every header to a redirect's target, Authorization included: a redirect to another host goes
-    without it (GitHub's zipball redirects to codeload.github.com, whose address is signed and needs no token)."""
+    """urllib copies every header to a redirect's target, Authorization included: a redirect anywhere but the same
+    scheme, host and port goes without it (GitHub's zipball redirects to codeload.github.com, whose address is signed
+    and needs no token; an https address sent to http would carry it in clear text)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urlparse(newurl).hostname != urlparse(req.full_url).hostname:
+        if new is not None and _origin(newurl) != _origin(req.full_url):
             new.remove_header("Authorization")
         return new
+
+
+def _origin(address):
+    url = urlparse(address)
+    scheme = url.scheme.lower()
+    return scheme, url.hostname, url.port or {"http": 80, "https": 443}.get(scheme)
 
 
 OPENER = build_opener(TokenStaysHome)
@@ -77,6 +84,8 @@ def get(path, token="", base=None, raw=False, opener=None):
 def latest(token="", base=None, opener=None):
     """The full sha of main's newest commit and its first line."""
     head = get(f"commits/{BRANCH}", token, base, opener=opener)
+    if not isinstance(head, dict):
+        raise ValueError("the answer names no commit")
     sha = str(head.get("sha", ""))
     if not SHA.fullmatch(sha):
         raise ValueError("the answer names no commit")
