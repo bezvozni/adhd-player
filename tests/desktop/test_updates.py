@@ -56,12 +56,13 @@ class GitUpdates(unittest.TestCase):
         updates.apply(self.root)            # the title bar's button
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 
-    def test_auto_core_applies_at_the_next_track_boundary(self):
+    def test_auto_core_waits_past_a_track_boundary_and_applies_at_the_start(self):
+        # #368: a skipped track may still sound at its boundary (#318), so an automatic worker update never applies
+        # there; at the player's start, before any page has sounded, it applies at once.
         updates.save_settings({"auto_core": True})
         self.push("music.py", "v2", "faster start")
         updates.check(self.root)
         self.assertTrue(updates.status()["waiting"])
-        self.assertEqual((self.root / "music.py").read_text(), "v1")
         real_thread = updates.threading.Thread
 
         def run_apply_inline(*args, **kwargs):
@@ -72,12 +73,19 @@ class GitUpdates(unittest.TestCase):
             return real_thread(*args, **kwargs)
         with mock.patch.object(updates.threading, "Thread", side_effect=run_apply_inline):
             updates.track_boundary(self.root)
+        self.assertEqual((self.root / "music.py").read_text(), "v1")
+        self.assertTrue(updates.status()["waiting"], "the boundary does not drop the automatic update either")
+        with mock.patch.dict(updates._clock, started=time.time() - updates.BOOT_GRACE), \
+             mock.patch.object(page_bus, "_sounded", [False]):
+            updates.after_silence(self.root)
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 
-    def test_track_boundary_is_reported_for_the_exe_swap(self):
-        before = updates.status()["boundary_at"]
+    def test_a_track_boundary_is_no_longer_stamped_for_the_exe_swap(self):
+        # The exe swapped itself at each new boundary_at; a boundary is not a safe moment any more (#368), so the
+        # automatic exe swap waits for reported pauses (stage 4 of #330).
+        updates._state["boundary_at"] = 0.0
         updates.track_boundary(self.root)
-        self.assertGreater(updates.status()["boundary_at"], before)
+        self.assertEqual(updates.status()["boundary_at"], 0.0)
 
     def test_auto_web_off_leaves_the_page_alone(self):
         updates.save_settings({"auto_web": False})
@@ -202,11 +210,9 @@ class TokenUpdates(unittest.TestCase):
         self.assertTrue(self.restarted.wait(5))
 
 
-class PressWhileMusicPlays(unittest.TestCase):
-    """Issue #108: "Обновить сейчас" for an update that restarts the worker never cuts a track short (dev/SPEC.md H9).
-    While a page plays, nothing is downloaded, written or restarted until the track ends, and then all of it, as
-    auto_core does: writing first would serve the new page from the old worker for the rest of the track (#109).
-    api() stands in for GitHub and write_tree() for the disk; page_bus runs on a clock of its own."""
+class TokenHarness(unittest.TestCase):
+    """A token folder one worker commit behind. api() stands in for GitHub and write_tree() for the disk; page_bus
+    and the update loop run on a clock of their own (self.now)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -232,7 +238,12 @@ class PressWhileMusicPlays(unittest.TestCase):
                    mock.patch.object(updates, "restart_worker", side_effect=lambda *a: self.done.append("restart")),
                    mock.patch.object(updates.threading, "Thread", side_effect=inline),
                    mock.patch.object(page_bus, "time", mock.Mock(time=lambda: self.now)),
-                   mock.patch.dict(page_bus._heard, {}, clear=True)]
+                   mock.patch.object(updates, "time", mock.Mock(time=lambda: self.now, sleep=time.sleep)),
+                   mock.patch.dict(page_bus._heard, {}, clear=True),
+                   mock.patch.dict(page_bus._seen, {}, clear=True),
+                   mock.patch.object(page_bus, "_sounded", [False]),
+                   mock.patch.object(page_bus, "_key", [0.0]),
+                   mock.patch.dict(updates._clock, started=None, awake=None, looked=None)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         # The last check found a commit that changes the worker's Python: the button restarts the worker.
@@ -266,6 +277,12 @@ class PressWhileMusicPlays(unittest.TestCase):
 
     def written(self):
         return (self.root / ".source-sha").is_file()
+
+
+class PressWhileMusicPlays(TokenHarness):
+    """Issue #108: "Обновить сейчас" for an update that restarts the worker never cuts a track short (dev/SPEC.md H9).
+    While a page plays, nothing is downloaded, written or restarted until the track ends, and then all of it: writing
+    first would serve the new page from the old worker for the rest of the track (#109)."""
 
     def test_a_press_while_a_page_plays_waits_for_the_end_of_the_track(self):
         self.assertFalse(updates.settings()["auto_core"])   # the default: the button is the only way in
@@ -345,9 +362,189 @@ class PressWhileMusicPlays(unittest.TestCase):
             with self.assertRaises(Stop):
                 updates.watch(self.root)
         looks = updates.EVERY // updates.LOOK
-        self.assertEqual(calls, ["check"] + ["look"] * looks + ["check"] + ["look"])
-        self.assertEqual(sleeps, [20] + [updates.LOOK] * (looks + 2))
+        # The first check runs at once, and its update may apply at once (the player's start, #368).
+        self.assertEqual(calls, ["check", "look"] + ["look"] * looks + ["check", "look"] + ["look"] * 2)
+        self.assertEqual(sleeps, [updates.LOOK] * (looks + 3))
         self.assertLessEqual(updates.LOOK, 15, "a stopped player gets its pressed update within about a minute")
+
+
+class AutoCoreMoments(TokenHarness):
+    """#368: an automatic worker update (auto_core) applies at the player's start, before any page has reported sound,
+    or at a quiet moment; never at a track change. The update loop's start is self.start."""
+
+    def setUp(self):
+        super().setUp()
+        updates.save_settings({"auto_core": True})
+        updates._state.update(waiting=True)   # what auto() leaves after a check found this worker commit
+        self.start = self.now
+        updates._clock.update(started=self.start, awake=self.start, looked=self.start)   # as watch() leaves it
+
+    def look(self, after=updates.LOOK):
+        """The update loop's look, `after` seconds after the last one."""
+        self.now += after
+        updates.after_silence(self.root)
+
+    def poll(self, pid="page", playing=True):
+        """GET /api/cmd?pid=..&playing=1: the page polls for keys and says whether its music sounds."""
+        if playing:
+            page_bus.sounding(pid)
+        with page_bus._lock:
+            page_bus._seen[pid] = self.now
+
+    def test_a_track_end_never_applies_it(self):
+        self.poll()
+        for kind in ("end", "early", "alt_x"):
+            updates.track_boundary(self.root)
+        self.assertEqual(self.done, [])
+        self.assertTrue(updates.status()["waiting"])
+
+    def test_at_the_start_it_applies_once_the_worker_has_been_up_a_few_seconds(self):
+        self.now += updates.BOOT_GRACE - 1
+        updates.after_silence(self.root)   # right after the first check: a page playing on may not have polled yet
+        self.assertEqual(self.done, [])
+        self.now += 1
+        updates.after_silence(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+        self.assertEqual(updates.status()["waiting"], False)
+
+    def test_at_the_start_an_open_silent_page_does_not_stop_it(self):
+        self.poll(playing=False)           # the window is open and its first track has not started yet
+        self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_page_that_sounded_ends_the_start(self):
+        self.poll()                        # the page kept playing across a worker restart, or started its track
+        self.look()
+        self.assertEqual(self.done, [])
+        page_bus.forget("page")            # even once that page is gone, the start is over
+        self.look()
+        self.assertEqual(self.done, [])
+        self.assertTrue(updates.status()["waiting"])
+
+    def test_a_page_that_starts_to_sound_during_the_download_stops_the_write(self):
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if raw:
+                self.poll()                # the first track starts while the zip downloads
+            return out
+        updates.api.side_effect = github
+        self.look()
+        self.assertEqual(self.done, ["download"], "nothing is written or restarted")
+        self.assertFalse(self.written())
+        s = updates.status()
+        self.assertEqual((s["waiting"], s["busy"], s["behind"]), (True, "", 1))
+
+    def test_the_start_ends_after_its_window(self):
+        self.now += updates.BOOT_WINDOW
+        self.poll(playing=False)
+        self.look(0)
+        self.assertEqual(self.done, [], "later only a quiet moment applies it, and the page has never said it is silent")
+
+    def quiet_minute(self):
+        """The page played, then the listener paused: it keeps polling without playing=1."""
+        self.poll()
+        self.look()                        # the start is over: the page sounded
+        self.assertEqual(self.done, [])
+        for _ in range(updates.QUIET_FOR // updates.LOOK + 1):
+            self.poll(playing=False)
+            self.look()
+
+    def test_a_quiet_minute_applies_it(self):
+        self.quiet_minute()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_music_that_goes_on_never_applies_it(self):
+        self.poll()
+        for _ in range(3 * updates.QUIET_FOR // updates.LOOK):
+            self.poll()
+            self.look()
+        self.assertEqual(self.done, [])
+
+    def test_a_key_command_postpones_the_quiet_moment(self):
+        self.poll()
+        self.look()
+        for _ in range(updates.QUIET_FOR // updates.LOOK - 2):
+            self.poll(playing=False)
+            self.look()
+        self.now += 5
+        page_bus.key_command()             # e.g. a tap on the volume key right before the moment
+        self.poll(playing=False)
+        self.look(5)                       # a minute after the last sound: quiet but for the key
+        self.assertEqual(self.done, [])
+        self.poll(playing=False)
+        self.look(updates.KEY_QUIET)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_page_that_never_said_it_sounds_blocks_the_quiet_moment(self):
+        self.poll()
+        self.look()
+        for _ in range(2 * updates.QUIET_FOR // updates.LOOK):
+            self.poll(playing=False)
+            self.poll("older page", playing=False)   # an older page, or one that cannot say: it may be playing
+            self.look()
+        self.assertEqual(self.done, [])
+        page_bus.forget("older page")
+        self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_page_whose_last_poll_is_old_blocks_the_quiet_moment(self):
+        self.poll()
+        while self.now < self.start + updates.QUIET_FOR:
+            if self.now == self.start + updates.QUIET_FOR - updates.POLL_FRESH:
+                self.poll(playing=False)   # its last poll for a while: a hung poll, or a page about to close
+            self.look()
+        # A minute after the last sound its last poll is POLL_FRESH old, and it is not yet closed.
+        self.assertLess(updates.POLL_FRESH, page_bus.SEEN_FOR)
+        self.assertEqual(self.done, [])
+        self.now += 5
+        self.poll(playing=False)
+        self.look(5)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_no_page_open_is_quiet_once_the_worker_has_watched_a_minute(self):
+        self.poll()
+        page_bus.forget("page")            # the window closed
+        self.look()
+        self.assertEqual(self.done, [])
+        for _ in range(updates.QUIET_FOR // updates.LOOK - 1):
+            self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_sleep_starts_the_quiet_clock_again(self):
+        self.poll()
+        self.look()
+        for _ in range(3):
+            self.poll(playing=False)
+            self.look()
+        self.look(3600)                    # the computer slept: the page's report is old, not a pause
+        self.poll(playing=False)
+        self.assertEqual(self.done, [])
+        for _ in range(updates.QUIET_FOR // updates.LOOK - 1):
+            self.poll(playing=False)
+            self.look()
+        self.assertEqual(self.done, [], "a minute of awake time has not passed yet")
+        self.poll(playing=False)
+        self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_every_key_command_is_noted_volume_commands_too(self):
+        import server
+        handler = mock.Mock()
+        for owner, cmd in ((None, "skip"), (mock.Mock(command=lambda parsed: (200, {"ok": True})), "volup")):
+            with self.subTest(cmd), mock.patch.object(server.volume_owner, "running", return_value=owner), \
+                 mock.patch.object(page_bus, "send", return_value=True):
+                page_bus._key[0] = 0.0
+                self.now += 1
+                server.post_cmd(handler, {"cmd": cmd})
+                self.assertEqual(page_bus.last_key(), self.now)
+
+    def test_auto_core_off_waits_for_the_button(self):
+        updates.save_settings({"auto_core": False})
+        self.look()
+        self.quiet_minute()
+        self.assertEqual(self.done, [])
 
 
 class Classify(unittest.TestCase):

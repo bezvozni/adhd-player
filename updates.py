@@ -15,9 +15,12 @@ After an update the worker restarts itself (a detached helper waits for its lock
 player.html changes reach the open page by themselves (live UI, /api/ui-version). When the update changed the exe's
 package lock, that helper installs the packages before the worker starts (sync_packages).
 
-Updates never interrupt a track (dev/SPEC.md H9). The button ("Обновить сейчас", action apply) for an update that
-restarts the worker waits, while music plays, for the next track boundary, and then downloads, writes and restarts
-in one go (issue #108); with no music for a minute it applies at once.
+Updates never interrupt a track (dev/SPEC.md H9). An automatic update that restarts the worker (auto_core) applies at
+the player's start, before any page has reported sound to this worker (boot), or at a quiet moment (quiet(): nothing
+has played for a minute and every open page can say so); never at a track change (#368, the update module plan in
+#330). The button ("Обновить сейчас", action apply) for such an update waits, while music plays, for the next track
+boundary, and then downloads, writes and restarts in one go (issue #108); with no music for a minute it applies at
+once.
 
   GET  /api/update             {mode, current, latest, behind, subjects, error, checked, busy, waiting, pressed}
   POST /api/update {action: check|apply}
@@ -32,23 +35,34 @@ HERE = Path(__file__).resolve().parent
 REPO = "bezvozni/adhd-player"
 BRANCH = "main"
 EVERY = 600            # seconds between checks
-LOOK = 10              # seconds between looks whether a pressed update may apply because the music has stopped
+LOOK = 10              # seconds between looks whether a waiting update may apply because the music has stopped
+BOOT_GRACE = 8         # a page that kept playing across a worker restart polls again within this (it retries every 3 s)
+BOOT_WINDOW = 180      # a worker update found this early, before any page has reported sound, applies at once
+QUIET_FOR = 60         # quiet: no sound reported, and the worker awake and watching, for this many seconds
+KEY_QUIET = 10         # quiet: no key command for this many seconds
+POLL_FRESH = 30        # quiet: every open page has polled within this (it polls at least every 25 s)
+SLEPT = 3              # a look this much later than LOOK means the computer slept: the quiet clock starts again
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Never written by a token update, even if a future main ever held them.
 KEEP = ("cache/", "auth/", "state/", "library/", "browser/", "runtime/", "webview/", "models/", ".git/")
 
 _lock = threading.Lock()
-# waiting: an update is to apply at the next track boundary; pressed: because the listener pressed the button.
+# waiting: an update is to apply at its next moment (after_silence; a press also at the next track boundary);
+# pressed: because the listener pressed the button.
 _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0, "subjects": [], "files": [],
           "restart": False, "error": "", "checked": 0, "busy": "", "waiting": False, "pressed": False, "boundary_at": 0.0}
+# started: when the update loop began (about the worker's start); awake: since when it has looked every LOOK seconds
+# with no gap (a sleep starts it again); looked: its last look.
+_clock = {"started": None, "awake": None, "looked": None}
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
 #   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
 #              no restart, the open page swaps itself in place.
-#   auto_core  also apply commits that change the worker's Python; the worker restarts between tracks
-#              (right after a track ends or is skipped), never in the middle of one.
-#   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs), right after a track
-#              boundary, which the shell reads here as boundary_at.
+#   auto_core  also apply commits that change the worker's Python; the worker restarts at the player's start or at a
+#              quiet moment (#368), never in the middle of a track and never at a track change.
+#   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs) when the worker
+#              stamps boundary_at. Since #368 nothing stamps it: the automatic exe swap waits for reported pauses
+#              (stage 4 of #330) and the exe batch (stage 6); the tray's manual exe update still works.
 DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False}
 SETTINGS = HERE / "state" / "update-settings.json"
 
@@ -164,10 +178,17 @@ def check_token(root):
             "subjects": subjects, "files": files}
 
 
-def apply_token(root, sha):
-    """Write the commit the check saw, not whatever main is now: a newer main gets its own check and restart decision."""
+class Deferred(Exception):
+    """The moment passed while the update downloaded (a page started to sound): nothing was written."""
+
+
+def apply_token(root, sha, still=None):
+    """Write the commit the check saw, not whatever main is now: a newer main gets its own check and restart decision.
+    still: asked after the download, right before the first write; False stops with Deferred and writes nothing."""
     token = token_file(root).read_text(encoding="utf-8-sig").strip()
     archive = zipfile.ZipFile(io.BytesIO(api(f"zipball/{sha}", token, raw=True)))
+    if still is not None and not still():
+        raise Deferred
     write_tree(archive, root)
     (root / ".source-sha").write_text(sha, encoding="utf-8")
 
@@ -234,34 +255,88 @@ def auto(root=HERE):
             go = s["auto_web"]
         else:
             go = False
-            _state["waiting"] = s["auto_core"] or _state["pressed"]   # applied by track_boundary()
+            _state["waiting"] = s["auto_core"] or _state["pressed"]   # applied by after_silence(), a press also by track_boundary()
     if go:
         apply_now(root, restart=False)
 
 
 def track_boundary(root=HERE):
-    """Called by the player when a track ends or is skipped: the moment a worker restart interrupts nothing."""
-    with _lock:
-        _state["boundary_at"] = time.time()
-        ready = _state["waiting"] and not _state["busy"]
-        pressed = _state["pressed"]
-        if ready or not pressed:   # a press waits on through a check that runs right now
-            _state.update(waiting=False, pressed=False)
-    if ready and (pressed or settings()["auto_core"]):
-        threading.Thread(target=apply_now, args=(root,), daemon=True).start()
-
-
-def after_silence(root=HERE):
-    """A pressed update does not wait for ever: once no page has sounded for page_bus.PLAYED_FOR seconds (the listener
-    paused, or closed the window), it applies. The update loop calls this every LOOK seconds."""
-    if page_bus.playing():
-        return
+    """Called by the player when a track ends or is skipped. Only a press of the button waits for this moment (#108,
+    #325); an automatic update never applies here, because a skipped track may still sound (#318), and the boundary is
+    no longer stamped for the exe's swap (#368)."""
     with _lock:
         ready = _state["waiting"] and _state["pressed"] and not _state["busy"]
         if ready:
             _state.update(waiting=False, pressed=False)
     if ready:
-        apply_now(root)
+        threading.Thread(target=apply_now, args=(root,), daemon=True).start()
+
+
+def _look(now):
+    """One look of the update loop: a look much later than LOOK means the computer slept, and the page's last report
+    is stale rather than a pause, so the quiet clock starts again."""
+    if _clock["awake"] is None or _clock["looked"] is None or now - _clock["looked"] > LOOK + SLEPT:
+        _clock["awake"] = now
+    _clock["looked"] = now
+
+
+def booting(now=None):
+    """The player's start: the update loop began less than BOOT_WINDOW ago and no page has reported sound to this
+    worker yet. A worker update applied now delays the first sound by one worker start and cuts nothing."""
+    now = time.time() if now is None else now
+    started = _clock["started"]
+    return started is not None and now - started < BOOT_WINDOW and not page_bus.ever_sounded()
+
+
+def boot_ready(now=None):
+    """booting(), and the worker has been up BOOT_GRACE seconds, so a page that kept playing across a restart has
+    polled again and said so."""
+    now = time.time() if now is None else now
+    return booting(now) and now - _clock["started"] >= BOOT_GRACE
+
+
+def quiet(now=None):
+    """A moment a worker restart interrupts nothing, fail-safe: no page has reported sound for QUIET_FOR seconds of
+    awake time, the worker has watched for QUIET_FOR seconds, no key command for KEY_QUIET seconds, and every open page
+    can say it is silent (it has reported sound once to this worker and polled within POLL_FRESH seconds). With no
+    page open it is quiet; any open page that has never reported sound blocks it."""
+    now = time.time() if now is None else now
+    started, awake = _clock["started"], _clock["awake"]
+    if started is None or awake is None or now - started < QUIET_FOR or now - awake < QUIET_FOR:
+        return False
+    if page_bus.playing() or now - page_bus.last_key() < KEY_QUIET:
+        return False
+    return all(reported and polled < POLL_FRESH for polled, reported in page_bus.open_pages())
+
+
+def after_silence(root=HERE):
+    """The update loop calls this every LOOK seconds. A pressed update applies once no page has sounded for
+    page_bus.PLAYED_FOR seconds (the listener paused, or closed the window). An automatic worker update (auto_core)
+    applies at the player's start (boot_ready) or at a quiet moment (quiet)."""
+    now = time.time()
+    _look(now)
+    with _lock:
+        waiting, pressed, busy = _state["waiting"], _state["pressed"], _state["busy"]
+    if not waiting or busy:
+        return
+    if pressed:
+        if page_bus.playing():
+            return
+        still = None
+    elif not settings()["auto_core"]:
+        return
+    elif boot_ready(now):
+        still = booting   # a page that starts to sound while the update downloads stops it before the write
+    elif quiet(now):
+        still = quiet
+    else:
+        return
+    with _lock:
+        ready = _state["waiting"] and _state["pressed"] == pressed and not _state["busy"]
+        if ready:
+            _state.update(waiting=False, pressed=False)
+    if ready:
+        apply_now(root, still=still)
 
 
 def apply(root=HERE):
@@ -283,9 +358,10 @@ def apply(root=HERE):
     return apply_now(root)
 
 
-def apply_now(root=HERE, restart=None):
+def apply_now(root=HERE, restart=None, still=None):
     """Download, write and, when needed, restart, now. restart None: restart the worker only when the update changes
-    code it runs. Its callers come after a check: apply() makes sure of one in a token folder."""
+    code it runs. Its callers come after a check: apply() makes sure of one in a token folder. still: asked right
+    before the first write; False leaves everything as it was and the update waiting for the next moment."""
     with _lock:
         busy = _state["busy"]
         if not busy:
@@ -296,12 +372,19 @@ def apply_now(root=HERE, restart=None):
     try:
         m = mode(root)
         if m == "git":
+            if still is not None and not still():
+                raise Deferred
             apply_git(root)
         elif m == "token":
-            apply_token(root, sha)
+            apply_token(root, sha, still)
         else:
             raise RuntimeError("no github-token.txt")
         _log(f"updated to {BRANCH} ({m})")
+    except Deferred:
+        with _lock:
+            _state.update(busy="", waiting=True)
+        _log("update waits: music started before it was written")
+        return status()
     except Exception as e:
         with _lock:
             _state.update(error=f"{type(e).__name__}: {e}"[:200], busy="")
@@ -363,12 +446,13 @@ def restart_worker(root=HERE):
 
 
 def watch(root=HERE):
-    """Worker thread: check at start and every EVERY seconds; in between, every LOOK seconds, apply a pressed update
-    once the music has stopped (after_silence)."""
+    """Worker thread: check at once (the player's start, #368) and every EVERY seconds; in between, every LOOK seconds,
+    apply a waiting update when its moment has come (after_silence)."""
     def loop():
-        time.sleep(20)
+        _clock.update(started=time.time(), awake=None, looked=None)
         while True:
             check(root)
+            after_silence(root)
             for _ in range(EVERY // LOOK):
                 time.sleep(LOOK)
                 after_silence(root)

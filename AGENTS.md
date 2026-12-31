@@ -283,11 +283,13 @@ command is refused, because the repository is public; they write M-numbered card
   (`needs_restart()`: `player.html`, `ui/`, `app/`, docs, `dev/`, tests, `.github`, `experiments/`, this file),
   `auto_web`, on by default, applies it and the open page swaps itself in place. Once any pending commit needs a
   restart (worker Python, `.json`/`.txt`, `rules/`, `sources/`, `platforms/`, `desktop/`), nothing applies by itself,
-  later page commits included, unless `auto_core` is on; it then applies everything between tracks. `auto_core` and
-  `auto_exe` are off by default; the owner's own settings live on the PC.
+  later page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a
+  quiet minute, never at a track change (#368). `auto_core` and `auto_exe` are off by default; the owner turned all
+  three on (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
-  comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest, and every running exe with
-  `auto_exe` on swaps itself to it between tracks. Hand-made `exe-v*` releases use `--latest=false`, and the exe
+  comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Running exes swap to it
+  only from the tray's manual exe update until the exe batch of #330: the automatic swap waited for track boundaries,
+  which the worker no longer reports (#368). Hand-made `exe-v*` releases use `--latest=false`, and the exe
   ignores them.
 - So merge only reviewed, green PRs, and merge them in bursts so the player updates rarely. In a burst most Visual
   and Windows exe runs on `main` show "cancelled"; read the run of the last commit.
