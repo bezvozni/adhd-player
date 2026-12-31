@@ -4047,8 +4047,9 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   await named.run('eventDelivery');
   assert.deepEqual(named.kinds(),['early:a','start:b'],'One skip, one start');
 
-  // (2b) More skips while the named track has not sounded add nothing: that track, shown as the next one, is not dropped
-  // unheard (H1), and the track left plays on. A quick double tap of right Ctrl brings nothing back either.
+  // (2b) More skips while the named track has not sounded do not drop it: that track, shown as the next one, is not
+  // left unheard (H1), and the track left plays on. A quick double tap of right Ctrl keeps nothing and brings nothing
+  // back.
   const again=page(); await again.start();
   again.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle();
   again.run("command({cmd:'next'}); nextTrack('early')"); await settle();
@@ -4062,6 +4063,62 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   await again.run('eventDelivery');
   assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',true,'Song b']);
   assert.deepEqual(again.kinds(),['early:a','start:b'],'Only the first skip is reported, and the named track plays');
+  again.tick(1000); await settle(); await again.run('eventDelivery');
+  assert.deepEqual([again.run('cur.videoId'),again.kinds()],['b',['early:a','start:b']],'The double tap kept no skip');
+
+  // (2c) A press while the named track has not sounded is not lost (#479): once that track sounds, the press skips it.
+  // Two presses 0.8 s apart that reach the page together, the earlier one second, are two skips (#445).
+  const later=page(); await later.start();
+  later.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at:at+800,got:at+900}); altx({at,got:at+900})");
+  await settle();
+  assert.deepEqual([later.run('cur.videoId'),later.run('left.paused'),later.run('laterSkips.length')],['b',false,1],
+    'The second press waits for the named track, and the track left plays on');
+  assert.deepEqual(later.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later"]',
+    'and the worker log says so');
+  later.tick(300); await settle();
+  assert.equal(later.run('cur.videoId'),'b','A kept press does nothing before the named track sounds');
+  later.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  assert.equal(later.text('title'),'Song b','The named track sounds and comes on show');
+  later.tick(1); await settle(); later.tick(300); await settle(); await later.run('eventDelivery');
+  assert.deepEqual([later.run('cur.videoId'),later.run('laterSkips.length')],['c',0],'then the kept press skips it');
+  assert.deepEqual(later.kinds().slice(0,3),['early:a','start:b','early:b'],'The named track was heard, then left');
+  assert.deepEqual(later.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later","skip"]');
+  // A press kept longer than LATER_SKIP_MS is dropped, and a pause drops the kept presses.
+  const stale=page(); await stale.start();
+  stale.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  stale.tick(31000); stale.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  stale.tick(1); await settle();
+  assert.deepEqual([stale.run('cur.videoId'),stale.run('laterSkips.length')],['b',0],'A press kept for over 30 s is dropped');
+  // A quick second tap takes a kept press back, by the press times: with neither track held, two presses 0.8 s apart
+  // and a third 0.1 s after the second skip the named track once, and the next track plays on.
+  const taken=page(); await taken.start();
+  taken.run("var left=X.audio; silentFile('b'); silentFile('c'); var at=Date.now(); altx({at,got:at}); "+
+    "altx({at:at+800,got:at+800}); altx({at:at+900,got:at+900})"); await settle();
+  assert.equal(taken.run('laterSkips.length'),0,'The quick second tap takes the kept press back');
+  assert.deepEqual(taken.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later","restore"]');
+  taken.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  taken.tick(1); await settle(); taken.tick(300); await settle();
+  assert.equal(taken.run('cur.videoId'),'b','and the named track plays on');
+  // Two kept presses 0.8 s apart that reach the page together are two presses (#445), not a press and its take-back.
+  const both=page(); await both.start();
+  both.run("var left=X.audio; silentFile('b'); silentFile('c'); var at=Date.now(); altx({at,got:at+1700}); "+
+    "altx({at:at+800,got:at+1700}); altx({at:at+1600,got:at+1700})"); await settle();
+  assert.deepEqual([both.run('laterSkips.length'),both.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))")],
+    [2,'["skip","later","later"]'],'Two kept presses 0.8 s apart stay two');
+  // A page swapped in place keeps a kept press. Today a swap waits while the skip's transition is open, which lasts
+  // until the named track sounds; the hand-over keeps the press should that wait ever end sooner.
+  const swapped=page(); await swapped.start();
+  swapped.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  await swapped.runOut('left');
+  assert.deepEqual([swapped.run('!!handoff'),swapped.run('laterSkips.length')],[false,1]);
+  assert.equal(swapped.run('LIVE.handover()'),null,'The swap waits for the open transition');
+  swapped.run('cancelAltxTransition(); var handed=LIVE.handover(); poll=async()=>{}; laterSkips.length=0; liveAdopt(handed)');
+  assert.equal(swapped.run('laterSkips.length'),1,'A swapped page keeps the kept press');
+  const stopped=page(); await stopped.start();
+  stopped.run("silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  assert.equal(stopped.run('laterSkips.length'),1);
+  stopped.run('emergencyPause()'); await settle();
+  assert.equal(stopped.run('laterSkips.length'),0,'A pause drops the kept presses');
 
   // (3) The give-up of issue #98 applies to the named track while the track left plays on.
   const stuck=page(); await stuck.start();

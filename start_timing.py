@@ -40,9 +40,11 @@ STALL_ENDINGS = ("playing", "left")
 STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
 
 # A skip key command the page got (issue #445): one record per `altx`, with kind 'key'. did: what the page did with it,
-# 'skip', 'restore' (a second tap under 200 ms after the first, by the press times), 'waiting' (ignored: a skip still
-# waits for its next track to sound), 'paused' (ignored: the emergency pause) or 'empty' (ignored: no track).
-KEY_DID = ("skip", "restore", "waiting", "paused", "empty")
+# 'skip', 'restore' (a second tap under 200 ms after the first, by the press times), 'later' (kept while a skip still
+# waits for its next track to sound; it skips that track once it sounds, with a 'skip' line of its own, #479),
+# 'paused' (ignored: the emergency pause) or 'empty' (ignored: no track). 'waiting' (ignored while a skip waited) comes
+# only from a page before #479.
+KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty")
 KEY_LINE = ("cmd", "did", "to_worker_ms", "to_page_ms", "gap_ms", "up_s", "v")
 
 _notes = collections.deque(maxlen=128)   # the worker's latest /api/next and /api/audio answers
