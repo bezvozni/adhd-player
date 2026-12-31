@@ -28,7 +28,7 @@ class GitUpdates(unittest.TestCase):
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
                    mock.patch.object(updates, "restart_worker", lambda *a, **k: None),
                    mock.patch.dict(page_bus._heard, {}, clear=True),   # no page plays: the button applies at once
-                   mock.patch.dict(updates._page, held=False, snap=None)]
+                   mock.patch.dict(updates._page, held=False, snap=None, since=0.0)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
@@ -116,6 +116,28 @@ class GitUpdates(unittest.TestCase):
         self.assertIn("not main", updates.status()["error"])
         self.assertTrue(updates.page_held(), "only the restart ends a hold an earlier apply took")
 
+    def test_aggressive_updates_apply_a_page_with_auto_web_off(self):
+        updates.save_settings({"auto_web": False, "aggressive": True})
+        self.push("player.html", "v2", "new look")
+        updates.check(self.root)
+        self.assertEqual((self.root / "player.html").read_text(), "v2")
+
+    def test_the_versions_say_what_the_page_and_the_worker_run(self):
+        updates._loaded.update(sha="aaaaaaa", at=100.0)
+        self.addCleanup(updates._loaded.update, sha="", at=0.0)
+        self.push("player.html", "v2", "new look")
+        updates.check(self.root)
+        page = updates.status()["versions"]["page"]
+        new = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=self.root, capture_output=True, text=True,
+                             check=True).stdout.strip()
+        self.assertEqual(page["sha"], new)
+        self.assertGreater(page["at"], 100.0, "the page changed after the worker started")
+        self.assertEqual(updates.status()["versions"]["worker"], {"sha": "aaaaaaa", "at": 100.0})
+        self.push("music.py", "v2", "faster start")
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        self.assertEqual(updates.status()["versions"]["page"], page, "held: the page still runs the files it had")
+
     def test_worker_change_waits_for_the_button_by_default(self):
         self.push("music.py", "v2", "faster start")
         s = updates.check(self.root)
@@ -192,7 +214,7 @@ class GitUpdates(unittest.TestCase):
         self.push("player.html", "v2", "new look")
         self.assertEqual(updates.check(self.root)["behind"], 1)
         self.assertEqual((self.root / "player.html").read_text(), "v1")
-        self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": False, "auto_exe": False})
+        self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": False, "auto_exe": False, "aggressive": False})
 
     def test_a_busy_update_still_answers_with_the_settings(self):
         # The exe keeps the POST reply as its update state: without "settings" its menu shows every box unchecked.
@@ -202,7 +224,7 @@ class GitUpdates(unittest.TestCase):
         for action, reply in (("check", updates.check(self.root)), ("apply", updates.apply(self.root))):
             with self.subTest(action):
                 self.assertEqual(reply["busy"], "check")
-                self.assertEqual(reply["settings"], {"auto_web": True, "auto_core": True, "auto_exe": False})
+                self.assertEqual(reply["settings"], {"auto_web": True, "auto_core": True, "auto_exe": False, "aggressive": False})
                 self.assertNotIn("files", reply)
 
 
@@ -232,7 +254,7 @@ class TokenUpdates(unittest.TestCase):
                    mock.patch.object(updates, "_log"),
                    mock.patch.object(updates, "api", side_effect=self.github),
                    mock.patch.dict(page_bus._heard, {}, clear=True),   # no page plays: the button applies at once
-                   mock.patch.dict(updates._page, held=False, snap=None)]
+                   mock.patch.dict(updates._page, held=False, snap=None, since=0.0)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         fresh = dict(latest="", latest_sha="", behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
@@ -444,7 +466,7 @@ class TokenHarness(unittest.TestCase):
                    mock.patch.object(page_bus, "_sounded", [False]),
                    mock.patch.object(page_bus, "_key", [0.0]),
                    mock.patch.dict(updates._clock, started=None, awake=None, looked=None),
-                   mock.patch.dict(updates._page, held=False, snap=None)]
+                   mock.patch.dict(updates._page, held=False, snap=None, since=0.0)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         # The last check found a commit that changes the worker's Python: the button restarts the worker.
@@ -568,6 +590,25 @@ class PressWhileMusicPlays(TokenHarness):
         self.assertEqual(calls, ["check", "look"] + ["look"] * looks + ["check", "look"] + ["look"] * 2)
         self.assertEqual(sleeps, [updates.LOOK] * (looks + 3))
         self.assertLessEqual(updates.LOOK, 15, "a stopped player gets its pressed update within about a minute")
+
+    def test_with_aggressive_updates_the_loop_checks_every_minute(self):
+        updates.save_settings({"aggressive": True})
+        calls, sleeps = [], []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) > 2 * (updates.AGGRESSIVE_EVERY // updates.LOOK):
+                raise Stop
+        with mock.patch.object(updates, "time", mock.Mock(sleep=sleep, time=time.time)), \
+             mock.patch.object(updates, "check", side_effect=lambda root: calls.append("check")), \
+             mock.patch.object(updates, "after_silence", side_effect=lambda root: calls.append("look")):
+            with self.assertRaises(Stop):
+                updates.watch(self.root)
+        looks = updates.AGGRESSIVE_EVERY // updates.LOOK
+        self.assertEqual(calls, (["check", "look"] + ["look"] * looks) * 2 + ["check", "look"])
 
     def test_a_failed_first_check_runs_again_while_the_player_starts(self):
         # No network yet at the start: the check runs again at each look during BOOT_WINDOW, not EVERY seconds later.
@@ -828,6 +869,72 @@ class AutoCoreMoments(TokenHarness):
         updates.save_settings({"auto_core": False})
         self.look()
         self.quiet_minute()
+        self.assertEqual(self.done, [])
+
+
+class AggressiveUpdates(TokenHarness):
+    """#444: with the tray's «Агрессивные обновления» on, every update applies as soon as it is seen, mid-track too."""
+
+    def setUp(self):
+        super().setUp()
+        updates.save_settings({"auto_core": False, "aggressive": True})
+        updates._state.update(waiting=True)   # what auto() leaves after a check found this worker commit
+        self.start = self.now
+        updates._clock.update(started=self.start, awake=self.start, looked=self.start)   # as watch() leaves it
+
+    look = AutoCoreMoments.look
+    poll = AutoCoreMoments.poll
+
+    def test_a_worker_update_applies_at_once_while_music_plays(self):
+        updates._state.update(self.fresh)
+        self.poll()
+        updates.check(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_waiting_worker_update_applies_at_the_next_look_once_switched_on(self):
+        updates.save_settings({"aggressive": False})
+        self.poll()
+        self.look()
+        self.assertEqual(self.done, [], "off: it waits for the start or a quiet minute")
+        updates.save_settings({"aggressive": True})
+        self.poll()
+        self.look()
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_press_while_music_plays_applies_at_once(self):
+        updates._state.update(self.fresh)
+        self.poll()
+        updates.apply(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+
+    def test_a_restart_that_failed_is_retried_mid_track_after_its_back_off(self):
+        starts = []
+
+        def restart_worker(*a):
+            starts.append(self.now)
+            if len(starts) == 1:
+                raise OSError("no python")
+        updates.restart_worker.side_effect = restart_worker
+        self.poll()
+        self.look()
+        self.assertEqual(len(starts), 1)
+        self.assertTrue(updates.status()["restart_due"])
+        self.poll()
+        self.look(updates.RETRY_FIRST - updates.LOOK - 1)
+        self.assertEqual(len(starts), 1, "the back-off still holds")
+        self.poll()
+        self.look(updates.LOOK + 1)
+        self.assertEqual(len(starts), 2, "no need to wait for silence")
+
+    def test_off_nothing_applies_mid_track(self):
+        updates.save_settings({"aggressive": False})
+        updates._state.update(self.fresh)
+        self.poll()
+        updates.check(self.root)
+        updates.apply(self.root)
+        for _ in range(20):
+            self.poll()
+            self.look()
         self.assertEqual(self.done, [])
 
 

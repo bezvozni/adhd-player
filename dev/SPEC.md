@@ -1054,6 +1054,17 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   - `auto_exe`: the exe updates itself from Releases when the worker stamps `boundary_at`. Since #368 nothing stamps
     it (a track boundary is no safe moment, #318): the automatic exe swap waits for reported pauses and the exe batch
     of #330; the tray's manual exe update still works.
+  - `aggressive` (off by default; the tray checkbox «Агрессивные обновления», the owner 2026-12-31, #444, rule U25 in
+    `updater/rules.py`): every update applies as soon as it is seen, mid-track too. Main is checked every 60 s
+    (`AGGRESSIVE_EVERY`) instead of 10 min; a page-only change applies whatever `auto_web` says; a worker change is
+    downloaded, written and restarted at once, the button does not wait for the end of the track, a failed restart is
+    retried after its back-off without waiting for silence, and the start counts as with `auto_core`
+    (`updater/boot.py`). The exe swaps to a new release at once once its shell reads the setting (#444). The page
+    still never runs against an old worker it does not fit: from the first write the old worker serves the held page
+    (#455) until the new worker answers (`test_updates.py::AggressiveUpdates`).
+- `/api/update` reports `versions`: `{"page": {"sha", "at"}, "worker": {"sha", "at"}}`, the commit the page runs (the
+  held one while a worker update waits for its restart) and the commit the worker started with, each with when it
+  began, in seconds since the epoch, for the tray (#444).
 - The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
   While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
   each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,

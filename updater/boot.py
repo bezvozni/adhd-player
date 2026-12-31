@@ -45,6 +45,7 @@ AHEAD = 2                  # seconds a heartbeat may lie in the future (another 
 LOG = swap.UPDATE / "boot.log"
 SETTINGS = Path("state") / "update-settings.json"
 AUTO_CORE = False          # the default of updates.DEFAULTS["auto_core"] (tests/updater/test_rules_match_updates.py)
+AGGRESSIVE = False         # the default of updates.DEFAULTS["aggressive"]: aggressive updates apply at a start too
 CHECK_TIMEOUT = 5          # seconds the start waits for GitHub's answer before it goes on with what it has
 DOWNLOAD_TIMEOUT = 60      # seconds for the zipball, once GitHub has answered that something newer exists
 WAIT_FOR_HELPER = rules.BUSY_MAX["write"]   # longest wait for a live helper before recovery goes on without it
@@ -252,12 +253,15 @@ def _current(root):
 
 
 def auto_core(root):
-    """The listener's "worker updates by themselves" setting (state/update-settings.json, as updates.py keeps it)."""
+    """The listener's "worker updates by themselves" setting (state/update-settings.json, as updates.py keeps it), or
+    aggressive updates (#444), which apply worker updates at every moment, a start included."""
     try:
         saved = json.loads((Path(root) / SETTINGS).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
-    return bool(saved.get("auto_core", AUTO_CORE)) if isinstance(saved, dict) else AUTO_CORE
+    if not isinstance(saved, dict):
+        return AUTO_CORE
+    return bool(saved.get("auto_core", AUTO_CORE)) or bool(saved.get("aggressive", AGGRESSIVE))   # U25 (#444)
 
 
 def boot(root, latest=source.latest, zipball=source.zipball, now=None):
