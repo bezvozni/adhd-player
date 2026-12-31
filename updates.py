@@ -72,6 +72,15 @@ _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0
 _clock = {"started": None, "awake": None, "looked": None}
 # loaded: the commit this worker loaded (serving()), when it began to serve, and whether its first sound is recorded.
 _loaded = {"sha": "", "at": 0.0, "sounded": False}
+# held: this worker has written (or is writing) an update that it does not run itself and that needs a restart. Until
+# the new worker answers, the page must not swap to the new files: server.ui_version() and ui_blocks() keep what they
+# last answered (#455). Never cleared in this process: the restart replaces it.
+_page = {"held": False}
+
+
+def page_held():
+    """Must the open page keep the interface it has? True once a worker update is being written (#455)."""
+    return _page["held"]
 
 # The owner 2026-12-08: a checkbox for auto-updating the web part, and settings for the rest.
 #   auto_web   pull and apply at once when the new commits change only the page (player.html, ui/, app/, docs, tests):
@@ -594,6 +603,9 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
             _state["busy"] = "apply"
         sha = _state["latest_sha"]
         was, files = _state["current"], list(_state["files"] or [])
+        held = _page["held"]
+        if not busy and (restart if restart is not None else _state["restart"]):
+            _page["held"] = True   # before the first write: the open page keeps its interface until the new worker
     if busy:
         return status()
     began = time.time()
@@ -611,6 +623,7 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
     except Deferred:
         with _lock:
             _state.update(busy="", waiting=True)
+            _page["held"] = held   # nothing was written
         _log("update waits: music started before it was written")
         record("deferred", root, trigger=why, to=_state["latest"])
         return status()

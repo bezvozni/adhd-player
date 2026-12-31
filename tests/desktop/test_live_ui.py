@@ -11,6 +11,11 @@ HERE = ROOT
 
 
 class LiveUi(unittest.TestCase):
+    def setUp(self):   # an update test elsewhere may have left this process holding the page (#455)
+        for patch in (mock.patch.dict(server.updates._page, held=False), mock.patch.dict(server._served, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def test_version_follows_the_page_file(self):
         tmp = HERE / "cache" / "live-ui-test.html"
         tmp.write_text("a")
@@ -22,6 +27,25 @@ class LiveUi(unittest.TestCase):
         tmp.unlink()
         with mock.patch.object(server, "PAGE_FILE", str(tmp)):
             self.assertEqual(server.ui_version(), "")
+
+    def test_a_worker_update_holds_the_versions_until_the_new_worker(self):
+        tmp = HERE / "cache" / "live-ui-held"
+        tmp.mkdir(parents=True, exist_ok=True)
+        page, block = tmp / "player.html", tmp / "one.js"
+        page.write_text("a"); block.write_text("a")
+        try:
+            with mock.patch.object(server, "PAGE_FILE", str(page)), mock.patch.object(server, "UI_DIR", tmp):
+                first = (server.ui_version(), server.ui_blocks())
+                server.updates._page["held"] = True   # the old worker writes an update it will not run
+                time.sleep(0.01)
+                page.write_text("bb"); block.write_text("bb")
+                self.assertEqual((server.ui_version(), server.ui_blocks()), first)   # the page does not swap
+                server.updates._page["held"] = False   # as the new worker answers
+                newer = (server.ui_version(), server.ui_blocks())
+                self.assertNotEqual(newer[0], first[0])
+                self.assertNotEqual(newer[1], first[1])
+        finally:
+            page.unlink(); block.unlink(); tmp.rmdir()
 
     def test_page_has_the_host_before_the_page_code(self):
         html = (HERE / "player.html").read_text(encoding="utf-8")

@@ -27,7 +27,8 @@ class GitUpdates(unittest.TestCase):
         sh(base, "clone", "-q", str(self.origin), str(self.root))
         patches = [mock.patch.object(updates, "SETTINGS", base / "settings.json"),
                    mock.patch.object(updates, "restart_worker", lambda *a, **k: None),
-                   mock.patch.dict(page_bus._heard, {}, clear=True)]   # no page plays: the button applies at once
+                   mock.patch.dict(page_bus._heard, {}, clear=True),   # no page plays: the button applies at once
+                   mock.patch.dict(updates._page, held=False)]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         updates._state.update(behind=0, subjects=[], files=[], error="", busy="", waiting=False, restart=False,
@@ -46,6 +47,26 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual(s["mode"], "git")
         self.assertEqual((self.root / "player.html").read_text(), "v2")   # auto_web is on by default
         self.assertEqual(s["behind"], 0)
+        self.assertFalse(updates.page_held())   # the open page swaps to it at once
+
+    def test_a_worker_update_holds_the_page_from_before_its_first_write(self):
+        self.push("music.py", "v2", "faster start")
+        self.push("player.html", "v2", "a page that needs it")
+        updates.check(self.root)
+        self.assertFalse(updates.page_held())
+        held_at_write = []
+        real = updates.apply_git
+
+        def apply_git(root):
+            held_at_write.append(updates.page_held())
+            return real(root)
+        with mock.patch.object(updates, "apply_git", apply_git):
+            updates.apply_now(self.root, still=lambda: False)   # music started: nothing written, nothing held
+            self.assertFalse(updates.page_held())
+            updates.apply_now(self.root)
+        self.assertEqual(held_at_write, [True])
+        self.assertTrue(updates.page_held())   # until the new worker answers
+        self.assertEqual((self.root / "player.html").read_text(), "v2")
 
     def test_worker_change_waits_for_the_button_by_default(self):
         self.push("music.py", "v2", "faster start")

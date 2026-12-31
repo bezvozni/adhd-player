@@ -70,13 +70,27 @@ APP_FILES = {"manifest.webmanifest": "application/manifest+json", "icon.svg": "i
 VIDEO_PAGE = APP_DIR / "video.html"   # GET /video: YouTube's player for the track card (#266), framed from localhost
 
 
+_served = {}   # what ui_version() and ui_blocks() last answered, kept while an update holds the page
+
+
+def _unless_held(key, value):
+    """`value`, or what was last answered for `key` while this worker writes an update it will not run itself: the open
+    page then keeps its interface until the new worker serves the new one (updates.page_held, #455)."""
+    if updates.page_held() and key in _served:
+        return _served[key]
+    _served[key] = value
+    return value
+
+
 def ui_version():
-    """Changes whenever player.html changes on disk (an edit, or an update pulled from main)."""
+    """Changes whenever player.html changes on disk (an edit, or an update pulled from main), except while a worker
+    update holds the page."""
     try:
         st = Path(PAGE_FILE).stat()
-        return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+        value = f"{st.st_mtime_ns:x}-{st.st_size:x}"
     except OSError:
-        return ""
+        value = ""
+    return _unless_held("page", value)
 
 
 # UI blocks: parts of the page kept in their own files (ui/<name>.js). The page loads each one and loads it again
@@ -86,12 +100,13 @@ UI_BLOCK = re.compile(r"^/ui/([a-z0-9-]+)\.js$")
 
 
 def ui_blocks():
-    """Name -> version of every block file; a version changes when the file does."""
+    """Name -> version of every block file; a version changes when the file does, except while a worker update holds
+    the page."""
     found = {}
     for path in sorted(Path(UI_DIR).glob("*.js")):
         st = path.stat()
         found[path.stem] = f"{st.st_mtime_ns:x}-{st.st_size:x}"
-    return found
+    return _unless_held("blocks", found)
 
 
 def _local_origin(origin):
