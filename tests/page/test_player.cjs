@@ -3641,7 +3641,12 @@ async function testSkipBurstTakesASpare(){
   assert.deepEqual(JSON.parse(p.run('JSON.stringify(spareOptions.map(t=>t.videoId))')),['n1','e1','e2','s1','s2']);
   const skip=async()=>{ p.run('nextTrack("early")'); await settle() };
   const seen=[];
-  for(let i=0;i<5;i++){ await skip(); seen.push(p.run('cur?.videoId')) }
+  for(let i=0;i<4;i++){ await skip(); seen.push(p.run('cur?.videoId')) }
+  assert.equal(p.run('visibleQueue()[0]?.videoId'),'s2','The next spare is on show');
+  // A page swapped in place keeps the spares, so the spare on show still plays (H1).
+  p.run('var handed=LIVE.handover(); poll=async()=>{}; spareOptions.length=0; liveAdopt(handed)');
+  assert.equal(p.run('visibleQueue()[0]?.videoId'),'s2','A swapped page shows the same spare');
+  await skip(); seen.push(p.run('cur?.videoId'));
   assert.equal(seen[0],'n1','The answer\'s own track first');
   assert.deepEqual(new Set(seen.slice(1,3)),new Set(['e1','e2']),'then its options, chosen as before');
   assert.deepEqual(seen.slice(3),['s1','s2'],'and only then the spares, in the worker\'s order, without waiting for an answer');
@@ -3653,6 +3658,14 @@ async function testSkipBurstTakesASpare(){
   assert.equal(p.run("usableSpares(null).length"),0);
   p.run("keepSpares([track('s1'),track('s3')])");
   assert.deepEqual(JSON.parse(p.run('JSON.stringify(usableSpares(null).map(t=>t.videoId))')),['s3']);
+  // The spare on show stays the one that plays (H1), and a spare whose file failed is never chosen.
+  p.run("keepSpares([track('s4'),track('s5')])");
+  assert.equal(p.run('exploratoryChoice(cur)?.videoId'),'s4','The worker\'s first spare');
+  p.run("previewNext={anchor:queueKey(cur),videoId:'s5'}");
+  assert.equal(p.run('exploratoryChoice(cur)?.videoId'),'s5','The spare on show stays');
+  p.run("B.local.files.set('s5',{preloadFailed:true})");
+  assert.equal(p.run('exploratoryChoice(cur)?.videoId'),'s4','A spare whose file failed is passed over');
+  p.run("B.local.files.delete('s5')");
 }
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,

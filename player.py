@@ -376,7 +376,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
         artwork = catalog.artwork_urls(con, by_id)
         return [dict(t, queue_id=-(secrets.randbits(52) or 1),
                      exploratory=bool(plan['skip_burst']) or profile['selection_trust']<=50,
-                     distances=distances.get(t['videoId'], {}), sources=source_graph.sources_for(con, t['videoId']),
+                     distances={} if spare else distances[t['videoId']], sources=source_graph.sources_for(con, t['videoId']),
                      start_fraction=_start_fraction(t, plan['rapid_skipping']),
                      excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
                      **({'spare': True} if spare else {}))

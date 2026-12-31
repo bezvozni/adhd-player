@@ -645,11 +645,14 @@ function renderPlaybackProgress(pos,dur){
 }
 function primeQueue(){
   if(!LIVE.alive()) return;
-  const depth=Math.min(5,Math.max(1,selection?.selection_depth??5));
-  // Spares are held only once the last answer is nearly used up, so that a quick third or fourth skip sounds at once.
-  const left=(exploration||[]).filter(t=>t.videoId!==cur?.videoId&&!picked.has(queueKey(t))).length;
-  const spares=!GUEST&&q.length+left<2?usableSpares(cur).slice(0,SPARES_HELD):[];
-  B.local.prime([cur,...visibleQueue().filter(t=>t.videoId!==cur?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[]),...spares]);   // the next on show first (#379)
+  B.local.prime(primeList(cur,Math.min(5,Math.max(1,selection?.selection_depth??5))));
+}
+// The tracks to hold, in order: the current one, the next on show first (#379), the queue, the options, and once the
+// last answer is nearly used up two spares, so that a quick third or fourth skip sounds at once (#441).
+function primeList(first,depth){
+  const left=(exploration||[]).filter(t=>t.videoId!==first?.videoId&&!picked.has(queueKey(t))).length;
+  const spares=!GUEST&&q.length+left<3?usableSpares(first).slice(0,SPARES_HELD):[];
+  return [first,...visibleQueue().filter(t=>t.videoId!==first?.videoId).slice(0,1),...q.slice(0,depth),...(exploration||[]),...spares];
 }
 // Keep the last few confirmed reactions in this window. A new listener can
 // change direction immediately even while the next server ranking is pending.
@@ -1381,7 +1384,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     loadSilence(before,t);
     if(HOLD&&before&&before!==handoff?.audio&&(before.preloadFailed||before.error)) this.drop(t.videoId,before);   // fetched afresh
     this.starting=true;   // the track to start is not fetched only to stop at play()
-    try{ this.prime([t,...visibleQueue().filter(n=>n.videoId!==t.videoId).slice(0,1),...q.slice(0,5),...(exploration||[])]) }
+    try{ this.prime(primeList(t,5)) }
     finally{ this.starting=false }
     const a=this.files.get(t.videoId); if(!a){ failed('File is not ready'); return }
     if(this.audio&&this.audio!==a&&this.audio!==handoff?.audio) this.audio.pause();
@@ -2098,7 +2101,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -2119,6 +2122,7 @@ function liveAdopt(s){
     emergencyPaused,emergencyResume,started_,playVersion}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
+  spareOptions.push(...(s.spareOptions||[]));   // nor one from before #441 its spares
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;
