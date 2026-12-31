@@ -383,7 +383,10 @@ handler does, so time before that (the connection, the thread start) shows only 
   worker while the track left plays on (#441). While the answer has options left, the page chooses among them as
   before, and the options and their order are the same as without spares (`test_next_availability.py`,
   `test_player.cjs` `testSkipBurstTakesASpare`, the playback guard's burst of four presses). A first ask answered from
-  `cache/last-options.json` carries no spares.
+  `cache/last-options.json` carries no spares. The owner's rule (2026-12-31): skipping can never be faster than the
+  connection. The spares are there so that a listener who skips past every held file waits for the download of the
+  next track on show, not for the worker's choice; only when the kept spares run out too does a skip wait for the
+  worker. Spares are a pool, not a promise: only the track on show as next is sure to play (H1).
 - A page's first ask (no current track) is answered from the options the worker offered last, kept in
   `cache/last-options.json` beside the database, without what was served or played since (`_blocked`), what started
   meanwhile and what has no audio any more. Nothing of a skip burst carries over (no start part way in, the usual
