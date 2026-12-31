@@ -644,6 +644,7 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
 KEEP_PLAYS = 300            # latest plays the fit learns from
 KEEP_MIN_PLAYS = 30         # fewer: no chance is given
 KEEP_WINDOW = 3000          # only the latest plays rows are looked at, by id, so no read scans the whole table (#83)
+KEEP_FLOOR = 0.02           # never a sure 0% or 100%: a few hundred plays cannot promise that
 KEEP_RIDGE = 1.0            # pulls the slope toward 0 (every track at the plain keep rate) while data is thin
 _keep_memo = {}             # database path -> (latest play id, (intercept, slope))
 
@@ -680,9 +681,9 @@ def keep_fit(pairs):
 
 def keep_calibration(con):
     """The fit for this database, learned again only when a play was added. The caller holds the database lock."""
-    path = _database(con) or ""
+    path = _database(con)   # an in-memory database keeps no memo: two of them would share one
     latest = con.execute("select coalesce(max(id), 0) from plays").fetchone()[0]
-    memo = _keep_memo.get(path)
+    memo = _keep_memo.get(path) if path else None
     if memo and memo[0] == latest:
         return memo[1]
     pairs = json.loads(con.execute(
@@ -691,7 +692,8 @@ def keep_calibration(con):
         (latest - KEEP_WINDOW, KEEP_PLAYS)).fetchone()[0]
         or "[]")
     fit = keep_fit(pairs)
-    _keep_memo[path] = (latest, fit)
+    if path:
+        _keep_memo[path] = (latest, fit)
     return fit
 
 
@@ -699,7 +701,8 @@ def keep_chance(fit, bet):
     if not fit or not isinstance(bet, (int, float)) or not math.isfinite(bet):
         return None
     a, b = fit
-    return round(1.0 / (1.0 + math.exp(-(a + b * max(-1.0, min(1.0, bet))))), 3)
+    chance = 1.0 / (1.0 + math.exp(-(a + b * max(-1.0, min(1.0, bet)))))
+    return round(max(KEEP_FLOOR, min(1.0 - KEEP_FLOOR, chance)), 3)
 
 
 def pick(con, cands, n, lock=None, top=400, extra=None, exploration=1.0, sampling=True, trust=1.0, probe_moments=False, mode=None):

@@ -42,6 +42,18 @@ class KeepFitTests(unittest.TestCase):
         self.assertAlmostEqual(sum(chances) / len(chances), kept, delta=0.01)
         self.assertGreater(retention.keep_chance(fit, 0.9), retention.keep_chance(fit, 0.0))
 
+    def test_only_a_track_heard_through_or_liked_counts_as_kept(self):
+        # A reward of 0.57 (about a minute heard) is not kept: only reward 1 is.
+        pairs = [(0.5, 0.57)] * 40 + [(0.5, 1.0)] * 10
+        self.assertAlmostEqual(retention.keep_chance(retention.keep_fit(pairs), 0.5), 0.2, places=2)
+
+    def test_separable_plays_keep_a_finite_slope_and_no_sure_chance(self):
+        pairs = [(-0.5, -0.6)] * 40 + [(0.5, 1.0)] * 40
+        a, b = retention.keep_fit(pairs)
+        self.assertLess(abs(b), 10, 'the ridge holds the slope')
+        self.assertLessEqual(retention.keep_chance((a, b), 1.0), 1 - retention.KEEP_FLOOR)
+        self.assertGreaterEqual(retention.keep_chance(retention.keep_fit([(0.5, -0.6)] * 40), 0.5), retention.KEEP_FLOOR)
+
     def test_odd_rows_are_skipped_not_fatal(self):
         pairs = plays(40, lambda bet: 0.5) + [(None, 1.0), ('x', 1.0), (float('nan'), 1.0), (0.5, None)]
         self.assertIsNotNone(retention.keep_fit(pairs))

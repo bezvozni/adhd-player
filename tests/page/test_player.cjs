@@ -2543,6 +2543,11 @@ async function testBarsShowTheChanceToKeepATrack(){
   assert.equal(bars.children[1].children[1].textContent,'48%');
   assert(graph.run("chartNodes.get('q:q-b').title.textContent").includes('Шанс дослушать 48%'));
   assert.equal(graph.dom.get('track-current-stake').textContent,'Шанс дослушать 62%');
+  // A library track with neither a bet nor a chance keeps the percent scale and says nothing.
+  graph.run('appendQueue([...q,{...tracks[3]}]); render()');
+  assert.deepEqual(labels(),['100%','0']);
+  assert.equal(bars.children[2].children[1].textContent,'—');
+  graph.run('q=q.slice(0,1); render()');
   // A track without a chance (an older worker) brings back the bet scale for the whole chart.
   graph.run('appendQueue([...q,{...tracks[2],bet_score:.6}]); render()');
   assert.deepEqual(labels(),['90','0']);
