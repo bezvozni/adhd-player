@@ -214,6 +214,17 @@ async function run(media, seed) {
     if (rand() < 0.2) { await standin.press('altx', { at: now + 800, got: now + 900 }); await standin.press('altx', { at: now, got: now + 900 }); presses += 2 }
     else { await standin.press('altx', { at: now, got: now }); presses++ }
   }
+  // Then a track ends by itself: skip to a short one and let it play out, so the change of track at an end is measured
+  // in every run (the silence check), not only when the random presses happen to leave a track alone (#452).
+  // 2 s after the last random press, so that the first press here is no quick second tap of it.
+  let endWaited = false;
+  await sleep(2000);
+  for (let i = 0; i < 12 && !endWaited; i++) {
+    const left = await page.evaluate(() => { try { return handoff || !started ? null : X.dur() - X.pos() } catch { return null } });
+    if (left > 0 && left < 55) { await sleep(left * 1000 + 3000); endWaited = true; break }
+    // 5 s apart, so that the worker's answers keep up and the short track's next one is held by its end.
+    const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(5000);
+  }
   await sleep(20000);
   const { log, origin } = await page.evaluate(() => { window.__guardClose(); return { log: window.__guard, origin: performance.timeOrigin } });
   await browser.close(); server.close();
@@ -238,11 +249,14 @@ async function run(media, seed) {
   const did = (d) => of('key').filter((e) => e.did === d).length;
   const lost = of('press').length - did('empty') - did('skip');
   if (lost > 0) failures.push(`${lost} press${lost > 1 ? 'es' : ''} never skipped (${of('key').map((e) => e.did).join(' ')})`);
+  // The run let a track end by itself, and the page recorded that change of track (cause end, #452).
+  const ends = standin.timings.filter((r) => r.cause === 'end');
+  if (!ends.length) failures.push(`no track ended by itself${endWaited ? '' : ': none of the tracks skipped to was short'}`);
   for (const message of errors) failures.push(`page error: ${message}`);
   // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
   const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
   const q = (p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null;
-  return { presses, skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
+  return { presses, ends: ends.map((r) => r.silence_ms), skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
     beforeFirstSound: skips.filter((s) => s.early).length,
     skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures,
     // every skip in order, so a red run can be read: ms, h = to a file held at the press, xN = N presses in a burst
