@@ -406,16 +406,18 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 ### 3.7 Ready reserve and preparation
 
-- The page prepares the current file, the next five and the options, and holds each one whole in memory: it fetches
-  them one at a time, in that order, with a request without Range, and plays each from a `blob:` URL (#346). A
+- The page prepares the current file, the next track on show, the next five and the options, and holds each one whole
+  in memory: it fetches them one at a time, in that order, with a request without Range, and plays each from a `blob:`
+  URL (#346). The current track and the next on show do not wait behind a later track's fetch: that one stops and is
+  fetched again later (#379). A
   paused preload element did not keep its bytes: Chromium suspends it after about 15 s idle and its media cache drops
   all but the first 32 KiB, while `readyState` still reads 4. Played, such a track sounded for a second, asked the
   worker for the rest and waited 12-23 s behind the page's own requests for one of the browser's six connections. A
-  held track starts with no request. A track to start that is not held yet waits for its bytes, fetched beside any
-  preload's fetch, and the track left by a skip sounds on meanwhile (2.3); a page replaced in place shows no Play
-  button for it and watches its start again (2.1). A file over 96 MiB, a file past 512 MiB held in all, or an answer
+  held track starts with no request. A track to start that is not held yet starts at once from the worker's address,
+  as before #346, and its whole-file fetch stops (#379): waiting for its bytes made a skip take seconds while the
+  worker was busy picking the next track. A file over 96 MiB, a file past 512 MiB held in all, or an answer
   that is not the whole file (not 200, or fewer bytes than its Content-Length), plays from the worker's address as before;
-  a failure there reads as before (H2), and a failed track is fetched afresh when it is chosen again. A track no
+  a failure there reads as before (H2), and a failed track is made afresh when it is chosen again. A track no
   longer prepared has its fetch aborted and its memory let go; a page replaced in place aborts the older page's
   fetches and fetches what is not held yet itself, and a source once given to an element never changes (H9) (`test_player.cjs` `testTracksPlayFromMemory`).
   The whole remaining tail opens separately (README).
