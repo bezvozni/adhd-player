@@ -75,6 +75,7 @@ class NoteSlowTests(unittest.TestCase):
         self.assertEqual(server.answer_path('/api/ping', server.GET_ROUTES), '/api/ping')
         self.assertEqual(server.answer_path('/ui/queue-view.js', server.GET_ROUTES), '/ui/*')
         self.assertEqual(server.answer_path('/app/icon.svg', server.GET_ROUTES), '/app/*')
+        self.assertEqual(server.answer_path('/video', server.GET_ROUTES), '/video')
         self.assertEqual(server.answer_path('/trackid0001', server.GET_ROUTES), '(no route)')
         self.assertEqual(server.answer_path('/api/ping', server.POST_ROUTES), '(no route)')
 

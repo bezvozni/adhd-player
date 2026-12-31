@@ -7,14 +7,18 @@ page_bus: commands to the page, volume_events: Windows volume, updates, accounts
 Only the player's own page and programs on this machine get an answer; another web page gets 403 (Handler._from_player).
 
   GET  /                  the page (uncached, so an edit shows at once)
+  GET  /video             YouTube's player for the track card, framed from localhost (app/video.html)
   GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
   POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard, pos, dur, ...}
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
   GET  /api/audio         the audio bytes, with Range
+  GET  /api/track-media   v, artist, title, duration: the track's video, live video, lyrics and Genius notes
+                          (track_media; what is missing is looked up in the background, listed in "pending")
   ... and the rest in GET_ROUTES / POST_ROUTES.
 """
 import json
+import math
 import mimetypes
 import re
 import sqlite3
@@ -38,6 +42,7 @@ import music
 import page_bus
 import player
 import resource_usage
+import track_media
 import updates
 import volume_events
 
@@ -53,6 +58,7 @@ PAGE_FILE = Path(music.HERE, "player.html")
 APP_DIR = Path(music.HERE, "app")
 APP_FILES = {"manifest.webmanifest": "application/manifest+json", "icon.svg": "image/svg+xml",
              "icon-192.png": "image/png", "icon-512.png": "image/png"}
+VIDEO_PAGE = APP_DIR / "video.html"   # GET /video: YouTube's player for the track card (#266), framed from localhost
 
 
 def ui_version():
@@ -248,6 +254,36 @@ def get_jev_usage(h, qs):
     return h._json(usage)
 
 
+TRACK_KEY = re.compile(r"[A-Za-z0-9:_-]{1,64}")   # a YouTube id or another platform's (sp:..., tt:...)
+TRACK_TEXT_MAX = 300
+
+
+def get_track_media(h, qs):
+    """What the track block shows about the current track (track_media.lookup): answered from the cache at once."""
+    v, artist, title, duration = (
+        (qs.get(key) or [""])[0] for key in ("v", "artist", "title", "duration"))
+    if not TRACK_KEY.fullmatch(v):
+        return h._send(400, '{"error":"v must be a track id"}')
+    if len(artist) > TRACK_TEXT_MAX or len(title) > TRACK_TEXT_MAX:
+        return h._send(400, '{"error":"artist and title must be at most 300 characters"}')
+    try:
+        seconds = float(duration) if duration else 0.0
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds >= 0):
+        return h._send(400, '{"error":"duration must be a number of seconds"}')
+    return h._json(track_media.lookup(v, artist, title, seconds or None))
+
+
+def get_cmd(h, qs):
+    """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
+    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108)."""
+    pid = (qs.get("pid") or ["?"])[0]
+    if (qs.get("playing") or [""])[0] == "1":
+        page_bus.sounding(pid)
+    return h._json({"cmd": page_bus.poll_command(pid)})
+
+
 def get_volume_wait(h, qs):
     """The page keeps this open; it returns as soon as the Windows volume differs from what the page last saw."""
     return h._json(volume_events.wait_volume_change(volume_events.number((qs.get("db") or [""])[0])))
@@ -265,6 +301,7 @@ GET_ROUTES = {
     "/api/audio": get_audio,
     "/api/next": get_next,
     "/api/track": lambda h, qs: h._json(player.track_info((qs.get("v") or [""])[0])),
+    "/api/track-media": get_track_media,
     "/api/stats": lambda h, qs: h._json(player.stats(fresh=(qs.get("fresh") or [""])[0] == "1")),
     "/api/jev-usage": get_jev_usage,
     "/api/downloads": lambda h, qs: h._json(local_audio.download_progress()),
@@ -272,7 +309,7 @@ GET_ROUTES = {
     "/api/volume": lambda h, qs: h._json(volume_events.current()),
     "/api/volume-wait": get_volume_wait,
     "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
-    "/api/cmd": lambda h, qs: h._json({"cmd": page_bus.poll_command((qs.get("pid") or ["?"])[0])}),
+    "/api/cmd": get_cmd,
     "/api/alive": lambda h, qs: h._json(page_bus.alive()),
 }
 
@@ -336,6 +373,7 @@ def post_bye(h, body):
 def post_event(h, body):
     if body.get("kind") == "start" and body.get("pid"):
         page_bus.set_active(body["pid"])
+        page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.
     player.on_event(body)
 
@@ -397,7 +435,7 @@ _slow_guard = threading.Lock()
 def answer_path(path, routes):
     """The path a line names: a route's own, '/app/*' or '/ui/*' for the page's files, '(no route)' for any other
     path. So the lines, and the rate limit's table, only ever hold a fixed set of paths."""
-    if path in routes:
+    if path in routes or path == "/video":
         return path
     if path.startswith("/app/"):
         return "/app/*"
@@ -465,7 +503,9 @@ class Handler(BaseHTTPRequestHandler):
         - Host must name this machine, so a page whose own name resolves here (DNS rebinding) is refused;
         - a browser marks a request from another site with Sec-Fetch-Site, also a plain GET that has no Origin.
           Only opening the page itself in a window (a link to http://127.0.0.1:8791/ in the README) may come from
-          another site: the page runs as itself, and that site can neither frame it nor read it;
+          another site: the page runs as itself, and that site can neither frame it nor read it. And /video may be
+          framed: the player at 127.0.0.1 frames it from localhost, which a browser calls another site. It is a fixed
+          page without any data, and its frame-ancestors lets only this machine's pages hold it;
         - Origin, when sent, must be the page itself on this server's port: not a foreign site, not "null"."""
         host = self.headers.get("Host")
         if host is not None and not LOOPBACK_HOST.fullmatch(host):
@@ -473,7 +513,10 @@ class Handler(BaseHTTPRequestHandler):
         opens_page = (self.command == "GET" and urlparse(self.path).path == "/"
                       and self.headers.get("Sec-Fetch-Mode") == "navigate"
                       and self.headers.get("Sec-Fetch-Dest") == "document")
-        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not opens_page:
+        frames_video = (self.command == "GET" and urlparse(self.path).path == "/video"
+                        and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                        and self.headers.get("Sec-Fetch-Dest") == "iframe")
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not (opens_page or frames_video):
             return False
         origin = self.headers.get("Origin")
         if origin in (None, ""):
@@ -481,11 +524,13 @@ class Handler(BaseHTTPRequestHandler):
         ports = {PORT, self.server.server_address[1]}
         return origin in {f"http://{name}:{port}" for name in LOOPBACK_NAMES for port in ports}
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=()):
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype if ctype.startswith("image/png") else ctype + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(b)
         return code
@@ -499,6 +544,11 @@ class Handler(BaseHTTPRequestHandler):
         with timed("GET", answer_path(u.path, GET_ROUTES), started):
             if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
                 return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+            if u.path == "/video":
+                port = self.server.server_address[1]
+                mine = " ".join(f"http://{name}:{port}" for name in ("127.0.0.1", "localhost"))
+                return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
+                                  [("Content-Security-Policy", f"frame-ancestors {mine}")])
             block = UI_BLOCK.match(u.path)
             if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
                 return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
@@ -531,8 +581,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, '{"ok":true}') if sent is None else sent
 
 
+class Server(ThreadingHTTPServer):
+    # The accept loop needs the GIL for each connection, so a busy worker leaves a burst waiting in the listen queue
+    # (the page's six plus the keys or the exe window). socketserver's default of 5 dropped the rest: Linux retries
+    # after 1 s, Windows answers with a reset (#293).
+    request_queue_size = 128
+
+
 def open_server():
-    return ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    return Server(("127.0.0.1", PORT), Handler)
 
 
 def serve(server=None):

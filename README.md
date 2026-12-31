@@ -100,9 +100,11 @@ The `Visual` workflow runs them on every pull request and every three hours.
 | `player.py`, `player.html`, `page_bus.py` | the queue, the page and the page's command channel |
 | `ytsearch.py`, `spotify.py`, `sc.py`, `platforms/` | access to the platforms |
 | `sources/`, `rules/` | where candidates come from and how they are judged |
+| `track_media/` | for the track block: the track's music video and a live video, timed lyrics with a Russian translation, and Genius notes (`/api/track-media`); asks YouTube Music, LRCLIB, Genius and Google Translate |
 | `local_audio.py`, `drive_audio.py`, `voice_audio.py`, `audio_features.py` | audio files, the Drive archive and listening models |
 | `retention.py`, `diversity.py`, `feedback.py`, `misskip.py` | learning from listening |
 | `desktop/` | everything OS-specific: keys, volume, window, autostart, the Windows exe |
+| `volume/` | the volume module, the one owner of the Windows volume ([ADR-0009](docs/adr/0009-one-owner-of-the-windows-volume.md)); so far its rules, `volume/flow.py`, not wired yet |
 | `dev/`, `docs/`, `experiments/` | specs, optional checks, decisions and experiments |
 
 [docs/notes-2026.md](docs/notes-2026.md) keeps the dated working notes (in Russian) that explain earlier decisions.
