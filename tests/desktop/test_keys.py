@@ -14,6 +14,7 @@ ESC, A = 0x1B, 0x41
 OLD = {"ok": True}             # what a worker without the volume module answers (every worker before #285)
 NEW = {"ok": True, "volume": "owner", "said": "raised"}
 LATER = object()               # Rig answer: the reply waits until the test calls Rig.answer_now()
+COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "hold volume ")
 
 
 class Rig:
@@ -27,9 +28,14 @@ class Rig:
         self.k = K.Keys(keys, send=self.send, volume=lambda: self.level, set_volume=self.set,
                         show=lambda t, f: self.shown.append(t), hide=lambda: self.shown.append(None),
                         save=self.saved.append, held=self.real.__contains__, hold_ids=itertools.count(1),
-                        log=self.lines.append,
+                        log=self.lines.append, clock=lambda: self.now,
                         peek=lambda: self.window.append("peek"), unpeek=lambda: self.window.append("unpeek"))
         self.now = 0
+
+    @property
+    def notes(self):
+        """The log lines other than the one line per tap, pause and hold start or end (#340)."""
+        return [line for line in self.lines if not line.startswith(COMMAND_LINES)]
 
     def send(self, body, reply=None):
         self.bodies.append(body)
@@ -578,6 +584,134 @@ class KeyLogic(unittest.TestCase):
             self.assertEqual(K.load_keys(path), (162, 163))
             path.write_text("5,5", encoding="utf-8")
             self.assertEqual(K.load_keys(path), K.DEFAULTS)
+
+
+class TapLog(unittest.TestCase):
+    """#340: a key that "does nothing" can be told apart in cache/keys.log. Every tap of the volume key and of the skip
+    key, and every pause, leaves one line with the worker's answer and how long it took; a hold leaves one line when it
+    starts and one when it ends, not one per voldown."""
+
+    def commands(self, r):
+        return [line for line in r.lines if line.startswith(COMMAND_LINES)]
+
+    def test_a_volume_tap_leaves_one_line_with_what_the_worker_said_and_how_long_it_took(self):
+        r = Rig(answer=lambda body: LATER)
+        r.press(Q)
+        r.run(150)
+        r.answer_now(NEW)
+        r.run(30)
+        self.assertEqual(self.commands(r), ["tap volume: said raised, 150 ms"])
+        self.assertEqual(r.shown[-1], K.LOUDER)        # the label still shows the answer
+
+    def test_every_kind_of_answer_to_a_volume_tap_reads_plainly(self):
+        cases = [
+            (NEW, "said raised"),
+            ({"ok": True, "volume": "owner", "said": "no_room"}, "said no_room"),
+            (OLD, "ok, no volume module"),
+            ({"error": K.NO_PAGE, "volume": "owner"}, "error no player page open"),
+            ({"error": "volume owner failed", "volume": "owner"}, "error volume owner failed"),
+            ({"error": K.NO_PAGE}, "error no player page open, no volume module"),
+            (K.REFUSED, "no worker"),
+            (None, "no answer"),
+            ({}, "an answer that is no JSON object"),
+        ]
+        for answer, said in cases:
+            with self.subTest(said):
+                r = Rig(answer=answer)
+                r.press(Q)
+                r.run(30)
+                self.assertEqual(self.commands(r), [f"tap volume: {said}, 0 ms"])
+
+    def test_a_skip_tap_and_a_pause_leave_one_line_each(self):
+        r = Rig(answer=lambda body: LATER)
+        r.press(P)
+        r.run(60)
+        r.answer_now({"ok": True})
+        r.run(30)
+        r.press(P, hold=700)                           # hold the skip key: pause at 720 ms, let go at 810
+        r.answer_now({"error": K.NO_PAGE})
+        r.run(30)
+        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        self.assertEqual(self.commands(r), ["tap skip: ok, 60 ms", "pause: error no player page open, 90 ms"])
+
+    def test_a_hold_leaves_a_line_when_it_starts_and_one_when_it_ends(self):
+        r = Rig(answer={"ok": True, "volume": "owner", "said": "lowering"})
+        r.down(Q)
+        r.run(3000)                                     # the hold starts at 510 ms, a voldown every 90 ms
+        r.up(Q)
+        r.run(300)
+        self.assertEqual(r.sent.count("voldown"), 28)
+        self.assertEqual(self.commands(r), ["hold volume 1 started",
+                                            "hold volume 1 ended after 2490 ms: 28 voldown sent, 28 answered, "
+                                            "28 lowering, slowest 0 ms"])
+
+    def test_a_hold_counts_only_the_answers_that_came_before_it_ended_and_keeps_the_slowest(self):
+        r = Rig(answer=lambda body: LATER if body["cmd"] == "voldown" else {"ok": True})
+        r.down(Q)
+        r.run(600)                                      # the hold starts at 510 ms: voldown 1, then 2 at 600
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
+        r.run(90)                                       # voldown 3 at 690
+        r.answer_now({"ok": True, "volume": "owner", "said": "ended"})
+        r.run(30)
+        r.up(Q)
+        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})    # after the end: not counted
+        r.run(30)
+        self.assertEqual(self.commands(r), ["hold volume 1 started",
+                                            "hold volume 1 ended after 210 ms: 3 voldown sent, 3 answered, "
+                                            "2 lowering, slowest 90 ms"])
+
+    def test_a_hold_the_keys_lower_themselves_says_how_many_steps_they_took(self):
+        r = Rig(volume=50, answer=OLD)
+        r.down(Q)
+        r.run(505, step=5)
+        r.run(225, step=5)
+        r.up(Q)
+        self.assertEqual(r.sets, [48, 46, 44, 42])
+        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 230 ms: 1 voldown sent, 1 answered, "
+                                               "0 lowering, slowest 0 ms; the keys lowered Windows 4 steps themselves")
+
+    def test_a_tap_cancelled_by_another_key_leaves_no_line(self):
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.k.key_down(0x43, r.now)                       # Ctrl+C
+        r.k.key_up(0x43, r.now)
+        r.up(Q)
+        r.run(60)
+        self.assertEqual((r.sent, self.commands(r)), ([], []))
+
+
+class KeysLogFile(unittest.TestCase):
+    """keys.log stays small: at its cap it moves to keys.log.1, one older file kept, as cache/volume.log does."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.path = self.dir / "cache" / "keys.log"
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_the_log_moves_aside_at_its_cap_and_keeps_one_older_file(self):
+        for i in range(12):
+            K.log(f"line {i:02d}", path=self.path, max_bytes=120)
+        older = self.path.with_name("keys.log.1")
+        self.assertTrue(older.is_file())
+        self.assertLessEqual(self.path.stat().st_size, 120)
+        self.assertLessEqual(older.stat().st_size, 120)
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), ["keys.log", "keys.log.1"])
+        self.assertTrue(self.path.read_text(encoding="utf-8").rstrip().endswith("line 11"))
+
+    def test_a_log_held_open_by_a_reader_still_takes_lines_and_starts_over_past_twice_the_cap(self):
+        from unittest.mock import patch
+        with patch.object(K.os, "replace", side_effect=PermissionError("held by a reader")):
+            for i in range(30):
+                K.log(f"line {i:02d}", path=self.path, max_bytes=120)
+                self.assertLessEqual(self.path.stat().st_size, 2 * 120)
+        self.assertFalse(self.path.with_name("keys.log.1").exists())
+        self.assertTrue(self.path.read_text(encoding="utf-8").rstrip().endswith("line 29"))
+
+    def test_the_keys_write_their_log_where_the_live_tests_read_it(self):
+        self.assertEqual(K.KEYS_LOG, K.ROOT / "cache" / "keys.log")
 
 
 class KeysFileChanges(unittest.TestCase):
@@ -1234,11 +1368,11 @@ class ReleaseNeverCame(unittest.TestCase):
         r.k.key_up(S, r.now)
         r.k.key_down(V, r.now), r.k.key_down(S, r.now), r.run(1600)
         self.assertTrue(r.k.assigning)
-        self.assertEqual((r.sent, r.lines), (["altx", "pausetoggle"], []))
+        self.assertEqual((r.sent, r.notes), (["altx", "pausetoggle"], []))
         r = Rig(keys=(V, S), answer=NEW)                           # left Ctrl as an ordinary key: as before too
         r.k.key_down(Q, r.now)
         r.run(300)
-        self.assertEqual((r.k.down, r.lines), ({Q}, []))
+        self.assertEqual((r.k.down, r.notes), ({Q}, []))
 
     def test_a_ctrl_press_the_keyboard_never_shows_down_is_forgotten(self):
         """Sixth review, the one-tick race: left or right Ctrl pressed in an ordinary window, and before the next tick
@@ -1268,7 +1402,7 @@ class ReleaseNeverCame(unittest.TestCase):
         r.down(Q)
         r.run(3000)
         r.up(Q)
-        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.lines), (28, "volcancel", []))
+        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.notes), (28, "volcancel", []))
 
     def test_a_handed_shortcut_whose_release_is_lost_is_forgotten_too(self):
         """The repeat rule covers a handed volume key that is down, not only a hold: one whose tap a mouse button or

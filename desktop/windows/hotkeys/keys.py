@@ -38,6 +38,7 @@ that stops repeating for 1.1 s is forgotten, and taken up again, without a tap, 
 Keys are saved per Windows user in state/hotkeys/<domain>_<user>_two-keys.txt as "volume,skip" virtual-key codes,
 the same file the AutoHotkey script used;
 a change to that file applies within two seconds, without a restart. Run by the worker: pythonw keys.py (one copy per session; a second exits).
+cache/keys.log gets one line per tap, pause, and hold start and end, with the worker's answer and how long it took (#340).
 """
 import collections
 import http.client
@@ -101,6 +102,8 @@ CTRL_KEYS = (0xA2, 0xA3)               # VK_LCONTROL, VK_RCONTROL
 HELPER = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ADHD Player keys" / "ADHDPlayerKeys.exe"
 HELPER_TASK, HELPER_TITLE = "ADHD Player keys", "ADHD Player keys helper"
 HELPER_EVERY_MS, HELPER_REST_MS = 15000, 3600000
+KEYS_LOG = ROOT / "cache" / "keys.log"
+LOG_MAX_BYTES = 1024 * 1024            # keys.log moves to keys.log.1 at this size, as cache/volume.log does
 
 
 def settings_path():
@@ -218,22 +221,60 @@ def lowers_here(outcome):
     return isinstance(outcome, dict) and outcome.get("volume") != "owner"
 
 
+def answer_text(outcome, volume=False):
+    """The worker's answer to a command, for a keys.log line (#340): what a key that "does nothing" was told. volume:
+    a volume command, whose answer also says whether the worker's volume module took it."""
+    if outcome is REFUSED:
+        return "no worker"
+    if outcome is None:
+        return "no answer"
+    if not outcome:
+        return "an answer that is no JSON object"
+    if outcome.get("error") and not outcome.get("ok"):
+        text = f"error {str(outcome['error'])[:80]}"
+    elif isinstance(outcome.get("said"), str):
+        text = f"said {outcome['said'][:40]}"
+    else:
+        text = "ok"
+    if volume and outcome.get("volume") != "owner":
+        text += ", no volume module"
+    return text
+
+
+TAPS = {"volup": "tap volume", "altx": "tap skip", "pausetoggle": "pause"}    # the commands logged one line each
+
+
+def hold_text(lowering, now):
+    """The line for a hold that has ended: how long it lasted and what the worker did with its voldowns. Answers that
+    come after the end are not counted; a voldown the Sender dropped as stale never answers."""
+    line = (f"hold volume {lowering['id']} ended after {round(now - lowering['since'])} ms: {lowering['n']} voldown "
+            f"sent, {lowering['answered']} answered, {lowering['lowering']} lowering, "
+            f"slowest {lowering['slowest']} ms")
+    if lowering["here"]:
+        line += f"; the keys lowered Windows {lowering['steps']} steps themselves"
+    return line
+
+
 class Keys:
     """The key logic alone, driven by key events and a clock, so it can be tested anywhere. It calls
     send(body, reply=None) (a command to the worker; reply(outcome) later, from any thread, with post()'s outcome),
     volume() / set_volume(level) (only while a hold lowers Windows itself), show(text, fraction) / hide() (the corner
     label), save(keys), peek() / unpeek() (show the player window for a moment / put it back as it was), held(vk)
-    (whether the real keyboard holds a key now; None trusts the key events alone) and log(line)."""
+    (whether the real keyboard holds a key now; None trusts the key events alone), log(line) and clock() (ms, for how
+    long the worker took to answer; the same clock as the events' `now` in run()). Every tap and pause leaves one log
+    line with the worker's answer and how long it took; a hold leaves one when it starts and one when it ends (#340)."""
 
     def __init__(self, keys, *, send, volume, set_volume, show, hide, save, peek=lambda: None, unpeek=lambda: None,
-                 held=None, hold_ids=None, log=lambda line: None):
+                 held=None, hold_ids=None, log=lambda line: None, clock=None):
         self.vol, self.skip = keys
         self.send, self.volume, self.set_volume = send, volume, set_volume
         self.show, self.hide, self.save, self.log = show, hide, save, log
         self.peek, self.unpeek = peek, unpeek
         self.down, self.tap, self.down_at = set(), set(), {}
         self.holding, self.hold_at = False, 0
-        self.lowering = None                    # the hold that lowers: {id, n (voldowns sent), here, last}
+        # the hold that lowers: {id, n (voldowns sent), here, last, and for its log line: since, answered,
+        # lowering (answers that say the worker lowers), slowest (ms), steps (the keys' own steps, lowering here)}
+        self.lowering = None
         self.paused_by_hold = False
         self.assigning, self.assigned = False, []
         self.handed = set()                     # presses from the administrator helper, until both keys are up
@@ -242,7 +283,8 @@ class Keys:
         # (key, down_at, "tap" / "hold" / None, by the repeat rule): the latest key, just forgotten (see _resume)
         self.lost = None
         self.hold_ids = hold_ids or itertools.count(int(time.time() * 1000))   # unique across restarts too
-        self.replies = collections.deque()      # (what, outcome) from the sending threads, taken on the next tick
+        self.replies = collections.deque()      # (what, outcome, ms) from the sending threads, taken on the next tick
+        self.clock = clock or (lambda: time.monotonic() * 1000)
         self.said_until = 0                     # when the label with the answer to a tap goes
 
     def key_down(self, vk, now, handed=False):
@@ -352,8 +394,8 @@ class Keys:
         """Every ~30 ms: the worker's answers, keys whose release never came, a mouse button held with the volume key,
         the label with the answer to a tap, hold-to-lower, hold-to-pause and the reassign countdown."""
         while self.replies:
-            what, outcome = self.replies.popleft()
-            self._answered(what, outcome, now)
+            what, outcome, ms = self.replies.popleft()
+            self._answered(what, outcome, now, ms)
         self._check_held(now)
         self._check_repeats(now)
         if (self.held is not None and self.vol in self.down and (self.vol in self.tap or self.lowering)
@@ -371,7 +413,7 @@ class Keys:
                 and now - self.down_at.get(self.skip, now) >= PAUSE_HOLD_MS):
             self.tap.discard(self.skip)
             self.paused_by_hold = True
-            self.send({"cmd": "pausetoggle"})
+            self.send({"cmd": "pausetoggle"}, reply=self._reply("pausetoggle"))
             self._show("Пауза / продолжить", 1)
             return
         if not self.holding:
@@ -404,10 +446,23 @@ class Keys:
 
     # ---- the worker's answers and the real keyboard ----
 
-    def _answered(self, what, outcome, now):
-        if what == "volup":
-            return self._say(outcome, now)
+    def _reply(self, what):
+        """The reply for send(): the outcome goes to the next tick with how long the answer took."""
+        sent = self.clock()
+        return lambda outcome: self.replies.append((what, outcome, round(self.clock() - sent)))
+
+    def _answered(self, what, outcome, now, ms=0):
+        if what in TAPS:
+            self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms")
+            if what == "volup":
+                self._say(outcome, now)
+            return
         lowering = self.lowering
+        if lowering and lowering["id"] == what:
+            lowering["answered"] += 1
+            lowering["slowest"] = max(lowering["slowest"], ms)
+            if isinstance(outcome, dict) and outcome.get("said") == "lowering":
+                lowering["lowering"] += 1
         if not lowering or lowering["id"] != what or lowering["here"] or not lowers_here(outcome):
             return                              # a hold that has ended, one already lowering here, or the module
         lowering["here"], lowering["last"] = True, None      # the first step here on this very tick
@@ -529,10 +584,10 @@ class Keys:
 
     def _fire(self, vk, now=0):
         if vk == self.skip:
-            return self.send({"cmd": "altx"})
+            return self.send({"cmd": "altx"}, reply=self._reply("altx"))
         # Only the command: the worker's volume module raises (an older worker hands it to the page). The Windows
         # volume key presses that used to show Windows' flyout moved the volume themselves (#278).
-        self.send({"cmd": "volup"}, reply=lambda outcome: self.replies.append(("volup", outcome)))
+        self.send({"cmd": "volup"}, reply=self._reply("volup"))
 
     def _another(self):
         """Another key, a mouse button or the wheel while a player key is down: no tap, and a hold stops."""
@@ -548,7 +603,9 @@ class Keys:
             if self.vol not in self.tap or now - self.down_at.get(self.vol, now) < LOWER_AFTER_MS:
                 return False
             self.tap.discard(self.vol)          # the release is not a tap
-            lowering = self.lowering = {"id": next(self.hold_ids), "n": 0, "here": False, "last": None}
+            lowering = self.lowering = {"id": next(self.hold_ids), "n": 0, "here": False, "last": None,
+                                        "since": now, "answered": 0, "lowering": 0, "slowest": 0, "steps": 0}
+            self.log(f"hold volume {lowering['id']} started")
             self._show(QUIETER, 0)
         if lowering["last"] is None or now - lowering["last"] >= LOWER_EVERY_MS:
             lowering["last"] = now
@@ -556,11 +613,11 @@ class Keys:
                 vol = self.volume()
                 if vol:
                     self.set_volume(max(0, vol - LOWER_STEP))
+                    lowering["steps"] += 1
             else:                               # each repeat renews the module's lease on the hold
                 lowering["n"] += 1
-                hold = lowering["id"]
-                self.send({"cmd": "voldown", "hold": hold, "n": lowering["n"]},
-                          reply=lambda outcome: self.replies.append((hold, outcome)))
+                self.send({"cmd": "voldown", "hold": lowering["id"], "n": lowering["n"]},
+                          reply=self._reply(lowering["id"]))
         return True
 
     def _stop_lowering(self):
@@ -569,6 +626,7 @@ class Keys:
             if lowering["n"]:
                 self.send({"cmd": "volcancel", "hold": lowering["id"]})
             self._hide()
+            self.log(hold_text(lowering, self.clock()))
 
     def _cancel_hold(self):
         self.holding, self.hold_at = False, 0
@@ -678,12 +736,33 @@ class Sender:
                 log(f"sending {body.get('cmd')} failed: {type(error).__name__}: {error}")
 
 
-def log(line):
-    try:
-        with open(ROOT / "cache" / "keys.log", "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
-    except OSError:
-        pass
+_log_lock = threading.Lock()
+
+
+def log(line, path=None, max_bytes=None):
+    """One line in cache/keys.log. At LOG_MAX_BYTES the file moves to keys.log.1 (one older file kept); when a reader
+    holds a file so that it cannot move (Windows), the line still goes in, and past twice the cap the file starts over
+    in place, so the disk stays bounded (as cache/volume.log)."""
+    path = KEYS_LOG if path is None else path
+    cap = LOG_MAX_BYTES if max_bytes is None else max_bytes
+    text = time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n"
+    with _log_lock:
+        try:
+            mode = "a"
+            try:
+                size = path.stat().st_size
+                if size + len(text.encode("utf-8")) > cap:
+                    try:
+                        os.replace(path, path.with_name(path.name + ".1"))
+                    except OSError:
+                        if size + len(text.encode("utf-8")) > 2 * cap:
+                            mode = "w"
+            except FileNotFoundError:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, mode, encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            pass
 
 
 def run():  # pragma: no cover - Windows only
@@ -768,7 +847,7 @@ def run():  # pragma: no cover - Windows only
 
     keys_file = KeysFile(settings_path())
     keys = Keys(keys_file.load(), send=Sender(), volume=system_volume, set_volume=set_system_volume,
-                show=show, hide=hide, save=keys_file.save, held=held, log=log,
+                show=show, hide=hide, save=keys_file.save, held=held, log=log, clock=lambda: time.monotonic() * 1000,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}")
     watch = {"next": 0, "told": None}
