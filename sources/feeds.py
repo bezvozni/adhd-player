@@ -134,7 +134,7 @@ def _sp_recent(con, job):
 
 
 def _sp_playlist_queries(con):
-    from .search_tracks import START
+    from .search_tracks import start_queries
     queries = []
     with music._lock:
         for sql in (
@@ -148,7 +148,7 @@ def _sp_playlist_queries(con):
                         queries.append(first)
             except Exception:
                 pass
-    for q in START:
+    for q in start_queries():
         clean = re.sub(r'\b20\d\d\b', '', q).strip()
         if clean and clean not in queries:
             queries.append(clean)
