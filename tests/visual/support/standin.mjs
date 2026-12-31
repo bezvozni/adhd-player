@@ -170,6 +170,8 @@ export class StandIn {
   }
   // A new version of the page arrives (an update, or a local edit): the page swaps it in without a reload.
   editPage(change) { this.pageEdits.push(change); this.pageVersion++; return this }
+  // One new page version whose only edit is `change`: the earlier edits are gone, as a later commit that fixes them.
+  replacePage(change) { this.pageEdits = [change]; this.pageVersion++; return this }
   // A new version of one UI block (ui/<name>.js): the worker names it in /api/ui-blocks, and the page loads and
   // mounts it without replacing the page code.
   editBlock(name, change) { this.blockEdits.set(name, [...(this.blockEdits.get(name) ?? []), change]); return this }

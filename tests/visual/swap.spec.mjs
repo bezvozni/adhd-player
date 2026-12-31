@@ -241,8 +241,7 @@ test.describe('new page code that fails', () => {
       await keepsPlaying(player, 'amber', 3);
       await standin.press('next');                 // the previous code, run again, still takes the keys
       await player.untilHeard('basalt');
-      standin.pageEdits.length = 0;                 // the next commit fixes it
-      standin.editPage(fixed);
+      standin.replacePage(fixed);                   // the next commit fixes it
       await untilVersion(page, generations + 1);
       expect(await page.evaluate(() => playerLive.lastError), 'a good version clears the error').toBeNull();
       await keepsPlaying(player, 'basalt', 3);

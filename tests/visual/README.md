@@ -62,9 +62,9 @@ without a mark is a finding: open an issue for it, then either fix the page or a
 ## Adding a state
 
 Add a test to `states.spec.mjs`: script the stand-in (`standin.holdNext()`, `standin.ready(3)`,
-`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`, `standin.editBlock('track-stage', ...)`), wait
-for what should be heard (`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then
-`player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
+`standin.loseAudio('amber')`, `standin.setWindows(51)`, `standin.press('altx')`, `standin.editPage(...)`,
+`standin.replacePage(...)`, `standin.editBlock('track-stage', ...)`), wait for what should be heard
+(`player.untilHeard('amber')`, `player.untilSilentFor(2)`), then `player.check('<state>')`. A state with sound passes `{ hold: seconds }`, which stops the track's clock at one
 position so that the picture repeats. A new answer the page needs from the worker goes into
 `support/standin.mjs`; a request the stand-in does not know fails the test, so the stand-in cannot silently fall
 behind the page.
