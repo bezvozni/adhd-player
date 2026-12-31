@@ -153,8 +153,8 @@ class VolumeRoutes(unittest.TestCase):
         self.assertEqual(self.bus.sent, ['volup'])
         self.assertEqual(self.ask('POST', '/api/cmd', {'cmd': 'voldown', 'hold': 11, 'n': 0}),
                          (200, {'ok': True, 'volume': 'owner', 'said': 'lowering'}))
-        self.assertEqual(self.ask('POST', '/api/cmd', {'cmd': 'volcancel', 'hold': 11}),
-                         (200, {'ok': True, 'volume': 'owner'}))
+        self.assertEqual(self.ask('POST', '/api/cmd', {'cmd': 'volcancel', 'hold': 11}),     # with its steps (#340)
+                         (200, {'ok': True, 'volume': 'owner', 'steps': 1}))
         self.assertEqual(self.ask('POST', '/api/cmd', {'cmd': 'voldown', 'hold': 11, 'n': 1}),
                          (200, {'ok': True, 'volume': 'owner', 'said': 'ended'}))
         for body in ({'cmd': 'voldown'}, {'cmd': 'voldown', 'hold': True}, {'cmd': 'volcancel', 'hold': -4},

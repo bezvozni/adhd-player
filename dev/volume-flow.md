@@ -46,8 +46,9 @@ it.
 `volup`, `voldown` and `volcancel` on `/api/cmd` go to the owner whenever it runs, and its answers carry `"volume":
 "owner"`. It handles a hold itself in both modes: a `voldown {hold, n}` answers `said: "lowering"`, or `"ended"` for a
 hold it has already cancelled, ended at a tap or replaced by a newer one (it keeps the last 16 ids and compares them
-for equality only, since the keys take them from the wall clock); `volcancel {hold}` ends that hold, and a `volup`
-ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
+for equality only, since the keys take them from the wall clock); `volcancel {hold}` ends that hold and answers
+`steps`, how many of its hold sets moved Windows (also when a tap ended it first), for the keys' log line (#340); a
+`volup` ends any open hold, because a tap can overtake its hold's `volcancel`. A tap goes to the flow while the owner leads,
 and to the page while it follows (`said: "forward"`), except during a swap in place (below). The owner answers a tap it leads once the tap's
 Windows set, that set's result and, after an unknown result, the read-back are done, with what the tap really did (the
 flow's `tap_said`): `raised`, `at_level`, `silent`, `no_level` (no level known for this output yet), `no_room` or
