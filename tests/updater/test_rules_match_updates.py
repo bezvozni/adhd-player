@@ -24,6 +24,9 @@ class SameRules(unittest.TestCase):
         self.assertEqual(page_bus.PLAYED_FOR, rules.QUIET_FOR)
         # boot reads the listener's setting from the same file, with the same default
         self.assertEqual(updates.DEFAULTS["auto_core"], boot.AUTO_CORE)
+        self.assertEqual(updates.DEFAULTS["aggressive"], boot.AGGRESSIVE)
+        # U25 (#444): how often main is checked, with aggressive updates off and on
+        self.assertEqual((updates.EVERY, updates.AGGRESSIVE_EVERY), (rules.CHECK_EVERY, rules.AGGRESSIVE_EVERY))
         self.assertEqual(updates.SETTINGS.relative_to(updates.HERE), boot.SETTINGS)
 
     def test_the_same_classes(self):

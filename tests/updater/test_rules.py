@@ -379,6 +379,11 @@ class U20U21Spacing(unittest.TestCase):
         self.assertTrue(r.restart_spaced(T, T - 1, rollback=True))
         self.assertTrue(r.restart_spaced(T, T - 1, disk_changed_silent=True))
 
+    def test_aggressive_updates_restart_without_the_spacing(self):
+        self.assertTrue(r.restart_spaced(T, T - 1, aggressive=True))
+        self.assertFalse(r.restart_spaced(T, T - 1, aggressive=True, last_failed=True), "a failed commit is not retried every minute")
+        self.assertTrue(r.restart_spaced(T, T - 600, aggressive=True, last_failed=True))
+
     def test_one_period_one_action(self):
         self.assertEqual(r.next_action(True, True, True, True), "")
         self.assertEqual(r.next_action(False, True, False, False), "worker")
@@ -389,6 +394,30 @@ class U20U21Spacing(unittest.TestCase):
     def test_no_starvation(self):
         self.assertEqual(r.next_action(False, True, True, False), "worker")
         self.assertEqual(r.next_action(False, True, True, True), "exe")
+
+
+class U25Aggressive(unittest.TestCase):
+    def test_every_moment_is_a_moment(self):
+        self.assertEqual(r.worker_moment(False, False, aggressive=True), "aggressive")
+        self.assertEqual(r.worker_moment(False, False, "end", True), "aggressive")
+        self.assertEqual(r.worker_moment(True, True, aggressive=True), "boot")   # the start keeps its name
+        self.assertEqual(r.worker_moment(False, True, aggressive=True), "quiet")
+        self.assertEqual(r.worker_moment(False, False, aggressive=False), "")
+
+    def test_the_exe_swaps_at_once_but_never_during_a_worker_transaction(self):
+        self.assertTrue(r.exe_swap_allowed("", False, False, aggressive=True))
+        self.assertTrue(r.exe_swap_allowed("quiet", False, True, aggressive=True))
+        self.assertFalse(r.exe_swap_allowed("pause", True, True, aggressive=True))
+        self.assertFalse(r.exe_swap_allowed("", False, True, aggressive=False))
+
+    def test_checks_every_minute(self):
+        self.assertEqual(r.check_every(True), 60)
+        self.assertEqual(r.check_every(False), 600)
+
+    def test_a_page_applies_with_either_switch(self):
+        self.assertTrue(r.page_applies(True, False))
+        self.assertTrue(r.page_applies(False, True))
+        self.assertFalse(r.page_applies(False, False))
 
 
 class Purity(unittest.TestCase):
