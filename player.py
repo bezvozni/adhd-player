@@ -137,7 +137,7 @@ def _open_view():
 # What this thread's latest next_tracks spent its time on, for the worker log's line about a slow or failed /api/next
 # (server.note_slow, issue #288): seconds per step while it runs, then the total, the tracks offered, the Drive sign-in.
 _timing = threading.local()
-_TIMED_STEPS = ('view', 'selection lock', 'music lock', 'policy')
+_TIMED_STEPS = ('view', 'remembered', 'selection lock', 'music lock', 'policy')
 
 
 def _spent(step, seconds):
@@ -379,7 +379,7 @@ def _eligible_committed(con, committed, current, unavailable):
 # so the quick view below has nothing to serve, and the first /api/next of a page ran a full selection: on a worker
 # that had just started that took 13-31 s of silence. The page's next ask runs a fresh selection as before.
 def _options_file():
-    return Path(music.HERE, 'cache', 'last-options.json')
+    return Path(music.DB).with_name('last-options.json')   # beside its database: cache/ in the player
 
 
 def _remember_options(answer):
@@ -410,6 +410,7 @@ def _remembered_options():
         with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
             con.execute('begin')
             unavailable = _blocked(con)
+            committed = {t['queue_id'] for t in play_queue.read_snapshot(con)}
             files = {vid: p for vid, p in con.execute("select videoId,path from local_audio where state='ready'")}
             cloud = drive_audio.recordings(con)
             cloud_primary = drive_audio.primary(con)
@@ -426,9 +427,18 @@ def _remembered_options():
 
     planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
                         for part in (planned, options))
+    # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered
+    # as an option. Options get fresh ids, as a selection gives them. Nothing of a skip burst carries over: no start
+    # part way in, the usual reserve.
+    options = [t for t in planned if t.get('queue_id') not in committed] + options
+    planned = [t for t in planned if t.get('queue_id') in committed]
+    fresh = lambda t, **more: dict(t, start_fraction=0, **more)
+    planned = [fresh(t) for t in planned]
+    options = [fresh(t, queue_id=-(secrets.randbits(52) or 1)) for t in options]
     if not planned and not options:
         return None
-    return {**answer, 'tracks': planned, 'exploration': options, 'single_next': True, 'skip_burst': 0}
+    return {**answer, 'tracks': planned, 'exploration': options, 'single_next': True, 'skip_burst': 0,
+            'discovery_reserve': play_queue.DISCOVERY_RESERVE}
 
 
 def _ready_queue_view(current, settled):

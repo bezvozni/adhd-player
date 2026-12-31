@@ -190,6 +190,16 @@ class NextTimingLogTests(unittest.TestCase):
         self.assertGreaterEqual(steps['music lock'], HOLD * 1000 / 2)
         self.assertLess(steps['selection lock'], HOLD * 1000 / 2)
 
+    def test_a_first_ask_answered_from_the_options_offered_last_names_its_step(self):
+        # #396: the read is its own step, also when nothing was left and the selection ran after it.
+        player._timing.steps = dict(total=.2, view=.01, remembered=.02, options=3, drive='ok')
+        self.addCleanup(vars(player._timing).clear)
+        self.assertEqual(player.next_timing(), 'view 10 ms, remembered 20 ms, 3 options, Drive ok')
+        player._timing.steps = {'total': 1.0, 'view': .01, 'remembered': .09, 'music lock': .1, 'policy': 0.0,
+                                'options': 2, 'drive': 'ok'}
+        self.assertEqual(player.next_timing(),
+                         'view 10 ms, remembered 90 ms, music lock 100 ms, policy 0 ms, selection 800 ms, 2 options, Drive ok')
+
     def test_one_option_is_written_in_the_singular(self):
         player._timing.steps = dict(total=.2, view=.01, options=1, drive='ok')
         self.addCleanup(vars(player._timing).clear)

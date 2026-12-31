@@ -342,8 +342,9 @@ handler does, so time before that (the connection, the thread start) shows only 
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
 - A page's first ask (no current track) is answered from the options the worker offered last, kept in
-  `cache/last-options.json`, without what was served or played since (`_blocked`), what started meanwhile and what has
-  no audio any more. In single-track mode nothing is committed, so the quick view had nothing to serve, and the first
+  `cache/last-options.json` beside the database, without what was served or played since (`_blocked`), what started
+  meanwhile and what has no audio any more. Nothing of a skip burst carries over (no start part way in, the usual
+  reserve), options get fresh ids, and a named track whose queue entry is gone becomes an option. In single-track mode nothing is committed, so the quick view had nothing to serve, and the first
   track after the player opened waited 13-99 s for a full selection. With nothing left, or no file, the selection runs
   as before; the page's next ask runs a fresh one (#396; `test_first_ask_remembered.py`).
 - A busy selector serves existing commitments without writing (`busy_selector_serves_existing_playable_commitments_without_writes`,

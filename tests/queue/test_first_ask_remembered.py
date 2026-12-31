@@ -59,6 +59,22 @@ class FirstAskRememberedTests(unittest.TestCase):
         self.assertTrue(answer['single_next'])
         self.assertEqual(len(answer['tracks']), len(self.last['tracks']), 'the named next track stays named')
         self.assertTrue(all(t['audio_url'] for t in answer['tracks'] + answer['exploration']))
+        self.assertEqual(player._options_file(), self.root / 'last-options.json', 'beside its database')
+
+    def test_a_skip_burst_does_not_carry_over(self):
+        self.offered()
+        path = player._options_file()
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        for t in saved['answer']['exploration']:
+            t['start_fraction'] = .4
+        saved['answer'].update(discovery_reserve=12, skip_burst=3)
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        answer = self.first_ask()
+        self.assertEqual({t['start_fraction'] for t in answer['exploration']}, {0})
+        self.assertEqual((answer['skip_burst'], answer['discovery_reserve']), (0, player.play_queue.DISCOVERY_RESERVE))
+        old = {t['queue_id'] for t in saved['answer']['exploration']}
+        self.assertFalse(old & {t['queue_id'] for t in answer['exploration']}, 'options get fresh ids')
+        self.assertTrue(all(t['queue_id'] < 0 for t in answer['exploration']))
 
     def test_what_played_since_or_lost_its_audio_is_left_out(self):
         offered = self.offered()
