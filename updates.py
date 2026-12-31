@@ -126,7 +126,7 @@ def hold_page(root=HERE):
         return
     with _lock:
         if not _page["held"]:
-            snap.update(sha=_state["current"] or _loaded["sha"], since=_page.get("since") or _loaded["at"])
+            snap.update(sha=_page_sha(), since=_page.get("since") or _loaded["at"])
             _page.update(snap=snap, held=True)
 
 
@@ -175,6 +175,8 @@ def settings():
         saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
+    if not isinstance(saved, dict):   # a file the tray cannot read back must not stop the update loop
+        saved = {}
     return {k: bool(saved.get(k, v)) for k, v in DEFAULTS.items()}
 
 
@@ -182,7 +184,9 @@ def save_settings(change):
     now = settings()
     now.update({k: bool(v) for k, v in (change or {}).items() if k in DEFAULTS})
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    part = SETTINGS.with_name(SETTINGS.name + ".part")   # whole or not at all: the loop reads it at every look
+    part.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    os.replace(part, SETTINGS)
     return now
 
 
@@ -362,13 +366,19 @@ def status(root=HERE):
     return out
 
 
+def _page_sha():
+    """The commit the folder holds, as the last check saw it, or as the worker started ("?" is unknown). Under _lock."""
+    current = _state["current"]
+    return current if current and current != "?" else _loaded["sha"]
+
+
 def versions():
     """What the tray shows (#444): the commit the page runs and the worker runs, each with when it began, in seconds
     since the epoch. The page runs the files on disk, or the held ones while a worker update waits for its restart."""
     with _lock:
         held = _page["snap"] if _page["held"] else None
         page = ({"sha": held.get("sha", ""), "at": held.get("since", 0.0)} if held else
-                {"sha": _state["current"] or _loaded["sha"], "at": _page.get("since") or _loaded["at"]})
+                {"sha": _page_sha(), "at": _page.get("since") or _loaded["at"]})
         return {"page": page, "worker": {"sha": _loaded["sha"], "at": _loaded["at"]}}
 
 
@@ -552,9 +562,12 @@ def auto(root=HERE):
             return
         if not _state["restart"]:
             go = "auto_web" if s["auto_web"] else "aggressive" if s["aggressive"] else ""
-        elif s["aggressive"]:   # U25: now, mid-track too
+        elif s["aggressive"] and _clock["started"] is not None:   # U25: now, mid-track too
             go = "aggressive_worker"
             _state.update(waiting=False, pressed=False)
+        elif s["aggressive"]:   # not before the server listens (#368): after_silence() takes it then
+            go = ""
+            _state["waiting"] = True
         else:
             go = ""
             _state["waiting"] = s["auto_core"] or _state["pressed"]   # applied by after_silence(), a press also by track_boundary()
@@ -628,7 +641,7 @@ def after_silence(root=HERE):
     with _lock:
         due = _state["restart_due"] and not _state["busy"] and now >= _state["restart_at"]
         moment = "boot" if due and boot_ready(now) else "quiet" if due and quiet(now) else ""
-        if due and not moment and aggressive:
+        if due and not moment and aggressive and _clock["started"] is not None:
             moment = "aggressive"   # U25: the retry keeps its back-off, but no longer waits for silence
         if moment:
             _state.update(restart_due=False, busy="restart", restart_error="")
@@ -646,14 +659,14 @@ def after_silence(root=HERE):
         if page_bus.playing():
             return
         still, why = None, "press_silence"
-    elif aggressive:
-        still, why = None, "aggressive"
-    elif not settings()["auto_core"]:
+    elif not (aggressive or settings()["auto_core"]):
         return
     elif boot_ready(now):
         still, why = booting, "boot"   # a page that starts to sound while the update downloads stops it before the write
     elif quiet(now):
         still, why = quiet, "quiet"
+    elif aggressive and _clock["started"] is not None:   # U25: the moments above keep their names (worker_moment)
+        still, why = None, "aggressive"
     else:
         return
     with _lock:
@@ -743,7 +756,7 @@ def apply_now(root=HERE, restart=None, still=None, why=""):
         if restart:   # a new restart: a failure of it counts its retries from the first again
             _state.update(restart_due=False, restart_error="", restart_tries=0)
     kind = "worker" if restart else "page" if any(classify(f) == "page" for f in files) else "none"
-    if kind == "page" and not page_held():
+    if kind != "worker" and not page_held():   # the page's commit moved, its files too for a page update
         with _lock:
             _page["since"] = time.time()
     record("applied", root, kind=kind, trigger=why, mode=m, restart=bool(restart), took=_since(began),

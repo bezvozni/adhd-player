@@ -138,6 +138,19 @@ class GitUpdates(unittest.TestCase):
         updates.apply_now(self.root)
         self.assertEqual(updates.status()["versions"]["page"], page, "held: the page still runs the files it had")
 
+    def test_a_settings_file_that_is_no_object_reads_as_the_defaults(self):
+        updates.SETTINGS.write_text("[]", encoding="utf-8")
+        self.assertEqual(updates.settings(), updates.DEFAULTS)
+        self.assertTrue(updates.save_settings({"aggressive": True})["aggressive"])
+        self.assertTrue(updates.settings()["aggressive"])
+
+    def test_an_unknown_commit_is_not_shown_as_the_page_version(self):
+        updates._loaded.update(sha="aaaaaaa", at=100.0)
+        self.addCleanup(updates._loaded.update, sha="", at=0.0)
+        updates._state["current"] = "?"   # a token folder without .source-sha
+        self.addCleanup(updates._state.update, current="")
+        self.assertEqual(updates.status()["versions"]["page"]["sha"], "aaaaaaa")
+
     def test_worker_change_waits_for_the_button_by_default(self):
         self.push("music.py", "v2", "faster start")
         s = updates.check(self.root)
@@ -610,6 +623,27 @@ class PressWhileMusicPlays(TokenHarness):
         looks = updates.AGGRESSIVE_EVERY // updates.LOOK
         self.assertEqual(calls, (["check", "look"] + ["look"] * looks) * 2 + ["check", "look"])
 
+    def test_switching_aggressive_updates_on_checks_at_the_next_look(self):
+        calls, sleeps = [], []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                updates.save_settings({"aggressive": True})   # the listener ticks the box in the tray
+            if len(sleeps) > 8:
+                raise Stop
+        with mock.patch.object(updates, "time", mock.Mock(sleep=sleep, time=time.time)), \
+             mock.patch.object(updates, "check", side_effect=lambda root: calls.append("check")), \
+             mock.patch.object(updates, "after_silence", side_effect=lambda root: calls.append("look")):
+            with self.assertRaises(Stop):
+                updates.watch(self.root)
+        self.assertEqual(calls[:4], ["check", "look", "look", "look"])
+        self.assertEqual(calls[4:12], ["look"] * 4 + ["check", "look", "look", "look"],
+                         "a round of 10 minutes ends once a minute of looks has passed")
+
     def test_a_failed_first_check_runs_again_while_the_player_starts(self):
         # No network yet at the start: the check runs again at each look during BOOT_WINDOW, not EVERY seconds later.
         calls = []
@@ -881,6 +915,7 @@ class AggressiveUpdates(TokenHarness):
         updates._state.update(waiting=True)   # what auto() leaves after a check found this worker commit
         self.start = self.now
         updates._clock.update(started=self.start, awake=self.start, looked=self.start)   # as watch() leaves it
+        (self.root / "player.html").write_text("A", encoding="utf-8")   # the page the old worker fits
 
     look = AutoCoreMoments.look
     poll = AutoCoreMoments.poll
@@ -889,6 +924,23 @@ class AggressiveUpdates(TokenHarness):
         updates._state.update(self.fresh)
         self.poll()
         updates.check(self.root)
+        self.assertEqual(self.done, ["download", "write", "restart"])
+        self.assertTrue(updates.page_held(), "the open page keeps the old worker's page until the new worker (#455)")
+        self.assertEqual(updates.page_snapshot()["page"][1], b"A")
+
+    def test_nothing_applies_before_the_server_listens(self):
+        updates._clock.update(started=None, awake=None, looked=None)   # the database is still being prepared
+        updates._state.update(self.fresh)
+        updates.check(self.root)
+        updates._state["restart_due"] = True
+        for _ in range(3):
+            self.look()
+        self.assertEqual(self.done, [])
+        self.assertTrue(updates.status()["waiting"])
+        updates.serving(self.root)
+        updates._state["restart_due"] = False
+        self.poll()
+        self.look()
         self.assertEqual(self.done, ["download", "write", "restart"])
 
     def test_a_waiting_worker_update_applies_at_the_next_look_once_switched_on(self):
