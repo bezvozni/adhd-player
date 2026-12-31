@@ -104,6 +104,18 @@ class GitUpdates(unittest.TestCase):
         self.assertTrue(updates.page_held())
         self.assertEqual(updates.page_snapshot()["page"][1], b"v1")
 
+    def test_a_failed_apply_keeps_the_hold_an_earlier_worker_only_update_took(self):
+        self.push("music.py", "v2", "faster start")   # the page files stay as they are
+        updates.check(self.root)
+        updates.apply_now(self.root)
+        updates._restart_failed(OSError("the helper did not start"), self.root)
+        self.push("music.py", "v3", "faster still")
+        updates.check(self.root)
+        sh(self.root, "checkout", "-q", "-b", "elsewhere")
+        updates.apply_now(self.root)
+        self.assertIn("not main", updates.status()["error"])
+        self.assertTrue(updates.page_held(), "only the restart ends a hold an earlier apply took")
+
     def test_worker_change_waits_for_the_button_by_default(self):
         self.push("music.py", "v2", "faster start")
         s = updates.check(self.root)
@@ -343,6 +355,19 @@ class TokenUpdates(unittest.TestCase):
         self.assertIn("locked", updates.status()["error"])
         self.assertFalse(updates.page_held(), "nothing the page loads was written")
 
+        (self.root / "app").mkdir()
+        (self.root / "app" / "video.html").write_text("A", encoding="utf-8")
+
+        def fails_after_the_frame(archive, root):   # the same length, other bytes
+            (Path(root) / "app" / "video.html").write_text("B", encoding="utf-8")
+            raise PermissionError("music.py is locked")
+        with mock.patch.object(updates, "write_tree", fails_after_the_frame):
+            updates.apply(self.root)
+        self.assertTrue(updates.page_held(), "the new video frame is on disk")
+        self.assertEqual(updates.page_snapshot()["app"]["video.html"], b"A")
+        updates._page.update(held=False, snap=None)
+        (self.root / "app" / "video.html").write_text("A", encoding="utf-8")
+
         def fails_after_the_page(archive, root):
             (Path(root) / "player.html").write_text("B", encoding="utf-8")
             raise PermissionError("music.py is locked")
@@ -350,6 +375,11 @@ class TokenUpdates(unittest.TestCase):
             updates.apply(self.root)
         self.assertTrue(updates.page_held(), "the new page is on disk, the old worker still runs")
         self.assertEqual(updates.page_snapshot()["page"][1], b"A")
+
+    def test_a_page_that_cannot_be_read_is_not_held(self):
+        (self.root / "player.html").unlink()
+        updates.hold_page(self.root)
+        self.assertFalse(updates.page_held(), "with no old page to serve, the page behaves as before")
 
     def test_a_page_only_update_holds_nothing(self):
         self.push(B, "new look", {"player.html": "B"})
@@ -926,6 +956,7 @@ class NeverStops(TokenHarness):
         self.assertEqual(len(starts), before + 2, "tried again after RETRY_FIRST, not after EVERY")
 
     def test_a_restart_due_does_not_hold_page_writes_back(self):
+        (self.root / "player.html").write_text("A", encoding="utf-8")   # the page the old worker fits
         self.fail_restarts()
         self.look()
         self.assertTrue(updates.status()["restart_due"])

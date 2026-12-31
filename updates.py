@@ -109,9 +109,8 @@ def _snapshot(root):
     return {"page": read(Path(root) / "player.html"), "blocks": blocks, "app": app}
 
 
-def _versions(snap):
-    return snap["page"][0], {name: version for name, (version, _data) in snap["blocks"].items()}, \
-        {name: len(data) for name, data in snap["app"].items()}
+def _contents(snap):
+    return snap["page"][1], {name: data for name, (_version, data) in snap["blocks"].items()}, snap["app"]
 
 
 def hold_page(root=HERE):
@@ -120,6 +119,9 @@ def hold_page(root=HERE):
     if page_held():
         return
     snap = _snapshot(root)   # read outside the lock: status() and the page's requests do not wait for it
+    if snap["page"][1] is None:   # nothing to serve in its place: the page behaves as before #455
+        _log("page hold skipped: player.html could not be read")
+        return
     with _lock:
         if not _page["held"]:
             _page.update(snap=snap, held=True)
@@ -129,7 +131,11 @@ def _release_if_untouched(root, held_before):
     """After an apply that failed: drop a hold this apply took when no file the page loads was written after all."""
     with _lock:
         snap = _page["snap"]
-    if held_before or snap is None or _versions(_snapshot(root)) != _versions(snap):
+    try:
+        if held_before or snap is None or _contents(_snapshot(root)) != _contents(snap):
+            return
+    except Exception as e:   # unsure what is on disk: keep the hold, and let the apply report its own error
+        _log(f"page hold kept: {type(e).__name__}: {e}"[:200])
         return
     with _lock:
         _page.update(held=False, snap=None)
