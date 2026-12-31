@@ -3,6 +3,7 @@
 The real Handler serves one cheap route on a free port while busy pure-Python threads stand in for a selection and
 the background jobs. With Python's default 5 ms switch interval the answer waited about 0.3 s at the median here,
 and a key press on the live player waited 1-3 s; the worker's 1 ms interval gives the server thread its turn sooner.
+The test compares the two in one run: a fixed limit failed on a slower CI runner (#458).
 """
 import http.client
 import os
@@ -20,6 +21,8 @@ import worker
 
 BUSY_THREADS = 8
 REQUESTS = 30
+FASTER = 0.6       # short turns answer in under this share of the default's time
+CEILING_S = 0.5    # and never slower than this, however slow the runner
 
 
 def _busy(stop):
@@ -50,23 +53,30 @@ class AnswersWhileBusy(unittest.TestCase):
             conn.close()
         return time.perf_counter() - started
 
-    def test_the_worker_shares_the_interpreter_in_short_turns(self):
-        worker.share_the_interpreter()
-        self.assertLessEqual(sys.getswitchinterval(), 0.001)
+    def median_answer(self):
+        """The median time of a short request while BUSY_THREADS pure-Python threads compute."""
         stop = threading.Event()
         busy = [threading.Thread(target=_busy, args=(stop,), daemon=True) for _ in range(BUSY_THREADS)]
         for thread in busy:
             thread.start()
         try:
             time.sleep(.2)
-            times = [self.ask() for _ in range(REQUESTS)]
+            return statistics.median(self.ask() for _ in range(REQUESTS))
         finally:
             stop.set()
             for thread in busy:
                 thread.join()
-        median = statistics.median(times)
-        self.assertLess(median, 0.15, f'median answer {median * 1000:.0f} ms while {BUSY_THREADS} threads compute')
 
+    def test_the_worker_shares_the_interpreter_in_short_turns(self):
+        # Judged against Python's default in the same run, so a slow or busy runner cannot fail it alone (#458).
+        sys.setswitchinterval(0.005)
+        default = self.median_answer()
+        worker.share_the_interpreter()
+        self.assertLessEqual(sys.getswitchinterval(), 0.001)
+        short = self.median_answer()
+        self.assertLess(short, default * FASTER, f'median answer {short * 1000:.0f} ms with short turns, '
+                        f'{default * 1000:.0f} ms with the default, while {BUSY_THREADS} threads compute')
+        self.assertLess(short, CEILING_S, f'median answer {short * 1000:.0f} ms while {BUSY_THREADS} threads compute')
 
     def test_the_worker_process_sets_it_before_anything_runs(self):
         sys.setswitchinterval(0.005)
