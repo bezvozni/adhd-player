@@ -700,7 +700,10 @@ function refill(){
   refillRequest=request;
   const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
   refillPending=(async()=>{
-    if(eventDelivery) await Promise.race([eventDelivery,new Promise(resolve=>setTimeout(resolve,EVENT_WAIT_MS))]);
+    if(eventDelivery){
+      let timer; await Promise.race([eventDelivery,new Promise(resolve=>{ timer=setTimeout(resolve,EVENT_WAIT_MS) })]);
+      clearTimeout(timer);
+    }
     timing.asked=performance.now(); silenceWaited('event',timing.began,timing.asked);
     if(!LIVE.alive()) return;
     let data;
@@ -1955,7 +1958,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -1975,6 +1978,7 @@ function liveAdopt(s){
     guestDeck,guestSerial,guestRefreshAt,refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     emergencyPaused,emergencyResume,started_,playVersion}=s);
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
+  recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;

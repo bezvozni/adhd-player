@@ -501,7 +501,7 @@ def _next_tracks(n, current, view, explore, settled):
                 options = _exploration_options(con, current, blocked, parked, plan, profile, playable)
                 planned = []
                 if trust > .5 or plan['skip_burst'] or not options:
-                    eligible = list(_eligible_committed(con, committed, current, unavailable))
+                    eligible = _not_started(list(_eligible_committed(con, committed, current, unavailable)))
                     accepted = local_audio.ready_tracks(con, eligible)[:reserve]
                     with music._lock:
                         artwork = catalog.artwork_urls(con, (t['videoId'] for t in accepted))

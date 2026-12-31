@@ -3439,6 +3439,8 @@ async function testNextCarriesWhatPlayed(){
   p.run("for(let i=0;i<40;i++) notePlayed({videoId:'x'+i}); notePlayed({videoId:'x5'})");
   assert.equal(p.run('recentPlayed.length'),30,'It keeps the last 30');
   assert.equal(p.run('recentPlayed.at(-1)'),'x5','A track played again moves to the end');
+  p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
+  assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
 }
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
