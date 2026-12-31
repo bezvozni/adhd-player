@@ -91,15 +91,29 @@ def save_settings(change):
     return now
 
 
+# What a changed file asks of a running player (#393, U6 of the plan in #330). none: nothing the worker or the page
+# loads (the exe's own sources: a new exe comes as a release of its own, docs, tests, CI, notes); page: what the open
+# page swaps in place; anything else, an unknown path included, is worker code and needs a restart.
+COMPARE_MAX = 300   # files GitHub's compare lists at most
+NONE_FOLDERS = ("desktop/windows/exe/", "docs/", "dev/", "tests/", ".github/", "experiments/")
+NONE_FILES = (".gitignore", ".gitattributes")
+PAGE_FOLDERS = ("ui/", "app/")
+
+
+def classify(path):
+    """"none", "page" or "worker" for one changed file, path relative to the root with forward slashes."""
+    name = path.rsplit("/", 1)[-1]
+    if path.startswith(NONE_FOLDERS) or name.startswith("test_") or name.endswith(".md") or path in NONE_FILES:
+        return "none"
+    if path == "player.html" or path.startswith(PAGE_FOLDERS):
+        return "page"
+    return "worker"
+
+
 def needs_restart(files):
-    """True when a changed file is code the running worker (or its key process) has loaded."""
-    for f in files:
-        name = f.rsplit("/", 1)[-1]
-        if name.startswith("test_") or f.startswith(("tests/", "docs/", "dev/", ".github/", "app/", "experiments/")):
-            continue
-        if f.endswith((".py", ".json", ".txt")) or f.startswith(("rules/", "sources/", "platforms/", "desktop/")):
-            return True
-    return False
+    """True when a changed file is code the running worker (or its key process) has loaded, or may have: an unknown
+    kind of file counts as worker code (classify)."""
+    return any(classify(f) == "worker" for f in files)
 
 
 def _log(msg):
@@ -140,7 +154,8 @@ def check_git(root):
     latest = git(root, "rev-parse", "--short=7", f"origin/{BRANCH}")
     behind = int(git(root, "rev-list", "--count", f"HEAD..origin/{BRANCH}") or 0)
     subjects = git(root, "log", "--format=%s", "-8", f"HEAD..origin/{BRANCH}").splitlines() if behind else []
-    files = git(root, "diff", "--name-only", f"HEAD...origin/{BRANCH}").splitlines() if behind else []
+    # --no-renames: a moved file lists both its paths, so worker code moved into tests/ still counts as worker code
+    files = git(root, "diff", "--name-only", "--no-renames", f"HEAD...origin/{BRANCH}").splitlines() if behind else []
     return {"current": current, "latest": latest, "behind": behind, "subjects": subjects, "files": files}
 
 
@@ -181,7 +196,10 @@ def check_token(root):
         return {"current": current[:7], "latest": latest[:7], "latest_sha": latest, "behind": 0, "subjects": [], "files": []}
     cmp = api(f"compare/{current}...{latest}", token)
     subjects = [c["commit"]["message"].splitlines()[0] for c in reversed(cmp.get("commits", []))][:8]
-    files = [f["filename"] for f in cmp.get("files", [])] or ["?"]
+    listed = cmp.get("files", [])
+    files = [name for f in listed for name in (f.get("previous_filename"), f["filename"]) if name] or ["?"]
+    if len(listed) >= COMPARE_MAX:   # GitHub lists at most this many: a worker file may be among the rest
+        files.append("?")
     return {"current": current[:7], "latest": latest[:7], "latest_sha": latest, "behind": int(cmp.get("ahead_by") or 0),
             "subjects": subjects, "files": files}
 

@@ -81,6 +81,28 @@ class GitUpdates(unittest.TestCase):
             updates.after_silence(self.root)
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 
+    def test_an_exe_only_commit_does_not_hold_a_page_change_back(self):
+        # #393: the exe's own sources are no worker code; a new exe comes as a release of its own.
+        (self.dev / "desktop/windows/exe").mkdir(parents=True)
+        (self.dev / "desktop/windows/exe/Frame.cs").write_text("v2")
+        sh(self.dev, "add", "."); sh(self.dev, "commit", "-q", "-m", "exe menu"); sh(self.dev, "push", "-q", "origin", "main")
+        self.push("player.html", "v2", "new look")
+        s = updates.check(self.root)
+        self.assertFalse(updates.settings()["auto_core"])
+        self.assertEqual((s["behind"], s["restart"], s["busy"]), (0, False, ""))
+        self.assertEqual((self.root / "player.html").read_text(), "v2")
+
+    def test_worker_code_moved_into_tests_still_needs_a_restart(self):
+        # The diff lists both paths of a move, so the old worker path still counts (#393).
+        (self.dev / "helper_mod.py").write_text("x = 1\n" * 20)
+        sh(self.dev, "add", "."); sh(self.dev, "commit", "-q", "-m", "add"); sh(self.dev, "push", "-q", "origin", "main")
+        sh(self.root, "pull", "-q", "--ff-only")
+        (self.dev / "tests").mkdir()
+        sh(self.dev, "mv", "helper_mod.py", "tests/helper_mod.py")
+        sh(self.dev, "commit", "-q", "-m", "move"); sh(self.dev, "push", "-q", "origin", "main")
+        s = updates.check(self.root)
+        self.assertEqual((s["behind"], s["restart"]), (1, True))
+
     def test_a_moment_that_passed_merges_nothing(self):
         # In a checkout the moment is looked at once more right before the merge, as before a token folder's write.
         self.push("music.py", "v2", "faster start")
@@ -181,6 +203,41 @@ class TokenUpdates(unittest.TestCase):
 
     def read(self, name):
         return (self.root / name).read_text(encoding="utf-8")
+
+    def test_a_moved_worker_file_still_needs_a_restart(self):
+        # GitHub's compare gives a moved file's old path as previous_filename; it counts as well (#393).
+        updates.save_settings({"auto_web": False})
+        self.push(B, "move a helper into tests", {"tests/helper_mod.py": "x"})
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if path.startswith("compare/"):
+                out["files"] = [{"filename": "tests/helper_mod.py", "previous_filename": "helper_mod.py",
+                                 "status": "renamed"}]
+            return out
+        updates.api.side_effect = github
+        s = updates.check(self.root)
+        self.assertEqual((s["behind"], s["restart"]), (1, True))
+
+    def test_a_compare_cut_at_its_limit_needs_a_restart(self):
+        # GitHub's compare lists at most 300 files; a worker file may be among those it left out (#393).
+        updates.save_settings({"auto_web": False})
+        self.push(B, "many docs", {"docs/a.md": "x"})
+        real = self.github
+
+        def github(path, token, raw=False):
+            out = real(path, token, raw)
+            if path.startswith("compare/"):
+                out["files"] = [{"filename": f"docs/n{i}.md"} for i in range(updates.COMPARE_MAX)]
+            return out
+        updates.api.side_effect = github
+        self.assertEqual(updates.check(self.root)["restart"], True)
+        updates._state.update(behind=0, files=[])
+        out_files = [{"filename": f"docs/n{i}.md"} for i in range(updates.COMPARE_MAX - 1)]
+        updates.api.side_effect = lambda path, token, raw=False: (dict(real(path, token, raw), files=out_files)
+                                                                 if path.startswith("compare/") else real(path, token, raw))
+        self.assertEqual(updates.check(self.root)["restart"], False)
 
     def test_the_button_writes_the_commit_the_check_saw(self):
         updates.save_settings({"auto_web": False})
@@ -856,6 +913,43 @@ class Classify(unittest.TestCase):
         self.assertTrue(updates.needs_restart(["player.html", "music.py"]))
         self.assertTrue(updates.needs_restart(["desktop/windows/hotkeys/keys.py"]))
         self.assertTrue(updates.needs_restart(["requirements.txt"]))
+
+    def test_each_kind_of_file_has_its_class(self):
+        # #393 (U6 of the plan in #330): the exe's own sources, docs, tests and CI need nothing of a running player;
+        # the page swaps in place; everything else, an unknown kind of file included, is worker code.
+        cases = {
+            "none": ["desktop/windows/exe/Frame.cs", "desktop/windows/exe/build.py", "desktop/windows/exe/README.md",
+                     "desktop/windows/exe/runtime-requirements.txt", "desktop/windows/exe/admin_keys_helper.c",
+                     "README.md", "AGENTS.md", "sources/README.md", "docs/adr/0010-module-map.md", "dev/SPEC.md",
+                     "dev/vite/vite.config.mjs", "tests/visual/package.json", "test_player.cjs",
+                     ".github/workflows/tests.yml", "experiments/lab/index.py", ".gitignore", ".gitattributes"],
+            "page": ["player.html", "ui/algo-panel.js", "app/icon.svg", "app/manifest.json"],
+            "worker": ["music.py", "track_media/videos.py", "sources/ytm_home.py", "rules/x.yaml", "platforms/a.json",
+                       "requirements.txt", "jev_recording_v1.json", "desktop/windows/hotkeys/keys.py",
+                       "desktop/windows/runtime-lock.json", "desktop/windows/volume.py",
+                       "desktop/windows/install-startup.ps1", "LICENSE", "styles.css", "newfolder/data.bin"],
+        }
+        for kind, paths in cases.items():
+            for path in paths:
+                with self.subTest(path):
+                    self.assertEqual(updates.classify(path), kind)
+
+    def test_every_tracked_file_has_a_class_that_fits_it(self):
+        # Worker code is never taken for docs: every tracked .py outside tests, dev, experiments and the exe's build
+        # script, and every file of the worker's data folders, needs a restart.
+        tracked = subprocess.run(["git", "ls-files"], cwd=Path(updates.__file__).resolve().parent, capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        self.assertGreater(len(tracked), 100)
+        # Written out here, not read from updates: what a developer or CI runs, and the exe's build script.
+        not_loaded = ("tests/", "dev/", "experiments/", ".github/", "desktop/windows/exe/build.py")
+        for path in tracked:
+            kind = updates.classify(path)
+            loaded = (path.endswith(".py") and not path.startswith(not_loaded)
+                      and not path.rsplit("/", 1)[-1].startswith("test_")) \
+                or path.startswith(("rules/", "sources/", "platforms/", "volume/", "selection/", "track_media/"))
+            if loaded and not path.endswith(".md"):
+                with self.subTest(path):
+                    self.assertEqual(kind, "worker")
 
 
 class Zipball(unittest.TestCase):
