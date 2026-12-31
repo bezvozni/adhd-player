@@ -1213,6 +1213,7 @@ let audibleTime=null;
    so the playing track's source never changes (H9). Past HOLD_BUDGET held in all, a further file streams too. */
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
+const STREAM_ALONE_MS=3000;   // how long a track that streams and has not sounded has the network to itself (#453)
 B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map(),
   prime(tracks){
     if(!LIVE.alive()) return;   // it would unload the newer page's track (issue #93)
@@ -1250,16 +1251,18 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   // A track to start that is not held yet: the worker's address at once, and no more fetch for it (#379). Until it
   // sounds, no other track is fetched either, and the fetches on their way stop: they took the browser's six
   // connections and the worker's bandwidth from the one track the listener waits for, and a skip took 2.7 s (#453).
-  // They come again when it sounds ('playing'), fails, or another track is loaded.
+  // They come again when it sounds ('playing'), fails, another track is loaded, or STREAM_ALONE_MS pass: a stream
+  // that hangs must not keep the page from holding the track that giveUpStuck then plays (#98).
   stream(a){
     for(const control of this.fetching.values()) control.abort();
     this.fetching.clear();
-    a.streaming=true; a.src=a.holdUrl; a.load();
-    this.pump();
+    a.streaming=true; a.streamFrom=performance.now(); a.src=a.holdUrl; a.load();
+    clearTimeout(this.streamTimer); this.streamTimer=setTimeout(()=>this.pump(),STREAM_ALONE_MS);
   },
   waitingForStream(){
     const a=this.audio;
-    return !!a&&a.streaming&&!Number.isFinite(a.soundedAt)&&!a.error&&!a.preloadFailed&&a!==handoff?.audio;
+    return !!a&&a.streaming&&!Number.isFinite(a.soundedAt)&&!a.error&&!a.preloadFailed&&a!==handoff?.audio&&
+      performance.now()-(a.streamFrom??-Infinity)<STREAM_ALONE_MS;
   },
   async hold(id,a){
     const control=new AbortController(); this.fetching.set(id,control);

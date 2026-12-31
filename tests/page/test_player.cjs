@@ -3670,6 +3670,19 @@ async function testTracksPlayFromMemory(){
   v.run('B.local.pump()'); assert.deepEqual(v.open(),[],'not even when asked');
   v.run('quietB.listeners.playing()'); await drain();
   assert.deepEqual(v.open(),['c'],'Once it sounds, the next track is fetched again');
+  // A stream that hangs has the network to itself for 3 s only: the page then holds the next track, which the stuck
+  // watch plays (#98), so the music never stops for good.
+  const hung=page(); hung.run('exploration=null');
+  await hung.run('play()'); await drain();
+  await hung.answer('b');
+  hung.run("var hungB=B.local.files.get('b'); hungB.held=false; hungB.src=null; hungB.play=function(){ this.paused=false; return Promise.resolve() }");
+  hung.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); command({cmd:'next'})"); await settle();
+  assert.deepEqual(hung.open(),[]);
+  hung.tick(2900); await drain(); assert.deepEqual(hung.open(),[]);
+  hung.tick(200); await drain(); assert.deepEqual(hung.open(),['c'],'After 3 s the next track is fetched again');
+  await hung.answer('c');
+  hung.tick(8000); await settle();
+  assert.equal(hung.run('cur.videoId'),'c','and the stuck watch plays it');
 
   // (4) The next track on show does not wait behind a later track's fetch: that one stops and comes again later.
   const u=page(); u.run('exploration=null');
