@@ -54,18 +54,23 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
 const WAITING = 'waiting for the first track';
 const KNOWN = [
+  // A media screen shows YouTube's 480×360 still until its video plays, and for good when it cannot play.
+  { claim: 'no picture is shown larger than its detail', issue: 416,
+    when: ({ blurred }) => blurred.every((b) => b.picture === '#track-screens' && b.natural === '480×360'),
+    fixed: (where, state) => state === 'the music video cannot play' && ['1280×720 on 1280×800 at 1.5×', '1400×900 on 1920×1080',
+      '1920×1040 on 1920×1080', '1920×1040 on 1920×1080 at 2×', '2560×1400 on 2560×1440', '400×1040 on 1920×1080 at 2×'].includes(where) },
   // A very tall docked window: the panel or the media under the cards run out of content and leave the bottom empty.
-  // Seen at drawn sizes only, so no fixed size fails once it is fixed: the fix of #413 removes this mark by hand.
+  // At a fixed size only on the 2× screen, where the cover is kept at its own detail and so is half as tall (#407).
   { claim: 'the window has no large empty area', issue: 413,
     when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 && empty.box.top >= size.height * 0.6,
-    fixed: () => false },
+    fixed: (where, state) => where === '400×1040 on 1920×1080 at 2×' && ['a track plays', 'the listener pauses', 'a track with a long title plays'].includes(state) },
   // The block above a lower current card: it starts at the chart's top, ends inside the chart, and is not most of it.
   { claim: 'the window has no large empty area', issue: 403,
     when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.chart && empty.share < 0.2 &&
       empty.box.top <= regions.chart.top + LIMITS.margin && empty.box.bottom <= regions.chart.bottom,
-    fixed: (name, state) => name === '2560×1400' && /long title/.test(state) },
+    fixed: (where, state) => where === '2560×1400 on 2560×1440' && /long title/.test(state) },
   { claim: 'the window has no large empty area', issue: 385, when: (facts, state) => state === WAITING,
-    fixed: (name, state) => state === WAITING },
+    fixed: (where, state) => state === WAITING },
 ];
 
 // The states: how to bring the page there. Each one plays early in a track, before the current card starts to slide out.
@@ -90,6 +95,18 @@ const STATES = {
       if (box.width >= 120 && box.height >= 50) await expect(clip, 'the music video plays').toHaveAttribute('data-playing', /.*/);
     }
     await page.waitForTimeout(800);   // the screens glide into place in 0.6 s
+  },
+  // #407: a video that may not be embedded keeps its still in its screen, large and unblurred.
+  'the music video cannot play': async ({ player, standin, page }) => {
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, fails: true }, live: { ...MEDIA.live, fails: true } });
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await page.evaluate(() => window.__ear.jump(42));
+    await expect.poll(() => standin.asked.get('/api/track-media') ?? 0, { message: 'the page asked for the media' }).toBeGreaterThan(0);
+    const clip = page.locator('.track-screen[data-screen="clip"]');
+    if (await clip.count()) await expect(clip).toHaveAttribute('data-focus', 'true');
+    await page.waitForTimeout(500);   // the frame answers its error and is dropped
   },
   'the listener pauses': async ({ player, standin, page }) => {
     await player.open();
@@ -134,7 +151,7 @@ for (const size of SIZES) {
         const wrong = [];
         for (const verdict of verdicts) {
           const marks = KNOWN.filter((k) => k.claim === verdict.claim);
-          const expected = size.drawn ? null : marks.find((k) => k.fixed(`${size.width}×${size.height}`, state));
+          const expected = size.drawn ? null : marks.find((k) => k.fixed(where, state));
           if (verdict.ok && expected) wrong.push(`${verdict.claim}: holds now, so issue #${expected.issue} looks fixed. Remove its mark from layout.spec.mjs.`);
           if (!verdict.ok && !marks.some((k) => k.when(facts, state))) wrong.push(`${verdict.claim}: ${verdict.why}`);
         }

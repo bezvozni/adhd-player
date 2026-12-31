@@ -111,10 +111,12 @@ const stillOf = (video, name) => {
   if (name === 'oar1') return { status: 200, body: picture(width * 2, height * 2, scene(video)) };
   return { status: 200, body: picture(480, 360, scene(video), video.shape === 'upright' && name !== 'hqdefault' ? '#456' : '#000') };
 };
-// It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to.
+// It speaks the messages of YouTube's player: it says it is ready, and that it plays once it is told to. A video that
+// `fails` answers error 150 instead, as a label's video does when it may not be embedded.
 const embedPage = (video) => `<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}</style>${scene(video)}
 <script>window.commands=[];onmessage=(e)=>{let m;try{m=JSON.parse(e.data)}catch{return}commands.push(m.func||m.event);
 const say=(event,info)=>e.source.postMessage(JSON.stringify({event,info}),e.origin);
+if(m.event==='listening'&&${!!video.fails})return say('onError',150);
 if(m.event==='listening')say('onReady',null);if(m.func==='playVideo')say('onStateChange',1);if(m.func==='pauseVideo')say('onStateChange',2)}</script>`;
 
 const wavs = new Map();
