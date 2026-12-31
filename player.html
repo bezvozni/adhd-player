@@ -1241,7 +1241,12 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   // began for one of those two is never stopped for another (control.first), so a queue whose top flips back and
   // forth cannot keep restarting them; only drop() and stream() end it.
   pump(){
-    if(!HOLD||!LIVE.alive()||this.starting||this.waitingForStream()) return;
+    if(!HOLD||!LIVE.alive()||this.starting) return;
+    if(this.waitingForStream()){   // look again when its time alone ends, also on a page that took it over (liveAdopt)
+      clearTimeout(this.streamTimer);
+      this.streamTimer=setTimeout(()=>this.pump(),STREAM_ALONE_MS-(performance.now()-this.audio.streamFrom)+5);
+      return;
+    }
     const next=this.order.find(id=>{ const a=this.files.get(id); return a?.holdUrl&&!a.held&&!a.streaming });
     if(!next||this.fetching.has(next)) return;
     if(this.fetching.size&&!this.order.slice(0,2).includes(next)) return;
@@ -1257,7 +1262,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     for(const control of this.fetching.values()) control.abort();
     this.fetching.clear();
     a.streaming=true; a.streamFrom=performance.now(); a.src=a.holdUrl; a.load();
-    clearTimeout(this.streamTimer); this.streamTimer=setTimeout(()=>this.pump(),STREAM_ALONE_MS);
+    this.pump();
   },
   waitingForStream(){
     const a=this.audio;

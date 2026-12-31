@@ -3678,7 +3678,10 @@ async function testTracksPlayFromMemory(){
   hung.run("var hungB=B.local.files.get('b'); hungB.held=false; hungB.src=null; hungB.play=function(){ this.paused=false; return Promise.resolve() }");
   hung.run("X.audio.currentTime=30; X.audio.listeners.timeupdate(); command({cmd:'next'})"); await settle();
   assert.deepEqual(hung.open(),[]);
-  hung.tick(2900); await drain(); assert.deepEqual(hung.open(),[]);
+  hung.tick(1000); await drain();
+  // A page that takes the stream over (liveAdopt) has no timer of its own: its pump() sets one for the time left.
+  hung.run('clearTimeout(B.local.streamTimer); B.local.pump()');
+  hung.tick(1900); await drain(); assert.deepEqual(hung.open(),[]);
   hung.tick(200); await drain(); assert.deepEqual(hung.open(),['c'],'After 3 s the next track is fetched again');
   await hung.answer('c');
   hung.tick(8000); await settle();
