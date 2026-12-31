@@ -86,25 +86,29 @@ def _beat(root):
 
 class Mark:
     """LOCK, the one-at-a-time mark of whoever recovers or swaps: a folder holding the holder's own random name in
-    `owner`. A mark that nobody has touched for LOCK_STALE seconds (either way, for a clock set back) was left by a
-    process that died, and is taken over by renaming it aside first, so that of two starts that both saw it stale only
-    one wins. While it works, the holder beats the heartbeat and the mark every BEAT_EVERY seconds from a thread, so
-    a long undo or swap never looks left behind. It removes only its own mark, and its heartbeat only if it beat."""
+    `owner`. A mark is made whole beside LOCK and renamed onto it, which fails while LOCK exists, so no start ever sees
+    a mark without its owner. A mark that nobody has touched for LOCK_STALE seconds (either way, for a clock set back)
+    was left by a process that died: it is renamed to a tombstone named after its owner, which a second start that saw
+    the same stale mark cannot rename onto, and tombstones older than LOCK_STALE are cleared later. While it works,
+    the holder beats the heartbeat and the mark every BEAT_EVERY seconds from a thread, so a long undo or swap never
+    looks left behind. It removes only its own mark, and its heartbeat only if it beat."""
 
     def __init__(self, root):
         self.root = Path(root)
         self.path = self.root / LOCK
         self.name = uuid.uuid4().hex
         self.held = False
-        self._stop = None
+        self._stop = self._thread = None
 
-    def _owner(self, path):
+    @staticmethod
+    def _owner(path):
         try:
-            return (path / "owner").read_text(encoding="utf-8").strip()
+            return (path / "owner").read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             return None
 
-    def _touched(self, path):
+    @staticmethod
+    def _touched(path):
         times = []
         for each in (path, path / "owner"):
             try:
@@ -113,43 +117,52 @@ class Mark:
                 pass
         return max(times) if times else None
 
+    def _clear(self, now):
+        """Tombstones and half-made marks older than LOCK_STALE."""
+        for each in self.path.parent.glob(self.path.name + ".*"):
+            touched = self._touched(each)
+            if touched is not None and abs(now - touched) >= LOCK_STALE:
+                shutil.rmtree(each, ignore_errors=True)
+
     def take(self, now):
         """True when this process holds the mark now."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        for _ in range(2):
-            try:
-                os.mkdir(self.path)
-            except FileExistsError:
-                seen, touched = self._owner(self.path), self._touched(self.path)
-                if touched is None or abs(now - touched) < LOCK_STALE:
-                    return False
-                aside = self.path.with_name(f"{self.path.name}.dead-{self.name}")
+        self._clear(now)
+        new = self.path.with_name(f"{self.path.name}.new-{self.name}")
+        try:
+            os.mkdir(new)
+            (new / "owner").write_text(self.name, encoding="utf-8")
+        except OSError:
+            shutil.rmtree(new, ignore_errors=True)
+            return False
+        try:
+            for _ in range(2):
                 try:
-                    os.rename(self.path, aside)
-                except OSError:          # another start renamed it first
+                    os.rename(new, self.path)
+                    self.held = True
+                    return True
+                except OSError:
+                    pass
+                seen, touched = self._owner(self.path), self._touched(self.path)
+                if touched is None:            # gone in between: try again
+                    continue
+                if abs(now - touched) < LOCK_STALE:
                     return False
-                if self._owner(aside) != seen:   # it was a fresh mark, made after this start looked: put it back
-                    try:
-                        os.rename(aside, self.path)
-                    except OSError:
-                        pass
+                tomb = self.path.with_name(f"{self.path.name}.dead-{seen or 'unnamed'}")
+                try:                           # fails when another start buried the same mark first
+                    os.rename(self.path, tomb)
+                    os.utime(tomb)             # a fresh tombstone, kept for LOCK_STALE
+                except OSError:
                     return False
-                shutil.rmtree(aside, ignore_errors=True)
-                continue
-            try:
-                (self.path / "owner").write_text(self.name, encoding="utf-8")
-            except OSError:
-                shutil.rmtree(self.path, ignore_errors=True)
-                return False
-            self.held = True
-            return True
-        return False
+            return False
+        finally:
+            if not self.held:
+                shutil.rmtree(new, ignore_errors=True)
 
     def beat(self):
         """Start beating: now, and every BEAT_EVERY seconds until release()."""
         _beat(self.root)
-        self._stop = threading.Event()
-        stop = self._stop
+        self._stop = stop = threading.Event()
 
         def run():
             while not stop.wait(BEAT_EVERY):
@@ -157,17 +170,25 @@ class Mark:
                     _beat(self.root)
                 except OSError:
                     pass
-        threading.Thread(target=run, name="update-beat", daemon=True).start()
+        self._thread = threading.Thread(target=run, name="update-beat", daemon=True)
+        self._thread.start()
 
     def release(self):
         if self._stop is not None:
             self._stop.set()
+            self._thread.join(5)   # a beat already under way must not bring the heartbeat back
             try:
                 os.remove(self.root / HEARTBEAT)
             except OSError:
                 pass
+            self._stop = self._thread = None
         if self.held and self._owner(self.path) == self.name:
-            shutil.rmtree(self.path, ignore_errors=True)
+            gone = self.path.with_name(f"{self.path.name}.dead-{self.name}")
+            try:
+                os.rename(self.path, gone)     # out of the way at once, removed after
+            except OSError:
+                gone = self.path
+            shutil.rmtree(gone, ignore_errors=True)
         self.held = False
 
 

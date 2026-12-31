@@ -129,16 +129,17 @@ class Recover(Started):
         self.installed()
         self.cut_off()
         clock = Clock()
-        lock = self.root / boot.LOCK
-        lock.mkdir(parents=True)
+        lock = self.stale_mark("another")
         os.utime(lock, (clock.now - 5, clock.now - 5))   # another start took it a moment ago
 
         def sleep(seconds):   # and keeps working
             clock.sleep(seconds)
             os.utime(lock, (clock.now, clock.now))
+            os.utime(lock / "owner", (clock.now, clock.now))
         self.assertEqual(boot.recover_at_start(self.root, sleep=sleep, clock=clock, monotonic=clock), "busy")
         self.assertEqual(swap.journal(self.root)["phase"], "begun")
-        os.utime(lock, (PAST - boot.LOCK_STALE, PAST - boot.LOCK_STALE))   # left by a start that died
+        for path in (lock, lock / "owner"):   # left by a start that died
+            os.utime(path, (PAST - boot.LOCK_STALE, PAST - boot.LOCK_STALE))
         clock = Clock()
         self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock), "undo")
         self.assertEqual(clock.now, PAST)
@@ -164,51 +165,89 @@ class Recover(Started):
     def test_a_mark_from_the_future_goes_stale_too(self):
         self.installed()
         self.cut_off()
-        lock = self.root / boot.LOCK
-        lock.mkdir(parents=True)
-        os.utime(lock, (PAST + 3600, PAST + 3600))   # made before the clock was set back an hour
+        lock = self.stale_mark()
+        for path in (lock / "owner", lock):
+            os.utime(path, (PAST + 3600, PAST + 3600))   # made before the clock was set back an hour
         clock = Clock()
         self.assertEqual(boot.recover_at_start(self.root, sleep=clock.sleep, clock=clock, monotonic=clock), "undo")
         self.assertEqual(clock.now, PAST)
 
-    def test_of_two_starts_that_saw_a_stale_mark_only_one_takes_it(self):
+    def stale_mark(self, owner="dead"):
         lock = self.root / boot.LOCK
         lock.mkdir(parents=True)
-        (lock / "owner").write_text("dead", encoding="utf-8")
+        (lock / "owner").write_text(owner, encoding="utf-8")
         for path in (lock / "owner", lock):
             os.utime(path, (PAST, PAST))
-        first, second = boot.Mark(self.root), boot.Mark(self.root)
+        return lock
+
+    def test_of_two_starts_that_saw_a_stale_mark_only_one_takes_it(self):
+        lock = self.stale_mark()
+        first, second, third = boot.Mark(self.root), boot.Mark(self.root), boot.Mark(self.root)
         real = boot.Mark._touched
 
-        def touched(mark, path):   # the second looked, then the first took the mark over before it acted
-            seen = real(mark, path)
-            if mark is second and not first.held:
+        def touched(path):   # the second looked, then the first took the mark over before the second acted
+            seen = real(path)
+            if path == lock and not first.held and not touched.busy:
+                touched.busy = True
                 self.assertTrue(first.take(time.time()))
             return seen
-        with mock.patch.object(boot.Mark, "_touched", touched):
+        touched.busy = False
+        with mock.patch.object(boot.Mark, "_touched", staticmethod(touched)):
             self.assertFalse(second.take(time.time()))
         self.assertEqual((lock / "owner").read_text(encoding="utf-8"), first.name)
-        self.assertEqual([p.name for p in lock.parent.iterdir() if p.name.startswith("recover.lock.")], [])
+        self.assertFalse(third.take(time.time()))
+        self.assertEqual([p.name for p in lock.parent.iterdir() if p.name.startswith("recover.lock.")],
+                         ["recover.lock.dead-dead"])   # the tombstone stays until it is stale itself
         second.held = True    # even believing it holds the mark, a start removes only its own
         second.release()
         self.assertTrue(lock.exists())
         first.release()
         self.assertFalse(lock.exists())
 
+    def test_no_start_ever_sees_a_mark_without_its_owner(self):
+        lock, seen = self.root / boot.LOCK, []
+        real = os.rename
+
+        def rename(source, target):
+            real(source, target)
+            if Path(target) == lock:
+                seen.append(boot.Mark._owner(lock))
+        mark = boot.Mark(self.root)
+        with mock.patch.object(boot.os, "rename", rename):
+            self.assertTrue(mark.take(time.time()))
+        self.assertEqual(seen, [mark.name])
+        mark.release()
+
+    def test_old_tombstones_and_half_made_marks_are_cleared(self):
+        for name in ("recover.lock.dead-x", "recover.lock.new-y"):
+            old = self.root / swap.UPDATE / name
+            old.mkdir(parents=True)
+            os.utime(old, (PAST, PAST))
+        mark = boot.Mark(self.root)
+        self.assertTrue(mark.take(PAST + boot.LOCK_STALE))
+        mark.release()
+        self.assertEqual(list((self.root / swap.UPDATE).iterdir()), [])
+
     def test_a_long_recovery_keeps_its_mark_fresh(self):
         self.installed()
         self.cut_off()
-        lock, stamps = self.root / boot.LOCK, []
+        lock, beats, real = self.root / boot.LOCK, [], boot._beat
+
+        def beat(root):
+            real(root)
+            beats.append(lock.exists())
 
         def slow_undo(root):
-            for _ in range(2):
-                stamps.append((os.stat(lock).st_mtime_ns, os.stat(self.root / boot.HEARTBEAT).st_mtime_ns))
-                time.sleep(0.25)
-        with mock.patch.object(boot, "BEAT_EVERY", 0.05), mock.patch.object(swap, "undo", side_effect=slow_undo):
+            deadline = time.monotonic() + 5
+            while len(beats) < 3 and time.monotonic() < deadline:   # the first beat, then two from the thread
+                time.sleep(0.01)
+        with mock.patch.object(boot, "BEAT_EVERY", 0.02), mock.patch.object(boot, "_beat", beat), \
+                mock.patch.object(swap, "undo", side_effect=slow_undo):
             self.assertEqual(boot.recover_at_start(self.root), "undo")
-        self.assertLess(stamps[0][0], stamps[1][0])   # the mark was touched while the undo ran
-        self.assertLess(stamps[0][1], stamps[1][1])   # and the heartbeat
+        self.assertGreaterEqual(len(beats), 3)
+        self.assertTrue(all(beats))   # each beat while the mark was held
         self.assertFalse(lock.exists())
+        self.assertFalse((self.root / boot.HEARTBEAT).exists())   # released after the thread stopped
 
     def test_a_failure_is_logged_and_never_raised(self):
         self.installed()
@@ -267,7 +306,7 @@ class Boot(Started):
                     steady = Clock(0)   # it waits out its whole budget at once, on the real wall clock
                     seen.append(boot.recover_at_start(root, sleep=steady.sleep, monotonic=steady))
                     (Path(root) / boot.HEARTBEAT).unlink(missing_ok=True)
-        with mock.patch.object(boot, "_beat", side_effect=beat):
+        with mock.patch.object(boot, "_beat", side_effect=beat), mock.patch.object(boot, "BEAT_EVERY", 3600):
             self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
         self.assertEqual(seen, ["busy", "busy"])   # one file to write: one beat while the journal says "begun"
         self.assertEqual(swap.journal(self.root)["phase"], "done")
