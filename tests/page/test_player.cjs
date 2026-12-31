@@ -1742,7 +1742,9 @@ async function testCommittedFIFO(){
 // M73 (The owner 2026-12-08): the normal window (no ?dev) shows how the player picks, from data the backend already returns.
 async function testAlgorithmPanel(){
   assert(html.includes('id="algo-panel"'),'The panel is part of the player window markup');
-  assert(/#player-shell\[data-layout="list"\] #algo-panel\{display:none\}/.test(html),'The narrow playlist keeps its room');
+  // #382: in the docked playlist the panel fills the room under the current track's cover, and gives it up to the
+  // track's media screens.
+  assert(html.includes('#player-shell[data-layout="list"]:has(#track-current[data-screens]) #algo-panel{display:none}'),'The docked playlist gives the media screens the panel\'s room');
   const page=gestureHarness(); await page.start();
   page.run(`
     var statsReplies=[];
@@ -2672,6 +2674,18 @@ async function testTrackCardMediaScreens(){
       if(rects.clip&&rects.lyrics) assert(rects.clip.y<rects.lyrics.y);
     }
   assert.deepEqual(Object.keys(plain(block.layout(['clip','lyrics'],'lyrics',300,150))),['lyrics'],'A small card shows one screen');
+  // #382: a tall stage (the docked playlist) stacks the screens in one column in their corners' order, the large one
+  // half the height; those that would be too low go from the bottom, never the large one.
+  const column=plain(block.layout(['genius','lyrics','live','clip'],'lyrics',376,780));
+  assert.deepEqual(Object.keys(column),['clip','live','lyrics','genius']);
+  assert(Object.values(column).every(r=>r.x===0&&r.w===376&&r.y+r.h<=780),'One full-width column inside the stage');
+  assert(column.lyrics.h>2*column.clip.h&&column.lyrics.h>=380,'The large screen takes half the height');
+  Object.values(column).reduce((y,r)=>{ assert(r.y>=y,'Screens do not overlap'); return r.y+r.h },0);
+  const video=plain(block.layout(['clip','live','lyrics','genius'],'clip',376,780));
+  assert.equal(video.clip.h,Math.round(376*9/16),'A large video is as tall as its 16:9 picture, not cut to a slice');
+  assert(video.genius.y+video.genius.h<=780&&video.lyrics.h>video.clip.h/2);
+  const short=plain(block.layout(['clip','live','lyrics','genius'],'genius',300,420));
+  assert(short.genius&&Object.keys(short).length<4&&Object.values(short).every(r=>r.h>=90),'A shorter column keeps the large screen and drops the lowest others');
 
   // Lyrics: the word being sung, the Russian line under it, and the whole text beside it.
   at.t=4; block.tick();

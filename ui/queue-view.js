@@ -258,8 +258,20 @@ export function mount(host){
   // The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
   // time left, its rows go from the bottom as it shrinks (#112, fitCardRows below), and the cards below move up into
   // the room it frees.
+  // Issue #382: the current track's cover and media screens live in its card on the timeline and under the cards in
+  // the playlist (player.html #list-stage). Moving them reloads a playing video, so only a change of layout moves them.
+  function placeCurrentMedia(list){
+    const stage=$('list-stage'), info=$('track-current')?.querySelector?.('.track-info'), art=$('track-current-artwork'), screens=$('track-screens');
+    if(!stage||!info||!art||!screens) return;
+    if(list&&art.parentNode!==stage){ stage.appendChild(art); stage.appendChild(screens) }
+    else if(!list&&art.parentNode!==info){
+      const anchor=info.querySelector('.track-secondary');
+      info.insertBefore(art,anchor); info.insertBefore(screens,anchor);
+    }
+  }
   function layoutList(items){
     $('player-shell').dataset.layout='list';
+    placeCurrentMedia(true);
     view.listState={items};
     items.forEach(({n,phase})=>{
       const row=phase==='current'?$('track-current'):n.row;
@@ -355,9 +367,15 @@ export function mount(host){
       row.hidden=!shown;
       const px=height+'px';
       if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
-      if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
+      if(shown&&phase!=='current'&&(artwork||revealed)) showTrackArtwork(n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
       if(shown) shownCards.push([row,height]);
     });
+    // The current track's cover is on the stage under the cards (#382): one picture, in the room from the stage's top
+    // to the window's bottom, measured once every card has its height.
+    if(current){
+      const stage=$('list-stage')?.getBoundingClientRect?.(), bottom=document.documentElement.clientHeight||innerHeight;
+      showTrackArtwork($('track-current-artwork'),current.n.artwork,stage?Math.min(stage.width,287):320,stage?bottom-stage.top:0);
+    }
     // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
     // of the last track would otherwise keep its rows hidden.
     if(noTrackRow&&!noTrackRow.hidden) shownCards.push([noTrackRow,noTrackHeight]);
@@ -486,7 +504,7 @@ export function mount(host){
     });
     for(const [key,n]of chartNodes){if(!keep.has(key)){n.g.remove();n.segment.remove();n.row?.remove();chartNodes.delete(key)}}
     if(host.listLayout()){ layoutList(items); view.chartTimeline=null; return }
-    delete $('player-shell').dataset.layout; view.listState=null;
+    delete $('player-shell').dataset.layout; view.listState=null; placeCurrentMedia(false);
     const total=items.reduce((sum,item)=>sum+item.seconds,0);
     const previous=view.chartTimeline?.items||[];
     // Fixed seconds-to-pixels, so resizing only shows or hides tracks; scaling starts when one track no longer fits.

@@ -238,9 +238,8 @@ test.describe('media screens', () => {
     await player.untilDrawn();
     await page.evaluate((seconds) => window.__ear.jump(seconds), at);
     await expect.poll(() => standin.asked.get('/api/track-media') ?? 0, { message: 'the page asked for the media' }).toBeGreaterThan(0);
-    const docked = info.project.name === 'docked';
-    await expect(page.locator('.track-screen')).toHaveCount(docked ? 0 : 4);
-    if (docked) return;
+    // The docked playlist shows them too, in one column under the cards (#382).
+    await expect(page.locator('.track-screen')).toHaveCount(4);
     await expect(page.locator(`.track-screen[data-screen="${large}"]`)).toHaveAttribute('data-focus', 'true');
     await expect(page.locator('.track-screen[data-playing]'), 'both videos play').toHaveCount(2);
     const videos = page.frames().filter((frame) => frame.url().includes('/embed/'));
@@ -268,7 +267,6 @@ test.describe('media screens', () => {
   // The stills come late here: a video waits for its measurement before it is shown. Without stills it counts as 16:9.
   for (const [name, video] of [...Object.keys(SHAPES).map((shape) => [shape, { shape, slow: 2500 }]), ['without stills', { stills: false }]]) {
     test('no black bars: ' + name, async ({ player, standin, page }, info) => {
-      test.skip(info.project.name === 'docked', 'the playlist card has no room for the screens');
       if (video.stills === false) player.expectError(/Failed to load resource.* 404/);
       const media = { ...MEDIA, clip: { ...MEDIA.clip, ...video }, live: { ...MEDIA.live, ...video } };
       await show({ player, standin, page }, info, 'live', 83, media);
@@ -323,7 +321,9 @@ test.describe('media screens', () => {
     const ru = 'Поезд идёт на север, и каждая остановка кажется домом, пока он снова не трогается. '.repeat(14).trim();
     const notes = MEDIA.genius.notes.map((note) => ({ ...note, ru }));
     await show({ player, standin, page }, info, 'genius', 64, { ...MEDIA, genius: { ...MEDIA.genius, notes } });
-    if (info.project.name !== 'docked') {
+    {
+      // Measured once the screens have glided into their places (0.6 s).
+      await page.evaluate(() => Promise.all(document.querySelector('#track-screens').getAnimations({ subtree: true }).map((a) => a.finished)));
       const inside = await page.locator('.track-screen[data-screen="genius"]').evaluate((screen) => {
         const box = screen.getBoundingClientRect(), note = screen.querySelector('.genius-note'), quote = screen.querySelector('.genius-fragment');
         return { bottom: note.getBoundingClientRect().bottom <= box.bottom, top: quote.getBoundingClientRect().top >= box.top,
