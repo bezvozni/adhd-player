@@ -186,15 +186,18 @@ export function mount(host, saved){
     fetchCover(urls,0,true,()=>shown?.key===key&&shown.urls===all,cover=>showCover(key,cover));
   }
   // #504: the next track's cover is loaded and read while the track before it plays, so when it comes the background
-  // changes at once, and reading a cover (a long frame) does not fall into the change. key -> {urls, cover, done}.
+  // changes at once, and reading a cover (a long frame) does not fall into the change. key -> {urls, cover, done, shownNow}.
   const ready=new Map();
   function prepare(track){
     const key=trackKey(track), list=track?host.artwork(track)||[]:[], urls=list.join(' ');
-    if(!key||!list.length||shown?.key===key||ready.get(key)?.urls===urls) return;
-    const entry={urls,cover:null,done:false};
+    if(!key||!list.length||shown?.key===key||shown?.urls===urls||ready.get(key)?.urls===urls) return;   // same album: on show already
+    const entry={urls,cover:null,done:false,shownNow:null};   // shownNow(): its track came while it was loading (render)
     ready.set(key,entry);
     while(ready.size>3) ready.delete(ready.keys().next().value);
-    fetchCover(list,0,true,()=>ready.get(key)===entry,cover=>{ entry.cover=cover; entry.done=true });
+    fetchCover(list,0,true,()=>ready.get(key)===entry||!!entry.shownNow?.(),cover=>{
+      entry.cover=cover; entry.done=true;
+      if(entry.shownNow?.()) showCover(key,cover);
+    });
   }
   function mark(){
     const ambient=$('track-ambient');
@@ -219,6 +222,7 @@ export function mount(host, saved){
       shown.cover='shown'; takeColor(key,top.dataset.color);
     }
     else if(list.length&&early?.done&&early.urls===urls) return showCover(key,early.cover);   // prepared (#504)
+    else if(list.length&&early?.urls===urls) early.shownNow=()=>shown?.key===key&&shown.urls===urls;   // still loading: shown when it comes
     else if(list.length) loadCover(key,list);
     else hideImages();
     if(shown.cover!=='loading'||!top) setAccent(shown.color);   // else the old cover keeps its own colour until then

@@ -1000,7 +1000,7 @@ function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track
 // fall into the frames of the change that brought it.
 const PREPARE_AFTER_S=4;
 function refreshTrackScreens(){
-  if((shownTrack()&&shownPlayback()?.pos())>=PREPARE_AFTER_S) callBlock('track-stage','prepare',shownQueue()[0]??null);
+  if(blocks['track-stage']?.prepare&&(shownTrack()&&shownPlayback()?.pos())>=PREPARE_AFTER_S) callBlock('track-stage','prepare',shownQueue()[0]??null);
   return callBlock('track-screens','refresh');
 }
 function tickTrackScreens(){ callBlock('track-screens','tick') }

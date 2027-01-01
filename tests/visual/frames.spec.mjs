@@ -107,6 +107,7 @@ for (const [name, viewport] of Object.entries(WINDOWS)) {
       writeFileSync(file, JSON.stringify(measured, null, 2));
       await info.attach('frames.json', { path: file, contentType: 'application/json' });
       info.annotations.push({ type: 'frames', description: `${late} of ${Math.round(expected)} frames late, longest ${longest.toFixed(0)} ms` });
+      console.log(`frames ${name}: ${info.annotations.at(-1).description}`);   // in the job's log, to set the limits by
       const culprits = long.slice(0, 8).map((frame) => `${frame.ms} ms: ${frame.scripts.join('; ') || 'drawing, no script'}`).join(' | ');
       expect(late / expected, `frames that came late (${late} of ${Math.round(expected)}); long frames: ${culprits || 'none'}`).toBeLessThanOrEqual(LIMITS.dropped);
       expect(over.length, `frames over ${LIMITS.longMs} ms (${over.map((gap) => gap.toFixed(0)).join(', ') || 'none'}); long frames: ${culprits || 'none'}`).toBeLessThanOrEqual(LIMITS.long);
@@ -150,6 +151,7 @@ for (const [name, viewport] of Object.entries(WINDOWS)) {
       writeFileSync(file, JSON.stringify(measured, null, 2));
       await info.attach('frames.json', { path: file, contentType: 'application/json' });
       info.annotations.push({ type: 'frames', description: `track changes: ${late} of ${Math.round(expected)} frames late, longest ${measured.longestMs.toFixed(0)} ms` });
+      console.log(`frames ${name}: ${info.annotations.at(-1).description}`);
       for (const change of changes) expect.soft(change.blank, `the video screens of ${change.title} show a picture from its first frame`).toEqual([]);
       const culprits = long.slice(0, 8).map((frame) => `${frame.ms} ms: ${frame.scripts.join('; ') || 'drawing, no script'}`).join(' | ');
       expect(late / expected, `frames that came late around the track changes (${late} of ${Math.round(expected)}); long frames: ${culprits || 'none'}`).toBeLessThanOrEqual(CHANGE_LIMITS.dropped);
