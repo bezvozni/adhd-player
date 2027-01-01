@@ -308,7 +308,9 @@ def _sound_fill(path):
             con.close()
 
 
-SOUND_ARCHIVE_S = 30 * 60    # the whole measured archive is read into memory again after this long (the backfill adds)
+SOUND_ARCHIVE_S = 6 * 3600   # the whole measured archive is read into memory again after this long (the backfill adds;
+                             # the walk's new ids reach memory sooner through sound_known). A pass read 23k vectors
+                             # at about 4 ms each over a network mount of the owner's database, 2027-01-01
 SOUND_ARCHIVE_CHUNK = 500    # vectors per read of that scan, in videoId order, so no read holds the database long
 SOUND_ARCHIVE_PAUSE_S = 0.05  # rest between two reads of the scan: the worker's own reads come first
 
@@ -316,8 +318,8 @@ SOUND_ARCHIVE_PAUSE_S = 0.05  # rest between two reads of the scan: the worker's
 def sound_archive(con, now=None):
     """{videoId: vector} of every measured track known in memory (#528): the Drive asks choose from the whole archive
     by sound, not only from the few recordings a walk happens to name. A background thread reads all of audio_features
-    once and again after SOUND_ARCHIVE_S, in keyed chunks on a read-only connection of its own, into the same memory
-    as sound_known (half precision: about 1 KB a track). The caller gets a copy of what is known so far; a database in
+    once and again after SOUND_ARCHIVE_S (6 hours), in keyed chunks on a read-only connection of its own, into the
+    same memory as sound_known (half precision: about 1 KB a track). The caller gets a copy of what is known so far; a database in
     memory, or SOUND_ASYNC off, is read at once."""
     path = _database(con)
     if not path or not SOUND_ASYNC:
@@ -337,14 +339,13 @@ def sound_archive(con, now=None):
         return dict(known['vectors'])
 
 
-def _archive_vectors(con, after='', limit=None):
-    """{videoId: vector} of the measured tracks after `after` in videoId order (all of them without a limit)."""
+def _archive_vectors(con):
+    """{videoId: vector} of every measured track, read at once."""
     if not con.execute("select 1 from sqlite_master where type='table' and name='audio_features'").fetchone():
         return {}
-    sql = ("select videoId, clap_whole from audio_features where videoId > ? and recipe=? and clap_whole is not null "
-           "order by videoId" + (" limit ?" if limit else ""))
     out = {}
-    for vid, blob in con.execute(sql, (after, SOUND_RECIPE, *([limit] if limit else []))):
+    for vid, blob in con.execute("select videoId, clap_whole from audio_features where recipe=? "
+                                 "and clap_whole is not null", (SOUND_RECIPE,)):
         vec = _unit(blob)
         if vec is not None:
             out[vid] = vec

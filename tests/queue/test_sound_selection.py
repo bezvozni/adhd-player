@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import audio_features
+import drive_audio
 import music
 import player
 import retention
@@ -122,6 +123,14 @@ class SoundPickTests(unittest.TestCase):
         retention._sound_reference_memo.clear()
         self.addCleanup(retention._sound_reference_memo.clear)
         self.enterContext(patch.object(retention, 'SOUND_ASYNC', False))   # read at once; one test below waits instead
+        self.on_drive(*sounds, *(f'freshTrack{i}' for i in range(10)))
+
+    def on_drive(self, *ids, size=4_000_000):
+        drive_audio.table(self.con)
+        for vid in ids:
+            self.con.execute('insert or replace into drive_audio values(?,?,?,?,?,?,?)',
+                             (vid, 'file-' + vid, vid + '.webm', size, 'ab' * 32, 200.0, 1.0))
+        self.con.commit()
 
     def play(self, vid, reward, minutes_ago):
         at = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(time.time() - 60 * minutes_ago))
@@ -220,12 +229,45 @@ class SoundPickTests(unittest.TestCase):
         for vid in alike:
             self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
                              (vid, retention.SOUND_RECIPE, blob(vec(0) + 0.05 * rng.random(DIM))))
-        self.con.commit()
+        self.on_drive(*alike)
         self.play('skipTrack01', -0.8, 3)
         self.play('keptTrack01', 1.0, 1)
         asked = self.sound_first(['freshTrack1', 'freshTrack2', 'freshTrack3'], alike)[:player.COLD_PREFETCH]
         self.assertEqual(asked[:4], [vid for vid in asked if vid.startswith('alike')][:4])
         self.assertEqual(asked[4:], ['freshTrack1', 'freshTrack2'], 'so Drive keeps bringing new sounds too')
+
+    def test_kept_tracks_keep_pulling_when_the_session_goes_well(self):
+        # Review of #528: centred on their mean, two kept plays pulled nothing at all.
+        self.play('otherSound2', 1.0, 3)
+        self.play('keptTrack01', 1.0, 1)
+        self.assertEqual(self.sound_first(['freshTrack1'], ['likeKept001'])[0], 'likeKept001')
+
+    def test_only_fetchable_tracks_that_may_play_are_asked_by_sound(self):
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        self.con.execute("delete from drive_audio where videoId='likeKept001'")   # not registered: never downloads
+        self.con.commit()
+        self.assertNotIn('likeKept001', self.sound_first(['freshTrack1'], ['likeKept001']))
+        self.on_drive('likeKept001', size=drive_audio.MAX_TRACK_BYTES + 1)         # a long mix
+        self.assertNotIn('likeKept001', self.sound_first(['freshTrack1'], ['likeKept001']))
+        self.on_drive('likeKept001')
+        with patch.object(music, 'title_rules_fail', side_effect=lambda title, artists: title == 'likeKept001'):
+            self.assertNotIn('likeKept001', self.sound_first(['freshTrack1'], ['likeKept001']), 'title rules hold')
+        rows = [(vid, vid, 'Artist ' + vid) for vid in ('freshTrack1', 'likeKept001')]
+        self.assertNotIn('likeKept001', player._sound_first(self.con, ['freshTrack1'], rows, set(), 'likeKept001'),
+                         'nor the current track')
+        self.assertNotIn('likeKept001', player._sound_first(self.con, ['freshTrack1'], rows, set(), 'cur',
+                                                            exclude={'likeKept001'}), 'nor one asked already')
+        self.assertEqual(self.sound_first(['freshTrack1'], ['keptTrack01', 'likeKept001'])[0], 'likeKept001',
+                         "nor the session's own plays")
+
+    def test_the_sound_weighs_a_sample_of_a_large_archive(self):
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        with patch.object(player, 'SOUND_ARCHIVE_POOL', 1), \
+             patch.object(retention, 'sound_pull', wraps=retention.sound_pull) as pull:
+            self.sound_first(['freshTrack1'], ['likeKept001', 'likeSkip001', 'otherSound1'])
+        self.assertEqual(len(pull.call_args.args[2]), 1)
 
     def test_the_live_worker_reads_the_archive_in_the_background(self):
         with patch.object(retention, 'SOUND_ASYNC', True), patch.dict(retention._sound, clear=True), \
