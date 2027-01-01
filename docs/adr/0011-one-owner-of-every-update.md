@@ -90,6 +90,10 @@ more rules, and spread over three places they would break the way the volume rul
   crash, a traceback before its first answer (not a thread's) or no answer in time puts the previous version back,
   and only a crash quarantines. Whatever fails, a worker is started unless one of this folder answers, and never while
   a swap is left pending under the helper's heartbeat. The old worker exits only after its own helper's heartbeat.
+- `tests/desktop/test_page_reports.py` — a page's pause and buffer report (step 15) reaches the worker with its polls,
+  events and goodbye; a bad value is dropped and the page still polls; a page that never reported blocks a pause
+  moment; `updates.pause_moment` and `updates.start_paused` give what `rules.pause_moment` and `rules.start_paused`
+  give, and nothing starts paused before the module swaps in a pause.
 - `tests/updater/test_rules_match_updates.py` — until the switch, `updates.py` and the rules share their limits and
   classes, and no production file imports `updater` but `music.py`'s recovery at a worker start and the helper's
   transaction in `updates.py _restart_staged`.

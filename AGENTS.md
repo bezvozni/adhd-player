@@ -461,7 +461,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
   worker starts (`updater/boot.py`, #435), and in the restart helper started with a stage
   (`updates.py restart <pid> --stage <dir>`, `updater/helper.py`, #581: it writes the stage after the old worker exits,
-  checks the new worker's health and rolls back; nothing starts it before the switch).
+  checks the new worker's health and rolls back; nothing starts it before the switch). A page may report with each poll
+  `caps`, `paused` (the listener's own pause, never a stall), `ahead_s`, `left_s` and `pos_s`, and with an event or its
+  goodbye (#596): `page_bus.pauses()` feeds rule U3 (`updates.pause_moment`), a page that reports counts as able to
+  say it is silent (U1), and the poll's answer carries `start_paused` (U19), false until the module swaps in a pause.
 - **Moments.** `moments/` (#542). The owner wants to skim as fast as they like and recognize each track in a glance
   (2027-01-01): every recording keeps its start and its signature moments (the passages that surely identify it: a
   chorus, a hook, a riff), and the finder of those moments is a module of its own that keeps being improved.

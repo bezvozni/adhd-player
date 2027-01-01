@@ -165,7 +165,7 @@ class PlayerCallers(LocalApi):
     def test_the_page_says_goodbye_with_a_beacon_and_polls_for_keys(self):
         beacon = dict(self.page(mode="no-cors"), **{"Content-Type": "text/plain;charset=UTF-8"})
         self.assertEqual(self.ask("POST", "/api/bye", beacon, json.dumps({"pid": "p1"}))[0], 200)
-        page_bus.forget.assert_called_once_with("p1")
+        page_bus.forget.assert_called_once_with("p1", {})
         poll = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
         self.assertEqual(self.ask("GET", "/api/cmd?pid=p1", poll)[0], 200)
         page_bus.poll_command.assert_called_once_with("p1", sounds=False)
