@@ -286,6 +286,67 @@ class MusicRecoveryTests(unittest.TestCase):
             self.assertIsNone(page_bus.poll_command("opening", timeout=0))
             self.assertEqual(page_bus.alive()["active"], "opening")
 
+    def fresh_bus(self):
+        """A worker that has just started: no page has polled yet."""
+        return (patch.dict(page_bus._queues, {}, clear=True), patch.dict(page_bus._seen, {}, clear=True),
+                patch.dict(page_bus._polls, {}, clear=True), patch.object(page_bus, "_active", [None]),
+                patch.object(page_bus, "_claimed", [False]))
+
+    def test_keys_after_sleep_stay_with_the_page_whose_poll_is_open_and_a_takeover_yields_the_old_page(self):
+        import threading
+        import time
+        q, s, polls, active, claimed = self.fresh_bus()
+        with q, s, polls, active, claimed:
+            page_bus.poll_command("paused", timeout=0)
+            page_bus.poll_command("playing", timeout=0)
+            page_bus.set_active("playing")   # it started a track; the other window paused itself
+            self.assertEqual(page_bus.poll_command("paused", timeout=0), "yield")
+            got = []
+            waiting = threading.Thread(target=lambda: got.append(page_bus.poll_command("playing", timeout=5)))
+            waiting.start()
+            deadline = time.monotonic() + 2
+            while not page_bus._polls.get("playing") and time.monotonic() < deadline:
+                time.sleep(0.001)
+            # Windows sleeps for an hour: the clock jumps while the playing window's long poll still waits.
+            for pid in ("paused", "playing"):
+                page_bus._seen[pid] -= 3600
+            self.assertIsNone(page_bus.poll_command("paused", timeout=0))
+            self.assertEqual(page_bus.alive(), {"pages": 2, "active": "playing"})
+            self.assertTrue(page_bus.send("pausetoggle"))
+            waiting.join(5)
+            self.assertEqual(got, ["pausetoggle"])   # the pause key reaches what the listener hears
+            # The playing window is really gone now (no poll open for SEEN_FOR): the paused one takes the keys and
+            # the old one is told to yield, so it cannot play on beside it.
+            page_bus._seen["playing"] -= page_bus.SEEN_FOR
+            self.assertIsNone(page_bus.poll_command("paused", timeout=0))
+            self.assertEqual(page_bus.alive()["active"], "paused")
+            self.assertEqual(page_bus.commands_for("playing").get_nowait(), "yield")
+
+    def test_a_sounding_page_takes_the_keys_from_a_page_that_only_polled(self):
+        q, s, polls, active, claimed = self.fresh_bus()
+        with q, s, polls, active, claimed:
+            # After a worker restart the paused window happens to poll first, then the one whose music sounds.
+            self.assertIsNone(page_bus.poll_command("paused", timeout=0))
+            self.assertIsNone(page_bus.poll_command("playing", timeout=0, sounds=True))
+            self.assertEqual(page_bus.alive()["active"], "playing")
+            self.assertEqual(page_bus.poll_command("paused", timeout=0), "yield")
+            self.assertTrue(page_bus.send("pausetoggle"))
+            self.assertEqual(page_bus.poll_command("playing", timeout=0, sounds=True), "pausetoggle")
+            # A page that started a track keeps the keys, even while another page says its music sounds.
+            self.assertIsNone(page_bus.poll_command("paused", timeout=0, sounds=True))
+            self.assertEqual(page_bus.alive()["active"], "playing")
+            self.assertIsNone(page_bus.poll_command("paused", timeout=0))
+
+    def test_a_page_that_polled_its_way_to_the_keys_yields_the_others_when_it_starts_a_track(self):
+        q, s, polls, active, claimed = self.fresh_bus()
+        with q, s, polls, active, claimed:
+            page_bus.poll_command("first", timeout=0)    # a worker restart: the first page to poll holds the keys
+            page_bus.poll_command("second", timeout=0)
+            page_bus.set_active("first")                 # it starts a track (Next): the other window must pause
+            self.assertEqual(page_bus.poll_command("second", timeout=0), "yield")
+            page_bus.set_active("first")                 # its next track tells nobody again
+            self.assertIsNone(page_bus.poll_command("second", timeout=0))
+
     def test_spotify_rating_uses_uri_library_endpoint(self):
         import spotify
         with patch.object(spotify, 'call') as send, patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube,spotify'}):

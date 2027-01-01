@@ -353,11 +353,13 @@ def get_track_media(h, qs):
 
 def get_cmd(h, qs):
     """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
-    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108)."""
+    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108), and the
+    page takes the keys from a page that holds them only by polling (#521)."""
     pid = (qs.get("pid") or ["?"])[0]
-    if (qs.get("playing") or [""])[0] == "1":
+    sounds = (qs.get("playing") or [""])[0] == "1"
+    if sounds:
         page_bus.sounding(pid)
-    command = page_bus.poll_command(pid)
+    command = page_bus.poll_command(pid, sounds=sounds)
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
     return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})
 
