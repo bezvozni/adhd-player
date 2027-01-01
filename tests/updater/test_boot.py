@@ -407,7 +407,7 @@ class Boot(Started):
     def test_only_with_auto_core_on_and_never_in_a_checkout(self):
         self.installed()
         before = tree(self.root)
-        self.assertEqual(boot.boot(self.root, **self.github())["result"], "off")       # off by default
+        self.assertTrue(boot.auto_core(self.root))   # on by default (#486): without the box updates install themselves
         self.on(False)
         self.assertEqual(boot.boot(self.root, **self.github())["result"], "off")
         self.on()

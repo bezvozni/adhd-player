@@ -159,17 +159,18 @@ def page_snapshot():
 #              no restart, the open page swaps itself in place.
 #   auto_core  also apply commits that change the worker's Python; the worker restarts at the player's start or at a
 #              quiet moment (#368), never in the middle of a track and never at a track change.
-#   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs) when the worker
-#              stamps boundary_at. Since #368 nothing stamps it: the automatic exe swap waits for reported pauses
-#              (stage 4 of #330). Without «Агрессивные обновления» the exe downloads a new release quietly and swaps
-#              it in when the listener quits or at the next start (#485).
+#   auto_exe   read only by exes before #486: swap ADHDPlayer.exe when the worker stamps boundary_at (nothing stamps
+#              it since #368). Exes since #486 ignore it: without «Агрессивные обновления» the exe downloads a new
+#              release quietly and swaps it in when the listener quits or at the next start (#485).
+# The owner 2027-01-01 (#486): updates install themselves, so the exe's menu shows only «Агрессивные обновления» and the
+# versions; auto_core is on by default, and the other settings stay for whoever edits update-settings.json.
 # The owner 2026-12-31 (#444): a tray checkbox «Агрессивные обновления».
 #   aggressive every update applies as soon as it is seen, mid-track too: a check every AGGRESSIVE_EVERY seconds, a
 #              page-only change at once whatever auto_web says, a worker change at once with a restart; a restart that
 #              failed keeps its back-off. The exe swaps itself at once too, with its own 10-minute wait after a
 #              failed swap (Frame.cs AutoExe, #444).
 #              Off: as above.
-DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False, "aggressive": False}
+DEFAULTS = {"auto_web": True, "auto_core": True, "auto_exe": False, "aggressive": False}
 SETTINGS = HERE / "state" / "update-settings.json"
 
 

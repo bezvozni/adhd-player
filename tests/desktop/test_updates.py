@@ -235,8 +235,8 @@ class GitUpdates(unittest.TestCase):
         (self.dev / "desktop/windows/exe/Frame.cs").write_text("v2")
         sh(self.dev, "add", "."); sh(self.dev, "commit", "-q", "-m", "exe menu"); sh(self.dev, "push", "-q", "origin", "main")
         self.push("player.html", "v2", "new look")
+        updates.save_settings({"auto_core": False})   # the page applies although no worker update may
         s = updates.check(self.root)
-        self.assertFalse(updates.settings()["auto_core"])
         self.assertEqual((s["behind"], s["restart"], s["busy"]), (0, False, ""))
         self.assertEqual((self.root / "player.html").read_text(), "v2")
 
@@ -271,7 +271,7 @@ class GitUpdates(unittest.TestCase):
         self.push("player.html", "v2", "new look")
         self.assertEqual(updates.check(self.root)["behind"], 1)
         self.assertEqual((self.root / "player.html").read_text(), "v1")
-        self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": False, "auto_exe": False, "aggressive": False})
+        self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": True, "auto_exe": False, "aggressive": False})
 
     def test_a_busy_update_still_answers_with_the_settings(self):
         # The exe keeps the POST reply as its update state: without "settings" its menu shows every box unchecked.
@@ -566,7 +566,7 @@ class PressWhileMusicPlays(TokenHarness):
     first would serve the new page from the old worker for the rest of the track (#109)."""
 
     def test_a_press_while_a_page_plays_waits_for_the_end_of_the_track(self):
-        self.assertFalse(updates.settings()["auto_core"])   # the default: the button is the only way in
+        updates.save_settings({"auto_core": False})   # set off in the settings file: the press is the only way in
         self.playing()
         s = updates.apply(self.root)            # "Обновить сейчас" in the update menu
         self.assertEqual(self.done, [], "nothing is downloaded, written or restarted in the middle of a track")

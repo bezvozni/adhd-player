@@ -1058,10 +1058,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   it is newer than what the folder holds: a folder updated after the exe was built keeps its files and `.source-sha`;
   an exe older than the one that last unpacked there writes nothing (`desktop/windows/exe/Payload.cs`,
   `test_exe_unpack.py`).
-- Settings in `state/update-settings.json`:
+- Settings in `state/update-settings.json`. Since #486 (the owner, 2027-01-01) the exe's menu shows only
+  `aggressive`; the others stay in the file for whoever edits it, and everything installs itself with their defaults:
   - `auto_web` (on by default): commits that change only the page, app files, docs or tests apply at once; the open
     page swaps itself (2.6).
-  - `auto_core` (off by default): Python changes apply, and the worker restarts, at the player's start or at a quiet
+  - `auto_core` (on by default since #486): Python changes apply, and the worker restarts, at the player's start or at a quiet
     moment, never in the middle of a track and never at a track change (#368, the plan in #330; the owner hardly ever
     pauses, so the start is the main moment, 2026-12-31). The first check runs as soon as the worker starts, and
     again at each look while it fails in the first `BOOT_WINDOW` (no network yet). Both moments count from the moment
@@ -1078,9 +1079,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
     worker has watched for 60 s, no key command for 10 s, and every open page has said once to this worker that its
     music sounds and polled within 30 s; a page that never said so may play music it does not report, so it blocks
     the moment, and with no page open it is quiet (`test_updates.py::AutoCoreMoments`).
-  - `auto_exe`: the exe updates itself from Releases when the worker stamps `boundary_at`. Since #368 nothing stamps
-    it (a track boundary is no safe moment, #318): the automatic exe swap waits for reported pauses and the exe batch
-    of #330; the tray's manual exe update still works.
+  - `auto_exe`: no longer read by the exe (#486). It swapped the exe when the worker stamped `boundary_at`, which
+    nothing stamps since #368 (a track boundary is no safe moment, #318). Without `aggressive` the exe downloads a new
+    release quietly and swaps it in when the listener quits or at the next start (#485); the exe has no manual
+    update any more.
   - `aggressive` (off by default; the tray checkbox «Агрессивные обновления», the owner 2026-12-31, #444, rule U25 in
     `updater/rules.py`): every update applies as soon as it is seen, mid-track too. Main is checked every 60 s
     (`AGGRESSIVE_EVERY`) instead of 10 min; a page-only change applies whatever `auto_web` says; a worker change is
@@ -1092,7 +1094,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - `/api/update` reports `versions`: `{"page": {"sha", "at"}, "worker": {"sha", "at"}}`, the commit the page runs (the
   held one while a worker update waits for its restart) and the commit the worker started with, each with when it
   began, in seconds since the epoch, for the tray (#444).
-- The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
+- The button ("Обновить сейчас", `POST /api/update {action: apply}`; exes since #486 no longer show it, older ones
+  do) does not interrupt a track either (H9, #108).
   While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
   each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,
   whatever `auto_core` says, and is downloaded, written and restarted only then: written at once, the open page would

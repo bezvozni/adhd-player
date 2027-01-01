@@ -114,14 +114,15 @@ ROUTES = {
 
 # The requests the exe sends, as {"METHOD path": where and why}. The test reads which paths the exe sources name; the
 # method of each is written down here. An entry stays when the exe in this repository stops using it: exes already
-# installed keep calling it until they update themselves (auto_exe is off by default). Delete one only once the
+# installed keep calling it until they update themselves. Delete one only once the
 # owner says no installed exe needs it.
 EXE_CALLS = {
     "GET /": "the window opens the page (Shell.cs, PlayerUrl)",
     "GET /api/ping": "is a worker up on 8791, and is it this folder's: root and pid (Shell.cs; WorkerStart.cs)",
     "GET /api/accounts": "the tray: sign-ins, ffmpeg, the computer's load (Accounts.cs, every 30 s and on opening)",
-    "GET /api/update": "the title-bar pill and the update menu (Frame.cs UpdateFeed, every 10 s)",
-    "POST /api/update": "check now, apply now, the three auto-update settings (Frame.cs UpdateFeed.Send)",
+    "GET /api/update": "the tray's update menu and tooltip (Frame.cs UpdateFeed, every 10 s; the title-bar pill before #486)",
+    "POST /api/update": "check after a GitHub sign-in, the aggressive setting (Frame.cs UpdateFeed.Send; exes before #486 "
+                        "also apply now and the three auto-update settings)",
     "POST /api/drive-login": "the tray's Google Drive sign-in (Shell.cs)",
     "POST /api/youtube-login": "the tray's YouTube Music sign-in through Firefox (Shell.cs)",
     "POST /api/ffmpeg": "the tray's ffmpeg choice (Shell.cs)",
