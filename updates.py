@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Updates from GitHub main, shown in the exe's title bar (2026-12-08: the title bar shows that an update is available and
-offers to install it).
+"""Updates from GitHub main. They install themselves (the owner, 2027-01-01, #486); the exe's tray menu «Обновления» shows
+the versions and what is under way.
 
 Two kinds of player folder:
   git    a checkout (a developer's): `git fetch origin main` every 10 minutes; updating = `git merge --ff-only origin/main`.
@@ -564,7 +564,7 @@ def check(root=HERE):
         with _lock:
             _state["mode"] = m
         found = check_git(root) if m == "git" else check_token(root) if m == "token" else {}
-        error = "" if m != "none" else "нет входа в GitHub (кнопка в меню обновлений)"
+        error = "" if m != "none" else "нет входа в GitHub (в меню трея: «GitHub (обновления): войти»)"
     except Exception as e:  # network, auth, git: shown in the bar, retried next round
         found, error = {}, f"{type(e).__name__}: {e}"[:200]
         _log("check " + error)

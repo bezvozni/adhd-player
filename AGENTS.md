@@ -294,7 +294,8 @@ command is refused, because the repository is public; they write M-numbered card
   the new worker serves it; a page-only update written meanwhile waits for that restart too. Updates install
   themselves (the owner, 2027-01-01, #486): `auto_web` and `auto_core` are on by default, the window draws no update
   pill, and the tray's «Обновления» holds only the versions, what is under way and the «Агрессивные обновления» box, no
-  buttons; the other settings stay in `state/update-settings.json` for whoever edits it.
+  buttons; the other settings stay in `state/update-settings.json` for whoever edits it. The owner turned all three
+  automatic settings on (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a comment
   included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Without «Агрессивные обновления» a
   running exe downloads and checks it quietly and swaps it in when the listener quits, or at the next start before

@@ -486,7 +486,10 @@ namespace AdhdPlayer
             if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
             // Only an update the listener chose to see (#486): «Агрессивные обновления» swaps the exe while it plays.
             if (SelfUpdate.Busy && !SelfUpdate.Quiet)
-                text += Download.Megabytes() == "" ? "\nОбновляю exe…" : "\nОбновляю exe · " + Download.Megabytes();
+            {
+                string got = Download.Megabytes();
+                text += got == "" ? "\nОбновляю exe…" : "\nОбновляю exe · " + got;
+            }
             // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
             if (Accounts.Text("cpu") != "")
                 text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +

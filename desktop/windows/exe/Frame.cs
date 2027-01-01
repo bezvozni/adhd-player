@@ -14,11 +14,9 @@
 // back to where it was. The first launch opens docked; after that the window reopens where it was left
 // (player\window.txt).
 //
-// Left of the buttons: the update pill (2026-12-08: the title bar shows that an update is
-// available and offers to install it). It reads the worker's /api/update every 10 s: "✓ <commit>" when the player is current, a red
-// "↑ Обновить · N" when main is ahead. A click opens the menu: what is new, update now, check now, and the auto-update
-// settings (web part; worker logic, restarted between tracks; the exe itself), and "Войти через GitHub" when the exe
-// has no token yet (GitHubLogin.cs).
+// The title bar has no update pill (the owner, 2027-01-01, #486): updates install themselves. The tray's «Обновления»
+// (Updates.Fill) shows the versions, what is under way and the «Агрессивные обновления» box; it reads the worker's
+// /api/update every 10 s. The GitHub sign-in the updates need is the tray's own item (GitHubLogin.cs).
 //
 // C# 5 only (the csc.exe that ships with Windows).
 using System;
@@ -317,7 +315,7 @@ namespace AdhdPlayer
         }
     }
 
-    // What the title-bar pill and the tray menu share: the worker's update state, the exe self-update, the update menu.
+    // The tray's update side: the worker's update state, the exe self-update, the «Обновления» menu.
     static class Updates
     {
         public static UpdateFeed Feed;
@@ -422,7 +420,7 @@ namespace AdhdPlayer
             return text;
         }
 
-        public static void ApplyExe()
+        static void ApplyExe()
         {
             Raise();
             // While it downloads, the tray's tooltip shows the megabytes: refresh it once a second.
@@ -472,7 +470,14 @@ namespace AdhdPlayer
             info("exe: " + SelfUpdate.Current);
             string busy = Feed.Text("busy");
             if (busy == "apply" || busy == "restart") info("Ставлю обновление…");
-            else if (Feed.Number("behind") > 0) info("Есть обновление: встанет само");
+            else if (Feed.Number("behind") > 0)
+            {
+                // A settings file written before #486 can still hold auto_web or auto_core off, which the menu no longer
+                // turns on: then the update waits for the box, and the line says so instead of promising it.
+                bool itself = Feed.Setting("aggressive") ||
+                              (Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" : Feed.Setting("auto_web"));
+                info(itself ? "Есть обновление: встанет само" : "Есть обновление: встанет с «Агрессивными обновлениями»");
+            }
             if (SelfUpdate.Busy && !Download.Cancelled)
             {
                 string got = Download.Megabytes();
@@ -484,6 +489,7 @@ namespace AdhdPlayer
             if (SelfUpdate.Error != "") info(SelfUpdate.Error);
             items.Add(new ToolStripSeparator());
             AddSetting(items, "Агрессивные обновления (сразу, даже посреди трека)", "aggressive");
+            if (Feed.State == null) items[items.Count - 1].Enabled = false;   // its state is unknown, and nobody would hear a click
         }
 
         static void AddSetting(ToolStripItemCollection items, string text, string key)

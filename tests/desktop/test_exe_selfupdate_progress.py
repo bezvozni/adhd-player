@@ -246,7 +246,7 @@ class ShellSource(unittest.TestCase):
             self.assertNotIn(gone, bar)
         # With «Агрессивные обновления» a swap downloads while it plays: the tray's tooltip shows the megabytes, refreshed
         # once a second while it runs, and the timer ends with the update. A quiet download shows nothing.
-        apply = method(self.frame, "public static void ApplyExe(")
+        apply = method(self.frame, "static void ApplyExe(")
         self.assertIn("new System.Threading.Timer(delegate { Later(Raise); }, null, 1000, 1000)", apply)
         self.assertIn("finally { ticks.Dispose(); }", apply)
         tip = method(self.shell, "void UpdateTrayText(")
@@ -259,7 +259,7 @@ class ShellSource(unittest.TestCase):
         fill = method(self.frame, "public static void Fill(")
         self.assertNotIn(".Click", fill)
         self.assertEqual(fill.count("AddSetting("), 1)
-        for gone in ("Обновить", "Отменить", "Проверить", "CheckNow", "ApplyExe", "SignIn", "auto_web", "auto_core", "auto_exe"):
+        for gone in ("Обновить", "Отменить", "Проверить", "CheckNow", "ApplyExe", "SignIn", '"auto_web");', "auto_core", "auto_exe"):
             self.assertNotIn(gone, fill)
         self.assertIn("items.Add(text).Enabled = false;", fill)
         self.assertIn('info("exe: " + SelfUpdate.Current);', fill)
@@ -271,6 +271,37 @@ class ShellSource(unittest.TestCase):
         self.assertNotIn("GitHub", fill)
         self.assertNotIn("CancelExe", self.frame)
         self.assertNotIn("ExeNews", self.frame + self.shell)
+        # A settings file from before #486 can hold auto_web or auto_core off, which nothing in the menu turns on: the
+        # pending update then says it waits for the box instead of promising to install itself.
+        pending = fill[fill.index('else if (Feed.Number("behind") > 0)'):]
+        pending = pending[:pending.index("}")]
+        self.assertIn('(Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" : Feed.Setting("auto_web"))', pending)
+        self.assertIn('Feed.Setting("aggressive") ||', pending)
+        self.assertIn("«Агрессивными обновлениями»", pending)
+        # With no worker the box is shown but cannot be clicked.
+        self.assertIn("if (Feed.State == null) items[items.Count - 1].Enabled = false;", fill[fill.index("AddSetting("):])
+
+    def test_no_update_button_anywhere_in_the_exe(self):
+        """#486: nothing the listener clicks starts, checks or cancels an update: not in the tray, not in the window.
+        Only the automatic path swaps the exe, and a check follows a GitHub sign-in or sign-out."""
+        sources = {p.name: code(p.read_text(encoding="utf-8")) for p in EXE.glob("*.cs")}
+        callers = [name for name, text in sources.items() if "ApplyExe(" in text]
+        self.assertEqual(callers, ["Frame.cs"])
+        self.assertEqual(sources["Frame.cs"].count("ApplyExe("), 2)   # its definition and AutoExe
+        self.assertIn("static void ApplyExe(", sources["Frame.cs"])
+        self.assertIn("if (now) ApplyExe();", method(self.frame, "static void AutoExe("))
+        for name, text in sources.items():
+            self.assertNotIn('\\"action\\":\\"apply\\"', text, name)
+            if name != "Shell.cs":
+                self.assertNotIn("SelfUpdate.Cancel();", text, name)
+        # Cancel only when the player quits.
+        self.assertEqual(sources["Shell.cs"].count("SelfUpdate.Cancel();"), 1)
+        self.assertIn("SelfUpdate.Cancel();", method(self.shell, "void Quit("))
+        for text in (sources["Frame.cs"], sources["Shell.cs"]):
+            for m in re.finditer(r"CheckNow\(\)", text):
+                around = text[max(0, m.start() - 120):m.end()]
+                self.assertTrue("GitHubLogin.SignOut();" in around or "new GitHubLoginForm(" in around
+                                or "public static void CheckNow(" in around, around)
 
     def test_only_the_aggressive_box_decides_when_the_exe_swaps(self):
         """#486: the old auto_exe switch (a swap at a track change, which reopened the window) and a cancelled release
@@ -382,7 +413,7 @@ class ShellSource(unittest.TestCase):
         """#444: with aggressive updates a failed swap (a download that does not match, a locked old exe) is not
         downloaded again every 10 s, and a cancel (quitting mid-download) is no failure."""
         self.assertIn("static readonly TimeSpan FailedWait = TimeSpan.FromMinutes(10);", self.frame)
-        apply = method(self.frame, "public static void ApplyExe(")
+        apply = method(self.frame, "static void ApplyExe(")
         self.assertIn("string tag = SelfUpdate.LatestTag;", apply)
         self.assertIn('bool failed = !ok && !Download.Cancelled && SelfUpdate.Error != "";', apply)
         self.assertIn("if (failed) { failedTag = tag; failedAt = DateTime.UtcNow; }", apply)

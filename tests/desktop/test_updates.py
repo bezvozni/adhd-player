@@ -1,4 +1,4 @@
-"""Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, the
+"""Updates from main (the exe's tray menu shows them): git checkout mode, token mode, settings, auto-apply rules, the
 button while music plays, zipball writing."""
 import io, json, os, shutil, subprocess, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
@@ -202,7 +202,7 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual((self.root / "music.py").read_text(), "v1")
         updates.track_boundary(self.root)   # auto_core is off: a track end changes nothing
         self.assertEqual((self.root / "music.py").read_text(), "v1")
-        updates.apply(self.root)            # the title bar's button
+        updates.apply(self.root)            # the button of exes before #486
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 
     def test_auto_core_waits_past_a_track_boundary_and_applies_at_the_start(self):

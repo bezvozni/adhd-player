@@ -2,7 +2,7 @@
 plan, #14).
 
 The worker (server.py) answers HTTP on 127.0.0.1:8791. The programs that call it do not change together with it: an
-installed exe keeps its copy of the shell until it updates itself (auto_exe is off by default, AGENTS.md section 4),
+installed exe keeps its copy of the shell until it updates itself (AGENTS.md section 4),
 keys.py and the open page pick up a worker change only after it is applied, and the Windows build smoke test calls the
 worker in CI. Stages 2 to 7 of the plan move each route's handler out of server.py into its module; this test makes
 sure such a move cannot silently drop or rename what one of them uses.
