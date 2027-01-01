@@ -3463,6 +3463,11 @@ async function testSkipThroughTheExeWindow(){
   opened.window({cmd:'altx',at:1120,via:'window'});
   assert.equal(opened.run('cur.videoId'),'a','The second tap of a gesture opened through the window restores');
 
+  const giving=await harness();   // another page is taking the keys over: the worker decides who gets the press
+  giving.run('yielding=1');
+  giving.window({cmd:'altx',at:2000,via:'window'});
+  assert.deepEqual(giving.keys(),[],'While this window gives way, a press goes to the worker');
+
   const other=await harness();
   other.window({cmd:'volup',at:5,via:'window'}); other.window({cmd:'altx',at:6});
   assert.deepEqual(other.keys(),[],'Only a skip that the exe\'s window handed over is taken this way');

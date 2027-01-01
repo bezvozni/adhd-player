@@ -12,10 +12,10 @@
 //     sounds;
 //   - the first track sounds more than 3 s after the worker first named it;
 //   - a press ends in no skip, as when one came while a skip still waited for its track (#479);
-//   - a press through the exe's key window (#540: keys.py -> the exe -> a web message, no worker) to a held track takes
-//     over 50 ms to start the next track's sound or (the middle press of the run; 250 ms for any) to change the card
-//     on screen, or the worker's late copy of that
-//     press (2 s later, as the live worker kept presses on 2027-01-01) changes anything.
+//   - a press through the exe's key window (#540: keys.py -> the exe -> a web message, no worker) to a held track:
+//     its next track's sound starts over 50 ms after the press;
+//     the new card is on screen over 50 ms after the press for the middle press of the run, or over 250 ms for any;
+//     the worker's late copy of the press (2 s later, as the live worker kept presses on 2027-01-01) changes anything.
 // usage: node playback/guard.mjs [minutes] [seed ...]   (from tests/visual; defaults: 3 minutes, seeds 11 and 4)
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';

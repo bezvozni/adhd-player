@@ -2075,13 +2075,17 @@ function keyCommandTwin(c){
   if(KEY_TWINS.has(key)) return true;
   KEY_TWINS.set(key,now); return false;
 }
-let windowLeftAt=null;   // the press time of the last window copy left to the worker
+// The press time of the last window copy left to the worker: the window's, like KEY_TWINS, so kept across page swaps.
+let windowLeftAt=globalThis.adhdWindowLeftAt??null;
 function windowCommand(e){
   const c=e?.data;
   if(!LIVE.alive()||!c||c.via!=='window'||c.cmd!=='altx') return;
   const near=Number.isFinite(c.at)&&windowLeftAt!==null&&Math.abs(c.at-windowLeftAt)<ALTX_AGAIN_MS;
   // yielding: another page is taking the keys over, and the worker gives the press to whichever page holds them
-  if(near||yielding||!(sounding()||handoff||altxGesture)){ if(Number.isFinite(c.at)) windowLeftAt=c.at; return }
+  if(near||(yielding&&!altxGesture)||!(sounding()||handoff||altxGesture)){
+    if(Number.isFinite(c.at)) windowLeftAt=globalThis.adhdWindowLeftAt=c.at;
+    return;
+  }
   command(c);
 }
 globalThis.chrome?.webview?.addEventListener?.('message',windowCommand);
