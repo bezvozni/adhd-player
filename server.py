@@ -14,6 +14,7 @@ Only the player's own page and programs on this machine get an answer; another w
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
   GET  /api/audio         the audio bytes, with Range
+  GET  /api/snippet       v: a recording's few seconds (start and signature moments) from the snippet store, #557
   GET  /api/volume/state  the volume owner's state for the page: answers at once for an empty or old token, else
                           holds the request until the state changes (10 s); 404 when no owner runs
   POST /api/volume/page   the page's volume report {pid, gen, protocol, sounding, appliedGainDb, moment, store}
@@ -37,6 +38,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import player_paths
+import snippets
 import codex_planner
 import desktop
 import drive_audio
@@ -268,6 +270,23 @@ def get_audio(h, qs):
     return serve_local_file(h, path)
 
 
+def get_snippet(h, qs):
+    """A recording's snippet (#543, #557): its start and signature moments, 3 s each, as one small Opus/WebM file from
+    cache/snippets.sqlite, read-only; where each part lies is in the option's `snippet`. 404 when it has none; a locked
+    or missing store answers 404 at once too, since the page then streams the track as before."""
+    vid = (qs.get('v') or [''])[0][:200]
+    found = None
+    if vid and Path(player_paths.SNIPPETS).exists():
+        try:
+            with closing(snippets.connect(readonly=True, timeout=player.MOMENTS_WAIT_S)) as con:
+                found = snippets.get(con, vid)
+        except sqlite3.Error:
+            found = None
+    if not found:
+        return h._send(404, '{"error":"no snippet"}')
+    return drive_audio.serve(h, found[0], 'snippet.webm', local_audio.byte_range)
+
+
 # ---------------- GET ----------------
 
 def get_page(h, qs):
@@ -401,6 +420,7 @@ GET_ROUTES = {
     "/api/ui-blocks": lambda h, qs: h._json(ui_blocks()),
     "/api/guest": lambda h, qs: h._json({'tracks': guest_catalog.tracks()}),
     "/api/audio": get_audio,
+    "/api/snippet": get_snippet,
     "/api/next": get_next,
     "/api/track": lambda h, qs: h._json(player.track_info((qs.get("v") or [""])[0])),
     "/api/track-media": get_track_media,

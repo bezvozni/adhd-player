@@ -116,25 +116,57 @@ def get(con, video_id, made_by=None):
     return (bytes(row[0]), json.loads(row[1])) if row else None
 
 
-def moments(con, video_ids):
-    """{videoId: [start of each signature moment, s]} of the recordings that have a snippet, the head left out, in
-    order (#556: the skip wind lands on them). Reads only the parts, never the audio."""
+def _number(value):
+    """A finite number of seconds, or None (no NaN, inf, bool or a number too big for a float)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return round(value, 2) if math.isfinite(value) else None
+
+
+def parts(con, video_ids):
+    """{videoId: [{kind, at_s, from_s}, ...]} of the recordings that have a snippet, in the file's order: where each
+    part begins in the recording (at_s) and in the snippet (from_s), #557. Reads only the parts, never the audio; a
+    broken row, or a part without both times, costs only itself."""
     ids = list(dict.fromkeys(video_ids))
     found = {}
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         rows = con.execute(f"select videoId, parts from snippet where videoId in ({','.join('?' * len(chunk))})", chunk)
-        for vid, parts in rows:
-            try:   # one broken row costs only its own moments
-                times = sorted(round(float(p['at_s']), 2) for p in json.loads(parts)
-                               if isinstance(p, dict) and str(p.get('kind', '')).startswith('moment')
-                               and isinstance(p.get('at_s'), (int, float)) and not isinstance(p['at_s'], bool)
-                               and math.isfinite(p['at_s']))   # a NaN would break the JSON answer on the page
-            except (TypeError, ValueError, ArithmeticError):
+        for vid, raw in rows:
+            try:
+                listed = json.loads(raw)
+            except (TypeError, ValueError):
                 continue
-            if times:
-                found[vid] = times
+            good = []
+            for p in listed if isinstance(listed, list) else []:
+                if not isinstance(p, dict):
+                    continue
+                at, at_file = _number(p.get('at_s')), _number(p.get('from_s'))
+                if at is not None and at_file is not None and isinstance(p.get('kind'), str):
+                    good.append({'kind': p['kind'][:20], 'at_s': at, 'from_s': at_file})
+            if good:
+                found[vid] = sorted(good, key=lambda p: p['from_s'])
     return found
+
+
+def moments(con, video_ids):
+    """{videoId: [start of each signature moment, s]} of the recordings that have a snippet, the head left out, in
+    order (#556: the skip wind lands on them)."""
+    return moments_of(parts(con, video_ids))
+
+
+def moments_of(found):
+    """moments() from parts() already read."""
+    out = {}
+    for vid, listed in found.items():
+        times = sorted(p['at_s'] for p in listed if p['kind'].startswith('moment'))
+        if times:
+            out[vid] = times
+    return out
 
 
 def have(con, made_by):
