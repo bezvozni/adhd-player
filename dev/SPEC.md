@@ -252,7 +252,16 @@ handler does, so time before that (the connection, the thread start) shows only 
 - A skip (the skip key, right Ctrl, the `next` command, the media Next button) keeps the skipped track playing until
   the next track sounds, and pauses it in that same moment, so a skip never ends in silence (issue #100). The skip is
   reported at once as before, and the skipped track's listening clock stops there: what it plays after the skip is not
-  listening time. While it plays on, the window keeps showing it and its position; when the next track is not there
+  listening time. While it plays on, it winds forward like a tape (the owner's wish, 2027-01-01, #503), so the wait
+  lets the listener hear what the skip leaves behind: at once a wind of 0.5 s (its speed rises and falls back, its
+  pitch with it, at 0.6 of the gain); a held track then jumps ahead, a quarter of what is left or 8 s, whichever is
+  more, and plays 1.5 s at its own speed; then the next wind, until the next track sounds. A wind peaks at 1.6x while
+  nothing of the next track has come and at 3.5x once it is held or ready, so the winds tell how it is coming. A
+  streamed track left only winds (a seek would ask the network the next track needs), none winds or jumps within 3 s
+  of its end, the wind only lowers the track left, a new gain keeps it lower, and the track left is back at its own
+  speed, pitch and gain when it stops or an undo brings it back. With a held next track only the start of the first
+  wind is heard; an end started early (#452) does not wind (`player.html` `windUp`, `test_player.cjs`
+  `testTracksPlayFromMemory` (13)). While it plays on, the window keeps showing it and its position; when the next track is not there
   at once, the status line says "Next track is not ready yet" (with nothing prepared at once, with a named track
   whose audio has not started after 1.5 s), and the page asks the worker, again every second while its answer
   brings no track. A further press of the skip key is kept until the next track sounds, whether it is named yet or

@@ -4102,6 +4102,55 @@ async function testTracksPlayFromMemory(){
   assert.equal(enh.run('endLeadMs()'),350);
   enh.run('startLatencies.splice(0,9,3000)');
   assert.equal(enh.run('endLeadMs()'),1000);
+
+  // (13) While a skip waits for the next track, the track left winds forward like a tape (#503): a wind of 500 ms
+  // (speed and pitch up and back, at 0.6 of the gain), then a held track left jumps ahead and plays 1.5 s as it is.
+  const wf=ending();
+  await wf.run('play()'); await drain(); await wf.answer('b'); await wf.answer('c'); await wf.answer('d');
+  wf.run("command({cmd:'next'})"); await settle(); wf.tick(300);
+  assert.equal(wf.run('cur.videoId'),'b');
+  wf.run(`var lb=B.local.files.get('b'), nc=B.local.files.get('c'); nc.play=${silent}; lb.currentTime=20`);
+  wf.run("command({cmd:'next'})"); await settle();
+  assert.deepEqual(JSON.parse(wf.run('JSON.stringify([cur.videoId,handoff?.audio===lb,!!nc.paused,wind?.audio===lb])')),['c',true,false,true],
+    'The next track starts at once, and the track left winds meanwhile');
+  assert.equal(wf.run('lb.preservesPitch'),false,'Its pitch goes with its speed');
+  wf.tick(250);
+  assert.ok(Math.abs(wf.run('lb.playbackRate')-3.5)<0.2,'Mid-wind it runs at 3.5x: the next track is held, so the wind is at its fastest');
+  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.6)<0.05,'at 0.6 of the gain');
+  wf.run('applyGain(-6)');
+  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.6)<0.05,'A new gain keeps the wind lower');
+  wf.tick(280);
+  assert.deepEqual(JSON.parse(wf.run('JSON.stringify([lb.currentTime,lb.playbackRate,lb.volume===gainLinear()])')),[40,1,true],
+    'After the wind it jumps a quarter of what is left ahead and plays as it is');
+  wf.tick(1400);
+  assert.equal(wf.run('lb.playbackRate'),1,'1.5 s as it is');
+  wf.tick(400);
+  assert.ok(wf.run('lb.playbackRate')>2,'Then the next wind');
+  wf.run('nc.listeners.playing()');
+  assert.deepEqual(JSON.parse(wf.run('JSON.stringify([lb.paused,lb.playbackRate,lb.preservesPitch,lb.volume===gainLinear(),wind,!!handoff])')),
+    [true,1,true,true,null,false],'The next track sounds: the track left stops and is itself again');
+  // A quick second tap takes the skip back: the track left is back at its own speed, pitch and gain.
+  const wu=ending();
+  await wu.run('play()'); await drain(); await wu.answer('b'); await wu.answer('c');
+  wu.run(`var ua2=X.audio; B.local.files.get('b').play=${silent}`);
+  wu.run("altx({cmd:'altx'})"); wu.tick(120);
+  assert.ok(wu.run('ua2.playbackRate')>1,'It winds');
+  assert.equal(wu.run('ua2.currentTime'),0,'A streamed track left does not jump: that would ask the network');
+  wu.run('restoreAltx()'); await settle();
+  assert.deepEqual(JSON.parse(wu.run('JSON.stringify([cur.videoId,ua2.paused,ua2.playbackRate,ua2.preservesPitch,ua2.volume===gainLinear(),wind])')),
+    ['a',false,1,true,true,null],'An undo brings it back as it was');
+  wu.tick(3000);
+  assert.equal(wu.run('ua2.playbackRate'),1,'and no wind comes later');
+  // An end started early (#452) does not wind; a wind tells how far the next track has come; none near the end.
+  const we=ending();
+  await we.run('play()'); await drain(); await we.answer('b'); await we.answer('c');
+  we.run(`startLatencies.push(400); var eb2=B.local.files.get('b'); eb2.play=${silent}; X.audio.currentTime=98.9; X.audio.listeners.timeupdate(); X.audio.currentTime=99.55`);
+  we.tick(700);
+  assert.deepEqual(JSON.parse(we.run('JSON.stringify([handoff?.kind,wind])')),['end',null],'An end does not wind');
+  assert.ok(Math.abs(we.run('windShape(250,{duration:100,currentTime:10},0).rate')-1.6)<0.01,'Nothing of the next track yet: a slow, low wind');
+  assert.ok(Math.abs(we.run('windShape(250,{duration:100,currentTime:10},0.5).rate')-2.55)<0.01,'half of it: faster');
+  assert.equal(we.run('windShape(250,{duration:100,currentTime:98},1).rate'),1,'Within 3 s of its end it does not wind');
+  assert.equal(we.run('nextComing(null)'),1,'A held next track has come');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
