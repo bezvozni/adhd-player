@@ -68,6 +68,10 @@ namespace AdhdPlayer
                 showSignal.Set();   // a second launch only brings the running window forward
                 return 0;
             }
+            // A new exe downloaded quietly while the player ran and not swapped in at the last quit (a shutdown) takes this
+            // exe's place now, before anything opens (#485): the new one starts and waits for this one to exit.
+            if (!Has(args, "--extract-only") && !Has(args, "--prepare") && !Has(args, "--no-window") && SelfUpdate.SwapStaged(true))
+                return 0;
             try
             {
                 Unpack.IfNeeded(Path.Combine(Home, "player"));
@@ -690,6 +694,9 @@ namespace AdhdPlayer
                 SelfUpdate.Cancel();
                 for (int waited = 0; waited < 30 && SelfUpdate.Busy; waited++) Thread.Sleep(100);
             }
+            // A new exe downloaded quietly takes this one's place now, so the next start is the new one (#485). After a
+            // swap by the menu or by aggressive updates (which quits through here) there is nothing left to swap.
+            SelfUpdate.SwapStaged(false);
             tray.Visible = false;
             if (window != null) window.Close();
             Context.ExitThread();

@@ -264,11 +264,59 @@ class ShellSource(unittest.TestCase):
         self.assertEqual(" ".join(condition.split()),
                          'bool now = Feed.Setting("aggressive") || (fresh && Feed.Setting("auto_exe")); '
                          "bool failedLately = SelfUpdate.LatestTag == failedTag && DateTime.UtcNow - failedAt < FailedWait; "
-                         "if (now && !failedLately && SelfUpdate.Available && !SelfUpdate.Busy && "
-                         "SelfUpdate.LatestTag != cancelledTag)")
+                         "if (failedLately || !SelfUpdate.Available || SelfUpdate.Busy || "
+                         "SelfUpdate.LatestTag == cancelledTag) return; if (now)")
         # Also after a restart (the autostart at the next login): Start reads the tag back.
         self.assertIn("cancelledTag = File.ReadAllText(CancelledFile).Trim();", method(self.frame, "public static void Start("))
         self.assertIn('"exe-cancelled.txt"', self.frame)
+
+    def test_without_aggressive_updates_the_exe_is_downloaded_quietly_and_swapped_at_quit_or_start(self):
+        """#485: with the box off the listener never thinks about the exe: a new release is downloaded and checked while
+        the player runs, and takes the exe's place when the listener quits or, after a shutdown, at the next start
+        before anything opens. The music is never cut for it."""
+        auto = method(self.frame, "static void AutoExe(")
+        self.assertIn("if (now) ApplyExe();", auto)
+        self.assertIn("else if (SelfUpdate.Staged != SelfUpdate.LatestTag) StageExe();", auto)   # once per release
+        stage = method(self.frame, "static void StageExe(")
+        self.assertIn("SelfUpdate.Stage();", stage)
+        self.assertNotIn("Apply(", stage)
+        self.assertLess(stage.index("Later(delegate"), stage.index("failedTag = tag;"))   # a failure waits too
+        # Stage is Apply without a quit: the same checked download, kept instead of swapped, with nothing in between.
+        self.assertIn("public static bool Stage() { return Apply(null); }", self.update)
+        apply = method(self.update, "public static bool Apply(")
+        keep = apply.index("if (quit == null) return Keep(part);")
+        self.assertLess(apply.rindex("if (Download.Cancelled) throw", 0, keep), keep)
+        self.assertLess(keep, apply.index("File.Move(exe, old)"))
+        self.assertLess(apply.index("replaced = true;"), apply.index("quit();"))
+        kept = method(self.update, "static bool Keep(")
+        self.assertLess(kept.index("File.Move(part, staged);"), kept.index("File.WriteAllText(StagedNote"))
+        self.assertIn("Staged = LatestTag;", kept)
+        self.assertNotIn(".exe", method(self.update, "static string StagedPath"))   # not under an exe name
+        # The swap checks the file again against its note and takes only a newer release.
+        swap = method(self.update, "public static bool SwapStaged(")
+        self.assertIn("if (Busy || replaced) return false;", swap)
+        check = swap.index("Download.Mismatch(staged, size, lines[2].Trim()) != null")
+        self.assertIn("tag == Current", swap[:check])
+        self.assertIn("published.ToUniversalTime() <= Built()", swap[:check])
+        self.assertLess(check, swap.index("File.Move(exe, old);"))
+        self.assertNotIn("File.Move(", swap[:check])
+        self.assertLess(swap.index("catch { File.Move(old, exe); throw; }"), swap.index("if (restart)"))
+        self.assertIn("File.Move(exe, staged);", swap[swap.index("if (restart)"):])   # a new exe that does not start
+        self.assertLess(swap.index("replaced = true;"), swap.index("File.Delete(note);"))
+        # When the listener quits: after a download in progress was stopped, before the window and tray go.
+        quit = method(self.shell, "void Quit(")
+        self.assertLess(quit.index("SelfUpdate.Cancel();"), quit.index("SelfUpdate.SwapStaged(false);"))
+        self.assertLess(quit.index("SelfUpdate.SwapStaged(false);"), quit.index("Context.ExitThread();"))
+        # At start, in the instance that owns the mutex, before anything is unpacked or opened; not for CI's runs.
+        main = method(self.shell, "static int Main(")
+        start = main.index("SelfUpdate.SwapStaged(true)")
+        self.assertLess(main.index('if (!owner && !Has(args, "--extract-only"))'), start)
+        self.assertLess(start, main.index('Unpack.IfNeeded(Path.Combine(Home, "player"));'))
+        for ci in ("--extract-only", "--prepare", "--no-window"):
+            self.assertIn(f'!Has(args, "{ci}")', main[main.rindex("if (", 0, start):start])
+        self.assertIn("return 0;", main[start:start + 60])
+        fill = method(self.frame, "public static void Fill(")
+        self.assertLess(fill.index("SelfUpdate.Staged == SelfUpdate.LatestTag"), fill.index("Обновить exe сейчас"))
 
     def test_aggressive_updates_ask_releases_every_minute_and_show_in_the_menu(self):
         """#444: the tray checkbox, the versions above the settings, and Releases asked once a minute while it is on."""

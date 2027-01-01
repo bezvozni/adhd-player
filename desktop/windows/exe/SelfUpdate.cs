@@ -14,6 +14,11 @@
 // name back. The worker keeps running; only the window reopens (a short pause in the music, so automatic swaps happen
 // right after a track ends).
 //
+// Quietly (#485): without «Агрессивные обновления» a new release is only downloaded and checked while the player runs
+// (Stage: Apply with no quit), and kept as cache\exe-staged.bin with a note of its tag, size, digest and publish time.
+// It takes the exe's place when the listener quits (the next start is the new exe) or, if the player was not quit (a
+// shutdown), at the next start before the window opens. So the music is never cut for it, and the player starts updated.
+//
 // C# 5 only.
 using System;
 using System.Collections.Generic;
@@ -36,6 +41,8 @@ namespace AdhdPlayer
         public static string Error = "";
         public static volatile bool Busy;
         static volatile HttpWebRequest pending;   // the request Apply waits on, for Cancel to abort
+        public static volatile string Staged = "";  // the release downloaded, checked and waiting for a quit or a start
+        static volatile bool replaced;            // this exe's file has been swapped: no second swap over it
 
         public static string Current { get { return "exe-" + Unpack.Id().Split('-')[0]; } }
 
@@ -123,7 +130,11 @@ namespace AdhdPlayer
             catch (Exception ex) { Error = ex.Message; }
         }
 
-        // Download, swap and restart. Returns false (and sets Error) when it could not; the running exe is untouched then.
+        // Download and keep the new exe for the next quit or start (#485), without touching the running one.
+        public static bool Stage() { return Apply(null); }
+
+        // Download, swap and restart; with no quit (Stage) only download and keep. Returns false (and sets Error) when it
+        // could not; the running exe is untouched then.
         public static bool Apply(Action quit)
         {
             if (Busy || !Available) return false;
@@ -158,6 +169,7 @@ namespace AdhdPlayer
                 pending = null;
                 // The last moment a cancel can stop it: after this the exe is swapped and the new one starts.
                 if (Download.Cancelled) throw new IOException("загрузка отменена");
+                if (quit == null) return Keep(part);
                 if (File.Exists(old)) File.Delete(old);
                 File.Move(exe, old);
                 try { File.Move(part, exe); }
@@ -171,6 +183,7 @@ namespace AdhdPlayer
                     File.Move(old, exe);
                     throw;
                 }
+                replaced = true;
                 quit();
                 return true;
             }
@@ -195,6 +208,81 @@ namespace AdhdPlayer
                 try { request.Abort(); }
                 catch (Exception) { }
             }
+        }
+
+        static string StagedPath { get { return Path.Combine(Path.Combine(Program.Root, "cache"), "exe-staged.bin"); } }
+        static string StagedNote { get { return Path.Combine(Path.Combine(Program.Root, "cache"), "exe-staged.txt"); } }
+
+        // The checked download becomes the staged exe; its note says which release it is and how to check it again.
+        static bool Keep(string part)
+        {
+            string staged = StagedPath;
+            if (File.Exists(StagedNote)) File.Delete(StagedNote);
+            if (File.Exists(staged)) File.Delete(staged);
+            File.Move(part, staged);
+            File.WriteAllText(StagedNote, LatestTag + "\n" + assetSize + "\n" + assetDigest + "\n" +
+                              latestPublished.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+            Staged = LatestTag;
+            Program.Log("self-update: " + LatestTag + " staged for the next quit or start");
+            return true;
+        }
+
+        // When the listener quits (restart false: the next start is the new exe) and at start before the window opens
+        // (restart true: the new exe starts and this one exits). Only a staged file that is still exactly its release,
+        // published after this exe was built, takes the exe's place; any other is deleted. Never throws.
+        public static bool SwapStaged(bool restart)
+        {
+            if (Busy || replaced) return false;
+            string staged = StagedPath, note = StagedNote;
+            string exe = Program.Exe, old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");
+            try
+            {
+                if (!File.Exists(staged) || !File.Exists(note)) { Forget(); return false; }
+                string[] lines = File.ReadAllLines(note);
+                string tag = lines.Length > 0 ? lines[0].Trim() : "";
+                long size;
+                DateTime published;
+                if (lines.Length < 4 || tag == Current || !System.Text.RegularExpressions.Regex.IsMatch(tag, "^exe-[0-9a-f]{12}$") ||
+                    !long.TryParse(lines[1].Trim(), out size) ||
+                    !DateTime.TryParse(lines[3].Trim(), System.Globalization.CultureInfo.InvariantCulture,
+                                       System.Globalization.DateTimeStyles.RoundtripKind, out published) ||
+                    published.ToUniversalTime() <= Built() || Download.Mismatch(staged, size, lines[2].Trim()) != null)
+                { Forget(); return false; }
+                if (File.Exists(old)) File.Delete(old);   // a file still held (an exe that just exited) waits for the next try
+                File.Move(exe, old);
+                try { File.Move(staged, exe); }
+                catch { File.Move(old, exe); throw; }
+                if (restart)
+                {
+                    try { Process.Start(new ProcessStartInfo(exe, "--replace") { UseShellExecute = false, WorkingDirectory = Program.Home }); }
+                    catch
+                    {
+                        File.Move(exe, staged);   // the new exe did not start: this one keeps its name, the staged one waits
+                        File.Move(old, exe);
+                        throw;
+                    }
+                }
+                replaced = true;
+                File.Delete(note);
+                Staged = "";
+                Program.Log("self-update at " + (restart ? "start" : "quit") + ": " + Current + " -> " + tag);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Program.Log("self-update of the staged exe failed: " + ex);
+                return false;
+            }
+        }
+
+        static void Forget()
+        {
+            foreach (string file in new[] { StagedNote, StagedPath })
+            {
+                try { if (File.Exists(file)) File.Delete(file); }
+                catch (Exception) { }
+            }
+            Staged = "";
         }
 
         // At start, in the instance that owns the shell's mutex. An interrupted download leaves a partial file: remove it

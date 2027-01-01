@@ -377,7 +377,8 @@ namespace AdhdPlayer
 
         // "Автообновление exe": swap right after a track ends or is skipped (the worker reports that moment), so the
         // short pause while the window reopens falls between tracks. «Агрессивные обновления» (#444): at once, mid-track
-        // too, whatever auto_exe says; a release the listener cancelled stays cancelled.
+        // too, whatever auto_exe says. Otherwise (#485) the new exe is downloaded quietly and swapped in when the listener
+        // quits or at the next start, so the music is never cut for it. A release the listener cancelled stays cancelled.
         static void AutoExe()
         {
             double boundary;
@@ -388,8 +389,25 @@ namespace AdhdPlayer
             // A swap of this release that failed is not tried again by itself for FailedWait (a download that does not
             // match, a locked old exe): an automatic retry every 10 s would download it again and again.
             bool failedLately = SelfUpdate.LatestTag == failedTag && DateTime.UtcNow - failedAt < FailedWait;
-            if (now && !failedLately && SelfUpdate.Available && !SelfUpdate.Busy &&
-                SelfUpdate.LatestTag != cancelledTag) ApplyExe();
+            if (failedLately || !SelfUpdate.Available || SelfUpdate.Busy || SelfUpdate.LatestTag == cancelledTag) return;
+            if (now) ApplyExe();
+            else if (SelfUpdate.Staged != SelfUpdate.LatestTag) StageExe();
+        }
+
+        // Quietly (#485): download and check the new exe for the next quit or start; the running exe stays as it is.
+        static void StageExe()
+        {
+            string tag = SelfUpdate.LatestTag;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = SelfUpdate.Stage();
+                bool failed = !ok && !Download.Cancelled && SelfUpdate.Error != "";   // a cancel is no failure
+                Later(delegate
+                {
+                    if (failed) { failedTag = tag; failedAt = DateTime.UtcNow; }
+                    Raise();
+                });
+            });
         }
 
         // One line of the versions the menu shows: a short commit and when it began, local time.
@@ -499,6 +517,8 @@ namespace AdhdPlayer
                 info("Скачиваю exe" + (got != "" ? ": " + got : "…"), false);
                 items.Add("Отменить обновление exe").Click += delegate { CancelExe(); };
             }
+            else if (SelfUpdate.Available && SelfUpdate.Staged == SelfUpdate.LatestTag)
+                info("Новый exe скачан: встанет при выходе или при следующем запуске", false);
             else if (SelfUpdate.Available)
             {
                 var exeNow = items.Add("Обновить exe сейчас (окно откроется заново)");
