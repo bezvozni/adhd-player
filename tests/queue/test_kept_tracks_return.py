@@ -99,6 +99,21 @@ class KeptTracksReturnTests(unittest.TestCase):
         self.con.commit()
         self.assertEqual([t['videoId'] for t in self.options() if t.get('favourite')], ['keptTrack00'])
 
+    def test_while_drive_is_the_only_store_kept_tracks_are_asked_before_other_recordings(self):
+        # #518: the walk names two cold recordings per chunk, a hundred or more while few are cached, and the prefetch
+        # queue holds 8; kept tracks asked after them were dropped, so only 16 of 411 ever became playable.
+        self.fresh(600)
+        self.kept('keptColdOne', days_ago=9)
+        self.kept('keptColdTwo', days_ago=8)
+        self.kept('keptColdThr', days_ago=7)
+        self.con.commit()
+        cached = {f'newTrack{i:03d}' for i in range(0, 600, 50)}
+        self.options(cloud_primary=True, cloud=cached)
+        self.assertEqual(self.prefetched[:2], ['keptColdOne', 'keptColdTwo'], 'the least recently played kept tracks first')
+        self.assertNotIn('keptColdThr', self.prefetched, 'two kept tracks per answer')
+        self.assertEqual(len(self.prefetched), player.FAVOURITE_PREFETCH + player.COLD_PREFETCH,
+                         'a few other cold recordings after them, so the queue of 8 keeps room for the next answer')
+
     def test_kept_tracks_fill_the_options_when_nothing_new_is_ready(self):
         for i in range(6):
             self.kept(f'keptTrack{i:02d}')

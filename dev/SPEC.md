@@ -415,8 +415,11 @@ handler does, so time before that (the connection, the thread start) shows only 
   unplayable, not started in the last 3 days and not just left unheard, least recently played first; they take turns
   with the new options, fill what new options leave (a sung one, #447, takes no kept slot; the untried-source slot of
   M69 stays), carry `favourite` and start their `why_pick` with «заходил раньше». They go through the same playable
-  walk (while Drive is the only store, only cached ones, and two others are asked from Drive), so H1 holds
-  (`test_kept_tracks_return.py`).
+  walk (while Drive is the only store, only cached ones), so H1 holds. While Drive is the only store, each answer
+  asks Drive first for the two least recently played kept tracks not cached yet (`FAVOURITE_PREFETCH`), then for at
+  most `COLD_PREFETCH` (6) other cold recordings of the walk: the prefetch queue holds 8, and before #518 the walk's
+  hundred cold recordings filled it, so only 16 of 411 kept tracks had ever become playable
+  (`test_kept_tracks_return.py`; `test_next_availability.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy
