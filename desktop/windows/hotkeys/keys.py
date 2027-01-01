@@ -774,9 +774,10 @@ class Sender:
     its skimstop go, which may then still overtake it in the worker: the page ends a skim no skimstop ends by itself,
     and can order the two by their `at`. A tap is not held back by them either.
 
-    A skip goes to the exe's key window first (`window`, tell_window, #540), which hands it to the player page at once,
-    and then to the worker as before: the page takes whichever copy comes first and drops the other by its press time.
-    reply then gets a second argument, True, for the keys.log line."""
+    The skip key's commands (THROUGH_WINDOW: the tap's altx, #540, and the hold's skimstart and skimstop, #551) go to
+    the exe's key window first (`window`, tell_window), which hands each to the player page at once, and then to the
+    worker as before: the page takes whichever copy comes first and drops the other by its press time. reply then gets
+    a second argument, True, for the keys.log line."""
 
     def __init__(self, deliver=None, window=None):
         self.deliver = deliver or post
