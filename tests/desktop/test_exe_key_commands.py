@@ -77,8 +77,8 @@ class Source(unittest.TestCase):
         self.assertIn(f"Tag = {K.KEY_WINDOW_TAG:#x}", source)
         commands = re.search(r"Commands = \{([^}]*)\}", source).group(1)
         self.assertEqual(tuple(re.findall(r'"(\w+)"', commands)), K.THROUGH_WINDOW)
-        self.assertEqual(K.THROUGH_WINDOW, ("altx", "skimstart", "skimstop"),
-                         "only the skip key's commands (#551): the volume tap is the worker's volume module's")
+        self.assertEqual(K.THROUGH_WINDOW, ("altx", "skimstart", "skimstop", "altxundo"),
+                         "only the skip key's commands (#551, #575): the volume tap is the worker's volume module's")
 
     def test_the_shell_makes_the_window_and_posts_to_its_page(self):
         shell = (EXE / "Shell.cs").read_text(encoding="utf-8")
@@ -130,13 +130,15 @@ class Compiled(unittest.TestCase):
     def test_clean_keeps_the_held_skip_keys_commands(self):
         """#551: the held skip key's skimstart and skimstop reach the page through the window like a tap."""
         done = subprocess.run([str(self.exe), "clean", '{"cmd":"skimstart","at":1800000000000}',
-                               '{"cmd":"skimstop","at":1800000000900,"x":1}', '{"cmd":"pausetoggle","at":1}'],
+                               '{"cmd":"skimstop","at":1800000000900,"x":1}', '{"cmd":"pausetoggle","at":1}',
+                               '{"cmd":"altxundo","at":1800000000000}'],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         lines = done.stdout.splitlines()
         self.assertEqual(json.loads(lines[0]), {"cmd": "skimstart", "at": 1800000000000, "via": "window"})
         self.assertEqual(json.loads(lines[1]), {"cmd": "skimstop", "at": 1800000000900, "via": "window"})
-        self.assertEqual(lines[2:], ["null"], "a pause is the worker's to map, not the window's")
+        self.assertEqual(lines[2], "null", "a pause is the worker's to map, not the window's")
+        self.assertEqual(json.loads(lines[3]), {"cmd": "altxundo", "at": 1800000000000, "via": "window"}, "#575")
 
     def test_a_skip_from_keys_py_reaches_the_window_within_the_budget(self):
         process = self.serve("take", 1)

@@ -3725,6 +3725,119 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   const urls=JSON.parse(asks.run('JSON.stringify(asked)'));
   assert.ok(urls[0].includes('&skim=shown')&&urls[1].includes('&skim=hidden'),urls.join(' '));
 }
+// #575: keys.py sends altx as the skip key goes down, so a press that goes on to a hold has already skipped: its
+// skimstart (same press time) skims on from that skip with no second step; a hidden window takes that skip back and
+// pauses; altxundo (right Ctrl was part of a shortcut) takes the skip back while it is open, also when it comes first.
+async function testSkipOnKeyDown(){
+  const harness=async(globals={})=>{
+    const p=gestureHarness('',null,globals);
+    await p.start();
+    p.run(`var keys=[], beacon=navigator.sendBeacon, clock0=1e12;
+      Date.now=()=>clock0+performance.now();
+      navigator.sendBeacon=(url,body)=>{ const b=JSON.parse(body); if(url==='/api/start-timing'&&b.kind==='key') keys.push(b); return beacon(url,body) }`);
+    p.at=()=>p.run('Date.now()');
+    p.keys=()=>JSON.parse(p.run('JSON.stringify(keys)')).map(k=>[k.cmd,k.did]);
+    p.cur=()=>p.run('cur.videoId');
+    return p;
+  };
+
+  const held=await harness();
+  const h0=held.at();
+  held.run(`command({cmd:'altx',at:${h0},got:${h0+5}})`);
+  assert.equal(held.cur(),'b','The press skips as the key goes down');
+  held.tick(600);
+  held.run(`command({cmd:'skimstart',at:${h0},got:${held.at()}})`);
+  assert.equal(held.cur(),'b','The hold goes on from the press\'s skip: no second step');
+  assert.ok(held.run('!!skim'),'...and skims');
+  held.tick(800);
+  assert.equal(held.cur(),'b','The track the press skipped to still sounds its 1.5 s, counted from that skip');
+  held.tick(200);
+  assert.equal(held.cur(),'c','The next step comes 1.5 s after the press\'s skip sounded');
+  held.run(`command({cmd:'skimstop',at:${held.at()-400},got:${held.at()}})`);
+  assert.equal(held.cur(),'b','A release before the latest step goes back to the track let go on');
+  held.tick(3000);
+  assert.equal(held.cur(),'b','The press\'s own skip is never taken back by the release');
+  assert.deepEqual(held.keys(),[['altx','skip'],['skimstart','skim'],['skimstop','stop']]);
+
+  const hidden=await harness();
+  hidden.run("document.visibilityState='hidden'");
+  const d0=hidden.at();
+  hidden.run(`command({cmd:'altx',at:${d0},got:${d0+5}})`);
+  assert.equal(hidden.cur(),'b','A hidden window skips at once too');
+  hidden.tick(600);
+  hidden.run(`command({cmd:'skimstart',at:${d0},got:${hidden.at()}})`);
+  assert.equal(hidden.cur(),'a','A hold with the window hidden takes the press\'s skip back...');
+  assert.ok(hidden.run('emergencyPaused'),'...and pauses the track the listener chose');
+  assert.deepEqual(hidden.keys(),[['altx','skip'],['skimstart','pause']]);
+  await settle();
+  assert.equal(hidden.events().filter(e=>e.kind==='early').length,0,'The skip taken back teaches the picks nothing');
+
+  const shortcut=await harness();
+  const s0=shortcut.at();
+  shortcut.run(`command({cmd:'altx',at:${s0},got:${s0+5}})`);
+  shortcut.tick(100);
+  shortcut.run(`command({cmd:'altxundo',at:${s0},got:${shortcut.at()}})`);
+  assert.equal(shortcut.cur(),'a','Right Ctrl in a shortcut: its skip is taken back');
+  assert.equal(shortcut.run("$('status').textContent"),'Skip taken back');
+  shortcut.tick(3000);
+  assert.equal(shortcut.cur(),'a');
+  assert.deepEqual(shortcut.keys(),[['altx','skip'],['altxundo','undo']]);
+
+  const first=await harness();   // the undo overtook its press (each goes out on its own thread)
+  const f0=first.at();
+  first.run(`command({cmd:'altxundo',at:${f0},got:${f0+5}})`);
+  first.run(`command({cmd:'altx',at:${f0},got:${f0+9}})`);
+  assert.equal(first.cur(),'a','A press whose undo came first does not skip');
+  first.run(`command({cmd:'altx',at:${f0+2000},got:${f0+2005}})`);
+  assert.equal(first.cur(),'b','The next press skips as usual');
+  assert.deepEqual(first.keys(),[['altxundo','undo'],['altx','undone'],['altx','skip']]);
+
+  const late=await harness();
+  const l0=late.at();
+  late.run(`command({cmd:'altx',at:${l0},got:${l0+5}})`);
+  late.tick(300);
+  late.run(`command({cmd:'altxundo',at:${l0},got:${late.at()}})`);
+  assert.equal(late.cur(),'b','An undo after the skip was kept changes nothing');
+  assert.deepEqual(late.keys(),[['altx','skip'],['altxundo','empty']]);
+
+  const overtook=await harness();   // a busy worker handed the hold to the page before its press
+  const o0=overtook.at()-600;
+  overtook.run(`command({cmd:'skimstart',at:${o0},got:${overtook.at()}})`);
+  assert.equal(overtook.cur(),'b');
+  overtook.run(`command({cmd:'altx',at:${o0},got:${overtook.at()+20}})`);
+  assert.equal(overtook.cur(),'b','The press that came after its own hold does not skip again');
+  assert.deepEqual(overtook.keys(),[['skimstart','skim'],['altx','twin']]);
+
+  // A press while a skip still waits for its track is kept (#479); when the press becomes a hold, the skip that waits
+  // is the hold's, as before, and the kept press goes: the skim steps on only after the awaited track's dwell.
+  const waiting=await harness();
+  waiting.run("var realPlay=Audio.prototype.play; Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");
+  waiting.run(`command({cmd:'altx',at:${waiting.at()-1000},got:${waiting.at()}})`);
+  waiting.tick(300);
+  const k0=waiting.at();
+  waiting.run(`command({cmd:'altx',at:${k0},got:${k0+5}})`);
+  assert.equal(waiting.run('laterSkips.length'),1,'The press is kept for the track that has not sounded');
+  waiting.tick(600);
+  waiting.run(`command({cmd:'skimstart',at:${k0},got:${waiting.at()}})`);
+  assert.equal(waiting.run('laterSkips.length'),0,'The hold takes the waiting skip as its own, and the kept press goes');
+  waiting.run('Audio.prototype.play=realPlay; X.audio.listeners.playing()');   // b sounds now
+  assert.equal(waiting.cur(),'b');
+  waiting.tick(1400);
+  assert.equal(waiting.cur(),'b','b sounds its dwell first');
+  waiting.tick(200);
+  assert.equal(waiting.cur(),'c');
+
+  const listeners=[];
+  const win=await harness({chrome:{webview:{addEventListener(kind,fn){ if(kind==='message') listeners.push(fn) }}}});
+  const send=data=>listeners.forEach(fn=>fn({data}));
+  const w0=win.at();
+  send({cmd:'altx',at:w0,via:'window'});
+  send({cmd:'altxundo',at:w0,via:'window'});
+  assert.equal(win.cur(),'a','The exe\'s key window hands the undo over too');
+  win.run(`command({cmd:'altx',at:${w0},got:${w0+900}})`);
+  win.run(`command({cmd:'altxundo',at:${w0},got:${w0+950}})`);
+  assert.equal(win.cur(),'a','The worker\'s copies are twins');
+}
 async function testSkipThroughTheExeWindow(){
   const harness=async()=>{
     const listeners=[];
@@ -5156,6 +5269,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipKeyJudgedByPressTimes();
   await testSkipThroughTheExeWindow();
   await testSkimWhileTheSkipKeyIsHeld();
+  await testSkipOnKeyDown();
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();

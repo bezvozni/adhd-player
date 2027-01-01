@@ -90,20 +90,21 @@ class PlayerKeys(unittest.TestCase):
             gone = live.wait_until(lambda: text not in live.window_texts(self.keys.pid), 1.5, 0.02)
             self.assertTrue(gone, f"the label {text!r} did not go within 1.5 s (it shows for 0.6 s)")
 
-    def test_holding_right_ctrl_pauses_for_an_older_worker_and_does_not_skip(self):
+    def test_holding_right_ctrl_skips_at_once_then_pauses_for_an_older_worker(self):
         self.keyboard.down("RCTRL")                 # the stand-in answers {}: a worker older than #545
         time.sleep(0.9)                             # SKIP_HOLD_MS is 600
         self.keyboard.up("RCTRL")
-        self.assertEqual(self.worker.wait_for(2), ["skimstart", "pausetoggle"])
-        self.assertNothingMore(["skimstart", "pausetoggle"], 0.5)
+        # #575: the skip goes out as the key goes down; the page takes it back when the hold pauses
+        self.assertEqual(self.worker.wait_for(3), ["altx", "skimstart", "pausetoggle"])
+        self.assertNothingMore(["altx", "skimstart", "pausetoggle"], 0.5)
 
     def test_holding_right_ctrl_skims_and_letting_go_stops_it(self):
         self.worker.answer = {"ok": True, "to": "skimstart", "shown": True}   # #545: a page that skims got it
         self.keyboard.down("RCTRL")
         time.sleep(0.9)
         self.keyboard.up("RCTRL")
-        self.assertEqual(self.worker.wait_for(2), ["skimstart", "skimstop"])
-        self.assertNothingMore(["skimstart", "skimstop"], 0.5)
+        self.assertEqual(self.worker.wait_for(3), ["altx", "skimstart", "skimstop"])   # #575: the skim goes on from it
+        self.assertNothingMore(["altx", "skimstart", "skimstop"], 0.5)
 
     def test_holding_left_ctrl_does_nothing(self):
         """The owner 2026-12-31 (#443): the volume key only adds. Held 0.5 s or longer, it sends nothing and moves no
@@ -143,7 +144,8 @@ class PlayerKeys(unittest.TestCase):
             time.sleep(0.05)
             self.keyboard.tap("F13")
             self.keyboard.up(ctrl)
-        self.assertNothingMore()
+        # #575: right Ctrl skipped as it went down, and the shortcut takes that skip back
+        self.assertNothingMore(["altx", "altxundo"])
 
     def test_both_keys_held_then_two_new_keys_reassign_them(self):
         self.keyboard.down("LCTRL", "RCTRL")

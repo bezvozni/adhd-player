@@ -146,6 +146,15 @@ class KeyLine(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual((dict(fields(lines[0]))["cmd"], dict(fields(lines[0]))["did"]), (cmd, did))
 
+    def test_a_skip_taken_back(self):
+        # #575: right Ctrl in a shortcut sends altxundo; its line says whether it took the skip back, and an altx whose
+        # undo came first says it was dropped.
+        for cmd, did in (("altxundo", "undo"), ("altxundo", "empty"), ("altx", "undone")):
+            status, lines = post({"kind": "key", "cmd": cmd, "did": did, "at": 1_800_000_000_000,
+                                  "got": 1_800_000_000_200, "page": 1_800_000_000_210, "v": "sc:abc"})
+            self.assertEqual(status, 200)
+            self.assertEqual((dict(fields(lines[0]))["cmd"], dict(fields(lines[0]))["did"]), (cmd, did))
+
     def test_a_press_kept_for_a_track_that_has_not_sounded(self):
         # #479: the page keeps a press while a skip waits for its track, and skips that track once it sounds.
         status, lines = post({"kind": "key", "cmd": "altx", "did": "later", "at": 1_800_000_000_800,

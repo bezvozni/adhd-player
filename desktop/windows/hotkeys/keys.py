@@ -12,10 +12,13 @@ touch the player. Raw Input has no hook timeout either, so Windows cannot silent
                            nothing when the worker could not carry the tap out.
                            held 500 ms or longer -> nothing (the owner 2026-12-31, #443): the key only adds, and the
                            listener lowers with the Windows volume. Until #443 a hold lowered Windows.
-  skip key (right Ctrl)    tap -> next track at once ("altx"); tap again quickly -> the player restores the previous one
-                           30% on; hold 600 ms -> "skimstart" (when it went down), and "skimstop" (when it went up)
-                           as the press ends: the page skims through tracks while its window shows, and pauses or
-                           resumes instead while it is hidden (#544, #545). The worker sends a page that cannot skim
+  skip key (right Ctrl)    press -> next track as the key goes down ("altx", #575); tap again quickly -> the player
+                           restores the previous one 30% on. Another key, or the volume key, going down while it is
+                           held (a shortcut with right Ctrl) -> "altxundo": the player takes that skip back while it
+                           can. A key already held as it goes down (Shift, then right Ctrl) still skips.
+                           hold 600 ms -> "skimstart" (when it went down), and "skimstop" (when it went up)
+                           as the press ends: the page skims on from the press's own skip while its window shows,
+                           and while it is hidden takes that skip back and pauses or resumes (#544, #545, #575). The worker sends a page that cannot skim
                            "pausetoggle" in its place; a worker older than #545 says nothing of it, and then the keys
                            send "pausetoggle" themselves. The corner label says «Пауза / продолжить» when the hold
                            paused or resumed, as far as the worker's answer tells.
@@ -237,7 +240,7 @@ def answer_text(outcome, volume=False):
 
 # The commands logged one line each, with the worker's answer.
 TAPS = {"volup": "tap volume", "altx": "tap skip", "pausetoggle": "pause", "skimstart": "hold skip",
-        "skimstop": "hold skip: let go"}
+        "skimstop": "hold skip: let go", "altxundo": "skip taken back"}
 PAUSED = "Пауза / продолжить"           # the corner label when a held skip key paused or resumed
 
 
@@ -261,6 +264,7 @@ class Keys:
         # The skip key is held past SKIP_HOLD_MS (skimstart sent), and whether its hold became a pause the keys sent
         # themselves, for a worker older than #545 (then no skimstop follows).
         self.skip_held, self.paused_instead = False, False
+        self.skip_at = None                     # the latest skip press's `at` (#575)
         self.assigning, self.assigned = False, []
         self.handed = set()                     # presses from the administrator helper, until both keys are up
         self.held, self.misses = held, {}       # misses: key -> ticks in a row the real keyboard showed it up
@@ -314,6 +318,7 @@ class Keys:
         self.dropped.pop(vk, None)
         other = self.skip if vk == self.vol else self.vol
         if other in self.down:
+            self._take_back("both player keys were down")
             self._drop((other,), "both player keys were down")
             self.dropped[vk] = "both player keys were down"
             if self.skip_held:
@@ -330,6 +335,10 @@ class Keys:
             return
         else:
             self.tap.add(vk)
+            if vk == self.skip:
+                # The skip goes out as the key goes down (#575): the owner wants a press answered at once, and waiting
+                # for the release to tell a tap from a hold cost 125-150 ms. A hold goes on from this skip.
+                self._fire(vk, now)
 
     def key_up(self, vk, now, handed=False):
         if handed and vk not in self.down:
@@ -346,7 +355,7 @@ class Keys:
         why = self.dropped.pop(vk, None)
         if why and vk == self.skip and not self.assigning:
             # Only the skip key: the volume key is left Ctrl, and every Ctrl+C would leave a line.
-            self.log(f"press skip: no tap, {why}")
+            self.log(f"press skip: {why}" if why.startswith("taken back: ") else f"press skip: no tap, {why}")
         if not self.down & {self.vol, self.skip}:
             self.handed.clear()
         if self.assigning or vk not in (self.vol, self.skip):
@@ -370,8 +379,8 @@ class Keys:
                 # Too long for a tap also when no tick came in between (a starved timer) or a handed key was taken
                 # up again with its tap (_resume): the volume key only adds, and a long press does nothing (#443).
                 return
-            if other not in self.down:
-                self._fire(vk, now)
+            if vk == self.vol and other not in self.down:
+                self._fire(vk, now)             # the skip key's press fired as it went down (#575)
 
     def mouse(self, now):
         """A mouse button went down or up, or the wheel turned, while Raw Input listens to the mouse (`wants_mouse`).
@@ -636,15 +645,25 @@ class Keys:
             # When the key went down, as wall-clock ms: the page tells a quick second tap (restore the previous track)
             # by the presses, not by when the commands arrive, which a slow worker can bunch together (#445, #448).
             at = self._wall_at(self.down_at.get(vk, self.clock()))
+            self.skip_at = at                   # for an altxundo, should the press turn out to be a shortcut (#575)
             return self.send({"cmd": "altx", "at": at}, reply=self._reply("altx"))
         # Only the command: the worker's volume module raises (an older worker hands it to the page). The Windows
         # volume key presses that used to show Windows' flyout moved the volume themselves (#278).
         self.send({"cmd": "volup"}, reply=self._reply("volup"))
 
     def _another(self, why):
-        """Another key, a mouse button or the wheel while a player key is down: no tap."""
+        """Another key, a mouse button or the wheel while a player key is down: no tap, and the skip key's press,
+        which skipped as it went down, is taken back (#575)."""
+        self._take_back(why)
         self._drop(self.tap, why)
         self.tap.clear()
+
+    def _take_back(self, why):
+        """The skip key is still a tap (held under SKIP_HOLD_MS) when it turns out to be part of a shortcut: altxundo,
+        with the press's time, and the page takes its skip back while it still can (#575). Its release logs why."""
+        if self.skip in self.tap and self.skip in self.down and self.skip_at is not None:
+            self.send({"cmd": "altxundo", "at": self.skip_at}, reply=self._reply("altxundo"))
+            self.dropped.setdefault(self.skip, f"taken back: {why}")
 
     def _drop(self, keys, why):
         """The presses of these player keys will end without a tap: their release logs why (#440), so a press that
@@ -726,7 +745,8 @@ KEY_WINDOW_TAG = 0x41445850            # COPYDATASTRUCT.dwData, "ADXP": any othe
 KEY_WINDOW_MS = 200                    # SendMessageTimeout: an exe whose window does not answer in time is passed by
 # the commands the window takes; the worker still gets each one too. The held skip key's skimstart and skimstop
 # (#545) go this way as well (#551), so a skim starts as fast as a tap skips; they still go out in order (IN_ORDER).
-THROUGH_WINDOW = ("altx", "skimstart", "skimstop")
+# So does altxundo (#575), which takes back a press that turned out to be a shortcut.
+THROUGH_WINDOW = ("altx", "skimstart", "skimstop", "altxundo")
 
 
 def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_exe_key_commands.py runs it there)
@@ -774,10 +794,11 @@ class Sender:
     its skimstop go, which may then still overtake it in the worker: the page ends a skim no skimstop ends by itself,
     and can order the two by their `at`. A tap is not held back by them either.
 
-    The skip key's commands (THROUGH_WINDOW: the tap's altx, #540, and the hold's skimstart and skimstop, #551) go to
-    the exe's key window first (`window`, tell_window), which hands each to the player page at once, and then to the
-    worker as before: the page takes whichever copy comes first and drops the other by its press time. reply then gets
-    a second argument, True, for the keys.log line."""
+    The skip key's commands (THROUGH_WINDOW: the press's altx, #540, the hold's skimstart and skimstop, #551, and the
+    shortcut's altxundo, #575) go to the exe's key window first (`window`, tell_window), which hands each to the player
+    page at once, and then to the worker as before: the page takes whichever copy comes first and drops the other by
+    its press time. reply then gets a second argument, True, for the keys.log line. An altxundo may reach the page
+    before its altx (each on a thread of its own): the page then drops that altx when it comes."""
 
     def __init__(self, deliver=None, window=None):
         self.deliver = deliver or post

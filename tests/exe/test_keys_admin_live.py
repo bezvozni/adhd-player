@@ -155,7 +155,8 @@ class WithTheHelper(Rig):
         self.keyboard.down("RCTRL")
         time.sleep(0.9)
         self.keyboard.up("RCTRL")
-        self.assertEqual(self.sent(3), ["volup", "skimstart", "pausetoggle"])   # the stand-in is an older worker (#545)
+        # the stand-in is an older worker (#545); the skip went out as the key went down (#575)
+        self.assertEqual(self.sent(4), ["volup", "altx", "skimstart", "pausetoggle"])
 
     def test_a_shortcut_over_an_administrator_window_is_not_a_player_key(self):
         self.over("administrator window", True)
@@ -165,7 +166,8 @@ class WithTheHelper(Rig):
         self.keyboard.up("RCTRL")
         time.sleep(0.5)
         self.keyboard.tap("RCTRL")                      # the helper is there and hands over
-        self.assertEqual(self.sent(), ["altx"])
+        # #575: the shortcut's press skipped as it went down and took that skip back; the tap skips
+        self.assertEqual(self.sent(3), ["altx", "altxundo", "altx"])
 
     def test_both_keys_held_over_an_administrator_window_assign_nothing(self):
         self.over("administrator window", True)
