@@ -195,8 +195,10 @@ test.describe('sound', () => {
     test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist has no timeline');
     const bar = () => page.evaluate(() => Number(document.querySelector('.bet-bar:not([data-phase="current"]) .bet-column')?.getAttribute('width') ?? -1));
     const chip = page.locator('#track-list > .track-row:not(#track-current)').first();
-    const narrow = await bar(), before = (await chip.boundingBox()).height;
-    expect(narrow, 'the next track\'s bar is a sliver at the start').toBeLessThan(16);
+    await page.evaluate(() => window.__ear.jump(0));   // back to the start, where the next track's bar is a sliver
+    await expect.poll(async () => { const width = await bar(); return width > 0 && width < 16 && await chip.isVisible() },
+      { message: 'the next track\'s bar is a sliver at the start, with its chip shown' }).toBe(true);
+    const before = (await chip.boundingBox()).height;   // the first chip is the next track's: the bars' order
     await expect.poll(bar, { message: 'the next track\'s bar widened', timeout: 15_000 }).toBeGreaterThan(24);
     expect(await bar(), 'the bar is still too narrow for a card inside the chart').toBeLessThan(126);
     expect((await chip.boundingBox()).height, 'the chip kept its height').toBe(before);
