@@ -13,7 +13,12 @@ touch the player. Raw Input has no hook timeout either, so Windows cannot silent
                            held 500 ms or longer -> nothing (the owner 2026-12-31, #443): the key only adds, and the
                            listener lowers with the Windows volume. Until #443 a hold lowered Windows.
   skip key (right Ctrl)    tap -> next track at once ("altx"); tap again quickly -> the player restores the previous one
-                           30% on; hold 600 ms -> pause / resume ("pausetoggle")
+                           30% on; hold 600 ms -> "skimstart" (when it went down), and "skimstop" (when it went up)
+                           as the press ends: the page skims through tracks while its window shows, and pauses or
+                           resumes instead while it is hidden (#544, #545). The worker sends a page that cannot skim
+                           "pausetoggle" in its place; a worker older than #545 says nothing of it, and then the keys
+                           send "pausetoggle" themselves. The corner label says «Пауза / продолжить» when the hold
+                           paused or resumed, as far as the worker's answer tells.
   both keys together       the player window shows at once (to look); a countdown with a bar shows when reassigning
                            starts (1.5 s); then press the new volume key and the new next-track key in turn: the window
                            hides again and the new keys work at once (Esc cancels). Letting go of either key before
@@ -42,6 +47,7 @@ import hashlib
 import http.client
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -54,7 +60,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PLAYER = "http://127.0.0.1:8791"
 DEFAULTS = (0xA2, 0xA3)                # left Ctrl, right Ctrl
-ASSIGN_AFTER_MS, SHOW_AFTER_MS, PAUSE_HOLD_MS = 1500, 0, 600
+ASSIGN_AFTER_MS, SHOW_AFTER_MS, SKIP_HOLD_MS = 1500, 0, 600   # SKIP_HOLD_MS: a held skip key skims or pauses
 TAP_MAX_MS = 500                       # a longer press of the volume key is no tap and does nothing (#443)
 SAID_MS = 600                          # how long the corner label shows the worker's answer to a tap
 LOUDER, AT_LEVEL, NO_MUSIC = "Громче", "Это твой уровень", "Музыка не играет"
@@ -229,7 +235,10 @@ def answer_text(outcome, volume=False):
     return text
 
 
-TAPS = {"volup": "tap volume", "altx": "tap skip", "pausetoggle": "pause"}    # the commands logged one line each
+# The commands logged one line each, with the worker's answer.
+TAPS = {"volup": "tap volume", "altx": "tap skip", "pausetoggle": "pause", "skimstart": "hold skip",
+        "skimstop": "hold skip: let go"}
+PAUSED = "Пауза / продолжить"           # the corner label when a held skip key paused or resumed
 
 
 class Keys:
@@ -249,7 +258,9 @@ class Keys:
         self.peek, self.unpeek = peek, unpeek
         self.down, self.tap, self.down_at = set(), set(), {}
         self.holding, self.hold_at = False, 0
-        self.paused_by_hold = False
+        # The skip key is held past SKIP_HOLD_MS (skimstart sent), and whether its hold became a pause the keys sent
+        # themselves, for a worker older than #545 (then no skimstop follows).
+        self.skip_held, self.paused_instead = False, False
         self.assigning, self.assigned = False, []
         self.handed = set()                     # presses from the administrator helper, until both keys are up
         self.held, self.misses = held, {}       # misses: key -> ticks in a row the real keyboard showed it up
@@ -305,6 +316,8 @@ class Keys:
         if other in self.down:
             self._drop((other,), "both player keys were down")
             self.dropped[vk] = "both player keys were down"
+            if self.skip_held:
+                self._end_skip_hold(now)        # both keys show the window or reassign: the skim stops (#545)
             if not self.holding:
                 self.holding, self.hold_at = True, now
                 self.peek()
@@ -338,9 +351,9 @@ class Keys:
             self.handed.clear()
         if self.assigning or vk not in (self.vol, self.skip):
             return
-        if vk == self.skip and self.paused_by_hold:
-            self.paused_by_hold = False
+        if vk == self.skip and self.skip_held:
             self.tap.discard(vk)
+            self._end_skip_hold(now)
             if not self.holding:
                 return self._hide()
         other = self.skip if vk == self.vol else self.vol
@@ -402,11 +415,13 @@ class Keys:
             return
         self._too_long(now)
         if (not self.holding and self.skip in self.down and self.skip in self.tap and self.vol not in self.down
-                and now - self.down_at.get(self.skip, now) >= PAUSE_HOLD_MS):
+                and now - self.down_at.get(self.skip, now) >= SKIP_HOLD_MS):
+            # Held: skim while the window shows, pause or resume while it is hidden (#544). The page decides; the
+            # label waits for the worker's answer, which says what went to the page (_held_answer).
             self.tap.discard(self.skip)
-            self.paused_by_hold = True
-            self.send({"cmd": "pausetoggle"}, reply=self._reply("pausetoggle"))
-            self._show("Пауза / продолжить", 1)
+            self.skip_held, self.paused_instead = True, False
+            self.send({"cmd": "skimstart", "at": self._wall_at(self.down_at.get(self.skip, now))},
+                      reply=self._reply("skimstart"))
             return
         if not self.holding:
             return
@@ -449,10 +464,12 @@ class Keys:
             self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms{', also handed to the exe window' if window else ''}")
             if what == "volup":
                 self._say(outcome, now)
+            elif what == "skimstart":
+                self._held_answer(outcome, now)
 
     def _say(self, outcome, now):
         """The corner label with the worker's answer to a tap, unless the corner shows something else by now."""
-        if outcome is None or self.holding or self.assigning or self.paused_by_hold:
+        if outcome is None or self.holding or self.assigning or self.skip_held:
             return                              # no answer came (a timeout): nothing to say
         if outcome is REFUSED:
             text = NO_MUSIC                     # no worker, so no music from the player
@@ -467,6 +484,41 @@ class Keys:
                 return                          # windows_unknown: nothing raised, and nothing known about the music
         self._show(text, 1)
         self.said_until = now + SAID_MS
+
+    def _held_answer(self, outcome, now):
+        """The worker's answer to skimstart. It says what went to the page ("to") and whether the page last said its
+        window shows ("shown"). No "to" at all: a worker older than #545 passed skimstart to a page that does not know
+        it, so the keys pause or resume themselves, as every hold did before. No worker, no answer or no page: nothing
+        happened, and nothing shows."""
+        if not isinstance(outcome, dict) or (outcome.get("error") and not outcome.get("ok")):
+            return
+        if "to" not in outcome:
+            if self.holding or self.assigning:
+                return                                # both keys are down by now: no pause while peeking or assigning
+            self.send({"cmd": "pausetoggle"}, reply=self._reply("pausetoggle"))
+            self.paused_instead = self.skip_held      # still held: its release sends no skimstop
+        elif outcome.get("to") != "pausetoggle" and outcome.get("shown") is not False:
+            return                                    # the window shows the skim, or nothing went to the page
+        if self.holding or self.assigning:
+            return
+        self._show(PAUSED, 1)
+        if not self.skip_held:                        # let go before the answer came: the label shows for a moment
+            self.said_until = now + SAID_MS
+
+    def _end_skip_hold(self, now):
+        """The held skip key's press ends (a release, a release that never came, the volume key going down):
+        skimstop, with when. A skip key forgotten over an administrator window whose press the helper's repeat then
+        brings back (_resume) stays stopped: its skim ended with the forget, and its real release sends nothing more.
+        Accepted: it needs an administrator window to come to the front in the half second before the helper's first
+        repeat, and the listener holds the key again to skim on (review of #545)."""
+        self.skip_held = False
+        if not self.paused_instead:
+            self.send({"cmd": "skimstop", "at": self._wall_at(now)}, reply=self._reply("skimstop"))
+        self.paused_instead = False
+
+    def _wall_at(self, moment):
+        """A moment of the keys' clock as wall-clock ms, for the commands' `at` (#448)."""
+        return round(self.wall() - (self.clock() - moment))
 
     def _check_unheard(self):
         """A player key the real keyboard shows down on UNHEARD_TICKS ticks in a row, with no key event for it (#470):
@@ -572,7 +624,7 @@ class Keys:
         self.log(f"key {vk:#04x} was held all along: its press goes on")
         self.down.add(vk)
         self.down_at[vk] = down_at
-        hold_after = TAP_MAX_MS if vk == self.vol else PAUSE_HOLD_MS
+        hold_after = TAP_MAX_MS if vk == self.vol else SKIP_HOLD_MS
         if was == "tap" and not (up and now - down_at >= hold_after):
             self.tap.add(vk)
         return True
@@ -583,7 +635,7 @@ class Keys:
         if vk == self.skip:
             # When the key went down, as wall-clock ms: the page tells a quick second tap (restore the previous track)
             # by the presses, not by when the commands arrive, which a slow worker can bunch together (#445, #448).
-            at = round(self.wall() - (self.clock() - self.down_at.get(vk, self.clock())))
+            at = self._wall_at(self.down_at.get(vk, self.clock()))
             return self.send({"cmd": "altx", "at": at}, reply=self._reply("altx"))
         # Only the command: the worker's volume module raises (an older worker hands it to the page). The Windows
         # volume key presses that used to show Windows' flyout moved the volume themselves (#278).
@@ -615,10 +667,9 @@ class Keys:
         self.unpeek()
 
     def _start_assign(self):
-        # The skip key's release while the prompt shows returns early in _release (assigning), before the pause
-        # branch, so the pause ends here: else the next skip tap would only end it, and the answer to a volume tap
-        # would not show.
-        self.holding, self.paused_by_hold = False, False
+        # No held skip key can still be skimming here: the volume key going down ended it (key_down, #545), and a
+        # reassign needs both keys.
+        self.holding = False
         self.assigning, self.assigned = True, []
         self.tap.clear()
         self._show("Нажми новую клавишу громкости (Esc — отмена)", 1)
@@ -667,13 +718,15 @@ def post(body, url=PLAYER, timeout=ANSWER_S):
     return answer if isinstance(answer, dict) else {}
 
 
-# The exe's message-only window that takes the skip key's command straight to the player page (issue #540): a web
+# The exe's message-only window that takes the skip key's commands straight to the player page (issue #540): a web
 # message needs no Python, so a busy worker never holds a skip back. desktop/windows/exe/KeyCommands.cs has the same
 # title and tag.
 KEY_WINDOW = "ADHD Player key commands"
 KEY_WINDOW_TAG = 0x41445850            # COPYDATASTRUCT.dwData, "ADXP": any other WM_COPYDATA is not ours
 KEY_WINDOW_MS = 200                    # SendMessageTimeout: an exe whose window does not answer in time is passed by
-THROUGH_WINDOW = ("altx",)             # the commands the window takes; the worker still gets each one too
+# the commands the window takes; the worker still gets each one too. The held skip key's skimstart and skimstop
+# (#545) go this way as well (#551), so a skim starts as fast as a tap skips; they still go out in order (IN_ORDER).
+THROUGH_WINDOW = ("altx", "skimstart", "skimstop")
 
 
 def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_exe_key_commands.py runs it there)
@@ -707,21 +760,43 @@ def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_ex
         return False
 
 
+IN_ORDER = ("skimstart", "skimstop")   # the held skip key's commands: one after the other, never overtaking (#545)
+
+
 class Sender:
     """Keys.send: a command to the worker, so that a slow worker never holds up the keys; reply(outcome) runs on the
-    sending thread. Every command (a tap, a skip, a pause) goes out on a thread of its own. A hold's commands,
+    sending thread. Every command (a tap, a skip, a pause) goes out on a thread of its own. A hold's volume commands,
     which went out in order from one thread, went with the hold (#443).
 
-    A skip goes to the exe's key window first (`window`, tell_window, #540), which hands it to the player page at once,
-    and then to the worker as before: the page takes whichever copy comes first and drops the other by its press time.
-    reply then gets a second argument, True, for the keys.log line."""
+    The held skip key's skimstart and skimstop (IN_ORDER) go out from one thread, each after the one before it was
+    answered: on threads of their own a skimstop could overtake its skimstart in a busy worker, and the page would
+    start a skim that nothing stops (review of #545). A skimstart with no answer in ANSWER_S (post() gives up) lets
+    its skimstop go, which may then still overtake it in the worker: the page ends a skim no skimstop ends by itself,
+    and can order the two by their `at`. A tap is not held back by them either.
+
+    The skip key's commands (THROUGH_WINDOW: the tap's altx, #540, and the hold's skimstart and skimstop, #551) go to
+    the exe's key window first (`window`, tell_window), which hands each to the player page at once, and then to the
+    worker as before: the page takes whichever copy comes first and drops the other by its press time. reply then gets
+    a second argument, True, for the keys.log line."""
 
     def __init__(self, deliver=None, window=None):
         self.deliver = deliver or post
         self.window = window
+        self.ordered = queue.Queue()
+        self.orderly = None                 # the thread that sends IN_ORDER, started with the first of them
 
     def __call__(self, body, reply=None):
+        if body.get("cmd") in IN_ORDER:
+            self.ordered.put((body, reply))
+            if self.orderly is None:
+                self.orderly = threading.Thread(target=self._in_order, daemon=True)
+                self.orderly.start()
+            return
         threading.Thread(target=self._send, args=(body, reply), daemon=True).start()
+
+    def _in_order(self):
+        while True:
+            self._send(*self.ordered.get())
 
     def _send(self, body, reply):
         told = False

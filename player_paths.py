@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "cache")
 DB = os.path.join(CACHE, "music.sqlite")        # the music database (music.py db())
+SNIPPETS = os.path.join(CACHE, "snippets.sqlite")   # a few seconds of every archived recording (snippets.py, #543)
 WORKER_LOCK = os.path.join(CACHE, "worker.lock")  # held by the one running worker (worker.py)
 
 HOST = "127.0.0.1"

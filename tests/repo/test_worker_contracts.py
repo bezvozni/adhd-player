@@ -194,7 +194,8 @@ COMMANDS = {
     "altx": "keys.py: a tap on the skip key; a second tap within 200 ms restores the previous track (the page)",
     "volup": "keys.py: a tap on the volume key, which the volume owner takes (OWNER_COMMANDS); the page raises when "
              "no owner runs, and when the owner hands the tap on while the page leads (volume/owner.py)",
-    "pausetoggle": "keys.py: the skip key held 600 ms",
+    "pausetoggle": "keys.py: the skip key held 600 ms, for a worker older than #545; the worker (page_bus.send_held) "
+                   "in place of skimstart for a page that cannot skim",
     "yield": "the worker: when a page starts playing, page_bus.set_active tells every other page to step back",
     "pause": "no sender in the player; tests/page and tests/visual send it",
     "resume": "no sender in the player; tests/page sends it",
@@ -205,10 +206,19 @@ COMMANDS = {
 # The production files that send page commands, and which. keys.py posts {"cmd": ...} to /api/cmd, which the worker
 # hands to the active page (server.post_cmd); page_bus puts "yield" into the other pages' queues itself.
 COMMAND_SENDERS = {
-    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup"},
+    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "skimstart", "skimstop", "volup"},
     "page_bus.py": {"yield"},
     "volume/owner.py": {"volup"},
 }
+# The held skip key's commands (#545), page_bus.HELD. server.post_cmd hands them to page_bus.send_held, which passes
+# them only to a page whose poll says it can skim (#544) and sends any other page pausetoggle in place of skimstart,
+# so a page need not accept them. A page that says skim= must: COMMANDS lists them once player.html does.
+HELD_COMMANDS = {
+    "skimstart": "the skip key held 600 ms: skim through tracks while the window shows, else pause or resume",
+    "skimstop": "the end of that press: stay on the track that sounds",
+}
+HELD_MODULE = "page_bus.py"
+
 # The key of the GET /api/cmd answer that carries the command; the page reads it as c.cmd.
 COMMAND_KEY = "cmd"
 
@@ -233,6 +243,8 @@ KEYS_READS = {
     "volume": '"owner": the volume owner answered, so a hold is the owner\'s to lower',
     "said": "what the owner did with a volume command; the keys' corner label comes from it",
     "steps": "how many of a hold's sets moved Windows, in the answer to volcancel (read by an older keys.py, #443)",
+    "to": "what went to the page for skimstart: skimstart, pausetoggle, or None (#545); no 'to' is an older worker",
+    "shown": "whether the page's window showed, as its poll last said (#545); the keys show the pause label if not",
 }
 KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*(?:\.\s*get\(\s*|\[\s*)["\'](\w+)["\']'
 KEYS = "desktop/windows/hotkeys/keys.py"
@@ -1997,8 +2009,29 @@ class TestWorkerContracts(unittest.TestCase):
         taken = owner_commands(read(module_file(OWNER_MODULE)))
         if taken is None:                  # the owner test reports it; here the pinned commands stand in
             taken = set(OWNER_COMMANDS)
-        problems = command_problems(handled, senders, COMMANDS, COMMAND_SENDERS, taken & set(OWNER_COMMANDS))
+        problems = command_problems(handled, senders, COMMANDS, COMMAND_SENDERS,
+                                    (taken & set(OWNER_COMMANDS)) | self.held_commands())
         self.assertFalse(problems, "\n".join(problems))
+
+    def held_commands(self):
+        """page_bus.HELD, as a literal tuple of strings there; the page need not accept these (HELD_COMMANDS)."""
+        for node in ast.walk(ast.parse(read(HELD_MODULE))):
+            if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "HELD" for t in node.targets)
+                    and isinstance(node.value, (ast.Tuple, ast.Set, ast.List))):
+                return {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
+        return set()
+
+    def test_the_held_skip_keys_commands_go_through_page_bus(self):
+        """#545: skimstart and skimstop reach only a page that can skim; any other page gets a pause. Should
+        page_bus.HELD change or post_cmd stop handing them to send_held, a page that cannot skim would get commands
+        it ignores, and the held skip key would do nothing."""
+        self.assertEqual(self.held_commands(), set(HELD_COMMANDS),
+                         f"page_bus.HELD differs from HELD_COMMANDS in {THIS}: say there what each one does")
+        source = read(SERVER)
+        handler = next((ast.get_source_segment(source, node) for node in ast.walk(ast.parse(source))
+                        if isinstance(node, ast.FunctionDef) and node.name == "post_cmd"), "")
+        self.assertIn("page_bus.send_held(", handler,
+                      "server.post_cmd no longer hands the held skip key's commands to page_bus.send_held")
 
     def test_the_worker_hands_the_volume_keys_commands_to_its_owner(self):
         taken = owner_commands(read(module_file(OWNER_MODULE)))

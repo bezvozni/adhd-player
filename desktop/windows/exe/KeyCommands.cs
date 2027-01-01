@@ -7,6 +7,8 @@
 // message, which takes no Python at all. The worker still gets the same command: it reaches a browser page and the
 // worker's log, and the page drops whichever copy comes second by its press time (player.html keyCommandTwin).
 //
+// The held skip key's skimstart and skimstop (#545) come this way too (#551): a skim starts as fast as a tap skips.
+//
 // Only what the window is meant for passes: a JSON object whose cmd is in Commands, with its press time (at). The
 // answer to WM_COPYDATA is 1 when the page was handed it, 0 otherwise (no page yet, the page not the player's).
 //
@@ -23,7 +25,7 @@ namespace AdhdPlayer
     {
         public const string Title = "ADHD Player key commands";   // keys.py KEY_WINDOW
         public const long Tag = 0x41445850;                        // keys.py KEY_WINDOW_TAG: "ADXP"
-        public static readonly string[] Commands = { "altx" };     // keys.py THROUGH_WINDOW
+        public static readonly string[] Commands = { "altx", "skimstart", "skimstop" };   // keys.py THROUGH_WINDOW
         const int WM_COPYDATA = 0x004A;
         const int MaxBytes = 4096;
 

@@ -155,7 +155,7 @@ class WithTheHelper(Rig):
         self.keyboard.down("RCTRL")
         time.sleep(0.9)
         self.keyboard.up("RCTRL")
-        self.assertEqual(self.sent(2), ["volup", "pausetoggle"])
+        self.assertEqual(self.sent(3), ["volup", "skimstart", "pausetoggle"])   # the stand-in is an older worker (#545)
 
     def test_a_shortcut_over_an_administrator_window_is_not_a_player_key(self):
         self.over("administrator window", True)
