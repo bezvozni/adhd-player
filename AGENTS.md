@@ -425,8 +425,9 @@ Read the listed files before you change an area. A rule with a date is the owner
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
   Ctrl is volume and only adds (a tap is louder; a press of 500 ms or longer does nothing, and the listener lowers with
   the Windows volume, 2026-12-31, #443), right Ctrl skips (a quick second tap restores the previous track), and held
-  600 ms it sends `skimstart`, then `skimstop` as the press ends (#545): the worker passes them only to a page whose
-  poll says `skim=`, and any other page gets `pausetoggle` in place of `skimstart`. The volume key only sends `volup` to
+  600 ms it sends `skimstart`, then `skimstop` as the press ends (#545), each to the exe's key window first like a tap
+  (#551): the worker passes them only to a page whose poll says `skim=`, and any other page gets `pausetoggle` in place
+  of `skimstart`. The volume key only sends `volup` to
   the worker and never presses the Windows volume keys or sets the Windows volume, so Windows shows no flyout (#278);
   its corner label says what the worker answered (agents choose the wording, 2026-12-30). The worker still answers
   `voldown` and `volcancel` from keys older than #443. Another key, a mouse button or the wheel while the volume key is

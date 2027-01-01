@@ -718,13 +718,15 @@ def post(body, url=PLAYER, timeout=ANSWER_S):
     return answer if isinstance(answer, dict) else {}
 
 
-# The exe's message-only window that takes the skip key's command straight to the player page (issue #540): a web
+# The exe's message-only window that takes the skip key's commands straight to the player page (issue #540): a web
 # message needs no Python, so a busy worker never holds a skip back. desktop/windows/exe/KeyCommands.cs has the same
 # title and tag.
 KEY_WINDOW = "ADHD Player key commands"
 KEY_WINDOW_TAG = 0x41445850            # COPYDATASTRUCT.dwData, "ADXP": any other WM_COPYDATA is not ours
 KEY_WINDOW_MS = 200                    # SendMessageTimeout: an exe whose window does not answer in time is passed by
-THROUGH_WINDOW = ("altx",)             # the commands the window takes; the worker still gets each one too
+# the commands the window takes; the worker still gets each one too. The held skip key's skimstart and skimstop
+# (#545) go this way as well (#551), so a skim starts as fast as a tap skips; they still go out in order (IN_ORDER).
+THROUGH_WINDOW = ("altx", "skimstart", "skimstop")
 
 
 def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_exe_key_commands.py runs it there)

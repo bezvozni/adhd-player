@@ -1783,6 +1783,28 @@ class Sending(unittest.TestCase):
         self.assertTrue(stopped.wait(5))
         self.assertEqual(self.arrived, [start, {"cmd": "altx", "at": 3}, stop])
 
+    def test_the_held_skip_keys_commands_go_to_the_window_first_and_in_order(self):
+        """#551: skimstart and skimstop go to the exe's key window before the worker, like a tap, so a skim starts at
+        once on a busy afternoon; the two keep their order, window and worker copies alike."""
+        order, done = [], threading.Event()
+
+        def window(body):
+            order.append(("window", body["cmd"]))
+            return True
+
+        def deliver(body):
+            order.append(("worker", body["cmd"]))
+            return {"ok": True, "to": body["cmd"], "shown": True}
+
+        answers = []
+        send = K.Sender(deliver, window=window)
+        send({"cmd": "skimstart", "at": 1}, reply=lambda *a: answers.append(a))
+        send({"cmd": "skimstop", "at": 2}, reply=lambda *a: (answers.append(a), done.set()))
+        self.assertTrue(done.wait(5))
+        self.assertEqual(order, [("window", "skimstart"), ("worker", "skimstart"),
+                                 ("window", "skimstop"), ("worker", "skimstop")])
+        self.assertEqual([a[1] for a in answers], [True, True], "the reply hears that the window had each")
+
     def test_the_keys_send_through_post_by_default(self):
         self.assertIs(K.Sender().deliver, K.post)
         self.assertIsNone(K.Sender().window)
