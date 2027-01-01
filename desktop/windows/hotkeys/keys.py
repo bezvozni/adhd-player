@@ -727,7 +727,9 @@ class Sender:
 
     The held skip key's skimstart and skimstop (IN_ORDER) go out from one thread, each after the one before it was
     answered: on threads of their own a skimstop could overtake its skimstart in a busy worker, and the page would
-    start a skim that nothing stops (review of #545)."""
+    start a skim that nothing stops (review of #545). A skimstart with no answer in ANSWER_S (post() gives up) lets
+    its skimstop go, which may then still overtake it in the worker: the page ends a skim no skimstop ends by itself,
+    and can order the two by their `at`. A tap is not held back by them either."""
 
     def __init__(self, deliver=None):
         self.deliver = deliver or post
