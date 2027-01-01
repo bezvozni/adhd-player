@@ -2008,7 +2008,9 @@ function commitAltx(beacon=false){
   primeQueue();
   if(!beacon){ refill(); refreshDev() }
 }
-function restoreAltx(){
+// how: 'undo', the press's own skip taken back (#575: right Ctrl was part of a shortcut, or a hold with the window
+// hidden pauses instead): back exactly where it was, as if the press never skipped.
+function restoreAltx(how){
   const g=altxGesture; if(!g) return;
   laterSkips.length=0;   // the skip is taken back, and with it the presses that waited for its track (#479)
   if(g.mood){ const i=moodReactions.indexOf(g.mood); if(i>=0) moodReactions.splice(i,1) }   // and what it taught (#507)
@@ -2025,7 +2027,8 @@ function restoreAltx(){
   previewNext=s.previewNext;
   if(!exploration||queueVisible()) appendQueue([preview?.queue_id<0?null:preview,...tail]);
   dwell=s.dwell; halfskip=going?s.halfskip:true; lastPos=null;
-  const target=g.skim?s.pos:s.pos+0.3*Math.max(0,s.dur-s.pos);   // a skim's step goes back where it was (#544)
+  const exact=g.skim||how==='undo';
+  const target=exact?s.pos:s.pos+0.3*Math.max(0,s.dur-s.pos);   // a skim's step goes back where it was (#544)
   maxPos=going?s.maxPos:Math.max(s.maxPos,target); started=s.started; started_=s.started_;
   W=s.why; if(!handoff) showTrack(true);
   primeQueue(); showQueue();
@@ -2039,7 +2042,8 @@ function restoreAltx(){
   nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
   if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
-  status(g.skim?'Stayed on the track you let go on':'Previous track restored · Jumped ahead 30% of the remaining time');
+  status(how==='undo'?'Skip taken back':g.skim?'Stayed on the track you let go on':
+    'Previous track restored · Jumped ahead 30% of the remaining time');
 }
 // A quick second tap of the skip key restores the track just left. Quick is judged by when the keys were pressed (at,
 // ms since the epoch, from keys.py), never by when the commands reach the page: a busy worker can hand two presses
@@ -2048,6 +2052,38 @@ function restoreAltx(){
 // (an older worker) keeps the old rule, a second altx within 200 ms. Every skip key command leaves one worker log
 // line (keyRecord).
 const ALTX_AGAIN_MS=200;
+/* #575: keys.py sends altx as the skip key goes down, not as it comes up: the owner wants a press answered at once, and
+   waiting for the release cost 125-150 ms. So a press that goes on to be a hold has already skipped once: its
+   skimstart, with the same press time (at), finds that skip (pressSkip) and the skim goes on from it with no second
+   step; the hold's skip is never taken back by its release. While the window is hidden a hold pauses or resumes
+   instead, so a hidden window keeps a press's skip open PRESS_OPEN_HIDDEN_MS, and the hold takes it back before it
+   pauses: a pause never lands on a track the listener did not choose. When right Ctrl turns out to be part of a
+   shortcut (another key, or the volume key, went down while it was held), the keys send altxundo with the press time,
+   and the skip is taken back while it is still open (its track goes on exactly where it was); one that comes before
+   its altx drops that altx (undoneAt). An older keys.py sends altx only on release, never for a hold, so a skimstart
+   finds no skip of its press and makes the press's own step as before. */
+const PRESS_OPEN_HIDDEN_MS=1500;
+let pressSkip=null;               // {at, t (performance clock)}: the latest press that skipped, or was kept to skip
+const undoneAt=new Map();         // press time -> when its altx was found to come late: it is dropped when it comes
+function dropLateAltx(at){
+  const now=performance.now();
+  for(const [k,t] of undoneAt) if(now-t>KEY_TWIN_MS) undoneAt.delete(k);
+  undoneAt.set(at,now);
+}
+function takeBackPress(at){
+  // The press's skip, while it can still be taken back: its open gesture, or its press kept for a track still loading.
+  const g=altxGesture;
+  if(g&&!g.skim&&g.at===at){ restoreAltx('undo'); return true }
+  const i=laterSkips.findIndex(l=>l.c.at===at);
+  if(i>=0){ laterSkips.splice(i,1); return true }
+  return false;
+}
+function altxUndo(c){
+  if(!Number.isFinite(c.at)) return keyRecord(c,'empty');
+  if(takeBackPress(c.at)) return keyRecord(c,'undo');
+  if(pressSkip?.at===c.at) return keyRecord(c,'empty');   // its skip was already kept: too late to take back
+  dropLateAltx(c.at); keyRecord(c,'undo');   // it came before its altx, which is dropped when it comes
+}
 // Presses that came while a skip still waited for its track to sound (#479), each taken once that track has sounded.
 // A press older than LATER_SKIP_MS is dropped: the listener has stopped waiting for it.
 function takeLaterSkip(){
@@ -2062,11 +2098,15 @@ function keyRecord(c,did){
   const at=Number.isFinite(c?.at)?c.at:null, gap=at!==null&&lastKeyAt!==null?at-lastKeyAt:null;
   if(at!==null) lastKeyAt=lastKeyAt===null?at:Math.max(lastKeyAt,at);   // the latest press, also when one came late
   if(GUEST||PREVIEW||!LIVE.alive()) return;
-  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:SKIM_COMMANDS.has(c?.cmd)?c.cmd:'altx',did,at,
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:SKIM_COMMANDS.has(c?.cmd)||c?.cmd==='altxundo'?c.cmd:'altx',did,at,
     got:Number.isFinite(c?.got)?c.got:null,page:Date.now(),gap_ms:gap,v:cur?.videoId||'',
     via:c?.via==='window'?'window':'worker'}));
 }
 function altx(c={}){
+  if(!c.skimStep&&Number.isFinite(c.at)){
+    if(skim&&c.at===skim.at){ undoneAt.delete(c.at); return keyRecord(c,'twin') }   // the hold's start came first and made this press's step
+    if(undoneAt.delete(c.at)) return keyRecord(c,'undone');   // its altxundo, or its hold's start, came first (#575)
+  }
   if(emergencyPaused) return keyRecord(c,'paused');
   if(altxGesture){
     const first=altxGesture.at;
@@ -2086,7 +2126,9 @@ function altx(c={}){
     const again=kept&&(Number.isFinite(c.at)&&Number.isFinite(kept.c.at)?Math.abs(c.at-kept.c.at)<ALTX_AGAIN_MS:
       !Number.isFinite(c.got)&&now-kept.t<ALTX_AGAIN_MS);
     if(again){ laterSkips.pop(); return keyRecord(c,'restore') }
-    laterSkips.push({c,t:now}); return keyRecord(c,'later');
+    laterSkips.push({c,t:now});
+    if(Number.isFinite(c.at)&&!c.skimStep) pressSkip={at:c.at,t:now};
+    return keyRecord(c,'later');
   }
   const oldEvent=eventData('early',true,pressLateMs(c));
   oldEvent.manual_switch=true;
@@ -2099,7 +2141,10 @@ function altx(c={}){
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
   altxGesture={snapshot,oldEvent,mood,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null,
     skim:!!c.skimStep};   // a skim's step (#544), also one kept for a track that had not sounded (laterSkips)
-  altxGesture.timer=setTimeout(commitAltx,ALTX_AGAIN_MS);
+  // A hidden window keeps a press's skip open until its hold could have come (#575).
+  const open=!c.skimStep&&document.visibilityState==='hidden'?PRESS_OPEN_HIDDEN_MS:ALTX_AGAIN_MS;
+  altxGesture.timer=setTimeout(commitAltx,open);
+  if(Number.isFinite(c.at)&&!c.skimStep) pressSkip={at:c.at,t:performance.now()};
   keyRecord(c,'skip');
   beginAltxTransition();
   return nextTrack('early',true);
@@ -2129,15 +2174,35 @@ let begunAt=-Infinity;    // when the current track last began to sound (begun)
 let skimEarlyStop=null;   // {at, t}: a release that came before its start
 function skimAsk(){ return '&skim='+(document.visibilityState==='hidden'?'hidden':'shown') }
 function skimStart(c){
-  if(emergencyPaused||document.visibilityState==='hidden'){ keyRecord(c,'pause'); return togglePause() }
   const at=Number.isFinite(c.at)?c.at:Date.now();
+  if(emergencyPaused||document.visibilityState==='hidden'){
+    // The press's own skip goes: the hold pauses instead (#575). A skip of the press not here yet (a busy worker let
+    // the skimstart overtake it) is dropped when it comes, or it would skip and play again after the pause.
+    if(Number.isFinite(c.at)&&!takeBackPress(at)&&pressSkip?.at!==at) dropLateAltx(at);
+    keyRecord(c,'pause'); return togglePause();
+  }
   if(skim&&at<=skim.at) return keyRecord(c,'twin');   // one key, one hold at a time
   if(skim) skimEnd(at);   // a new hold: the earlier one's release was lost
   if(!cur) return keyRecord(c,'empty');
+  // The press already skipped as the key went down (#575): that skip is the hold's first step.
+  const pressed=Number.isFinite(c.at)&&pressSkip?.at===at?pressSkip:null;
+  // No skip of the press here: an older keys.py sent none, or the skimstart overtook it. The hold makes that step now,
+  // so the press's altx, should it still come, is dropped, also once the hold has ended.
+  if(Number.isFinite(c.at)&&!pressed) dropLateAltx(at);
   const early=skimEarlyStop; skimEarlyStop=null;
-  if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); return skimStep() }
+  if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); if(!pressed) skimStep(); return }
   keyRecord(c,'skim');
-  skim={at,began:performance.now(),stepAt:performance.now(),timer:null};
+  skim={at,began:performance.now(),stepAt:pressed?pressed.t:performance.now(),timer:null};
+  if(pressed){
+    // The hold takes the press's skip as its own step, which its release never takes back. A press kept for a track
+    // still loading is dropped: as before, the skip that waits is the hold's, and the skim steps on after the dwell.
+    const g=altxGesture;
+    if(g&&g.at===at){ g.skim=true; g.own=true }
+    const i=laterSkips.findIndex(l=>l.c.at===at);
+    if(i>=0) laterSkips.splice(i,1);
+    skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
+    return;
+  }
   // The press's own skip, at once, as a tap would (a track still loading is skipped too). During a hand-off the skip
   // that waits for its track, the track left still playing, is the press's skip (2.1), and the skim steps on once
   // that track has sounded the dwell.
@@ -2260,6 +2325,8 @@ function windowCommand(e){
     if(!yielding&&(c.cmd==='skimstop'?!!skim:sounding()||handoff||altxGesture)) command(c);
     return;
   }
+  // A press's undo (#575) follows the way its press went: the worker's copy reaches the page the press went to.
+  if(c.cmd==='altxundo'){ if(!yielding&&c.at!==windowLeftAt) command(c); return }
   if(c.cmd!=='altx') return;
   const near=Number.isFinite(c.at)&&windowLeftAt!==null&&Math.abs(c.at-windowLeftAt)<ALTX_AGAIN_MS;
   // yielding: another page is taking the keys over, and the worker gives the press to whichever page holds them
@@ -2273,6 +2340,7 @@ globalThis.chrome?.webview?.addEventListener?.('message',windowCommand);
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
       else if(c.cmd==='altx'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else{ skimEndedBy(c); altx(c) } }
+      else if(c.cmd==='altxundo'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else altxUndo(c) }
       else if(c.cmd==='altc') like();
       else if(c.cmd==='skimstart'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else skimStart(c) }
       else if(c.cmd==='skimstop'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else skimStop(c) }

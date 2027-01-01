@@ -71,9 +71,12 @@ VIDEO_LINE = ("screen", "ended", "frame", "at_s", "made_ms", "ready_ms", "playin
 # The held skip key (#544) leaves lines with cmd 'skimstart' and 'skimstop': 'skim' (the window shows: it skims, each
 # step a skip with no line of its own), 'pause' (the window hidden or the music paused: it paused or resumed), 'stop'
 # (every skimstop but a twin), 'empty' or 'twin'; a hold already over when its start came leaves 'skip'.
+# #575: altx comes as the key goes down, and cmd 'altxundo' when right Ctrl turned out to be part of a shortcut: 'undo'
+# (the press's skip taken back, or the undo came before its altx), 'empty' (too late, or no press time); an altx whose
+# undo came first leaves 'undone'.
 # via: how the page got it, 'window' (the exe's key window, no worker) or 'worker' (the long poll); press_ms: from the
 # key press to the page (at, page), whichever way it came.
-KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty", "twin", "skim", "pause", "stop")
+KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty", "twin", "skim", "pause", "stop", "undo", "undone")
 KEY_VIA = ("window", "worker")
 KEY_LINE = ("cmd", "did", "via", "press_ms", "to_worker_ms", "to_page_ms", "gap_ms", "up_s", "v")
 

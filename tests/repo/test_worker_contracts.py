@@ -191,7 +191,10 @@ SEND_READERS = [
 # The commands the page accepts from GET /api/cmd (player.html, function command), as {command: who sends it}. Five
 # have no sender in the player today; tests send four of them, and the page keeps them until an issue removes them.
 COMMANDS = {
-    "altx": "keys.py: a tap on the skip key; a second tap within 200 ms restores the previous track (the page)",
+    "altx": "keys.py: a press of the skip key, as it goes down (#575); a second press within 200 ms restores the "
+            "previous track (the page)",
+    "altxundo": "keys.py (#575): the skip key's press turned out to be part of a shortcut; the page takes its skip "
+                "back while it can",
     "skimstart": "keys.py through page_bus (#545): the skip key held 600 ms; the page skims while its window shows, "
                  "else pauses or resumes (#544)",
     "skimstop": "keys.py through page_bus (#545): the end of that press; the page stays on the track that sounds",
@@ -209,7 +212,7 @@ COMMANDS = {
 # The production files that send page commands, and which. keys.py posts {"cmd": ...} to /api/cmd, which the worker
 # hands to the active page (server.post_cmd); page_bus puts "yield" into the other pages' queues itself.
 COMMAND_SENDERS = {
-    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "skimstart", "skimstop", "volup"},
+    "desktop/windows/hotkeys/keys.py": {"altx", "altxundo", "pausetoggle", "skimstart", "skimstop", "volup"},
     "page_bus.py": {"yield"},
     "volume/owner.py": {"volup"},
 }
