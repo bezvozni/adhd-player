@@ -104,6 +104,23 @@ class KeptTracksReturnTests(unittest.TestCase):
         self.assertEqual(len(self.spares), player.SPARE_OPTIONS, 'the spares are as many as before')
         self.assertEqual(sum(not t.get('favourite') for t in self.spares), new_left)
 
+    def test_a_sung_new_spare_waits_behind_the_kept_ones(self):
+        # #447 inside the spares: the page never chooses a song while another spare exists.
+        self.fresh(12)
+        for i in range(12):
+            self.kept(f'keptTrack{i:02d}')
+        self.con.commit()
+        sung = {f'newTrack{i:03d}' for i in range(2, 12)}
+        with patch.object(player.retention, 'pick', side_effect=lambda con, tracks, n, **kw: sorted(
+                [dict(t, bet_score=0.9 if t['videoId'].startswith('new') else 0.5,
+                      **({'vocal_last': True} if t['videoId'] in sung else {})) for t in tracks],
+                key=lambda t: (bool(t.get('vocal_last')), -t['bet_score']))[:n]):
+            self.options()
+        kinds = ['song' if t.get('vocal_last') else 'other' for t in self.spares]
+        self.assertEqual(len(self.spares), player.SPARE_OPTIONS)
+        self.assertEqual(kinds, sorted(kinds, key=lambda k: k == 'song'), 'songs come after every other spare')
+        self.assertFalse(any(t.get('vocal_last') for t in self.spares), 'enough unsung kept tracks to fill the spares')
+
     def test_the_least_recently_played_kept_tracks_come_first(self):
         self.fresh(10)
         for i, days in enumerate((4, 9, 6, 12)):
