@@ -3795,6 +3795,56 @@ async function testSkipThroughTheExeWindow(){
   assert.deepEqual(other.keys(),[],'Only a skip that the exe\'s window handed over is taken this way');
   assert.equal(other.run('cur.videoId'),'a');
 }
+// Issue #569: every change of track sends one record of how the window drew it, so the owner's own window can be read
+// in worker.log (player: frames): frames over 2 s, the late ones, the worst gap, the first frame after the change and
+// the time from the key press to it. A hidden window, which draws no frames, still sends its record.
+async function testChangeOfTrackSendsItsFrames(){
+  const frames=[], seen=[];
+  const p=gestureHarness('',null,{requestAnimationFrame:fn=>frames.push(fn),
+    navigator:{sendBeacon(url,body){ const b=JSON.parse(body); if(b.kind==='frames') seen.push(b); return true }}});
+  const draw=(ms,count)=>{ for(let i=0;i<count;i++){ p.tick(ms); const due=frames.splice(0); due.forEach(fn=>fn()) } };
+  await p.start();
+  draw(16,200); seen.length=0;   // the first track's own watch is over
+  p.run('command({cmd:\'altx\',at:Date.now()-150,got:Date.now()})');
+  draw(80,1);    // the change's own frame is slow
+  draw(16,60); draw(40,3); draw(16,80);
+  assert.equal(seen.length,1,'One record per change, once its 2 s are over');
+  const r=seen[0];
+  assert.equal(r.cause,'skip'); assert.equal(r.v,'b'); assert.equal(r.first_ms,80);
+  assert.ok(r.press_ms>=150&&r.press_ms<400,`from the press to the first frame: ${r.press_ms}`);
+  assert.equal(r.late,3,'Frames more than 25 ms after the one before are late'); assert.equal(r.worst_ms,40);
+  assert.equal(r.busy_ms,null,'No Long Animation Frames in this browser: nothing is said about them');
+  assert.equal(r.shown,true);
+
+  seen.length=0;
+  p.run('showTrack()'); draw(16,140);   // the same track shown again, as a page swapped in place does
+  assert.equal(seen.length,0,'No record when the track on show did not change');
+
+  // A skip whose next track sounds (and comes on show) 400 ms after the press, past the 200 ms gesture: the press
+  // time is kept for the record.
+  p.run("var realPlay=Audio.prototype.play; Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' yet
+  p.run('command({cmd:\'altx\',at:Date.now()-450,got:Date.now()})');   // the harness's Date does not move with tick()
+  p.tick(400);
+  p.run('X.audio.paused=false; X.audio.listeners.playing()');
+  draw(16,140);
+  assert.equal(seen.length,1); assert.equal(seen[0].cause,'skip'); assert.equal(seen[0].v,'c');
+  assert.ok(seen[0].press_ms>=450&&seen[0].press_ms<700,`the press time outlives the gesture: ${seen[0].press_ms}`);
+  p.run('Audio.prototype.play=realPlay');
+
+  // A skip taken back by a quick second tap: the track coming back is a change of its own, 'restore'.
+  seen.length=0;
+  p.run('command({cmd:\'altx\',at:Date.now(),got:Date.now()})'); p.tick(100);
+  p.run('command({cmd:\'altx\',at:Date.now()+100,got:Date.now()})');
+  draw(16,140);
+  assert.deepEqual(seen.map(r=>[r.cause,r.v]),[['skip','d'],['restore','c']]);
+
+  seen.length=0;
+  await p.run("nextTrack('end')"); await settle();
+  p.tick(3500);   // no frame at all: a hidden window
+  assert.equal(seen.length,1,'A window that draws nothing still sends its record');
+  assert.equal(seen[0].cause,'end'); assert.equal(seen[0].frames,0); assert.equal(seen[0].first_ms,null);
+  assert.equal(seen[0].span_ms,3000,'It says how long it watched for nothing');
+}
 async function testStallAfterStartIsRecorded(){
   const p=gestureHarness();
   p.run(`var stalls=[], beacon=navigator.sendBeacon;
@@ -3841,7 +3891,7 @@ async function testSilenceBeforeEveryStart(){
       var timings=[], held={}, answer=()=>[];
       var more=['e','f','g'].map(id=>({queue_id:'q-'+id,videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id}));
       var beacon=navigator.sendBeacon;
-      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing'&&JSON.parse(body).kind!=='frames') timings.push(JSON.parse(body)); return beacon(url,body) };
       // hold(kind) keeps that kind of request waiting until release(kind); /api/cmd waits for a command, as the worker's does.
       api=(url,body)=>{
         calls.push({url,body});
@@ -4055,7 +4105,7 @@ async function testGiveUpOnAudioThatNeverStarts(){
     const p=gestureHarness();
     p.run(`
       var timings=[], beacon=navigator.sendBeacon;
-      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing'&&JSON.parse(body).kind!=='frames') timings.push(JSON.parse(body)); return beacon(url,body) };
       var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
       var buffered=id=>{ B.local.files.get(id).readyState=4 };
     `);
@@ -4583,7 +4633,7 @@ async function testTracksPlayFromMemory(){
   function ending(){
     const e=page(); e.run('exploration=null');
     e.run(`var timings=[]; const sb=navigator.sendBeacon;
-      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return sb(url,body) }`);
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing'&&JSON.parse(body).kind!=='frames') timings.push(JSON.parse(body)); return sb(url,body) }`);
     return e;
   }
   const silent=`function(){ this.paused=false; return Promise.resolve() }`;
@@ -4775,7 +4825,7 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
     const p=gestureHarness();
     p.run(`
       var timings=[], beacon=navigator.sendBeacon, nextAnswers=[];
-      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return beacon(url,body) };
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing'&&JSON.parse(body).kind!=='frames') timings.push(JSON.parse(body)); return beacon(url,body) };
       var silentFile=id=>{ B.local.files.get(id).play=function(){ this.paused=false; return Promise.resolve() } };
     `);
     p.kinds=()=>p.events().map(e=>e.kind+':'+e.videoId);
@@ -5155,6 +5205,7 @@ return vm.runInContext('pendingRefill',context);
   await testStallAfterStartIsRecorded();
   await testSkipKeyJudgedByPressTimes();
   await testSkipThroughTheExeWindow();
+  await testChangeOfTrackSendsItsFrames();
   await testSkimWhileTheSkipKeyIsHeld();
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
