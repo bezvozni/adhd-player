@@ -468,7 +468,7 @@ TASTE_SCALE = 0.03       # a difference this far from the median counts fully (a
                          # live plays' scores; an archive sample's 5th-95th span about -0.05..+0.03 around it)
 TASTE_WEIGHT = 0.25      # a fully matching taste adds a quarter point to a source score of -1..1
 TASTE_SAID = 0.03        # smallest effect on the score that why_pick names
-_taste_memo = {}         # database path -> (latest play id, likes count, kept ids, skipped ids)
+_taste_memo = {}         # database path -> (latest play id, latest like's rowid, kept ids, skipped ids)
 
 
 def taste_record(con):
@@ -507,7 +507,10 @@ def taste(kept, skipped, vectors, ids):
     hold as many tracks, the newest of each, and the score is taken from the median of the ids' own scores: the
     nearest few of a larger side sit closer by chance alone, and the archive at large sounds a little nearer the wide
     spread of skips, so without both a measured track would be favoured or held back just for being measured, which
-    leaks "this track has audio" (review of #570). A track is never compared with itself."""
+    leaks "this track has audio" (review of #570). The median is the centre; the equal sides only lower the noise of
+    the nearest few. So the score says how a track stands against the other ids of the same call, not against the
+    archive: among options that all sound like the kept record, half still score below 0. A track is never compared
+    with itself."""
     kept = [vid for vid in kept if vid in vectors]
     skipped = [vid for vid in skipped if vid in vectors]
     cands = [vid for vid in dict.fromkeys(ids) if vid in vectors]
