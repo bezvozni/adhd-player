@@ -88,8 +88,6 @@ ROUTES = {
     "POST /api/guest-active": "server.post_guest_active",
     "POST /api/event": "server.post_event",
     "POST /api/rate": "player.on_rate",
-    "GET /api/feedback": "player.recent_feedback",
-    "POST /api/feedback": "player.on_feedback",
     "POST /api/startup": "server.post_startup",
     "POST /api/start-timing": "server.post_start_timing",
     # the open windows and their commands

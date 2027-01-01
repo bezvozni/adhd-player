@@ -110,7 +110,6 @@ Behaviour:
 | `GET/POST /api/update` | update state and `check` / `apply` (see 13) |
 | `/api/alive`, `/api/bye`, `/api/ping` | page heartbeat, page closing, worker identity (root and pid) |
 | `/api/stats`, `/api/resources`, `/api/downloads`, `/api/jev-usage` | diagnostics |
-| `/api/feedback` | tags and free-text notes about the current track |
 | `/api/guest`, `/api/guest-active` | guest catalogue and activation |
 | `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
 | `/api/track` | details of one track |

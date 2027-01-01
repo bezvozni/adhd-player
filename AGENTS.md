@@ -527,10 +527,10 @@ goes to GitHub.
 - **The live player's data** (`auth/`, `browser/`, `cache/`, `state/`, `library/`, `dev/INBOX.md`, runtime folders)
   never goes into git (`.gitignore`, `dev/fork_check.py`). On the PC, never discard another session's uncommitted or
   untracked work, and never delete the git-ignored runtime of a checkout (no `git clean -x`).
-- **`dev/INBOX.md`** is written by the running player into its own folder (`player.py` `on_feedback`, `retention.py`
-  `health`): a time, an artist and title, tags and the listener's words on each line. It is listening history: never
-  quote it, its track names or its times on GitHub; restate a wish from it in your own words on its issue. A cloud
-  agent cannot see it.
+- **`dev/INBOX.md`** is written by the running player into its own folder: `retention.py` `health` appends a dated
+  note when skips stop improving the picks, and older lines from the retired `on_feedback` (#524) hold a time, an
+  artist and title, tags and the listener's words. It is listening history: never quote it, its track names or its times on GitHub; restate a wish from it in your own words
+  on its issue. A cloud agent cannot see it.
 - **The owner's PC workspace** may hold private instructions in `<project>/private/adhd-player.AGENTS.md` (the carousel
   block), the older `PROJECT-CONTEXT.md` and `HISTORY.md`, and the bot. A cloud agent cannot see them. Where they
   disagree with this file or an issue, ask the owner.

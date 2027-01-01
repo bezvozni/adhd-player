@@ -6,7 +6,7 @@ end / skip / unplayable), so listening data is exact.
   next_tracks()   what the page plays next: the committed queue plus the ready reserve (GET /api/next)
   on_event()      a start, end, skip or failure the page reports (POST /api/event)
   on_rate()       a like or dislike (POST /api/rate; a DISLIKE after 70% heard stays local, M49)
-  track_info(), stats(), on_feedback(), recent_feedback()   details and diagnostics for the page
+  track_info(), stats()   details and diagnostics for the page
 
 The HTTP server is server.py, commands from the keys to the page go through page_bus.py, and Windows volume
 records live in volume_events.py.
@@ -1061,43 +1061,6 @@ def _collect_stats():
                 "health": retention.health(con, music._lock)}
     finally:
         con.close()
-
-INBOX = music.os.path.join(music.HERE, "dev", "INBOX.md")
-TAG_EFFECT = {"vocal": "vocal", "old": "old", "cover": "cover"}   # tags that are hard verdicts for the track
-
-
-def on_feedback(e):
-    """Dev-mode feedback: quick tags on the current track and free text for the developer (Claude). Kept in table
-    feedback and appended to dev/INBOX.md, which Claude reads at the start of the next session."""
-    con = music.db()
-    with music._lock:
-        con.execute("create table if not exists feedback(id integer primary key autoincrement, videoId text, title text, "
-                    "artists text, tags text, text text, at text)")
-        con.execute("insert into feedback(videoId,title,artists,tags,text,at) values(?,?,?,?,?,datetime('now'))",
-                    (e.get("videoId"), e.get("title"), e.get("artists"), ",".join(e.get("tags") or []), e.get("text") or ""))
-        for tag in e.get("tags") or []:
-            if tag in TAG_EFFECT and e.get("videoId"):
-                con.execute("update tracks set verdict=?, reason=? where videoId=?",
-                            (TAG_EFFECT[tag], f"Ars in dev mode: {tag}", e["videoId"]))
-        con.commit()
-    if "fire" in (e.get("tags") or []):
-        on_rate(dict(e, rating="LIKE"))
-    with open(INBOX, "a", encoding="utf-8") as f:
-        head = f"- {time.strftime('%Y-%m-%d %H:%M')} · {e.get('artists') or ''} — {e.get('title') or ''}"
-        tags = ", ".join(e.get("tags") or []) or "—"
-        f.write("\n" + head + " · tags: " + tags + "\n")
-        if e.get("text"):
-            f.write("  > " + (e["text"] or "").replace("\n", "\n  > ") + "\n")
-    music.log(f"player: feedback {e.get('tags')} {str(e.get('text'))[:80]}")
-
-
-def recent_feedback():
-    con = music.db()
-    with music._lock:
-        if not con.execute("select 1 from sqlite_master where name='feedback'").fetchone():
-            return []
-        return [dict(zip(["at", "title", "tags", "text"], r)) for r in con.execute(
-            "select at, title, tags, text from feedback order by id desc limit 15")]
 
 
 def on_rate(e):

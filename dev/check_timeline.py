@@ -58,8 +58,6 @@ def check(browser, density, first_duration, next_duration):
                 loaded = True
             elif parsed.path == '/api/event':
                 events.append(request.post_data_json)
-            elif parsed.path == '/api/feedback':
-                payload = []
             elif parsed.path == '/api/stats':
                 payload = dict(counts=dict(pool=0, liked=0, disliked=0), sources=[], worker_log=[])
             elif parsed.path == '/api/alive':

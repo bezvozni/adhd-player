@@ -1785,7 +1785,6 @@ async function testCommittedFIFO(){
       calls.push({url,body});
       if(url.startsWith('/api/next')) return [...serverQueue];
       if(url.startsWith('/api/stats')) return {counts:{pool:25,liked:0,disliked:0},sources:[],queue_target:target,queued:serverQueue.length};
-      if(url==='/api/feedback') return [];
       if(url.startsWith('/api/track')) return {};
       if(url==='/api/event'&&body.kind==='start') serverQueue=serverQueue.filter(t=>t.queue_id!==body.queue_id);
       return {};
