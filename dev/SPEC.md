@@ -1275,6 +1275,9 @@ sign-in profile, Chrome player profile). All are git-ignored. `dev/INBOX.md` is 
 
 - CPU of the player's own process trees as a share of all logical cores, its one-minute peak, and the sum of working
   sets. Reused pids do not inherit CPU; vanished processes do not stop sampling (`test_resource_usage.py`).
+- The trees are the worker's, the player window's (by its browser profile) and the exe's: the exe names its pid and
+  the folder of its WebView2 profiles on its `/api/accounts` poll, so the exe and its window count also when the
+  worker runs from another folder; a pid that Windows later gives to another program does not (#253).
 
 ---
 

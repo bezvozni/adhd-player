@@ -1,8 +1,9 @@
 // Sign-ins in the tray menu (2026-12-08: Google Drive and YouTube Music sign-ins are easy to find).
 //
 // Accounts polls the worker's /api/accounts (Google Drive: login ok / expired / none; YouTube Music: signed in
-// or not; which ffmpeg the player uses) and posts the requests: /api/drive-login renews or makes the Drive login in
-// the browser, /api/ffmpeg installs or updates ffmpeg (ffmpeg_tool.py; the exe does not carry it).
+// or not; which ffmpeg the player uses; what the player costs the computer) and posts the requests: /api/drive-login
+// renews or makes the Drive login in the browser, /api/ffmpeg installs or updates ffmpeg (ffmpeg_tool.py; the exe does
+// not carry it).
 //
 // YouTubeLoginForm signs in to YouTube Music inside the exe itself, so a PC needs no Firefox: music.youtube.com opens
 // in a WebView2 window with its own profile (player\webview-signin); once the site has its signed-in cookie (SAPISID),
@@ -39,6 +40,18 @@ namespace AdhdPlayer
 
         public static void Refresh() { ThreadPool.QueueUserWorkItem(delegate { Fetch(); }); }
 
+        // The exe names itself on every poll (#253): its pid and the folder of its WebView2 profiles (player\webview,
+        // webview-signin), so the load the worker reports counts this process and its window, also when the worker runs
+        // from another folder (--root, ADHD_PLAYER_ROOT). An older worker ignores the query.
+        static string Whoami
+        {
+            get
+            {
+                using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                    return "?exe=" + me.Id + "&webview=" + Uri.EscapeDataString(Path.Combine(Program.Home, "player"));
+            }
+        }
+
         static void Fetch()
         {
             Dictionary<string, object> data = null;
@@ -47,7 +60,8 @@ namespace AdhdPlayer
                 using (var web = new WebClient())
                 {
                     web.Encoding = Encoding.UTF8;
-                    data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(web.DownloadString(Program.PlayerUrl + "api/accounts"));
+                    data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                        web.DownloadString(Program.PlayerUrl + "api/accounts" + Whoami));
                 }
             }
             catch (Exception) { data = null; }
