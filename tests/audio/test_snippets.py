@@ -126,6 +126,39 @@ class StoreTest(unittest.TestCase):
         self.assertAlmostEqual(len(decoded) / moments.RATE, 3 * snippets.SNIPPET_S, delta=.15)
 
 
+class MomentsTest(unittest.TestCase):
+    """#556: the options carry each recording's signature moments, which the skip wind lands on."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name, 'snippets.sqlite')
+        con = snippets.connect(self.path)
+        snippets.store(con, 'v1', 'r1', b'opus', [dict(kind='head', at_s=0.5, from_s=0.0),
+                                                  dict(kind='moment2', at_s=120.25, from_s=6.0),
+                                                  dict(kind='moment1', at_s=60.0, from_s=3.0)])
+        snippets.store(con, 'v2', 'r1', b'opus', [dict(kind='head', at_s=0.0, from_s=0.0)])
+        snippets.store(con, 'v3', 'r1', b'opus', [dict(kind='moment1', at_s='x'), 'junk'])
+        con.commit()
+        con.close()
+
+    def test_moments_of_the_recordings_that_have_them_in_order_without_the_head(self):
+        con = snippets.connect(self.path, readonly=True)
+        self.addCleanup(con.close)
+        self.assertEqual(snippets.moments(con, ['v1', 'v2', 'v3', 'missing', 'v1']), {'v1': [60.0, 120.25]})
+
+    def test_the_options_carry_them_and_a_missing_store_gives_none(self):
+        import player
+        with patch.object(player.player_paths, 'SNIPPETS', str(self.path)), \
+                patch.object(snippets.player_paths, 'SNIPPETS', str(self.path)):
+            self.assertEqual(player._moments([{'videoId': 'v1'}, {'videoId': 'v2'}]), {'v1': [60.0, 120.25]})
+        with patch.object(player.player_paths, 'SNIPPETS', str(Path(self.folder.name, 'none.sqlite'))):
+            self.assertEqual(player._moments([{'videoId': 'v1'}]), {})
+        with patch.object(player.player_paths, 'SNIPPETS', str(self.path)), \
+                patch.object(player.snippets, 'connect', side_effect=OSError('locked')):
+            self.assertEqual(player._moments([{'videoId': 'v1'}]), {}, 'a broken store gives none')
+
+
 class BackfillTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

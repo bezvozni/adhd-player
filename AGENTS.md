@@ -458,7 +458,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   Snippets (#543): `snippets.py` keeps each archived recording's moments, 3 s each, as one small Opus file in its own
   store `cache/snippets.sqlite` (`player_paths.SNIPPETS`, about 6 GB for the archive). `audio_features.py backfill
   --snippets` cuts them from the bytes it downloads anyway; `--snippets-only` (no models) cuts the rest, reading the
-  disk cache's copy before Drive. A new `moments.VERSION` changes `SNIPPET_RECIPE`, so a pass re-cuts them.
+  disk cache's copy before Drive. A new `moments.VERSION` changes `SNIPPET_RECIPE`, so a pass re-cuts them. Each option of `/api/next` carries its
+  `moments` from that store (`player._moments`, read-only), and the skip wind lands on them (#556).
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive

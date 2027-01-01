@@ -273,9 +273,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   reported at once as before, and the skipped track's listening clock stops there: what it plays after the skip is
   not listening time. While it plays on, it winds forward like a tape (the owner's wish, 2027-01-01, #503), so the
   wait lets the listener hear what the skip leaves behind: at once a wind of 0.5 s (its speed rises and falls back,
-  its pitch with it, at half the gain, since a raised pitch sounds louder); a held track then jumps ahead, a quarter
-  of what is left or 8 s, whichever is more, and plays 1.5 s at its own speed; then the next wind, until the next
-  track sounds. A wind peaks at 1.6x while nothing of the next track has come and at 3.5x once it is held or ready,
+  its pitch with it, at half the gain, since a raised pitch sounds louder); a held track then jumps ahead to the next
+  of its signature moments at least 1 s ahead (the option's `moments`: where the passages that tell which track it
+  is begin, from the snippet store, #543/#556), or, with none left ahead, a quarter of what is left or 8 s, whichever
+  is more, and plays 1.5 s at its own speed; then the next wind, until the next track sounds. A wind peaks at 1.6x while nothing of the next track has come and at 3.5x once it is held or ready,
   so the winds tell how it is coming. A streamed track left only winds (a seek would ask the network the next track
   needs), none winds or jumps within 3 s of its end, the wind only lowers the track left, a new gain keeps it lower,
   and the track left is back at its own speed, pitch and gain when it stops or an undo brings it back. A held next

@@ -114,6 +114,23 @@ def get(con, video_id, made_by=None):
     return (bytes(row[0]), json.loads(row[1])) if row else None
 
 
+def moments(con, video_ids):
+    """{videoId: [start of each signature moment, s]} of the recordings that have a snippet, the head left out, in
+    order (#556: the skip wind lands on them). Reads only the parts, never the audio."""
+    ids = list(dict.fromkeys(video_ids))
+    found = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        rows = con.execute(f"select videoId, parts from snippet where videoId in ({','.join('?' * len(chunk))})", chunk)
+        for vid, parts in rows:
+            times = sorted(round(float(p['at_s']), 2) for p in json.loads(parts)
+                           if isinstance(p, dict) and str(p.get('kind', '')).startswith('moment')
+                           and isinstance(p.get('at_s'), (int, float)))
+            if times:
+                found[vid] = times
+    return found
+
+
 def have(con, made_by):
     """The recordings that already have a snippet of this recipe."""
     return {r[0] for r in con.execute('select videoId from snippet where recipe=?', (made_by,))}
