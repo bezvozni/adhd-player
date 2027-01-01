@@ -38,6 +38,16 @@ LINE = ("silence_ms", "cause", "ended", "named_ms", "worker_ms", "event_ms", "ne
 # with kind 'stall'. ended: 'playing' (it played on) or 'left' (a skip, a pause or its end came first).
 STALL_ENDINGS = ("playing", "left")
 STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
+# How the page's window drew a change of track (issue #569): one record per change, with kind 'frames', over the 2 s
+# after the new track came on show. frames: frames drawn; late: those more than 25 ms after the one before; worst_ms:
+# the longest gap; first_ms: to the first frame after the change; press_ms: from the skip key's press to that frame;
+# busy_ms, script_ms, layout_ms: main-thread time in Long Animation Frames, in scripts, in style and layout ('-' where
+# the browser has none); top: the longest script (its function and file); size: the window in CSS pixels; dpr: pixel density x
+# 100; shown: whether the window was visible.
+FRAMES_CAUSES = ("skip", "end", "first", "other")
+FRAMES_LINE = ("cause", "frames", "late", "worst_ms", "first_ms", "press_ms", "busy_ms", "script_ms", "layout_ms", "top",
+               "size", "dpr", "shown", "up_s", "v")
+SIZE = re.compile(r"\d{1,5}x\d{1,5}")
 
 # A video of the track card (issue #497): the page sends one record per /video frame it made, when the video is first
 # shown or when the frame goes before that. screen: which video; ended: 'shown', 'left' (the track, the screen or the
@@ -187,6 +197,24 @@ def stall(body, up_s=None):
                   up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
                   v=_token(body.get("v"), 40))
     return "player: stall " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in STALL_LINE)
+
+
+def frames(body, up_s=None):
+    """The worker log line for how the window drew one change of track (issue #569), or None when the body is not a
+    frames record."""
+    if not isinstance(body, dict) or body.get("kind") != "frames":
+        return None
+    cause = _choice(body.get("cause"), FRAMES_CAUSES)
+    if cause is None:
+        return None
+    values = {key: _number(body.get(key)) for key in ("frames", "late", "worst_ms", "first_ms", "press_ms", "busy_ms",
+                                                      "script_ms", "layout_ms", "dpr")}
+    size = body.get("size")
+    values.update(cause=cause, top=_token(body.get("top"), 60),
+                  size=size if isinstance(size, str) and SIZE.fullmatch(size) else None, shown=_flag(body.get("shown")),
+                  up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
+                  v=_token(body.get("v"), 40))
+    return "player: frames " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in FRAMES_LINE)
 
 
 def video(body, up_s=None):

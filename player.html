@@ -1620,8 +1620,59 @@ function nameTrack(){
   $('artist').textContent=(cur.artists||'')+(cur.audio_platform==='tiktok'||cur.excerpt?' · отрывок':'');
   document.title=APP_NAME+' · '+cur.title;
 }
+// #569: how the window draws a change of track on the listener's PC. The CI checks (Frames, the Playback guard) run
+// in the test browser only; this is the one measure from the owner's own window. From the moment the new track comes
+// on show the page counts its frames for 2 s and sends one record, which the worker writes as a `player: frames` line:
+// frames and late ones (a gap over 25 ms), the worst gap, the time to the first frame after the change and from the
+// key press to it, and how much main-thread time Long Animation Frames spent in scripts and in style and layout, with
+// the longest script by name. A hidden window draws no frames: its record says so.
+const CHANGE_WATCH_MS=2000, LATE_FRAME_MS=25;
+let changeWatch=null, changeCause='first';
+function watchChangeFrames(){
+  if(changeWatch) finishChangeFrames();   // a change during the last one's watch ends that watch
+  const cause=changeCause; changeCause='other';
+  if(GUEST||PREVIEW||!LIVE.alive()||typeof requestAnimationFrame!=='function') return;
+  const t0=performance.now(), at=Number.isFinite(altxGesture?.at)?altxGesture.at:null;
+  const w={t0,last:t0,frames:0,late:0,worst:0,first:null,press:null,at,cause,v:cur?.videoId||'',loafs:[],observer:null,timer:null};
+  try{
+    w.observer=new PerformanceObserver(list=>{ for(const e of list.getEntries()) if(e.startTime+e.duration>=t0) w.loafs.push(e) });
+    w.observer.observe({type:'long-animation-frame',buffered:true});
+  }catch{ w.observer=null }
+  const frame=()=>{
+    if(changeWatch!==w) return;
+    const now=performance.now();
+    if(w.first!==null&&now<=w.last) return;   // no time passed since the last frame (only a test harness does that)
+    if(w.first===null){ w.first=now-t0; if(w.at!==null) w.press=Date.now()-w.at }
+    else{ const gap=now-w.last; w.frames++; if(gap>LATE_FRAME_MS) w.late++; w.worst=Math.max(w.worst,gap) }
+    w.last=now;
+    if(now-t0>=CHANGE_WATCH_MS) return finishChangeFrames();
+    requestAnimationFrame(frame);
+  };
+  changeWatch=w;
+  w.timer=setTimeout(finishChangeFrames,CHANGE_WATCH_MS+1000);   // a hidden window draws no frame to end the watch
+  requestAnimationFrame(frame);
+}
+function finishChangeFrames(){
+  const w=changeWatch; if(!w) return;
+  changeWatch=null; clearTimeout(w.timer);
+  try{ for(const e of w.observer?.takeRecords?.()||[]) if(e.startTime+e.duration>=w.t0) w.loafs.push(e); w.observer?.disconnect() }catch{}
+  let busy=0, script=0, layout=0, top=null;
+  for(const e of w.loafs){
+    const end=e.startTime+e.duration, style=e.styleAndLayoutStart||e.renderStart||end;
+    busy+=e.duration; layout+=Math.max(0,end-style);
+    for(const s of e.scripts||[]){ script+=s.duration; if(!top||s.duration>top.duration) top=s }
+  }
+  const name=top?`${top.sourceFunctionName||top.invoker||'?'}:${String(top.sourceURL||'').split('/').pop().split('?')[0]}`:null;
+  const round=x=>Number.isFinite(x)?Math.round(x):null;
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'frames',cause:w.cause,frames:w.frames,late:w.late,
+    worst_ms:round(w.worst),first_ms:round(w.first),press_ms:round(w.press),busy_ms:w.observer?round(busy):null,
+    script_ms:w.observer?round(script):null,layout_ms:w.observer?round(layout):null,top:name,
+    size:`${Math.round(globalThis.innerWidth||0)}x${Math.round(globalThis.innerHeight||0)}`,dpr:round((globalThis.devicePixelRatio||1)*100),
+    shown:document.visibilityState==='visible',v:w.v}));
+}
 function showTrack(back=false){
   trackLeft=false;
+  watchChangeFrames();
   flipTrack(back);
   moodTracks.set(cur.queue_id??cur.videoId,cur);
   if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
@@ -1893,6 +1944,7 @@ function nextTrack(kind,tentative=false,early=false){
   // A skip already waits for the next track to sound: it stays the one switch, and a track named for it is not left
   // unheard (issue #100).
   if(handoff&&kind!=='end') return;
+  changeCause=kind==='end'?'end':'skip';   // for the frames record of the change this starts (#569)
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
   // A skip keeps the track that sounds playing until the next one sounds (issue #100); a track that ended, or one that
   // was never heard, has nothing to keep.
