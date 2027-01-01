@@ -240,7 +240,8 @@ class BackfillTest(unittest.TestCase):
         with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: self.data[f'v{name[0]}']), \
                 patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: {}), \
                 patch.object(audio_features, 'embed', return_value=row), \
-                patch.object(audio_features, 'snippet', side_effect=subprocess.CalledProcessError(1, 'ffmpeg')) as cut, \
+                patch.object(audio_features, 'snippet',
+                             side_effect=subprocess.CalledProcessError(1, 'ffmpeg')) as cut, \
                 patch.object(audio_features, 'FAILED_IN_A_ROW', 2), \
                 patch.object(music, 'log'), redirect_stdout(io.StringIO()) as out:
             audio_features.backfill(workers=1, processes=0, snippets_too=True, snippets_path=self.snip_path,
