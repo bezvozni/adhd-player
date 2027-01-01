@@ -35,6 +35,22 @@ class FinishRateTests(unittest.TestCase):
         self.assertEqual(self.rate(), {'session': {'done': 1, 'plays': 4}, 'day': {'done': 2, 'plays': 6},
                                        'week': {'done': 3, 'plays': 8}})
 
+    def test_a_session_longer_than_the_pause_holds_while_no_gap_is(self):
+        # The pause is between two plays, not from now: plays 50..1 minutes ago, 10 minutes apart, are one session.
+        for minutes in (50, 40, 30, 20, 10, 1):
+            self.play('early', minutes * 60)
+        self.assertEqual(self.rate()['session']['plays'], 6)
+
+    def test_the_day_and_week_edges(self):
+        self.play('done', int(1.5 * 86400))   # in the week, not in the day
+        self.play('done', 7 * 86400 + 3600)   # in neither
+        rate = self.rate()
+        self.assertEqual((rate['day']['plays'], rate['week']['plays']), (0, 1))
+
+    def test_the_bench_counts_the_same_plays(self):
+        from selection import bench
+        self.assertEqual(bench.FINISH_PLAYS, retention.FINISH_PLAYS)
+
     def test_unheard_skips_and_likes_are_no_plays(self):
         for outcome in ('early', 'unheard', 'like', 'done', 'unheard'):
             self.play(outcome, 100)

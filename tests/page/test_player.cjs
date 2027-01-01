@@ -1956,6 +1956,15 @@ async function testAlgorithmPanel(){
   assert.doesNotThrow(()=>page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
     options:undefined,reactions:undefined,moodScore:undefined,nextChoice:undefined}); blocks['algo-panel'].render()`));
   assert(text('algo-sound').includes('В этой сессии ещё нет пропусков и дослушанных'));
+  // #566: a reply whose only change is the finish rate draws it; without a session the day leads; a malformed one
+  // draws nothing rather than NaN.
+  const summaryWith=(finish,again)=>{ page.run(`blocks['algo-panel']=${again?"blocks['algo-panel']":"playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{bet_history:[],sources:[]}})"};
+    blocks['algo-panel'].state().stats.finish_rate=${JSON.stringify(finish)}; blocks['algo-panel'].render()`); return page.dom.get('algo-summary').textContent };
+  summaryWith(undefined);
+  assert(summaryWith({session:{done:0,plays:0},day:{done:1,plays:4},week:{done:1,plays:4}},true).startsWith('Дослушано за сутки 25% · за неделю 25% · '),
+    'Only the finish rate changed, and it is drawn; the day leads without a session');
+  assert(!/Дослушано|NaN|undefined/.test(summaryWith({session:{plays:3},day:{done:'x',plays:4},week:{done:5,plays:2}})),
+    page.dom.get('algo-summary').textContent);
 
   // A reaction that a full record of 15 plays lacks and that is older than its oldest play was pushed out by unheard
   // skips (which leave no reaction): it does not come back on top as if new. One made after that play is not

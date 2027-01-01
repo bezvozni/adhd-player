@@ -26,6 +26,7 @@ SESSION_GAP_SECONDS = 30 * 60
 POSITIVE_REWARD = 0.5
 NEGATIVE_REWARD = 0.0
 GENERIC_POOL_SOURCES = {"", "youtube_recommendations"}
+FINISH_PLAYS = ("done", "early", "alt_x")   # plays the finish rate counts, as retention.FINISH_PLAYS (#566)
 
 
 @dataclass
@@ -207,7 +208,7 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                 intro=intro_by_vid.get(vid),
                 jev_labels=sorted(set(jev_by_vid.get(vid, []))),
                 clap=clap_by_vid.get(vid),
-                finished=None if outcome_col == "NULL" else outcome == "done",
+                finished=(outcome == "done") if outcome in FINISH_PLAYS else None,   # a like or an old 'end' row: none
             ))
         return events
     finally:

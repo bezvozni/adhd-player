@@ -67,9 +67,10 @@ export function mount(host, saved){
   // #566 (the owner, 2027-01-01): the player's main job is that tracks are heard through, so its finish rate leads
   // the panel: the listening session in full, the last day and week as percentages.
   function finishText(f){
-    const share=w=>w&&w.plays>0?Math.round(100*w.done/w.plays)+'%':null;
+    const counted=w=>Number.isFinite(w?.done)&&Number.isFinite(w?.plays)&&w.plays>0&&w.done>=0&&w.done<=w.plays;
+    const share=w=>counted(w)?Math.round(100*w.done/w.plays)+'%':null;
     const parts=[];
-    if(f?.session?.plays>0) parts.push('Дослушано в этой сессии '+f.session.done+' из '+f.session.plays+' ('+share(f.session)+')');
+    if(counted(f?.session)) parts.push('Дослушано в этой сессии '+f.session.done+' из '+f.session.plays+' ('+share(f.session)+')');
     if(share(f?.day)) parts.push((parts.length?'':'Дослушано ')+'за сутки '+share(f.day));
     if(share(f?.week)) parts.push((parts.length?'':'Дослушано ')+'за неделю '+share(f.week));
     return parts.join(' · ');
@@ -147,13 +148,13 @@ export function mount(host, saved){
     algoSignature=signature;
     const metrics=sel?.selection_metrics??stats?.selection_metrics;
     const finished=finishText(stats?.finish_rate);
-    const summary=[...(finished?[finished]:[]),algoMode(sel,offered.length)];
+    const health=algoHealth(stats?.health);
+    // The summary keeps two lines: the finish rate first, then a warning, then the rest (review of #566).
+    const summary=[...(finished?[finished]:[]),...(health?[health]:[]),algoMode(sel,offered.length)];
     if(metrics){
       if(Number.isFinite(metrics.catalog_size)) summary.push('в каталоге '+countText(metrics.catalog_size));
       if(Number.isFinite(metrics.listened_percent)) summary.push('слушаешь в среднем '+percentText(metrics.listened_percent)+' трека');
     }
-    const health=algoHealth(stats?.health);
-    if(health) summary.push(health);
     $('algo-summary').textContent=summary.join(' · ');
     $('algo-summary').dataset.health=stats?.health?.state||'';
     $('algo-summary').title=summary.join('\n');

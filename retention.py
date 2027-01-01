@@ -193,7 +193,8 @@ def session_plays(con, now=None):
 # many were heard through (outcome 'done': to the end, or 80% of it). Over the listening session (up to a pause of
 # SOUND_GAP_S), the last 24 hours and the last 7 days.
 FINISH_PLAYS = ('done', 'early', 'alt_x')
-FINISH_WINDOW = 20000   # latest plays rows read, by id, so the read never walks the whole table (#83)
+FINISH_WINDOW = 50000   # latest plays rows read, by id, so the read never walks the whole table (#83); a week of more
+                        # than about 7000 rows a day, unheard skips included, is counted from its newest part only
 
 
 def finish_rate(con, now=None):
@@ -204,14 +205,14 @@ def finish_rate(con, now=None):
     try:
         rows = con.execute(
             "select outcome, at from plays where id > (select coalesce(max(id), 0) from plays) - ? "
-            "and outcome in (select value from json_each(?)) order by id desc",
-            (FINISH_WINDOW, json.dumps(FINISH_PLAYS))).fetchall()
+            f"and outcome in ({','.join('?' * len(FINISH_PLAYS))}) order by id desc",
+            (FINISH_WINDOW, *FINISH_PLAYS)).fetchall()
     except sqlite3.OperationalError:
         return out
     cursor, in_session = now, True
     for outcome, at in rows:
         when = _played_at(at)
-        if when is None:
+        if when is None or now - when > 7 * 86400:
             continue
         age = now - when
         if in_session and cursor - when > SOUND_GAP_S:
@@ -221,8 +222,6 @@ def finish_rate(con, now=None):
             if inside:
                 out[name]['plays'] += 1
                 out[name]['done'] += outcome == 'done'
-        if age > 7 * 86400:
-            break
     return out
 
 
