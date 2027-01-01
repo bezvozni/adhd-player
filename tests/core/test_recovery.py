@@ -266,7 +266,7 @@ class MusicRecoveryTests(unittest.TestCase):
             page_bus.poll_command("old", timeout=0)
             page_bus.set_active("old")   # the newer window starts a track and the other one pauses
             self.assertEqual(page_bus.poll_command("remaining", timeout=0), "yield")
-            # The active window closes (/api/bye): the paused one takes the keys on its next poll, before any track.
+            # The active window closes (/api/bye): the paused one holds the keys at once, before any track.
             page_bus.forget("old")
             self.assertIsNone(page_bus.poll_command("remaining", timeout=0))
             self.assertEqual(page_bus.alive(), {"pages": 1, "active": "remaining"})
@@ -346,6 +346,39 @@ class MusicRecoveryTests(unittest.TestCase):
             self.assertEqual(page_bus.poll_command("second", timeout=0), "yield")
             page_bus.set_active("first")                 # its next track tells nobody again
             self.assertIsNone(page_bus.poll_command("second", timeout=0))
+
+    def test_closing_the_active_window_hands_the_keys_at_once_to_the_most_recently_seen_open_window(self):
+        q, s, polls, active, claimed = self.fresh_bus()
+        with q, s, polls, active, claimed:
+            for pid in ("gone", "older", "newer", "closing"):
+                page_bus.poll_command(pid, timeout=0)
+            page_bus.set_active("closing")   # it started a track; the other windows paused themselves
+            for pid in ("gone", "older", "newer"):
+                self.assertEqual(page_bus.poll_command(pid, timeout=0), "yield")
+            page_bus._seen["gone"] -= page_bus.SEEN_FOR        # stopped polling long ago: closed without /api/bye
+            page_bus._seen["older"] -= 1
+            page_bus._seen["newer"] -= 3600                    # Windows slept while its long poll stayed open
+            page_bus._polls["newer"] = 1
+            page_bus.forget("closing")                          # /api/bye
+            # The key pressed right after the close reaches a remaining window before any of them polls again.
+            self.assertEqual(page_bus.alive(), {"pages": 2, "active": "older"})
+            self.assertTrue(page_bus.send("pausetoggle"))
+            # Only the keys move: the new holder is neither told to play nor to yield, and no other window is told.
+            self.assertEqual(page_bus.commands_for("older").get_nowait(), "pausetoggle")
+            self.assertTrue(page_bus.commands_for("older").empty())
+            self.assertTrue(page_bus.commands_for("newer").empty())
+            self.assertTrue(page_bus.commands_for("gone").empty())
+            # A window whose poll says its music sounds still takes keys that were only handed over.
+            del page_bus._polls["newer"]
+            self.assertIsNone(page_bus.poll_command("newer", timeout=0, sounds=True))
+            self.assertEqual(page_bus.alive()["active"], "newer")
+            self.assertEqual(page_bus.commands_for("older").get_nowait(), "yield")
+            # Closing a window that does not hold the keys moves nothing; closing the last one leaves none.
+            page_bus.forget("older")
+            self.assertEqual(page_bus.alive(), {"pages": 1, "active": "newer"})
+            page_bus.forget("newer")
+            self.assertEqual(page_bus.alive(), {"pages": 0, "active": None})
+            self.assertFalse(page_bus.send("next"))
 
     def test_spotify_rating_uses_uri_library_endpoint(self):
         import spotify

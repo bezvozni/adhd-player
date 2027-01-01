@@ -80,8 +80,12 @@ Behaviour:
   `test_recommendation_archive.py::open_player_keeps_audio_archiving_running_while_pausing_metadata`).
 - Only one page receives commands. A newer page takes over and the older one pauses itself with
   "Playing in another window" (`player.html` `yieldToActivePage`; `test_recovery.py::page_commands_have_single_active_recipient`).
-  When the active page closes or stops polling for 40 s, the next page to poll receives the commands at once, before
-  it plays a track (`page_bus.py`; `test_recovery.py::next_polling_page_gets_commands_when_active_page_is_gone`).
+  When the active page closes (`/api/bye`), the most recently seen page still there (a poll within 40 s or one open
+  now) receives the commands at once, so a key pressed right after the close reaches it; only the keys move, it is not
+  told to play, and a page whose poll says its music sounds still takes them from it (#250;
+  `test_recovery.py::closing_the_active_window_hands_the_keys_at_once_to_the_most_recently_seen_open_window`).
+  When no page is left, or the active page stops polling for 40 s, the next page to poll receives the commands at
+  once, before it plays a track (`page_bus.py`; `test_recovery.py::next_polling_page_gets_commands_when_active_page_is_gone`).
   A page whose long poll is still open counts as there, however long ago it began (Windows sleep moves the clock), and
   a page that takes the commands by polling tells the others to yield, then again when it starts a track. A page that
   holds them only by polling loses them to a page whose poll says its music sounds, so after sleep or a worker restart
