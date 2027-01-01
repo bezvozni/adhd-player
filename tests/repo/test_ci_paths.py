@@ -48,6 +48,7 @@ KNOWN_GAPS = {
     "selection/": "today the offline selection bench; the module plan (#14) moves the live selection code into this "
                   "package",
     "ui/": "the page's script blocks that player.html loads (ui/README.md); the exe's window shows them",
+    "moments/": "the moments of a recording (#542): shipped Python that the snippet store (#543) will run on the PC",
     "track_media/": "the worker's per-track media (music video, live performance, lyrics, Genius notes, #274)",
     "jev_recording_v1.json": "the default task that jev_tasks.py (shipped, matched by *.py) reads",
     "updater/": "the update module (docs/adr/0011, #330): shipped Python; nothing imports it until the switch (step 19 "

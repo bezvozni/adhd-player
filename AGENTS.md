@@ -386,7 +386,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   `updates.py` and `desktop/__init__.py` keep copies of the address, because installed exes start or load them by
   path, and `tests/repo/test_player_paths.py` fails when a copy differs, when a file of the player's Python writes
   the port again, computes the folder from its own `__file__` or builds a `music.sqlite` path, or when a file started
-  by path loads `player_paths`. Only the newest active page gets key commands.
+  by path loads `player_paths`. Only the newest active page gets key commands, except that the exe's page also takes
+  a skip straight from the keys while its music sounds (#540, `KeyCommands.cs`; the worker's copy is then dropped).
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
   `import music` at its own load time (`music.py` runs as `__main__`; `tests/repo/test_music_load_imports.py`).
@@ -445,6 +446,12 @@ Read the listed files before you change an area. A rule with a date is the owner
   update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change to a moment goes into both,
   and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
   worker starts (`updater/boot.py`, #435).
+- **Moments.** `moments/` (#542). The owner wants to skim as fast as they like and recognize each track in a glance
+  (2027-01-01): every recording keeps its start and its signature moments (the passages that surely identify it: a
+  chorus, a hook, a riff), and the finder of those moments is a module of its own that keeps being improved.
+  `moments.find()` is its one entry: ranked moments, each with the sources that placed it (head, repeats, beats,
+  YouTube's "most replayed" curve when the caller has one). A change to what it finds bumps `moments.VERSION` and is
+  measured with `python -B -m moments.eval` before and after; its tests are `tests/audio/test_moments.py`.
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
@@ -472,7 +479,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   recent plays, then the downloaded copies, then the whole playable archive a chunk at a time, #474). A
   pick never asks the network, and a broken vocal record never stops it.
   The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
-  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
+  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`; its level follows the latest few dozen plays,
+  and a track with little evidence shows 50%, #537), and a broken fit leaves the pick without it.
   The timeline is a bar chart of fixed height whose top is the highest chance shown in this listening session
   (the owner, 2027-01-01, #501; it refines #483's tallest visible bar).
   Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not

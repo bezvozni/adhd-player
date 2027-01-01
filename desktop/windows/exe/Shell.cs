@@ -354,11 +354,16 @@ namespace AdhdPlayer
         FramedWindow window;
         WebView2 page;
         VolumeStrip volume;
+        KeyCommands keyCommands;
         bool quitting;
 
         public Shell(bool background)
         {
             invoker.CreateControl();
+            // The skip key's straight way to the page (KeyCommands.cs, #540): made here, on the UI thread, which is
+            // where the page's web messages must be posted from.
+            try { keyCommands = new KeyCommands(PostKeyCommand); }
+            catch (Exception ex) { Program.Log("key window " + ex.Message); }
             tray.Icon = Icon.ExtractAssociatedIcon(Program.Exe);
             tray.Text = "ADHD Player";
             Updates.Start(invoker, Quit);
@@ -588,6 +593,16 @@ namespace AdhdPlayer
         }
 
         public const string NativeVolumeScript = "window.ADHD_NATIVE_VOLUME = true;";
+
+        // A key command from keys.py (KeyCommands.cs): to the player page as a web message, only while the player's
+        // own page is open (not the start messages, nor a page of another site). True when the page was handed it.
+        bool PostKeyCommand(string json)
+        {
+            var core = page == null ? null : page.CoreWebView2;
+            if (core == null || !(core.Source ?? "").StartsWith(Program.PlayerUrl, StringComparison.OrdinalIgnoreCase)) return false;
+            core.PostWebMessageAsJson(json);
+            return true;
+        }
 
         static string WindowFile { get { return Path.Combine(Path.Combine(Program.Home, "player"), "window.txt"); } }
 

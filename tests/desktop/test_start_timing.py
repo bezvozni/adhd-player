@@ -118,8 +118,25 @@ class KeyLine(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("player: key "))
         self.assertEqual([key for key, _ in fields(lines[0])], list(start_timing.KEY_LINE))
-        self.assertEqual(dict(fields(lines[0])), {"cmd": "altx", "did": "restore", "to_worker_ms": "2625",
-                                                  "to_page_ms": "15", "gap_ms": "812", "up_s": "9", "v": "sc:abc"})
+        self.assertEqual(dict(fields(lines[0])), {"cmd": "altx", "did": "restore", "via": "worker", "press_ms": "2640",
+                                                  "to_worker_ms": "2625", "to_page_ms": "15", "gap_ms": "812", "up_s": "9",
+                                                  "v": "sc:abc"})
+
+    def test_a_press_through_the_exe_window_and_its_twin_from_the_worker(self):
+        # #540: the exe's key window hands the page the press at once, with no worker stamp; the worker's copy comes
+        # later and is dropped, and its line says how long the worker kept it.
+        status, lines = post({"kind": "key", "cmd": "altx", "did": "skip", "via": "window", "at": 1_800_000_000_000,
+                              "got": None, "page": 1_800_000_000_004, "v": "sc:abc"})
+        self.assertEqual(status, 200)
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["via"], values["press_ms"], values["to_worker_ms"], values["to_page_ms"]),
+                         ("window", "4", "-", "-"))
+        status, lines = post({"kind": "key", "cmd": "altx", "did": "twin", "via": "worker", "at": 1_800_000_000_000,
+                              "got": 1_800_000_001_657, "page": 1_800_000_001_700, "v": "sc:abc"})
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["did"], values["via"], values["to_worker_ms"]), ("twin", "worker", "1657"))
+        self.assertEqual(dict(fields(post({"kind": "key", "cmd": "altx", "did": "skip", "via": "pipe\nx"})[1][0]))["via"],
+                         "worker", "an unknown way is the worker's, the only one before #540")
 
     def test_a_press_kept_for_a_track_that_has_not_sounded(self):
         # #479: the page keeps a press while a skip waits for its track, and skips that track once it sounds.

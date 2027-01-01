@@ -54,9 +54,13 @@ VIDEO_LINE = ("screen", "ended", "frame", "at_s", "made_ms", "ready_ms", "playin
 # 'skip', 'restore' (a second tap under 200 ms after the first, by the press times), 'later' (kept while a skip still
 # waits for its next track to sound; it skips that track once it sounds, with a 'skip' line of its own, #479),
 # 'paused' (ignored: the emergency pause) or 'empty' (ignored: no track). 'waiting' (ignored while a skip waited) comes
-# only from a page before #479.
-KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty")
-KEY_LINE = ("cmd", "did", "to_worker_ms", "to_page_ms", "gap_ms", "up_s", "v")
+# only from a page before #479. 'twin' (ignored: the exe's key window had already handed the page this press, #540):
+# its to_worker_ms is how long the worker kept a press the page no longer waited for.
+# via: how the page got it, 'window' (the exe's key window, no worker) or 'worker' (the long poll); press_ms: from the
+# key press to the page (at, page), whichever way it came.
+KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty", "twin")
+KEY_VIA = ("window", "worker")
+KEY_LINE = ("cmd", "did", "via", "press_ms", "to_worker_ms", "to_page_ms", "gap_ms", "up_s", "v")
 
 _notes = collections.deque(maxlen=128)   # the worker's latest /api/next and /api/audio answers
 _notes_lock = threading.Lock()           # guards the deque only; never music._lock
@@ -210,7 +214,8 @@ def key(body, up_s=None):
     at, got, page = (body.get(name) for name in ("at", "got", "page"))
     stamp = lambda value: not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
     between = lambda a, b: _number(b - a) if stamp(a) and stamp(b) else None
-    values = dict(cmd=_token(body.get("cmd"), 20), did=did, to_worker_ms=between(at, got), to_page_ms=between(got, page),
+    values = dict(cmd=_token(body.get("cmd"), 20), did=did, via=_choice(body.get("via"), KEY_VIA) or "worker",
+                  press_ms=between(at, page), to_worker_ms=between(at, got), to_page_ms=between(got, page),
                   gap_ms=_signed(body.get("gap_ms")),
                   up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
                   v=_token(body.get("v"), 40))

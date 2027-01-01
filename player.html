@@ -1979,7 +1979,8 @@ function keyRecord(c,did){
   if(at!==null) lastKeyAt=lastKeyAt===null?at:Math.max(lastKeyAt,at);   // the latest press, also when one came late
   if(GUEST||PREVIEW||!LIVE.alive()) return;
   navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:'altx',did,at,
-    got:Number.isFinite(c?.got)?c.got:null,page:Date.now(),gap_ms:gap,v:cur?.videoId||''}));
+    got:Number.isFinite(c?.got)?c.got:null,page:Date.now(),gap_ms:gap,v:cur?.videoId||'',
+    via:c?.via==='window'?'window':'worker'}));
 }
 function altx(c={}){
   if(emergencyPaused) return keyRecord(c,'paused');
@@ -2061,9 +2062,40 @@ async function yieldIfAnotherPlays(){
   status('Playing in another window · This window is paused');
   return true;
 }
+// #540: the exe hands the skip key's command straight to this window as a web message (desktop/windows/exe/
+// KeyCommands.cs), so a worker busy with a selection never holds a skip back; the press used to wait 1-2.4 s there.
+// The same press still comes through the worker's long poll, and whichever copy comes second is dropped by its press
+// time (keyCommandTwin): one press is one skip, and a quick second tap still restores. The twin's worker line
+// (did=twin) shows how long the worker would have kept the press. A window whose music neither sounds nor hands over
+// leaves the press to the worker, which gives it to the page that holds the keys. The two taps of one gesture always
+// go the same way: a window copy is taken while a skip gesture is open (its second tap restores), and one within
+// 200 ms of a press the window left to the worker goes to the worker too, else a quick second tap could skip twice.
+const KEY_TWINS=globalThis.adhdKeyTwins??=new Map();   // 'cmd:at' -> when taken; the window's, so kept across page swaps
+const KEY_TWIN_MS=60000;
+function keyCommandTwin(c){
+  if(!Number.isFinite(c?.at)) return false;   // an older keys.py: no press time, and no window copy either
+  const key=c.cmd+':'+c.at, now=performance.now();
+  for(const [k,t] of KEY_TWINS) if(now-t>KEY_TWIN_MS) KEY_TWINS.delete(k);
+  if(KEY_TWINS.has(key)) return true;
+  KEY_TWINS.set(key,now); return false;
+}
+// The press time of the last window copy left to the worker: the window's, like KEY_TWINS, so kept across page swaps.
+let windowLeftAt=globalThis.adhdWindowLeftAt??null;
+function windowCommand(e){
+  const c=e?.data;
+  if(!LIVE.alive()||!c||c.via!=='window'||c.cmd!=='altx') return;
+  const near=Number.isFinite(c.at)&&windowLeftAt!==null&&Math.abs(c.at-windowLeftAt)<ALTX_AGAIN_MS;
+  // yielding: another page is taking the keys over, and the worker gives the press to whichever page holds them
+  if(near||(yielding&&!altxGesture)||!(sounding()||handoff||altxGesture)){
+    if(Number.isFinite(c.at)) windowLeftAt=globalThis.adhdWindowLeftAt=c.at;
+    return;
+  }
+  command(c);
+}
+globalThis.chrome?.webview?.addEventListener?.('message',windowCommand);
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
-      else if(c.cmd==='altx') altx(c); else if(c.cmd==='altc') like();
+      else if(c.cmd==='altx'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else altx(c) } else if(c.cmd==='altc') like();
       else if(c.cmd==='volup') volumeUp();
       else if(c.cmd==='yield') yieldToActivePage().catch(()=>{ /* Keep playing if the owner cannot be confirmed. */ });
       else if(c.cmd==='next') nextTrack('early');
