@@ -215,7 +215,7 @@ COMMAND_SENDERS = {
 }
 # The held skip key's commands (#545), page_bus.HELD. server.post_cmd hands them to page_bus.send_held, which passes
 # them only to a page whose poll says it can skim (#544) and sends any other page pausetoggle in place of skimstart,
-# so a page need not accept them. A page that says skim= must: COMMANDS lists them once player.html does.
+# so a page need not accept them. A page that says skim= must: COMMANDS lists them (player.html, #544).
 HELD_COMMANDS = {
     "skimstart": "the skip key held 600 ms: skim through tracks while the window shows, else pause or resume",
     "skimstop": "the end of that press: stay on the track that sounds",
