@@ -268,8 +268,7 @@ FAVOURITE_MEAN = 0.5
 FAVOURITE_WINDOW = 5000   # only the latest plays rows, by id, so the read never walks the whole table (#83)
 FAVOURITE_POOL = 24       # favourites walked per answer, least recently played first
 FAVOURITE_PREFETCH = 2    # uncached kept tracks asked from Drive per answer, before any other recording (#518)
-COLD_PREFETCH = 6         # other uncached recordings asked per answer while Drive is the only store: the queue holds
-                          # 8, so two places stay for the next answer's kept tracks
+COLD_PREFETCH = 6         # other uncached recordings asked per answer while Drive is the only store (queue of 8)
 
 
 def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
@@ -299,6 +298,15 @@ def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
         if len(out) >= limit:
             break
     return out
+
+
+def _fetchable_favourites(con, ids):
+    """The first FAVOURITE_PREFETCH of these uncached kept tracks that a prefetch can fetch: registered on Drive, small
+    enough for a RAM buffer, not barred after a failure. One that never downloads (a long mix, a missing
+    registration) would else hold its place at the head of the least recently played forever (review of #518)."""
+    with music._lock:
+        held = drive_audio.recordings(con, ids)
+    return [vid for vid in ids if vid in held and drive_audio.fetchable(held[vid])][:FAVOURITE_PREFETCH]
 
 
 def _favourite_count(reserve):
@@ -399,9 +407,10 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                   for vid, title, artists in favourite_rows if vid not in {t['videoId'] for t in options}]
     if cached is not None:
         # Kept tracks are asked first (#518): the walk above can name a hundred cold recordings while the prefetch
-        # queue holds 8, so kept ones asked after them were dropped and seldom became playable.
-        # The others are held to COLD_PREFETCH, so the queue still has room for the next answer's kept ones.
-        cold = [t['videoId'] for t in favourites if t['videoId'] not in cached][:FAVOURITE_PREFETCH] + cold[:COLD_PREFETCH]
+        # queue holds 8 and drops the rest, so kept ones asked after them seldom became playable. Being first, they
+        # take the first place that frees up in each answer; the others are held to COLD_PREFETCH.
+        cold = _fetchable_favourites(con, [t['videoId'] for t in favourites if t['videoId'] not in cached]) \
+            + cold[:COLD_PREFETCH]
         favourites = [t for t in favourites if t['videoId'] in cached]
     favourites = local_audio.ready_tracks(con, favourites) if favourites else []
     if cold:

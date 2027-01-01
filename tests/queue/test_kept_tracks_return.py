@@ -2,10 +2,12 @@
 through, so nothing the listener liked played again; now a third of the options, rounded up, are kept tracks that did
 not start in the last 3 days."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import drive_audio
 import music
 import play_queue
 import player
@@ -106,6 +108,7 @@ class KeptTracksReturnTests(unittest.TestCase):
         self.kept('keptColdOne', days_ago=9)
         self.kept('keptColdTwo', days_ago=8)
         self.kept('keptColdThr', days_ago=7)
+        self.on_drive('keptColdOne', 'keptColdTwo', 'keptColdThr')
         self.con.commit()
         cached = {f'newTrack{i:03d}' for i in range(0, 600, 50)}
         self.options(cloud_primary=True, cloud=cached)
@@ -113,6 +116,27 @@ class KeptTracksReturnTests(unittest.TestCase):
         self.assertNotIn('keptColdThr', self.prefetched, 'two kept tracks per answer')
         self.assertEqual(len(self.prefetched), player.FAVOURITE_PREFETCH + player.COLD_PREFETCH,
                          'a few other cold recordings after them, so the queue of 8 keeps room for the next answer')
+
+    def on_drive(self, *ids, size=4_000_000):
+        drive_audio.table(self.con)
+        for vid in ids:
+            self.con.execute('insert or replace into drive_audio values(?,?,?,?,?,?,?)',
+                             (vid, 'file-' + vid, vid + '.webm', size, 'ab' * 32, 200.0, 1.0))
+
+    def test_a_kept_track_that_cannot_download_does_not_hold_the_kept_places(self):
+        # Review of #518: the least recently played kept tracks come first, so one that never downloads (no Drive
+        # registration, longer than a RAM buffer takes, barred after a failure) would hold its place forever.
+        self.fresh(20)
+        for i, days in enumerate((12, 11, 10, 9, 8)):
+            self.kept(f'keptCold{i:03d}', days_ago=days)
+        self.on_drive('keptCold001', size=drive_audio.MAX_TRACK_BYTES + 1)   # a long mix
+        self.on_drive('keptCold002', 'keptCold003', 'keptCold004')          # keptCold000 has no registration
+        with drive_audio._prefetch_lock:
+            drive_audio._failed_until['file-keptCold002'] = time.monotonic() + 60
+        self.addCleanup(drive_audio._failed_until.pop, 'file-keptCold002', None)
+        self.con.commit()
+        self.options(cloud_primary=True, cloud={f'newTrack{i:03d}' for i in range(20)})
+        self.assertEqual(self.prefetched[:2], ['keptCold003', 'keptCold004'])
 
     def test_kept_tracks_fill_the_options_when_nothing_new_is_ready(self):
         for i in range(6):
@@ -127,6 +151,7 @@ class KeptTracksReturnTests(unittest.TestCase):
         self.fresh(4)
         self.kept('keptCached1')
         self.kept('keptColdOne')
+        self.on_drive('keptCached1', 'keptColdOne')
         self.con.commit()
         cached = {f'newTrack{i:03d}' for i in range(4)} | {'keptCached1'}
         options = self.options(cloud_primary=True, cloud=cached)
