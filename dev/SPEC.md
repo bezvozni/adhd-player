@@ -313,7 +313,8 @@ handler does, so time before that (the connection, the thread start) shows only 
   the command (seen from about 50 ms to 3 s when the worker was slow) is not the listener's: what sounded in it
   (`AudibleTime.heardSince`, on the audio's own clock, so a stall, pause or mute after the press cuts nothing) leaves
   `dwell`, the end of `played`, `reaction_ms` and `pos`, and the event says how late the command came in
-  `press_late_ms`. A press before any sound gives no reaction sample. keys.py stamps with Python's wall clock, which
+  `press_late_ms`. A press before any sound leaves no range and gives no reaction sample, so the event is `unheard`
+  (3.6); so is a press kept during a hand-off (#479) and taken once its track sounds. keys.py stamps with Python's wall clock, which
   on Windows ticks about every 16 ms, so the cut is that precise. A stamp more than 10 s
   old or ahead of the clock is a clock that moved, and the skip is measured as it comes (`test_player.cjs`
   `testSkipIsMeasuredUpToTheKeyPress`).

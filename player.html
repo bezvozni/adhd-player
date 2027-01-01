@@ -1201,6 +1201,7 @@ function stallEnded(a,videoId,ended){
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
+const PRESS_LATE_MAX_MS=10000;   // a press stamp further back is a clock that moved, not a slow relay
 class AudibleTime {
   constructor(audio){ this.audio=audio; this.total=0; this.since=null; this.running=false; this.observed=false; this.covered=[]; this.spans=[] }
   resume(){
@@ -1219,8 +1220,8 @@ class AudibleTime {
       Math.min(Math.max(0,now-this.since)*this.rate/1000,Math.max(0,this.audio.currentTime-this.position));
     return seconds>0?[this.position,this.position+seconds]:null;
   }
-  played(){
-    const ranges=this.covered.map(range=>[...range]), current=this.segment();
+  played(now=performance.now()){
+    const ranges=this.covered.map(range=>[...range]), current=this.segment(now);
     if(current) ranges.push(current);
     ranges.sort((a,b)=>a[0]-b[0]);
     const merged=[];
@@ -1237,7 +1238,8 @@ class AudibleTime {
       const now=performance.now(), range=this.segment(now), last=this.covered.at(-1);
       this.total=this.milliseconds(now);
       // When each stretch was heard, on the page's clock, so a skip can leave out what sounded after its key press.
-      if(range){ this.spans.push({from:this.since,to:now,seconds:range[1]-range[0],rate:this.rate}); if(this.spans.length>20) this.spans.shift() }
+      // Kept as long as a press stamp can be late (PRESS_LATE_MAX_MS), however often timeupdate checkpoints.
+      if(range){ this.spans.push({from:this.since,to:now,seconds:range[1]-range[0],rate:this.rate}); while(this.spans.length&&(this.spans[0].to<now-PRESS_LATE_MAX_MS-1000||this.spans.length>400)) this.spans.shift() }
       if(range){
         if(last&&range[0]>=last[0]&&range[0]<=last[1]) last[1]=Math.max(last[1],range[1]);
         else this.covered.push(range);
@@ -1247,8 +1249,8 @@ class AudibleTime {
   }
   // What sounded after `from` (performance.now() time): {seconds} of the track and {milliseconds} of listening (#506).
   // A stall, pause or mute after that moment sounded nothing, so it leaves nothing out.
-  heardSince(from){
-    const now=performance.now(), current=this.segment(now);
+  heardSince(from,now=performance.now()){
+    const current=this.segment(now);
     const spans=current?[...this.spans,{from:this.since,to:now,seconds:current[1]-current[0],rate:this.rate}]:this.spans;
     let seconds=0, milliseconds=0;
     for(const span of spans){
@@ -1496,7 +1498,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   },
   pos(){ return this.audio?.currentTime||0 },
   dur(){ return Number.isFinite(this.audio?.duration)?this.audio.duration:0 },
-  played(){ return audibleTime?.audio===this.audio?audibleTime.played():[] },
+  played(now){ return audibleTime?.audio===this.audio?audibleTime.played(now):[] },
   seek(s){
     if(!this.audio) return;
     audibleTime?.stop();
@@ -1511,31 +1513,34 @@ function listenedSeconds(played=X?.played?.()||[]){
 // #506 (the owner, 2027-01-01: every millisecond matters): a skip is measured up to the key press, not up to the moment
 // its command reached the page. What sounded in the last `lateMs` came after the press, so it leaves the played ranges,
 // the heard time, the reaction and the position.
-const PRESS_LATE_MAX_MS=10000;   // a press stamp further back is a clock that moved, not a slow relay
 function pressLateMs(c){
   if(!Number.isFinite(c?.at)) return 0;
   const late=Date.now()-c.at;
   return late>0&&late<=PRESS_LATE_MAX_MS?late:0;
 }
+// The ranges are sorted by position; the last one is the latest heard, since the listener cannot seek back (keys
+// only; the start-moment seek is forward, at the start).
 function beforePress(played,lateSeconds){
   const out=played.map(range=>[...range]);
   let left=lateSeconds;
   while(left>0&&out.length){
     const last=out[out.length-1], length=Math.max(0,last[1]-last[0]);
-    if(length>left){ last[1]=Math.round((last[1]-left)*1000)/1000; left=0 }
+    // A remainder under a millisecond is what rounding left of a range heard wholly after the press: none of it.
+    if(length-left>=.001){ last[1]=Math.max(last[0],Math.round((last[1]-left)*1000)/1000); left=0 }
     else{ out.pop(); left-=length }
   }
   return out;
 }
 function eventData(kind,manualSwitch=false,lateMs=0){ if(!cur) return null;
   // What sounded after the press, measured on the audio's own clock: a stall or pause after the press cuts nothing.
-  const after=lateMs>0&&audibleTime&&audibleTime.audio===X?.audio?audibleTime.heardSince(performance.now()-lateMs):{seconds:0,milliseconds:0};
+  const now=performance.now();   // one reading for the cut and the ranges, so they agree to the microsecond
+  const after=lateMs>0&&audibleTime&&audibleTime.audio===X?.audio?audibleTime.heardSince(now-lateMs,now):{seconds:0,milliseconds:0};
   const pos=Math.max(0,(X?X.pos():0)-after.seconds), dur=X?X.dur():0;
-  const played=beforePress(X?.played?.()||[],after.seconds);
-  const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds():undefined;
+  const played=beforePress(X?.played?.(now)||[],after.seconds);
+  const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds(now):undefined;
   const reacted=Number.isFinite(reaction)?reaction-after.milliseconds:NaN;
   return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:lateMs>0?pos:Math.max(pos,maxPos),dur,
-    reaction_ms:Number.isFinite(reacted)&&(reacted>0||!lateMs)?Math.round(reacted):undefined,   // a press before any sound gives no sample
+    reaction_ms:Number.isFinite(reacted)&&(Math.round(reacted)>0||!lateMs)?Math.round(reacted):undefined,   // a press before any sound gives no sample
     dwell:Math.round(listenedSeconds(played)*1000)/1000, halfskip, played, exploratory:cur.exploratory,
     ...(lateMs>0?{press_late_ms:Math.round(lateMs)}:{}),
     start_moment:cur.start_fraction>0?cur.start_moment:undefined} }

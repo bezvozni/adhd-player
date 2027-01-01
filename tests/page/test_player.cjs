@@ -1685,6 +1685,29 @@ async function testSkipIsMeasuredUpToTheKeyPress(){
   assert(Math.abs(kept.pos-5.1)<.002,'The position at the press: '+kept.pos);
   assert(Math.abs(kept.reaction_ms-(heard.reaction_ms-200))<=2,'The reaction loses only what sounded after the press');
 
+  // Pressed before the track sounded, on a clock that moves between readings: nothing was heard at the press, so no
+  // range, no heard time and no reaction sample are left (a real skip would else be scored on a rounding remainder).
+  for(let run=0;run<10;run++){
+    const early=gestureHarness();
+    early.run('Date.now=()=>1e12+performance.now()');
+    await early.run('play()'); await settle();
+    early.tick(700); early.run("X.audio.currentTime=.75");   // ahead of the clock: the running stretch is measured by the clock
+    early.run("var realNow=performance.now, drift=0; performance.now=()=>realNow()+(drift+=.002)");
+    early.run("altx({at:Date.now()-2000,got:Date.now()-5})");
+    const none=early.run('altxGesture.oldEvent');
+    assert.deepEqual(JSON.parse(JSON.stringify(none.played)),[],'No range is left of a track heard wholly after the press');
+    assert.equal(none.dwell,0);
+    assert.equal(none.reaction_ms,undefined,'A press before any sound gives no reaction sample');
+  }
+  // Late by 8 s on a page whose timeupdate checkpoints every 250 ms: all 8 s are cut, not only the last few spans.
+  const steady=gestureHarness();
+  steady.run('Date.now=()=>1e12+performance.now()');
+  await steady.run('play()'); await settle();
+  for(let step=1;step<=80;step++){ steady.tick(250); steady.run(`X.audio.currentTime=${step*.25}; X.audio.listeners.timeupdate()`) }
+  const whole20=JSON.parse(steady.run("JSON.stringify(eventData('early',true))"));
+  steady.run("altx({at:Date.now()-8000,got:Date.now()-5})");
+  assert(Math.abs(steady.run('altxGesture.oldEvent.dwell')-(whole20.dwell-8))<.01,'An 8 s late press cuts 8 s: '+steady.run('altxGesture.oldEvent.dwell'));
+
   for(const press of ['{}','{at:Date.now()-60000,got:Date.now()}','{at:Date.now()+500,got:Date.now()}']){
     const plain=gestureHarness();
     plain.run('Date.now=()=>1e12+performance.now()');
