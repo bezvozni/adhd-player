@@ -24,13 +24,15 @@ class Clock:
     """Wall-clock seconds the test moves; starts now, because the mark and the heartbeat are real files."""
 
     def __init__(self):
-        self.now = time.time()
+        self.now = self.began = time.time()
 
     def __call__(self):
         return self.now
 
     def sleep(self, seconds):
         self.now += seconds
+        if self.now - self.began > 20000:   # a wait that never ends fails instead of hanging the suite
+            raise AssertionError("the helper waited more than 20000 s of test time")
 
 
 class Child:
@@ -497,6 +499,7 @@ class Transaction(Folder):
         world.held = lambda: bool(child_ended()) and self.clock() - world.children[0].born >= 5 + 10
         ping = world.ping
         successor = {"ok": True, "root": str(self.root), "pid": 5000, "loaded_sha": SHA[:7]}
+        # Its successor holds the lock from 10 s after the exit and answers only after its database, 120 s after.
         world.ping = lambda: successor if child_ended() and self.clock() - world.children[0].born >= 5 + 120 else ping()
         self.assertEqual(self.run_helper(world)["result"], "other")
         self.assert_new()
@@ -522,6 +525,26 @@ class Transaction(Folder):
         self.assertEqual((result["result"], result["reason"], result["started"]), ("rolled_back", "traceback", True))
         self.assertEqual(helper.read_quarantine(self.root)["reason"], "traceback")
         self.assert_old()
+
+    def test_a_request_traceback_of_a_worker_that_then_restarted_itself_is_no_crash(self):
+        # socketserver prints a failed request's traceback to stderr; the worker plays on and later restarts itself.
+        world = World(self, starts=[{"answer_at": 5, "exit_at": 60, "code": 0}])
+        err = self.root / helper.WORKER_ERR
+        real = world.ping
+
+        def ping():
+            answer = real()
+            if answer and not err.exists():
+                err.parent.mkdir(parents=True, exist_ok=True)
+                err.write_text("Exception occurred during processing of request from ('127.0.0.1', 5)\n"
+                               "Traceback (most recent call last):\n  x\nConnectionAbortedError: y\n",
+                               encoding="utf-8")
+            return answer
+        world.ping = ping
+        self.successor(world, answers_after=20)
+        self.assertEqual(self.run_helper(world)["result"], "other")
+        self.assertIsNone(helper.read_quarantine(self.root))
+        self.assert_new()
 
     def test_a_successor_that_vanishes_without_a_trace_is_rolled_back(self):
         # A lock that lingers after the child's own exit, then nobody: not "other".

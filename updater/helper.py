@@ -49,8 +49,8 @@ class Host:
 
     old_gone()          True once the old worker's process has ended and its lock is free (or the wait is over)
     take_lock()         the worker lock, held: returns a release callable, or None while a worker holds it
-    locked()            someone holds the worker lock now (a look that takes nothing; True when it cannot tell,
-                        which only makes the helper wait longer)
+    locked()            someone holds the worker lock now (desktop.is_locked, holding it an instant; True when it
+                        cannot tell, which only makes the helper wait longer)
     packages()          the packages step, as the helper ran it before this transaction
     start()             starts music.py ensure-worker; returns the child (pid, poll()) or None when it did not start
     ping()              the worker's /api/ping answer, or None
@@ -158,7 +158,9 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
     folder answers. While anyone holds the worker lock (a worker preparing its database for minutes, a restart under
     way) the wait goes on, up to rules.give_up_after ("timeout"); a traceback meanwhile is a crash ("traceback"); the
     lock free with nobody answering for OTHER_WAIT in a row is ("rollback", "ended"). The lock only extends the wait,
-    never ends it, so a successor that crashes is still rolled back; it is looked at, never taken. err_at:
+    never ends it, so a successor that crashes is still rolled back. The look takes the lock for an instant
+    (desktop.is_locked), as worker.alive() does: a start that collides with it thinks a worker runs and ends, and
+    then the lock stays free and the update is rolled back without a quarantine. err_at:
     cache/worker.err's size before the start. Measured on the monotonic clock, so a clock step judges nothing."""
     began, answered = monotonic(), None
     while True:
@@ -168,7 +170,7 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
             host.log(f"restart: the new worker {child.pid} answers with {sha[:12]}")
         code = child.poll()
         if code == 0:
-            return _after_a_clean_exit(root, host, monotonic, sleep, err_at, p90)
+            return _after_a_clean_exit(root, host, monotonic, sleep, p90)
         traceback = answered is None and _traceback_since(root, err_at)
         verdict, reason = rules.health(monotonic(), began, answered, code is not None, traceback, p90)
         if verdict in ("healthy", "rollback"):
@@ -176,7 +178,10 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
         sleep(LOOK_EVERY)
 
 
-def _after_a_clean_exit(root, host, monotonic, sleep, err_at, p90):
+def _after_a_clean_exit(root, host, monotonic, sleep, p90):
+    # The child ended without an error, so nothing it wrote was its crash (a request's traceback of a worker that
+    # played): only what comes after its exit counts, from a successor.
+    err_at = _err_size(root)
     ended, free_since = monotonic(), None
     while True:
         if _here(host.ping(), root):
