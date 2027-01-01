@@ -31,6 +31,22 @@ jobs:
       # The carousel CI templates in .github/scripts carry their own test (kept byte-identical to the source).
       - run: python -B -m unittest discover -s .github/scripts -p "test_*.py"
 
+  # The worker's answers while its threads compute (#429) depend on the system's timer, so they are measured on
+  # Windows too, where the owner's player runs.
+  answers-on-windows:
+    name: Worker answers while busy (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: (Get-Content requirements.txt) | Where-Object { $_ -notmatch '^sentence-transformers' } | Set-Content "$env:RUNNER_TEMP/requirements-ci.txt"
+      - run: pip install -r "$env:RUNNER_TEMP/requirements-ci.txt"
+      - run: python -B -m unittest tests.desktop.test_answers_while_busy -v
+
   browser:
     name: Player page contracts (node)
     runs-on: ubuntu-latest

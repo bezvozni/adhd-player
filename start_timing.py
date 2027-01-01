@@ -34,6 +34,19 @@ LINE = ("silence_ms", "cause", "ended", "named_ms", "worker_ms", "event_ms", "ne
         "storage", "seek", "served", "arrived_ms", "tries", "empty", "failed", "fail", "skips", "page_ms", "late_ms",
         "up_s", "v")
 
+# A track that had sounded and then stopped to wait for its audio (issue #371): the page sends one record per stall
+# with kind 'stall'. ended: 'playing' (it played on) or 'left' (a skip, a pause or its end came first).
+STALL_ENDINGS = ("playing", "left")
+STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
+
+# A skip key command the page got (issue #445): one record per `altx`, with kind 'key'. did: what the page did with it,
+# 'skip', 'restore' (a second tap under 200 ms after the first, by the press times), 'later' (kept while a skip still
+# waits for its next track to sound; it skips that track once it sounds, with a 'skip' line of its own, #479),
+# 'paused' (ignored: the emergency pause) or 'empty' (ignored: no track). 'waiting' (ignored while a skip waited) comes
+# only from a page before #479.
+KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty")
+KEY_LINE = ("cmd", "did", "to_worker_ms", "to_page_ms", "gap_ms", "up_s", "v")
+
 _notes = collections.deque(maxlen=128)   # the worker's latest /api/next and /api/audio answers
 _notes_lock = threading.Lock()           # guards the deque only; never music._lock
 
@@ -57,6 +70,13 @@ def _number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return int(round(value)) if 0 <= value <= LIMIT else None
+
+
+def _signed(value):
+    """A difference that may be below 0, such as a press that reached the page before an earlier one (#445)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(round(value)) if -LIMIT <= value <= LIMIT else None
 
 
 def _choice(value, allowed):
@@ -134,3 +154,39 @@ def record(body, now=None, up_s=None):
         late_ms=max(0, int(round((now - heard) * 1000))) if known else None,
         up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None, v=video_id)
     return "player: start " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in LINE)
+
+
+def stall(body, up_s=None):
+    """The worker log line for one stall of a track that had already sounded (issue #371), or None when the body is
+    not a stall record. stall_ms: how long it stood still; at_ms: where in the track; after_ms: how long after its
+    first sound; held: whether its whole file was in the page's memory (#346)."""
+    if not isinstance(body, dict) or body.get("kind") != "stall":
+        return None
+    values = {key: _number(body.get(key)) for key in ("stall_ms", "at_ms", "after_ms")}
+    if values["stall_ms"] is None:
+        return None
+    values.update(ended=_choice(body.get("ended"), STALL_ENDINGS), held=_flag(body.get("held")),
+                  up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
+                  v=_token(body.get("v"), 40))
+    return "player: stall " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in STALL_LINE)
+
+
+def key(body, up_s=None):
+    """The worker log line for one skip key command the page got (issue #445), or None when the body is not a key
+    record. to_worker_ms: from the key press to the worker (at, got); to_page_ms: from the worker to the page (got,
+    page), all in ms since the epoch on the one computer; gap_ms: from the press before, below 0 when this press came
+    first and reached the page second. A command from an older
+    keys.py has no press time, and its to_worker_ms and gap_ms are '-'."""
+    if not isinstance(body, dict) or body.get("kind") != "key":
+        return None
+    did = _choice(body.get("did"), KEY_DID)
+    if did is None:
+        return None
+    at, got, page = (body.get(name) for name in ("at", "got", "page"))
+    stamp = lambda value: not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    between = lambda a, b: _number(b - a) if stamp(a) and stamp(b) else None
+    values = dict(cmd=_token(body.get("cmd"), 20), did=did, to_worker_ms=between(at, got), to_page_ms=between(got, page),
+                  gap_ms=_signed(body.get("gap_ms")),
+                  up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
+                  v=_token(body.get("v"), 40))
+    return "player: key " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in KEY_LINE)

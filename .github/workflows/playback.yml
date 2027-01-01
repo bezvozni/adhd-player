@@ -1,0 +1,38 @@
+# The playback guard (#434, dev/SPEC.md H10): the owner's rule is that playback never breaks, whoever changes the
+# code. The real page plays in real Chromium against a stand-in worker as slow as the live one, with random skips,
+# bursts and track ends for three minutes per seed, and the run fails when a skip is slow, a track stalls or the
+# music goes silent (tests/visual/playback/guard.mjs). No network, accounts or secrets.
+name: Playback
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playback-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Playback guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tests/visual
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg   # makes the synthetic audio
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: node playback/guard.mjs 3 11 4

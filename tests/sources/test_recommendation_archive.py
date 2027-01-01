@@ -22,6 +22,14 @@ from tests.paths import CACHE, ROOT
 from tests.paths import ROOT
 
 
+def setUpModule():
+    # An archived recording is queued for sound analysis (#174). Here nothing loads the models: a machine with torch
+    # would load them on the GPU in the middle of the tests.
+    quiet = patch.object(archive.audio_features, 'submit')
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)
+
+
 class RecommendationArchiveTests(unittest.TestCase):
     def test_unavailable_recommendation_does_not_starve_untouched_candidates(self):
         self.con.executemany('insert into recommendation_audio(videoId,updated) values(?,?)',
@@ -68,6 +76,105 @@ class RecommendationArchiveTests(unittest.TestCase):
                 self.assertEqual(self.con.execute("select videoId,state from recommendation_audio "
                                                   "where state<>'queued' or request_id is not null").fetchall(),
                                  [(wanted, 'retry')])
+
+    def _stall_state(self):
+        # Issue #430: the stall facts live in the module; each test starts from a worker that has seen nothing yet.
+        self.enterContext(patch.object(archive, '_last_failure', None))
+        self.enterContext(patch.object(archive, '_stall_memo', None))
+        self.enterContext(patch.object(archive, '_stall_logged', 0.0))
+        archive.drive_audio.table(self.con)
+
+    def test_stall_is_said_only_when_recordings_wait_and_none_arrived_for_a_day(self):
+        self._stall_state()
+        now = 1_800_000_000.0
+        self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,?)", ('0' * 64, now - 3600))
+        self.assertIsNone(archive.stall(self.con, now=now), 'nothing waits')
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.assertIsNone(archive.stall(self.con, now=now), 'a recording arrived an hour ago')
+        later = now - 3600 + archive.STALL_AFTER_S * 24.5
+        self.assertEqual(archive.stall(self.con, now=later), dict(days=24, since=now - 3600, error=None))
+        archive._note_failure(archive.route_gateway.RouteAcquisitionUnknown('1' * 13 + '-' + 'a' * 32))
+        self.assertEqual(archive.stall(self.con, now=later)['error'], 'RouteAcquisitionUnknown')
+        self.con.execute("update recommendation_audio set state='archived'")
+        self.assertIsNone(archive.stall(self.con, now=later), 'the backlog is done: nothing is missing')
+        # Deep album/artist rows (priority 4) and switched-off platforms wait for good by design: no false alarm.
+        self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('DeepAlbum01',0,4)")
+        self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('sc:switched',0,1)")
+        with patch.dict('os.environ', {'MUSIC_PLATFORMS': 'youtube'}):
+            self.assertIsNone(archive.stall(self.con, now=later))
+            self.con.execute("insert into recommendation_audio(videoId,updated,priority) values('Waiting0002',0,3)")
+            self.assertEqual(archive.stall(self.con, now=later)['days'], 24)
+
+    def test_stall_needs_both_tables_and_one_recording(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        bare = sqlite3.connect(':memory:')
+        self.addCleanup(bare.close)
+        self.assertIsNone(archive.stall(bare, now=1e10))
+        self.assertIsNone(archive.stall(self.con, now=1e10), 'a new library has no recording yet: no stall to say')
+
+    def test_stall_is_read_once_a_minute_on_usage_polls(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,0)", ('0' * 64,))
+        self.assertIsNone(archive.stall(self.con, now=1.0), 'an answer for a given moment is not kept')
+        first = archive.stall(self.con)
+        self.assertGreater(first['days'], 20000)
+        self.con.execute('update drive_audio set verified_at=?', (time.time(),))
+        self.assertEqual(archive.stall(self.con), first, 'kept for STALL_KEEP_S')
+        with patch.object(archive.time, 'monotonic', return_value=time.monotonic() + archive.STALL_KEEP_S + 1):
+            self.assertIsNone(archive.stall(self.con))
+
+    def test_a_stall_is_logged_once_an_hour(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('Waiting0001',0)")
+        self.con.execute("insert into drive_audio values('AbCdEf123_-','f','n',1,?,1,0)", ('0' * 64,))
+        archive._note_failure(archive.route_gateway.RouteAcquisitionUnknown('1' * 13 + '-' + 'a' * 32))
+        now = 30 * 86400.0
+        with patch.object(archive.music, 'log') as log:
+            archive.note_stall(self.con, now=now)
+            archive.note_stall(self.con, now=now + archive.STALL_LOG_EVERY_S - 1)
+            archive.note_stall(self.con, now=now + archive.STALL_LOG_EVERY_S)
+        self.assertEqual([c.args for c in log.call_args_list], [
+            ('recommendations: no new recording for 30 d while recordings wait (last error RouteAcquisitionUnknown)',),
+        ] * 2)
+
+    def test_a_stall_check_that_fails_never_stops_the_archive_and_is_said(self):
+        self._stall_state()
+        broken = Mock(execute=Mock(side_effect=sqlite3.OperationalError('database is locked')))
+        with patch.object(archive.music, 'log') as log:
+            self.assertIsNone(archive.note_stall(broken, now=10_000.0))
+            self.assertIsNone(archive.note_stall(broken, now=10_001.0))
+        self.assertEqual([c.args for c in log.call_args_list],
+                         [('recommendations: stall check failed', 'OperationalError')], 'said once an hour')
+
+    def test_the_archive_loop_checks_for_a_stall_after_an_attempt_that_archived_nothing(self):
+        self._stall_state()
+        stop = threading.Event()
+        def audio(con):
+            stop.set()
+            return None
+        with patch.object(archive, 'preparing', return_value=False), \
+             patch.object(archive.music, 'db', return_value=Mock()), patch.object(archive, 'ensure'), \
+             patch.object(archive, 'archive_one', side_effect=audio), \
+             patch.object(archive, 'note_stall') as note:
+            archive.maintain(stop, 1)
+        note.assert_called_once()
+
+    def test_a_failed_archive_attempt_is_remembered_for_the_stall(self):
+        self._stall_state()
+        self.con.execute("insert into recommendation_audio(videoId,updated) values('AbCdEf123_-',0)")
+        self.con.commit()
+
+        @contextmanager
+        def session(**kwargs):
+            raise archive.route_gateway.RouteAcquisitionUnknown(kwargs['request_id'])
+            yield
+        hub = Mock(new_request_id=lambda: '1' * 13 + '-' + 'b' * 32, session=session)
+        with patch.object(archive, 'client', return_value=hub), \
+             patch.object(archive, '_resolve_download', return_value=('https://www.youtube.com/watch?v=x', ())):
+            self.assertIsNone(archive.archive_one(self.con))
+        self.assertEqual(archive._last_failure[1], 'RouteAcquisitionUnknown')
 
     def test_http_client_needs_no_provider_source_tree(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(archive.music, 'HERE', directory):
@@ -145,9 +252,11 @@ class RecommendationArchiveTests(unittest.TestCase):
                  patch.object(archive.local_audio, 'download_bytes', side_effect=download_bytes), \
                  patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], None, 100.0)), \
                  patch.object(archive.intro, 'cache'), \
-                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
+                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])), \
+                 patch.object(archive.audio_features, 'submit') as submit:
                 result = archive.archive_one(self.con)
             self.assertIsNotNone(result)
+            submit.assert_called_once_with(vid, data)   # #174: every archived recording gets its sound measured
             self.assertEqual(list(Path(directory, 'cache/audio').iterdir()), [])
         self.assertEqual(self.con.execute('select videoId,src_pl from pool').fetchone(), (vid, None))
         self.assertEqual(self.con.execute('select state,path from local_audio').fetchone(), ('ready', None))

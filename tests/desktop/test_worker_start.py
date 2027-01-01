@@ -28,7 +28,7 @@ class WorkerStartTests(unittest.TestCase):
                 patch.object(worker, '_thread', side_effect=thread), \
                 patch.object(worker, '_start_volume_owner', side_effect=lambda: threads.append(('volume owner',))), \
                 patch.object(worker, '_keys_watch', side_effect=Stop), \
-                patch.object(updates, 'watch'), \
+                patch.object(updates, 'watch'), patch.object(updates, 'serving'), \
                 patch.object(desktop, 'single_instance', return_value=object()), \
                 patch.object(server, 'open_server', return_value='fixture server'), \
                 patch.object(server, 'WORKER_STARTED', server.WORKER_STARTED), \

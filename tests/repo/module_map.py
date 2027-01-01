@@ -22,7 +22,7 @@ MODULES = {
     "keys": "listens to the two keys (tap, hold, both together, reassignment) and sends commands; never sets the "
             "volume",
     "settings": "reads the settings files and hands out their values; each setting's meaning belongs to its module",
-    "volume": "the Windows volume, the player's gain, the listener's level, inaudible fades, Windows back to 50%",
+    "volume": "the Windows volume, the player's gain, the listener's level, inaudible fades",
     "playback": "plays the current track (load, start, end, skip and its undo, pause), serves the audio bytes, "
                 "reports what was heard",
     "queue": "which track comes next; rule H1 (a track shown in the queue will play); the reserve; guest mode",
@@ -124,6 +124,7 @@ HOME = {
     "source_graph.py": "data",
     # core
     "page_bus.py": "core",
+    "player_paths.py": "core",   # the player folder, the database path, the worker's lock and port (#337)
     "server.py": "core",
     "worker.py": "core",
     "worklog.py": "core",
@@ -133,6 +134,12 @@ HOME = {
     "desktop/windows/__init__.py": "shell",
     "desktop/windows/runtime_packages.py": "shell",
     "updates.py": "shell",
+    "updater/__init__.py": "shell",   # the update module (#330, ADR-0011); nothing imports it before the switch
+    "updater/rules.py": "shell",
+    "updater/source.py": "shell",
+    "updater/stage.py": "shell",
+    "updater/swap.py": "shell",
+    "updater/boot.py": "shell",
     # diagnostics
     "resource_usage.py": "diagnostics",
     # start_timing.py (#287, #311) measures the silence before each track start and the worker's own answer times,
@@ -153,7 +160,7 @@ MIXED = {
     "catalog_sync.py": ("data",),
     "desktop/portable.py": ("keys", "volume"),
     "desktop/windows/__init__.py": ("keys", "volume"),
-    "desktop/windows/hotkeys/keys.py": ("volume", "shell"),
+    "desktop/windows/hotkeys/keys.py": ("shell",),
     "drive_audio.py": ("playback", "integrations", "tools"),
     "guest_catalog.py": ("integrations", "data"),
     "intro.py": ("algorithms",),
@@ -190,18 +197,17 @@ ALLOWED = {
     # for the scale through core's routes.
     "volume": EVERYONE,
     # Playback reports what was heard (start, listened, end, skip) to core, which records the play and the
-    # algorithms' learning as one record. audio_files: an inference, not a named link of the plan, to be confirmed in
-    # the module map's ADR (#332): the bytes playback serves are recordings that audio_files keep.
+    # algorithms' learning as one record. audio_files (confirmed by ADR-0010): the bytes playback serves are
+    # recordings that audio_files keep.
     "playback": EVERYONE | {"audio_files"},
     # The queue asks the algorithms rank(candidates) and passes them observe(event); it tells audio_files what to
     # prepare, and audio_files answer when it is ready.
     "queue": EVERYONE | {"algorithms", "audio_files"},
-    # The algorithms rank and learn; they start nothing. audio_analysis: an inference, not a named link of the plan, to
-    # be confirmed in the module map's ADR (#332): the measures audio_analysis owns (its tables intro_*,
-    # audio_features) are the evidence the ranking and the verdict read.
+    # The algorithms rank and learn; they start nothing. audio_analysis (confirmed by ADR-0010): the measures
+    # audio_analysis owns (its tables intro_*, audio_features) are the evidence the ranking and the verdict read.
     "algorithms": EVERYONE | {"audio_analysis"},
-    # audio_files: an inference, not a named link of the plan, to be confirmed in the module map's ADR (#332):
-    # audio_analysis decodes the recordings that audio_files keep, with their ffmpeg.
+    # audio_files (confirmed by ADR-0010): audio_analysis decodes the recordings that audio_files keep, with their
+    # ffmpeg.
     "audio_analysis": EVERYONE | {"audio_files"},
     # Integrations talk to the outside services; the other modules call them, not the other way round.
     "integrations": EVERYONE,
@@ -227,11 +233,6 @@ ALLOWED = {
 # either routed through an allowed module or, if the owner agrees, made allowed in ALLOWED. The file-level imports
 # behind each pair are in the failure message of tests/repo/test_module_boundaries.py when one changes.
 KNOWN_CROSSINGS = {
-    # Since #326 the volume key only asks the worker, but when the answer does not say the volume module owns the
-    # Windows volume (an older worker, none listening, or an owner that cannot reach Windows), a hold still lowers
-    # Windows itself (keys.py run() -> desktop/windows/volume.py). ADR-0009 keeps this fallback for a hold that no
-    # owner takes (#285).
-    ("keys", "volume"),
     # volume_events.py, and the volume owner's fallbacks for an older page's set and for a missing Endpoint
     # (volume/owner.py), read and set the Windows volume through the OS adapter (desktop/__init__.py), which holds
     # volume's part of desktop/windows/__init__.py.
@@ -273,8 +274,9 @@ KNOWN_CROSSINGS = {
     ("data", "audio_analysis"),
     # The OS adapter (desktop/__init__.py) that the rest of the worker asks for desktop services by its own contract:
     # process flags (music.py, voice_audio.py, ffmpeg_tool.py), file locks (audio_staging.py), installed programs
-    # (ffmpeg_tool.py), the sign-in browser (spotify.py, ytm.py). Whether it stays the shell's service that every
-    # module may use (then add "shell" to those ALLOWED rows and delete these) is for the module map's ADR (#332).
+    # (ffmpeg_tool.py), the sign-in browser (spotify.py, ytm.py). Whether it becomes a service that every module may
+    # use, or each call moves into its owner, is decided at stage 7 (shell and updates), ADR-0010; until then these
+    # stay listed, since adding "shell" to those ALLOWED rows would also allow imports of updates.py.
     ("data", "shell"),
     ("audio_analysis", "shell"),
     ("audio_files", "shell"),

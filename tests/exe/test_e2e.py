@@ -226,11 +226,22 @@ class Heard(unittest.TestCase):
     def test_a_tap_adds_a_third_of_what_is_left_and_never_passes_the_level(self):
         # The page's own volumeKey for -12 dB below a level of -10.35 dB ends at -16.357 dB (Alt+C rule).
         self.assertAlmostEqual(e2e.after_tap(-22.35, -10.35), -16.357, places=3)
-        self.assertEqual(e2e.after_tap(-10.35, -10.35), -10.35)
-        for gap in (0.1, 3, 12, 40):
+        for gap in (1.1, 3, 12, 40):
             with self.subTest(gap=gap):
                 self.assertLess(e2e.after_tap(-10 - gap, -10), -10 + 1e-9)
                 self.assertGreater(e2e.after_tap(-10 - gap, -10), -10 - gap)
+        # A third under 1 dB goes all the way to the level (#354).
+        self.assertEqual(e2e.after_tap(-12.0, -10.0), -10.0)
+
+    def test_a_tap_at_the_level_raises_it_toward_the_top(self):
+        # The owner 2026-12-31 (#354): at the level, a third of what is left up to Windows 100% at full gain (0 dB);
+        # at the top nothing.
+        self.assertAlmostEqual(e2e.after_tap(-16.0, -16.0), -7.1509, places=3)
+        self.assertEqual(e2e.after_tap(-0.4, -0.4), 0.0)
+        self.assertEqual(e2e.after_tap(0.0, 0.0), 0.0)
+        # Within 1 dB of the level counts as at it (#354): the third toward the top from where it is heard.
+        self.assertAlmostEqual(e2e.after_tap(-16.5, -16.0), e2e.after_tap(-16.5, 0.0), places=9)
+        self.assertGreater(e2e.after_tap(-16.5, -16.0), -16.0)
 
 
 T0 = 1_000_000.0       # a moment on the test's clock for the made-up timelines, in seconds
@@ -344,7 +355,7 @@ class Timelines(unittest.TestCase):
                 segments = e2e.heard_timeline(windows, log, link, T0 + 0.5, T0 + 30)
                 shortest = link.worst_slack(len(log)) + e2e.Ear.CALLBACK_S
                 self.assertEqual(e2e.above_the_level(segments, [(T0, -20.0)], [], shortest), [])
-                self.assertEqual(e2e.return_problems(segments, -20.0, T0 + 0.5, shortest), [])
+                self.assertEqual(e2e.steady_problems(segments, -20.0, T0 + 0.5, shortest), [])
 
         class Newest:                                  # the old mapping, for contrast
             @staticmethod
@@ -383,7 +394,7 @@ class Timelines(unittest.TestCase):
         louder = e2e.above_the_level(segments, [(T0, -26.0)], [], shortest)
         self.assertEqual(len(louder), 20)
         self.assertTrue(all(abs(most - 0.45) < 0.01 and 0.019 < end - start < 0.021 for start, end, most in louder))
-        problems = e2e.return_problems(segments, -26.0, T0, shortest)
+        problems = e2e.steady_problems(segments, -26.0, T0, shortest)
         self.assertEqual(sum(p.startswith("louder") for p in problems), 20)
 
     def test_the_right_order_and_a_moment_too_short_to_order_pass(self):
@@ -393,32 +404,32 @@ class Timelines(unittest.TestCase):
                 windows, log = walk(20, 0.5, +0.5, -0.5, lag=lag)
                 segments = e2e.heard_timeline(windows, log, linked(), T0, T0 + 11)
                 self.assertEqual(e2e.above_the_level(segments, [(T0, -26.0)], [], shortest), [])
-                self.assertEqual(e2e.return_problems(segments, -26.0, T0, shortest), [])
+                self.assertEqual(e2e.steady_problems(segments, -26.0, T0, shortest), [])
 
-    def test_a_return_whose_gain_never_makes_up_is_quieter_and_fails(self):
+    def test_a_windows_walk_the_gain_never_makes_up_is_quieter_and_fails(self):
         # The review's probe2: Windows walks down 0.5 dB every 0.5 s and the gain stays where it is, so what is heard
         # falls from -15 to -20 dB. The old check only looked for louder and passed it.
         windows, log = walk(10, 0.5, -0.5, 0.0, lag=0, windows=-3.0, gain=-12.0)
         segments = e2e.heard_timeline(windows, log, linked(), T0, T0 + 6)
-        problems = e2e.return_problems(segments, -15.0, T0, 0.006)
+        problems = e2e.steady_problems(segments, -15.0, T0, 0.006)
         self.assertTrue(any(p.startswith("quieter for good") for p in problems), problems)
-        self.assertTrue(any(p.startswith("a dip deeper than a step") for p in problems), problems)
+        self.assertTrue(any(p.startswith("a deep dip") for p in problems), problems)
         self.assertFalse(any(p.startswith("louder") for p in problems), problems)
 
-    def test_a_return_that_makes_up_for_every_step_with_the_drain_passes(self):
-        # 30 s of the return, a step every 2 s, and three drain steps: 0.13 dB in all, more than the 0.1 dB margin, so
+    def test_a_walk_made_up_for_at_every_step_with_the_drain_passes(self):
+        # 30 s of Windows steps, one every 2 s, each made up by the gain, and three drain steps: 0.13 dB in all, more than the 0.1 dB margin, so
         # only the drain's own allowance lets it pass.
         windows, log = walk(15, 2.0, -0.5, +0.5, lag=0.030, windows=-3.0, gain=-12.0)
         log = with_drain(log, (4.2, 14.2, 24.2))
         segments = e2e.heard_timeline(windows, log, linked(), T0, T0 + 30)
         self.assertAlmostEqual(segments[-1][2], -15.0 - 3 * e2e.DRAIN_STEP_DB, places=6)
-        self.assertEqual(e2e.return_problems(segments, -15.0, T0, 0.006), [])
+        self.assertEqual(e2e.steady_problems(segments, -15.0, T0, 0.006), [])
 
     def test_a_dip_that_lasts_is_quieter_for_good(self):
         # Windows steps down and the gain makes up only 1.5 s later, every time.
         windows, log = walk(3, 2.0, -0.5, +0.5, lag=1.5, windows=-3.0, gain=-12.0)
         segments = e2e.heard_timeline(windows, log, linked(), T0, T0 + 8)
-        problems = e2e.return_problems(segments, -15.0, T0, 0.006)
+        problems = e2e.steady_problems(segments, -15.0, T0, 0.006)
         self.assertEqual([p.split(":")[0] for p in problems], ["quieter for good"] * 3)
 
     def test_the_listeners_own_raise_is_left_out_until_it_settles(self):
@@ -460,7 +471,7 @@ class Timelines(unittest.TestCase):
         found = e2e.above_the_level(segments, levels, [(T0 + 4.9, T0 + 11.5)], 0.006)
         self.assertEqual([(round(a - T0, 1), round(b - T0, 1), round(m, 2)) for a, b, m in found], [(1, 3, 1.95)])
 
-    def test_where_the_return_starts_is_what_was_heard_for_most_of_a_step_period(self):
+    def test_where_the_steady_check_starts_is_what_was_heard_for_most_of_a_period(self):
         # The review's probe_first, as #285's up step would make it: the gain 0.5 dB down first and Windows 0.5 dB up
         # 300 ms later, every 2 s. The check starts 0.2 s into the first dip.
         windows, log, db, gain = [(T0 - 5, -20.0)], [[(T0 - 5) * 1000, 1, 1.0, False, True]], -20.0, 0.0
@@ -470,14 +481,14 @@ class Timelines(unittest.TestCase):
             db += 0.5
             windows.append((T0 + 2 * k + 0.3, db))
         since = T0 + 0.2
-        first = e2e.steady_before(e2e.heard_timeline(windows, log, linked(), since - e2e.STEP_S, since), since)
+        first = e2e.steady_before(e2e.heard_timeline(windows, log, linked(), since - e2e.PERIOD_S, since), since)
         self.assertAlmostEqual(first, -20.0, places=6)
         segments = e2e.heard_timeline(windows, log, linked(), since, T0 + 16)
-        self.assertEqual(e2e.return_problems(segments, first, since, 0.006), [])
+        self.assertEqual(e2e.steady_problems(segments, first, since, 0.006), [])
         # One sample inside the dip, where the check used to start from, makes every later step 'louder'.
-        self.assertTrue(e2e.return_problems(segments, -20.5, since, 0.006)[0].startswith("louder"))
+        self.assertTrue(e2e.steady_problems(segments, -20.5, since, 0.006)[0].startswith("louder"))
 
-    def test_where_the_return_starts_ignores_a_short_louder_moment_and_needs_sound(self):
+    def test_where_the_steady_check_starts_ignores_a_short_louder_moment_and_needs_sound(self):
         windows, log = [(T0 - 5, -20.0), (T0 - 1, -19.5), (T0 - 0.98, -20.0)], [[(T0 - 5) * 1000, 1, 1.0, False, True]]
         segments = e2e.heard_timeline(windows, log, linked(), T0 - 2, T0)
         self.assertAlmostEqual(e2e.steady_before(segments, T0), -20.0, places=6)   # not -19.5 from 20 ms
@@ -506,13 +517,14 @@ class Timelines(unittest.TestCase):
 
 
 class FakeEar:
-    """An Ear for assert_the_return_keeps_heard_steady and tearDown: Windows at 80% when asked first and at 50%
-    afterwards, and a made-up timeline in which the element sounds from 5 s before this was made, and 10 steps of
-    the return follow, one every 0.5 s, the first at `first_at` s after this was made: Windows by `windows_step` dB,
-    the gain by `gain_step` dB `lag` s later. `silent_after`: the element stops that many seconds after this was
-    made."""
+    """An Ear for assert_windows_stays_and_only_the_drain_is_heard and tearDown: Windows at 80% when asked first and at
+    50% afterwards (or at 80% each time when `still`), and a made-up timeline in which the element sounds from 5 s
+    before this was made, and 10 changes follow, one every 0.5 s, the first at `first_at` s after this was made:
+    Windows by `windows_step` dB, the gain by `gain_step` dB `lag` s later. `silent_after`: the element stops that many
+    seconds after this was made."""
 
-    def __init__(self, windows_step=-0.5, gain_step=+0.5, lag=0.03, first_at=0.5, silent_after=None):
+    def __init__(self, windows_step=-0.5, gain_step=+0.5, lag=0.03, first_at=0.5, silent_after=None, still=False):
+        self.still = still
         base = e2e.clock()
         self.asked, self.link, self.levels, self.delays, self.waits = 0, linked(), [(base - 5, -15.0)], [], []
         windows, log = walk(10, 0.5, windows_step, gain_step, lag, windows=-3.0, gain=-12.0)
@@ -528,7 +540,7 @@ class FakeEar:
 
     def windows(self):
         self.asked += 1
-        return {"scalar": 0.8, "db": -3.0} if self.asked == 1 else {"scalar": 0.5, "db": -8.0}
+        return {"scalar": 0.8, "db": -3.0} if self.asked == 1 or self.still else {"scalar": 0.5, "db": -8.0}
 
     def heard(self):
         """One sample of the timeline now, as Ear.heard takes it."""
@@ -554,10 +566,10 @@ class FakeEar:
 
 class FakeObserver:
     def __init__(self):
-        self.sessions, self.lines = self, []
+        self.sessions, self.lines, self.moves = self, [], []
 
     def events(self, since, until=None):
-        return []
+        return list(self.moves)
 
     def poll(self):
         return self.lines
@@ -565,48 +577,68 @@ class FakeObserver:
     seen = e2e.WindowsLog.seen
 
 
-def offline_case(ear, name="test_f1_the_return_from_above_keeps_what_is_heard_steady"):
+def offline_case(ear, name="test_f1_windows_above_50_stays_where_it_is"):
     case = cases.VolumeRules(name)
     case.timeline, case.observer, case.ear = e2e.Timeline("offline"), FakeObserver(), ear
     case.sounding_at, case.ready_at, case.gestures, case.silences = e2e.clock() - 10, e2e.clock() - 5, [], []
     return case
 
 
-class TheReturnCheck(unittest.TestCase):
-    def check(self, ear):
-        offline_case(ear).assert_the_return_keeps_heard_steady(seconds=5)
+class TheSteadyCheck(unittest.TestCase):
+    """(f) since #442: Windows stays where the listener left it, and only the drain is heard."""
 
-    def test_a_gain_that_never_makes_up_fails_the_return(self):
+    def check(self, ear, case=None):
+        (case or offline_case(ear)).assert_windows_stays_and_only_the_drain_is_heard(seconds=5)
+
+    def test_nothing_moving_passes(self):
+        self.check(FakeEar(windows_step=0.0, gain_step=0.0, still=True))
+
+    def test_a_windows_move_fails(self):
+        # The observer saw Windows change although nobody touched it: the player moved it.
+        case = offline_case(FakeEar(windows_step=0.0, gain_step=0.0, still=True))
+        case.observer.moves.append({"kind": "event", "t": e2e.clock(), "scalar": 0.79})
         with self.assertRaises(AssertionError) as caught:
-            self.check(FakeEar(gain_step=0.0))
-        self.assertIn("the return to 50% was heard: ", str(caught.exception))
+            self.check(case.ear, case)
+        self.assertIn(cases.F_RULE, str(caught.exception))
+        # Windows read elsewhere at the end of the check, with no event seen: the same.
+        with self.assertRaises(AssertionError) as caught:
+            self.check(FakeEar(windows_step=0.0, gain_step=0.0))
+        self.assertIn(cases.F_RULE, str(caught.exception))
+
+    def test_a_return_step_the_gain_makes_up_still_fails(self):
+        # The old return to 50%: Windows steps down and the gain makes up, so nothing is heard, yet Windows moved.
+        with self.assertRaises(AssertionError) as caught:
+            self.check(FakeEar())
+        self.assertIn(cases.F_RULE, str(caught.exception))
+
+    def test_a_quieter_gain_fails(self):
+        with self.assertRaises(AssertionError) as caught:
+            self.check(FakeEar(windows_step=0.0, gain_step=-0.5, still=True))
+        self.assertIn("what was heard changed by more than the drain: ", str(caught.exception))
         self.assertIn("quieter for good", str(caught.exception))
 
-    def test_a_gain_that_makes_up_passes(self):
-        self.check(FakeEar())
+    def test_a_louder_gain_fails(self):
+        with self.assertRaises(AssertionError) as caught:
+            self.check(FakeEar(windows_step=0.0, gain_step=+0.5, still=True))
+        self.assertIn("louder", str(caught.exception))
 
     def test_a_failure_message_shows_windows_re_reads(self):
-        case = offline_case(FakeEar(gain_step=0.0))
+        case = offline_case(FakeEar(windows_step=0.0, gain_step=-0.5, still=True))
         case.observer.lines.append(line("read", e2e.clock(), -8.0, 0.59))
         with self.assertRaises(AssertionError) as caught:
-            case.assert_the_return_keeps_heard_steady(seconds=5)
+            self.check(case.ear, case)
         self.assertIn("Windows' events and re-reads since the case began: [{'kind': 'read', ", str(caught.exception))
 
-    def test_a_check_that_starts_inside_a_planned_dip_passes(self):
-        # From below, as the volume owner steps (#285): the gain 0.5 dB down first and Windows up 300 ms later; the
-        # check begins inside the first dip, and one sample there would have made every later step 'louder'.
-        self.check(FakeEar(windows_step=+0.5, gain_step=-0.5, lag=-0.3, first_at=0.2))
-
-    def test_the_return_starts_after_a_step_period_of_sound(self):
-        ear = FakeEar()
+    def test_the_check_starts_after_a_period_of_sound(self):
+        ear = FakeEar(windows_step=0.0, gain_step=0.0, still=True)
         case = offline_case(ear)
         case.sounding_at = e2e.clock() - 0.5
-        case.assert_the_return_keeps_heard_steady(seconds=5)
+        self.check(ear, case)
         self.assertTrue(1.4 < ear.waits[0] <= 1.5, ear.waits)
 
-    def test_a_return_in_which_nothing_is_heard_fails(self):
+    def test_a_check_in_which_nothing_is_heard_fails(self):
         with self.assertRaises(AssertionError) as caught:
-            self.check(FakeEar(silent_after=0.5))
+            self.check(FakeEar(windows_step=0.0, gain_step=0.0, still=True, silent_after=0.5))
         self.assertIn("what was heard is known for only", str(caught.exception))
 
 
@@ -669,11 +701,11 @@ class LateCallback(unittest.TestCase):
             offline_tear_down(case.ear, case=case)
         self.assert_late(case, caught, "whole case")
 
-    def test_the_return(self):
-        case = offline_case(LateEar())
+    def test_the_steady_check(self):
+        case = offline_case(LateEar(still=True))
         with self.assertRaises(AssertionError) as caught:
-            case.assert_the_return_keeps_heard_steady(seconds=5)
-        self.assert_late(case, caught, "return")
+            case.assert_windows_stays_and_only_the_drain_is_heard(seconds=5)
+        self.assert_late(case, caught, "steady")
 
     def test_after_the_silence(self):
         case = offline_case(LateEar(), SILENCE_CASE)
@@ -863,7 +895,7 @@ class SlowPage:
 
 
 class TimedPresses(unittest.TestCase):
-    """The keys tell a tap from a hold by how long the key stays down (a hold from 0.5 s on, keys.py LOWER_AFTER_MS),
+    """The keys tell a tap from a long press by how long the key stays down (no tap from 0.5 s on, keys.py TAP_MAX_MS),
     so no read of the page goes inside a short timed key press, where one slow read would stretch it."""
 
     def test_a_short_hold_lasts_what_it_says_although_a_read_is_slow(self):
@@ -980,15 +1012,15 @@ class OwnerLead(unittest.TestCase):
 def old_keys(keys=None):
     """Whether desktop/windows/hotkeys/keys.py (or the module `keys`) is still the keys from before #286: they press
     Windows' Volume keys for the flyout after a tap (keybd_event) and start a hold at 300 ms. Cases b, c, h1 and h2
-    fail only with them. The hold's start is the module's own LOWER_AFTER_MS, imported as tests/desktop/test_keys.py
-    imports it, so a harmless rewrite of keys.py's constants keeps the answer (the review of #283: a regex on the source
+    fail only with them. The end of a tap is the module's own TAP_MAX_MS (LOWER_AFTER_MS, the hold's start, before
+    #443), imported as tests/desktop/test_keys.py imports it, so a harmless rewrite of keys.py's constants keeps the answer (the review of #283: a regex on the source
     took the first number after the first '=' on that line, and a reordered or parenthesised tuple, a named constant
     or 1_000 read as the old keys)."""
     if keys is None:
         from desktop.windows.hotkeys import keys
-    lower_after = getattr(keys, "LOWER_AFTER_MS", None)
+    tap_max = getattr(keys, "TAP_MAX_MS", getattr(keys, "LOWER_AFTER_MS", None))
     return ("keybd_event" in Path(keys.__file__).read_text(encoding="utf-8")
-            or not isinstance(lower_after, int) or lower_after < 500)
+            or not isinstance(tap_max, int) or tap_max < 500)
 
 
 class OldKeys(unittest.TestCase):
@@ -1007,6 +1039,7 @@ class OldKeys(unittest.TestCase):
 
     def test_a_harmless_rewrite_of_the_constants_keeps_the_keys_new(self):
         for name, text in {
+                "as #443 writes it": "TAP_MAX_MS = 500\n",
                 "as #286 writes them": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 500, 75, 2\n",
                 "reordered": "LOWER_EVERY_MS, LOWER_AFTER_MS, LOWER_STEP = 75, 500, 2\n",
                 "parenthesised": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = (500, 75, 2)\n",
@@ -1021,7 +1054,8 @@ class OldKeys(unittest.TestCase):
                 "a hold from 300 ms": "LOWER_AFTER_MS, LOWER_EVERY_MS, LOWER_STEP = 300, 75, 2\n",
                 "the flyout's presses": "LOWER_AFTER_MS = 500\n\n\ndef flyout(user32):\n"
                                         "    user32.keybd_event(0xAF, 0, 0, 0)\n",
-                "no hold start": "LOWER_EVERY_MS, LOWER_STEP = 75, 2\n"}.items():
+                "no hold start": "LOWER_EVERY_MS, LOWER_STEP = 75, 2\n",
+                "a tap of 300 ms at most": "TAP_MAX_MS = 300\n"}.items():
             with self.subTest(name):
                 self.assertTrue(old_keys(self.keys(text)))
 
@@ -1036,14 +1070,14 @@ class KnownMarks(unittest.TestCase):
     and since #286 the volume key only sends commands and a hold starts at 500 ms, which fixes what the old keys broke
     (b, c, h1, h2). Each rule's words stay in its case's own assertion, so a mark that comes back can name them."""
 
-    CASES = {"a2": "A2_RULE", "b": "B_RULE", "c": "C_RULE", "d2": "D2_RULE", "e": "E_RULE", "h1": "H1_RULE",
-             "h2": "H2_RULE"}
+    CASES = {"a2": "A2_RULE", "b": "B_RULE", "c": "C_RULE", "d2": "D2_RULE", "e": "E_RULE", "f1": "F_RULE",
+             "g": "G_RULE", "h1": "H1_RULE", "h2": "H2_RULE"}
 
     def test_no_case_carries_a_mark(self):
         # The tree has what every mark waited for: the volume owner (#285) and the keys that only send commands (#286).
         self.assertEqual((no_volume_owner(), old_keys()), (False, False),
                          "(no_volume_owner(), old_keys()): the tree must have volume/owner.py (#285), and keys.py "
-                         "without keybd_event and with LOWER_AFTER_MS of 500 or more (#286), or a case would need its "
+                         "without keybd_event and with TAP_MAX_MS of 500 or more (#286, #443), or a case would need its "
                          "live.known mark back")
         cases_ = {name: method for name, method in vars(cases.VolumeRules).items() if name.startswith("test_")}
         self.assertTrue(cases_)
@@ -1511,13 +1545,13 @@ class Browser(unittest.TestCase):
         timeline = e2e.Timeline("tests.exe.test_volume_e2e_live.VolumeRules.test_f1")
         timeline.note("start")
         timeline.note("page", served_ms=12, navigated_ms=11500, held_by="worker", failed="the browser opened ...")
-        for what in ("ready", "return", "level", "whole case"):
+        for what in ("ready", "steady", "level", "whole case"):
             timeline.note(what)
         with tempfile.TemporaryDirectory() as folder:
             timeline.save(Path(folder) / "e2e.log")
             lines = (Path(folder) / "e2e.log").read_text(encoding="utf-8").splitlines()
         shown = [json.loads(text).get("what", "case") for text in lines if re.search(pattern, text)]
-        self.assertEqual(shown, ["case", "page", "return", "whole case"])
+        self.assertEqual(shown, ["case", "page", "steady", "whole case"])
 
 
 class FakeConnection:

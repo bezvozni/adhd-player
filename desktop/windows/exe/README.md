@@ -113,6 +113,15 @@ resizable window, so dragging the bar snaps to screen edges, Win+arrows work, an
 makes a 400 px wide full-height column at the right edge of the screen, like a compact desktop music player; pressed
 again it returns. The first launch opens docked; later launches reopen where the window was left.
 
+`VolumeStrip.cs` draws the volume at the bottom of the window (#425): the page does not, because the shell tells it
+before its scripts run (`ADHD_NATIVE_VOLUME`). Two lines, each with its label and value: «система», the Windows volume,
+the most the player can play; «слышно», what is really heard with the player's own gain; a light tick across both for
+the listener's own level and a dot at the 50 % Windows returns to. Every mark is on the Windows slider's axis (34.32 dB
+a decade). It reads only `GET /api/volume/state` and never writes. The title bar and the strip are the exe's own parts:
+both sit on the exe's background with a seam line where they meet the page, so the web part is what lies between.
+With a worker that has no volume owner (older than the owner thread) the strip stays blank and the page, told by the
+shell, draws none either: the exe and the worker ship from the same commit, so this happens only with a hand-mixed pair.
+
 ## What a different exe writes into `player\`
 
 The folder has two writers: the exe (its payload holds the player files of the commit it was built from) and the
@@ -153,6 +162,22 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
   the server) and wins until the moment of the swap. A cancelled release is not downloaded again by the automatic
   update, also after a restart (`state/exe-cancelled.txt`), only by "Обновить exe сейчас" or when a newer one comes
   out. Quitting the player cancels the download too, so no new window opens after "Выход".
+- **«Агрессивные обновления»** (off by default, #444): every update applies as soon as it is out, mid-track too. The
+  worker checks `main` every minute and applies page and worker changes at once (`updates.py`, rule U25 in
+  `updater/rules.py`); the exe asks Releases every minute and swaps to a new `exe-<commit>` at once, whatever the exe
+  setting says. A cancelled release stays cancelled.
+- **Without «Агрессивные обновления»** (#485) the exe updates itself quietly, whatever the exe setting says: a new
+  release is downloaded and checked while the player runs (`SelfUpdate.Stage`, the same checked download) and kept as
+  `player\cache\exe-staged.bin` with a note of its tag, size, digest and publish time (`exe-staged.txt`). It takes the
+  exe's place when the listener quits ("Выход"), so the next start is the new exe, or, when the player was not quit (a
+  shutdown), at the next start before anything opens. The swap checks the file against its note again and takes only
+  a release published after the running exe was built; anything else is deleted. The menu then says "Новый exe скачан:
+  встанет при выходе или при следующем запуске"; the title bar and the tray say nothing of a quiet download or a staged
+  release. The music is never cut for it. (The exe setting's swap between tracks waits for the worker to report
+  track boundaries again, #330 stage 4; today it never fires.)
+
+Above the settings the menu shows the versions: the commit the interface and the worker run, each with the time it
+began (the worker's `versions` in `/api/update`; an older worker shows none), and the exe's own release.
 
 ## Flags
 

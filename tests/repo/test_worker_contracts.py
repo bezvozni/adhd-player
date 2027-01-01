@@ -125,6 +125,7 @@ EXE_CALLS = {
     "POST /api/drive-login": "the tray's Google Drive sign-in (Shell.cs)",
     "POST /api/youtube-login": "the tray's YouTube Music sign-in through Firefox (Shell.cs)",
     "POST /api/ffmpeg": "the tray's ffmpeg choice (Shell.cs)",
+    "GET /api/volume/state": "the volume strip at the bottom of the window, a long poll (VolumeStrip.cs, #425)",
 }
 
 # The keys the exe reads from the answer of each GET route; like EXE_CALLS, an entry outlives its last reader in this
@@ -134,11 +135,12 @@ EXE_READS = {
     "/api/accounts": {"drive", "youtube", "firefox", "ffmpeg", "ffmpeg_version", "ffmpeg_source", "cpu", "cpu_peak",
                       "ram_mib"},
     "/api/update": {"mode", "current", "latest", "behind", "subjects", "restart", "waiting", "error", "busy",
-                    "boundary_at", "settings"},
+                    "boundary_at", "settings", "versions"},
+    "/api/volume/state": {"token", "windowsPct", "windowsDb", "gainDb", "levelDb", "muted"},
 }
 # The keys of "settings" in the /api/update answer that the exe shows as menu checks and sends back in
 # POST /api/update {"settings": {...}}; the worker keeps only the keys it knows (updates.save_settings).
-EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe"}
+EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe", "aggressive"}
 
 # Where the exe sources read each answer: (one file or None for every exe file, the pattern of a key read). Any
 # method of Accounts or of the update feed called with one string literal counts as a read, except the ones that send
@@ -151,6 +153,8 @@ EXE_READERS = {
     "/api/update": [(None, r'\b[Ff]eed\s*\.\s*(?!Send\b|Setting\b)\w+\(\s*"(\w+)"\s*\)'),
                     (EXE + "Frame.cs", r'\bState\s*\.\s*TryGetValue\(\s*"(\w+)"'),
                     (EXE + "Frame.cs", r'\bState\s*\[\s*"(\w+)"\s*\]')],
+    "/api/volume/state": [(EXE + "VolumeStrip.cs", r'\b(?:Num|Flag)\(\s*state\s*,\s*"(\w+)"\s*\)'),
+                          (EXE + "VolumeStrip.cs", r'\bstate\s*\.\s*TryGetValue\(\s*"(\w+)"')],
 }
 SETTINGS_READERS = [r'\b[Ff]eed\s*\.\s*Setting\(\s*"(\w+)"\s*\)', r'\bAddSetting\([^;]*?,\s*"(\w+)"\s*\)\s*;']
 
@@ -190,7 +194,7 @@ COMMANDS = {
 # The production files that send page commands, and which. keys.py posts {"cmd": ...} to /api/cmd, which the worker
 # hands to the active page (server.post_cmd); page_bus puts "yield" into the other pages' queues itself.
 COMMAND_SENDERS = {
-    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup", "voldown", "volcancel"},
+    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup"},
     "page_bus.py": {"yield"},
     "volume/owner.py": {"volup"},
 }
@@ -199,11 +203,12 @@ COMMAND_KEY = "cmd"
 
 # The volume key's commands. server.post_cmd hands each command in volume/owner.py's COMMANDS to the worker's volume
 # owner while one runs; the rest go to the page. Only volup is also the page's (COMMANDS): with no owner (an older
-# worker) the page raises, and the keys lower Windows themselves for a hold (dev/SPEC.md section 10).
+# worker) the page raises (dev/SPEC.md section 10). Since #443 the keys send no voldown or volcancel; the owner still
+# takes them, from a keys.py of an older install that still lowers on a hold.
 OWNER_COMMANDS = {
     "volup": "a tap of the volume key: louder",
-    "voldown": "a hold of the volume key, about every 90 ms: quieter",
-    "volcancel": "the end of a hold",
+    "voldown": "a hold of the volume key, about every 90 ms: quieter (an older keys.py only, #443)",
+    "volcancel": "the end of a hold (an older keys.py only, #443)",
 }
 OWNER_MODULE = "volume.owner"
 # The keys of the POST /api/cmd answer that keys.py reads, found by KEYS_READER: the worker or its volume owner must
@@ -216,7 +221,7 @@ KEYS_READS = {
     "error": "what went wrong: no page open (409), a bad command (400), a busy owner (503)",
     "volume": '"owner": the volume owner answered, so a hold is the owner\'s to lower',
     "said": "what the owner did with a volume command; the keys' corner label comes from it",
-    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel",
+    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel (read by an older keys.py, #443)",
 }
 KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*(?:\.\s*get\(\s*|\[\s*)["\'](\w+)["\']'
 KEYS = "desktop/windows/hotkeys/keys.py"
@@ -646,6 +651,24 @@ def update_answer():
     return {key: last[key] for key in shared}
 
 
+def volume_state_answer():
+    """The keys of every GET /api/volume/state answer: the volume owner's snapshot (volume/owner.py
+    VolumeOwner._publish), its dict literal `snap` and the keys it sets on it afterwards (snap['token'])."""
+    import ast
+    tree = ast.parse((ROOT / "volume" / "owner.py").read_text(encoding="utf-8"))
+    publish = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_publish")
+    keys = set()
+    for node in ast.walk(publish):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "snap" for t in node.targets) \
+                and isinstance(node.value, ast.Dict):
+            keys |= {k.value for k in node.value.keys if isinstance(k, ast.Constant)}
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
+                                                and t.value.id == "snap" and isinstance(t.slice, ast.Constant)
+                                                for t in node.targets):
+            keys |= {t.slice.value for t in node.targets if isinstance(t, ast.Subscript)}
+    return keys
+
+
 def answer_keys(route, routes, lambdas=None, seen=None, followed=()):
     """(keys, problem or None) of the answer of a GET route, read from the function that answers it (routes:
     served_routes()), followed through a handler that only forwards another function's answer. lambdas
@@ -666,6 +689,8 @@ def answer_keys(route, routes, lambdas=None, seen=None, followed=()):
     answer = seen or routes[f"GET {route}"]
     if answer == "updates.status":
         return set(update_answer()), None
+    if answer == "server.get_volume_state":     # forwards the volume owner's snapshot (owner.wait_state)
+        return volume_state_answer(), None
     path, function = function_node(answer)
     if function is None:
         return set(), unresolved(f"GET {route}", answer, path)

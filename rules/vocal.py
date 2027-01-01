@@ -14,7 +14,9 @@ Signals (weights on a 0.2 baseline = "unknown"):
   − instrumental-genre words in the title (techno, dnb, phonk, synthwave, OST, beat…) −0.05
 Distracting = score ≥ OUT.
 """
+import json
 import re
+import sqlite3
 
 import music
 import voice_audio
@@ -94,3 +96,83 @@ def from_facts(f):
         score += w
         ev.append(f"{why} ({w:+.2f})")
     return Assessment(clamp(score), ev)
+
+
+# ---------------- vocals in the live picks (issue #447) ----------------
+# The live selection (retention.pick_by_source) ranks the Drive archive, which assess() above rarely reaches (it
+# runs while no page is open and only after the modernity rule passes). These parts work from cheap evidence alone:
+# the title and the length of the lyrics YouTube Music has (tracks.lyrics_chars), filled slowly in the background by
+# the worker (label(); recently played tracks first, then the recordings held locally). The pick itself never goes to
+# the network: it reads what is stored (known()).
+KEEP_ARTIST_MEAN = 0.5   # an artist the listener held this well (mean reward of their plays) keeps their vocal tracks
+
+
+def quick_score(title, lyrics_chars, verdict=None, vocal_score=None):
+    """0..1 like assess(), from stored evidence only; None when nothing is known yet. A stored assess() score already
+    weighs the title; otherwise the lyrics length and the title signs below are weighed as assess() weighs them."""
+    title = title or ""
+    feat, instrumental = bool(titles.FEAT.search(title)), bool(INSTR_TITLE.search(title))
+    if vocal_score is not None:
+        score = float(vocal_score)
+    elif lyrics_chars is not None or feat or instrumental or verdict == "vocal":
+        n = None if lyrics_chars is None else int(lyrics_chars)
+        score = 0.2 if n is None else 0.9 if n >= 300 else 0.5 if n >= 60 else 0.35 if n > 0 else 0.1
+        score += (0.6 if feat else 0.0) - (0.5 if instrumental else 0.0)
+    else:
+        return None
+    if verdict == "vocal":   # heard in the audio, or tagged by the listener
+        score = max(score, 0.8)
+    return clamp(score)
+
+
+def known(con, ids):
+    """{videoId: score} for the ids whose vocals are known from stored evidence. One keyed statement answered as one
+    row: Python's sqlite3 gives up the GIL for every row it fetches, so a row per track held music._lock long (#292)."""
+    ids = [v for v in dict.fromkeys(ids) if v]
+    if not ids:
+        return {}
+    found = con.execute("select json_group_array(json_array(videoId, title, lyrics_chars, verdict, vocal_score)) "
+                        "from tracks where videoId in (select value from json_each(?))", (json.dumps(ids),)).fetchone()[0]
+    out = {}
+    for vid, *facts in json.loads(found or "[]"):
+        score = quick_score(*facts)
+        if score is not None:
+            out[vid] = score
+    return out
+
+
+def sung(score):
+    """Distracting vocals by the module's long-standing threshold."""
+    return score is not None and score >= OUT
+
+
+def unlabelled(con, ids, limit=None):
+    """The ids, in the order given, whose lyrics length is not stored yet (YouTube ids only; others have no lyrics
+    page there). One statement answered as one row."""
+    ids = [v for v in dict.fromkeys(ids) if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{11}", v)]
+    if not ids:
+        return []
+    done = set(json.loads(con.execute(
+        "select json_group_array(videoId) from tracks where lyrics_chars is not null "
+        "and videoId in (select value from json_each(?))", (json.dumps(ids),)).fetchone()[0] or "[]"))
+    todo = [v for v in ids if v not in done]
+    return todo if limit is None else todo[:limit]
+
+
+def label(con, vid, lyrics=None):
+    """Ask YouTube Music for this track's lyrics length once and store it; returns the stored length. A track the
+    database has no row for gets one with the title and artists the player knows, so later writers keep them."""
+    n = int((lyrics or evidence.lyrics_chars)(vid))
+    with music._lock:
+        if not con.execute("update tracks set lyrics_chars=? where videoId=?", (n, vid)).rowcount:
+            row = None
+            for table in ("local_audio", "plays"):
+                try:
+                    row = row or con.execute(f"select title, artists from {table} where videoId=? limit 1",
+                                             (vid,)).fetchone()
+                except sqlite3.OperationalError:   # a database without that table yet
+                    pass
+            con.execute("insert or ignore into tracks(videoId,title,artists,lyrics_chars) values(?,?,?,?)",
+                        (vid, *(row or (None, None)), n))
+        con.commit()
+    return n

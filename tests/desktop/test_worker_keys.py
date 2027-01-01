@@ -29,7 +29,7 @@ class WorkerKeysWatchTests(unittest.TestCase):
         with patch.object(worker, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: clock[0])), \
                 patch.object(worker, "_prepare_process"), patch.object(worker, "_prepare_database"), \
                 patch.object(worker, "_start_background_jobs"), patch.object(worker, "_upkeep_pass"), \
-                patch.object(worker, "_thread"), patch.object(updates, "watch"), \
+                patch.object(worker, "_thread"), patch.object(updates, "watch"), patch.object(updates, "serving"), \
                 patch.object(desktop, "single_instance", return_value=Mock()), \
                 patch.object(desktop, "keys_code_time", side_effect=lambda: code_time(clock[0])), \
                 patch.object(desktop, "ensure_hotkeys", side_effect=lambda log: checks.append(clock[0])), \

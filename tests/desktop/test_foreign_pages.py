@@ -191,7 +191,8 @@ class PlayerCallers(LocalApi):
         # keys.py and tests/exe/live.py use urllib, the exe's tray and title bar use WebClient: Host and nothing else.
         plain = {"Content-Type": "application/json"}
         self.assertEqual(self.ask("POST", "/api/cmd", plain, SKIP)[0], 200)
-        page_bus.send.assert_called_once_with("next")
+        page_bus.send.assert_called_once()
+        self.assertEqual(page_bus.send.call_args.args[0], "next")
         status, text = self.ask("POST", "/api/update", plain, json.dumps({"action": "apply"}))
         self.assertEqual((status, json.loads(text)), (200, {"applied": True}))
         self.assertEqual(self.ask("GET", "/api/feedback")[0], 200)

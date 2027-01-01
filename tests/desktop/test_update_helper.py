@@ -128,10 +128,22 @@ class RestartHelper(unittest.TestCase):
         proc.wait(timeout=10)
         self.assertGreaterEqual(started["at"], json.loads(notes.read_text())["gone"])
 
+    def history(self):
+        path = self.root / "cache" / "update" / "history.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
     def test_the_helper_keeps_its_own_log(self):
         self.helper()
         self.started()
         self.assertIn("restart: started the worker (try 1)", self.log())
+
+    def test_the_helper_records_its_result_in_the_history(self):
+        # #401: the update's history says whether the helper brought a worker back. The stand-in music.py exits
+        # cleanly with no worker lock held, so this helper reports that it started none.
+        self.assertEqual(self.short_helper("4242")["returned"], False)
+        line = self.history()[-1]
+        self.assertEqual((line["event"], line["ok"], line["old_pid"]), ("helper", False, "4242"))
+        self.assertGreaterEqual(line["took"], 0)
 
     def test_the_helper_never_imports_music(self):
         # Loading the player in the helper could fail on the very update it applies, and leave no worker.

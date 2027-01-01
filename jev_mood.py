@@ -4,13 +4,13 @@ from contextlib import closing
 import json
 import math
 import os
-from pathlib import Path
 import sqlite3
 import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import player_paths
 import catalog
 import intro
 import play_queue
@@ -20,7 +20,7 @@ MODEL = 'jev-1.14.0'
 RECIPE = 'mood-v2:' + MODEL
 AUDIO_RECIPE = RECIPE + ':acoustic'
 ENDPOINT = 'https://api.typesafe.ai/v1/systemone'
-CONSENT = Path(__file__).resolve().parent / 'auth' / 'jev.enabled'
+CONSENT = player_paths.ROOT / 'auth' / 'jev.enabled'
 WAKE = threading.Event()
 MOODS = {
     'calm': 'Explicitly gentle, downtempo, soothing or meditative music.',

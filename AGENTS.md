@@ -272,7 +272,9 @@ command is refused, because the repository is public; they write M-numbered card
 - On 2026-12-15 the owner allowed cloud sessions to merge their own PRs once a fresh review has passed and every check
   is green, without asking each time (recorded in #234 `## Отклонения`). A PC agent merges only on the owner's yes for
   that PR. Ask first anyway before a merge that changes the exe shell or the worker in a big way.
-- `main` has no branch protection, so GitHub enforces neither review nor green checks: the merging agent checks both.
+- `main` requires the checks `Playback guard`, `Python unittests`, `Player page contracts (node)` and Visual `Report`
+  to pass (the owner's choice of 2026-12-31, #434); GitHub enforces no review, so the merging agent checks the review
+  and the other checks.
 
 ### A merge to `main` reaches the owner's live player
 
@@ -280,17 +282,24 @@ command is refused, because the repository is public; they write M-numbered card
   itself. [updates.py](updates.py) checks `main` every 10 minutes (`EVERY`); in a git checkout it fast-forwards, and
   in the exe's folder it needs a read-only token (`github-token.txt`; without one nothing updates, #176).
 - It looks at everything between the player's commit and `main` at once. When none of it needs a worker restart
-  (`needs_restart()`: `player.html`, `ui/`, `app/`, docs, `dev/`, tests, `.github`, `experiments/`, this file),
-  `auto_web`, on by default, applies it and the open page swaps itself in place. Once any pending commit needs a
-  restart (worker Python, `.json`/`.txt`, `rules/`, `sources/`, `platforms/`, `desktop/`), nothing applies by itself,
-  later page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a
-  quiet minute, never at a track change (#368). `auto_core` and `auto_exe` are off by default; the owner turned all
-  three on (2026-12-31), and the owner's own settings live on the PC.
-- A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
-  comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Running exes swap to it
-  only from the tray's manual exe update until the exe batch of #330: the automatic swap waited for track boundaries,
-  which the worker no longer reports (#368). Hand-made `exe-v*` releases use `--latest=false`, and the exe
-  ignores them.
+  (`classify()`: `player.html`, `ui/`, `app/`, `*.md`, `docs/`, `dev/`, tests, `.github`, `experiments/`, the exe's
+  sources under `desktop/windows/exe/`), `auto_web`, on by default, applies it and the open page swaps itself in place.
+  Once any pending commit needs a restart (any other file, an unknown kind included), nothing applies by itself, later
+  page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a quiet
+  minute, never at a track change (#368). With the tray's «Агрессивные обновления» on (`aggressive`, #444, rule U25),
+  main is checked every minute and every update applies at once, a worker restart mid-track included; a restart that
+  failed keeps its back-off. From the first write of an update that needs a restart, the old worker serves the page, its
+  blocks, the `app/` files (the video frame included) and their versions as they were before it
+  (`updates.page_snapshot`, #455), so neither the open page nor a reload or a new window gets the new interface before
+  the new worker serves it; a page-only update written meanwhile waits for that restart too. `auto_core` and `auto_exe`
+  are off by default; the owner turned all three on (2026-12-31), and the owner's own settings live on the PC.
+- A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a comment
+  included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Without «Агрессивные обновления» a
+  running exe downloads and checks it quietly and swaps it in when the listener quits, or at the next start before
+  anything opens, so the music is never cut for it (#485, `SelfUpdate.Stage`/`SwapStaged`). With the tray's «Агрессивные
+  обновления» on, the exe asks Releases every minute and swaps to a new release at once, mid-track too (#444); a swap
+  that failed waits 10 minutes before it is tried again by itself, and a cancelled release stays cancelled. Hand-made
+  `exe-v*` releases use `--latest=false`, and the exe ignores them.
 - So merge only reviewed, green PRs, and merge them in bursts so the player updates rarely. In a burst most Visual
   and Windows exe runs on `main` show "cancelled"; read the run of the last commit.
 
@@ -330,13 +339,14 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 
 | Check on a PR | Workflow | Runs on |
 |---|---|---|
-| Python unittests, Player page contracts (node) | `tests.yml` | every PR, push to `main` |
+| Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
+| Playback guard (#434: start, skips and stalls in real Chromium against a worker as slow as the live one) | `playback.yml` | every PR, push to `main`, manual |
 | States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
 | build | `windows-exe.yml` | PRs touching `desktop/**`, root `*.py`, `player.html`, `app/**`, `sources/**`, `platforms/**`, `rules/**`, the workflow itself or `tests/desktop/test_exe_*.py` (not `ui/`); every push to `main`; `exe-v*` tags; manual |
-| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
+| The exe on Windows, Findings | `exe-live.yml` | PRs and pushes to `main` touching `desktop/**`, `server.py`, `page_bus.py`, `volume_events.py`, `worker.py`, `updates.py`, `volume/**`, `player.html`, `tests/exe/**`, `.github/workflows/exe-live.yml`; 4 times a day; manual |
 | wpf-volume-scale (the native volume scale prototype, #352) | `native-ui-prototype.yml` | PRs touching `experiments/2026-12-native-desktop-ui/**` or the workflow itself; manual |
 | (records baselines) | `visual-baselines.yml` | the `visual:update` label, branches of this repository only |
 
@@ -345,7 +355,8 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 - **Visual** ([tests/visual/README.md](tests/visual/README.md), ADR-0006): scheduled runs take new random walks per
   window. A failed scheduled or `main` run opens issues labelled `visual-finding` and `agent-ready`
   (`tests/visual/support/findings.mjs`). A known failing claim is marked `known: { '<claim>': <issue> }` in
-  `states.spec.mjs`.
+  `states.spec.mjs`. `layout.spec.mjs` measures how the window uses its room at many window sizes (empty area,
+  texts over texts, cut texts, #378); its known failures are `KNOWN` marks with their issues in that file.
 - **Exe live** ([tests/exe/README.md](tests/exe/README.md), ADR-0007): only on a CI Windows runner
   (`@live.ONLY_ON_CI`); on the owner's PC they would skip, pause or quieten the music. `tests/exe/findings.py` opens
   issues labelled `exe-finding` and `agent-ready`.
@@ -360,11 +371,22 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 
 Read the listed files before you change an area. A rule with a date is the owner's decision.
 
+- **Playback never breaks** (2026-12-31, the owner's foundation rule, #434). Whoever changes the code, and however
+  often, the music starts at once, a skip sounds at once and a playing track never stalls; the next thing that must
+  never break is the recommendations. Every change that can touch playback keeps the playback guard green
+  (`tests/visual/playback/guard.mjs`, check `Playback guard`), with the page contracts, the Python suite and Visual.
+  Never weaken a limit of the guard, skip it or mark it known to get a change in: fix the change instead, and ask
+  the owner if the limit itself seems wrong. dev/SPEC.md H10.
 - **Process and page.** dev/SPEC.md sections 1 and 12, `server.py`, `player.py`, `player.html`, `page_bus.py`. One
-  worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. Only the newest active page gets key commands.
+  worker serves 127.0.0.1:8791; `cache/worker.lock` keeps it single. The port, the lock, the player folder and the
+  database path live in `player_paths.py` (#337), which imports nothing from the player; the exe, `keys.py`,
+  `updates.py` and `desktop/__init__.py` keep copies of the address, because installed exes start or load them by
+  path, and `tests/repo/test_player_paths.py` fails when a copy differs, when a file of the player's Python writes
+  the port again, computes the folder from its own `__file__` or builds a `music.sqlite` path, or when a file started
+  by path loads `player_paths`. Only the newest active page gets key commands.
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
-  `import music` (`music.py` runs as `__main__`).
+  `import music` at its own load time (`music.py` runs as `__main__`; `tests/repo/test_music_load_imports.py`).
   `tests/repo/test_worker_contracts.py` pins every route with the function that answers it, the requests, answer keys,
   body keys and actions the exe relies on, the page's commands with who sends them, the volume key's commands that the
   volume owner takes, and the answer keys `keys.py` reads (#334, #348): moving a handler changes its `ROUTES` entry on
@@ -382,23 +404,26 @@ Read the listed files before you change an area. A rule with a date is the owner
   `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
   row, #113). Web plus Vite for live editing (2026-12-13).
+  No picture or video is ever drawn larger than its source, on a dense display either (the owner's standing rule,
+  2026-12-31, #408): take a sharper source, and when there is none, show it at its own size. `tests/visual/support/sharp.mjs`
+  judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
-  level (2026-12-04). Windows returns to `WINDOWS_HOME` = 50%. The worker's owner thread (`volume/owner.py`) is the
-  only writer of the Windows volume: the keys only send it commands, and lower Windows themselves only for a hold
-  that no owner takes (an older worker, no worker, or an owner without the Windows volume); the page applies the gain
-  it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer or a copy of
-  the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not into the
-  page or `keys.py`.
+  level (2026-12-04). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the Windows
+  volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise that
+  needs Windows and, for keys older than #443, a held key's step. The worker's owner thread (`volume/owner.py`) is the
+  only writer of the Windows volume: the keys only send it commands and never set Windows themselves (#443); the page
+  applies the gain it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer
+  or a copy of the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not
+  into the page or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl is volume (tap louder, hold quieter after 500 ms, 2026-12-30), right Ctrl skips (a quick second tap restores
-  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` about every
-  90 ms, and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its
-  corner label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
-  `"volume": "owner"` (an older worker, or a volume owner without the Windows volume) or nothing listens does a hold
-  lower Windows itself, never after a mere timeout. Another key, a mouse button or the wheel while the volume key is
-  down, or a key or a mouse button already held as it goes down, cancels the tap and stops a hold; what the hold
-  lowered stays. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
+  Ctrl is volume and only adds (a tap is louder; a press of 500 ms or longer does nothing, and the listener lowers
+  with the Windows volume, 2026-12-31, #443), right Ctrl skips (a quick second tap restores the previous track). The
+  volume key only sends `volup` to the worker and never presses the Windows volume keys or sets the Windows volume, so
+  Windows shows no flyout (#278); its corner label says what the worker answered (agents choose the wording,
+  2026-12-30). The worker still answers `voldown` and `volcancel` from keys older than #443. Another key, a mouse
+  button or the wheel while the volume key is down, or a key or a mouse button already held as it goes down, cancels
+  the tap. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
   (dev/SPEC.md section 10). A key whose release never came is forgotten (#261), a handed one also when it stops
   repeating. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name
   "Alt+X" lives on in the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
@@ -407,7 +432,14 @@ Read the listed files before you change an area. A rule with a date is the owner
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
   PC (2026-12-07). The shell is C# 5, built by Windows' `csc.exe`. CI fails an exe over 5 MB. Packages change through
   `desktop/windows/exe/runtime-requirements.txt` and `python desktop/windows/exe/build.py --lock`. Every non-page
-  control lives in the tray menu (2026-12-08).
+  control lives in the tray menu (2026-12-08). The exe draws the volume strip itself (`VolumeStrip.cs`, 2026-12-31,
+  #425: no volume drawn by the web, and the window shows where the web part ends): the shell tells the page before
+  its scripts run, and only then does the page hide its own strip, so an older exe and a browser keep the page's.
+  One module owns every update (2026-12-31, #330, ADR-0011, Proposed): its rules are pure functions in
+  `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and a mutation gate. Put a new
+  update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change to a moment goes into both,
+  and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
+  worker starts (`updater/boot.py`, #435).
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
@@ -423,6 +455,20 @@ Read the listed files before you change an area. A rule with a date is the owner
   `sources/` without a schedule until the owner decides (#171).
 - **Selection and recommendations.** `player.py` `selection_mode()`, `retention.py` `pick_by_source`, `play_queue.py`,
   [experiments/2026-12-recommendations/README.md](experiments/2026-12-recommendations/README.md), `selection/bench.py`.
+  Playback must never break, and right after it recommendations must never break, whoever edits the code later
+  (2026-12-31): a change here comes with a test that fails when the picks regress. New recordings reach the picks only
+  through the archive (`recommendation_archive.py`); when none arrived for a day while recordings wait, the window's
+  Drive row and `worker.log` say so (`stall()`, #430), because a silent three-week stall once made the picks stale.
+  The listener skips tracks with vocals (2026-12-31, #447): `pick_by_source` puts a track whose vocals are known from
+  stored evidence (`rules/vocal.known`) after all the others and marks it `vocal_last`, which keeps it out of the
+  queue's high/low alternation (`play_queue.stake_key`); an artist the listener holds well keeps their sung tracks.
+  Nothing is dropped, so a song still plays when nothing else is ready, and it is no score penalty, which the low
+  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`:
+  recent plays, then the downloaded copies, then the whole playable archive a chunk at a time, #474). A
+  pick never asks the network, and a broken vocal record never stops it.
+  The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
+  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
+  The timeline is a bar chart of fixed height whose top is always the tallest visible bar (the owner, 2027-01-01, #483).
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
@@ -439,7 +485,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   number after the highest in docs/adr/; 0004 is kept free, probably for the unpublished #66 work (see #66). Every
   production Python file has a module in the module map, `tests/repo/module_map.py` (the plan in #14, 2026-12-31):
   `tests/repo/test_module_boundaries.py` fails on a new file without one, on an import between modules that the map
-  does not allow, and when a listed crossing disappears (#335).
+  does not allow, and when a listed crossing disappears (#335). [ADR-0010](docs/adr/0010-module-map.md) says what each
+  of the 14 modules alone owns and the rules for moving code: files started by path stay put, a moved module leaves a
+  `sys.modules` stub at its old place, and the window-worker contract works both ways.
 - **Old numbers.** This repository was recreated clean on 2026-12-09. Issue and PR numbers in older text point to the
   deleted repository and collide with unrelated items here. M-numbers (M01, M54 ...) without an issue here are
   explained by the code comment, dev/SPEC.md and [docs/notes-2026.md](docs/notes-2026.md).

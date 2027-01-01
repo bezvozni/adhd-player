@@ -26,7 +26,7 @@ npx playwright test -g "queue is empty" --project=docked
 npx playwright show-report report    # pictures, differences, traces of the last run
 ```
 
-Every state runs in three windows: `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
+Every state runs in three windows (the layout measure below picks its own sizes): `wide` (1400×900, the timeline), `small` (1100×620) and `docked` (400×1040 on
 a 1920×1080 screen, where the page turns into the playlist). Each test attaches `<state>-facts.json`: what was
 heard, what the window showed and the verdict on every claim.
 
@@ -46,6 +46,11 @@ Without Linux at hand, put the label `visual:update` on the pull request: the `V
 the baselines on the pull request's branch, commits them there and runs the suite once more against them. Look at
 the new pictures in the diff before asking for review, the same as any other change. A commit made by a workflow
 starts no checks by itself; the workflow starts the `Visual` check for it.
+
+One claim is about sharpness (`support/sharp.mjs`, #408): no picture or video is drawn larger than its source. It
+counts the pixels of the screen, so a dense display needs twice as many, and judges a video by the stream that the
+stand-in for YouTube's player says it sends (`quality` of a video in `support/standin.mjs`). The size sweep below judges
+it too.
 
 ## When a claim does not hold
 
@@ -88,6 +93,44 @@ an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is 
 (`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
 not a step of the walks yet (issue #138; #79 and #92, which it would have reported, are fixed).
 
+## The window's layout
+
+The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty space,
+nothing laid over anything else and nothing cut off (#378). `layout.spec.mjs` opens six states (a track plays, the
+music video is large, the music video cannot play, the listener pauses, a long title, waiting for the first track)
+in a sweep of window sizes, each on a screen of its own, so both the timeline and the docked playlist are judged.
+Every state stands early in its track, before the current track's card starts to slide out, which drops its rows by
+design.
+`support/layout.mjs` measures in the page what can be seen and judges it:
+
+- **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
+  leaves margins leaves them empty), video, drawn shape or bar in it, with a 12 px margin around each, covers at most
+  `LIMITS.empty` (12%) of the window;
+- **no text lies over another text**;
+- **no text is cut off without an ellipsis** (a text that goes whole is not cut);
+- **the page fits the window**;
+- **a video shows no black bars**: a playing video's frame leaves at most 2% of its screen uncovered (#376). Bars
+  inside a video's own picture the page pushes out of the screen itself (#380); from outside the frame they cannot
+  be seen;
+- **no picture or video is drawn larger than its source** (`support/sharp.mjs`, #408), judged here too. Three fixed
+  sizes stand on dense screens (1920×1040 and 400×1040 at 2×, 1280×720 at 1.5×), drawn sizes draw a density, and
+  the state "the music video cannot play" (the stand-in's video answers error 150, `fails`) keeps a screen's still in
+  place of its video (#407, #416). A mark's `fixed` names its sizes as they are written, with screen and density.
+
+```
+npx playwright test layout                                      # the fixed sizes
+LAYOUT_SEED=7 LAYOUT_SIZES=4 npx playwright test layout         # and four sizes drawn from a seed
+npx playwright test layout -g "1100×620 on 1920×1080"           # one size
+npx playwright test layout -g "at 2×"                           # the dense screens
+```
+
+Every test leaves its measures as `layout.json` and a one-line score in the run's summary, and a failing one leaves
+a picture. A claim that fails today carries a mark in `KNOWN` with its issue: `when` tells that weak spot from the
+measured facts wherever it shows, so a drawn size that meets it files no second issue, and `fixed` names the fixed
+sizes and states where it shows today, where the test fails once the claim holds. So the fix removes the mark and
+tightens `LIMITS` where it can. A scheduled run adds six sizes drawn from its run number, and what they find
+becomes an issue like any finding.
+
 ## The page replaced in place
 
 `swap.spec.mjs` replaces the page code while requests of the old code are still on their way, with the real
@@ -116,6 +159,31 @@ gain, `standin.lead(false)` stops leading, `standin.setWindows(51)` moves the sy
 then plays its own stored gain and reports raises on `/api/volume-event` as before. `volume.spec.mjs` checks that the gain the owner publishes is the gain heard and
 reported, that a gain the owner does not lead with is not played, and that against an older worker the page plays its
 stored gain and draws the scale from `GET /api/volume`. It takes no pictures and runs in the wide window only.
+
+## The playback guard
+
+`playback/guard.mjs` (#434, dev/SPEC.md H10) is the owner's rule that playback never breaks, as a run. It is not a
+Playwright test: it serves the stand-in worker over real sockets on the stand-in's port, as slow as the live worker
+(one connection per request, `/api/next` 8-25 s, events 7-13 s, slow audio, Range answers capped at 1 MiB), plays
+synthetic Opus that ffmpeg makes at the start, and skips at random for three minutes per seed while the page is
+measured every 50 ms. It fails on a stall, a silence after the first start, a skip to a held file over 0.5 s, any
+skip over 2.5 s, a skip that never sounds, a first track more than 3 s after the worker named it, or an undo: every
+press carries the key's press time, as keys.py sends it, and sometimes two presses 0.8 s apart reach the page
+together and in the wrong order, as when the worker was slow; they are two skips, never a skip and an undo (#445).
+Once a run, a minute in, four presses come a second apart: before the worker's spares (#441) they used every option
+of its last answer and a skip waited for the worker's next one, 6-20 s. Every press after a track is named must end
+in a skip: a press that comes while a skip still waits for its track is kept and skips that track once it sounds
+(#479), and that skip is timed from when it is taken; before that the page dropped such a press, and the guard
+failed with a 10 s skip when the next press came. A skip is
+timed from its first press, also when two reach the page within one 50 ms look (more presses before it sounds join
+it), and it has sounded only when the page's current track
+advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. At the end
+of the random presses it skips to a short track and lets it play out, so every run measures a change of track at a
+natural end with the silence check, and it fails when no track ended by itself (#452; `ends` lists their recorded
+silences in ms). Each run prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
+`node playback/guard.mjs [minutes] [seed ...]` (needs ffmpeg); CI runs `node playback/guard.mjs 3 11 4` in
+`playback.yml`. On the page before #381, where a skip waited for the next file to arrive whole, it failed with a
+51 s skip.
 
 ## Findings
 

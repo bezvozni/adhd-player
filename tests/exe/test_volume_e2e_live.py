@@ -5,14 +5,15 @@ why it is built that way.
 
 The rules are the owner's: every automatic change is inaudible and the player is never louder than the listener's
 level (2026-12-04, dev/SPEC.md H3); the listener sets the level with the Windows volume, and a raise while the music
-plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a third of what is left and never
-sets it (2026-12-08); holding the key lowers Windows; Windows goes back to 50% unheard (dev/volume-flow.md). The
+plays never lowers it (2026-12-30, #104); a key tap raises toward the level by a third of what is left, never past
+it, and at the level raises the level itself toward Windows 100% at full gain (2026-12-08 and 2026-12-31, #354); holding the key lowers
+Windows; the player never moves Windows by itself (2026-12-31, #442, docs/adr/0013; dev/volume-flow.md). The
 numbers come from the design on #280.
 
 This file landed before the new volume module, so it ran against the page's own volume flow and the old keys first.
 Since #285 the worker's volume owner (volume/owner.py) reads and sets the Windows volume, and the page only plays the
 gain it publishes; the cases that the page's flow broke (a2, d2, e) lost their marks with it. Since #286 the volume
-key only sends commands to the worker and presses no Windows Volume key, and a hold starts at 500 ms; the cases that
+key only sends commands to the worker and presses no Windows Volume key, and a tap lasts up to 500 ms; the cases that
 the old keys broke (b, c, h1, h2) lost theirs with it, so no case is marked. A case that breaks on a known bug again
 can be marked with live.known, the issue whose change fixes it and the words of the rule it breaks: only a failure of
 that rule then counts as known, a broken precondition or harness is an error, and a marked case that passes fails
@@ -24,8 +25,9 @@ puts the keys file and the Windows volume back and closes its browser; the worke
 After every case, tearDown checks the whole case at every change of Windows and of the gain: what was heard never
 rose above the listener's level in force, except while the listener's own hand made it louder. A case waits with
 `wait`, which reads the page and the level four times a second, so the level in force is known at every moment. Only
-a short timed key press (`hold`, and h1's left Ctrl with the wheel) sleeps instead: the keys tell a tap from a hold
-by its length, and one slow read inside it would stretch it.
+a short timed key press (`hold`, and h1's left Ctrl with the wheel) sleeps instead: the keys tell a tap from a long
+press by its length, and one slow read inside it would stretch it. Since #443 a long press of the volume key does
+nothing (case g).
 """
 import math
 import os
@@ -38,7 +40,7 @@ SETTLE_S = 6.5          # a gesture settles 4 s after its last change, checked a
 EVENT_MARGIN_S = 0.03   # the test and the observer read one clock (e2e.clock); Windows calls the observer a moment late
 KNOWN_SHARE = 0.9       # what was heard must be known for this share of a checked span, or the check saw too little
 READ_IN_PRESS_S = 1.0   # a key press shorter than this is timed by a plain sleep, with no read of the page in it
-PRESS_HOLD_S = 0.5      # a press of the volume key this long is a hold (keys.py LOWER_AFTER_MS, the owner 2026-12-30)
+PRESS_HOLD_S = 0.5      # a press of the volume key this long is no tap (keys.py TAP_MAX_MS, the owner 2026-12-30)
 
 # The words of each rule that a case checks: the rule's assertion carries them, and no other assertion of its case
 # does, so a mark of live.known on its case would count only that failure as known.
@@ -47,6 +49,8 @@ B_RULE = "a tap that the gain alone could take moved the Windows volume"
 C_RULE = "at the top lowered the Windows volume"
 D2_RULE = "a raise by hand lowered the listener's level"
 E_RULE = "the music came back louder after a Windows raise in silence"
+F_RULE = "the player moved the Windows volume by itself"
+G_RULE = "holding the volume key changed the volume"
 H1_RULE = "left Ctrl with the mouse wheel lowered the Windows volume"
 H2_RULE = "a 0.4 s press of the volume key lowered the Windows volume"
 
@@ -292,16 +296,18 @@ class VolumeRules(unittest.TestCase):
 
     # After taps, a Windows change that comes back, 2 points up and back with the middle held a second so that any
     # reader sees it, leaves the level: its net is zero (R3 of #280: only a net raise of 0.5 dB or more, or a net
-    # lowering, sets it), and taps never set it (R5). The old keys made such a pair after every tap, a volume-up and a
+    # lowering, sets it), and taps under the level never set it (R5). Four taps from 12 dB under the level reach it
+    # (the fourth third would be under 1 dB, so it goes all the way); a fifth would raise the level (#354). The old keys made such a pair after every tap, a volume-up and a
     # volume-down press for Windows' flyout less than a millisecond apart, and the page's own flow before #285 took a
     # change it read between them for the listener's hand. The keys press no Windows key since #286, so the case
     # makes the change itself.
     @start(windows=50, gain=-12)
     def test_a2_after_taps_a_windows_change_that_comes_back_leaves_the_level(self):
         level = self.level()
-        for _ in range(5):
+        for _ in range(4):
             self.tap()
             self.wait(0.7)
+        self.assertAlmostEqual(self.level(), level, delta=0.05, msg="taps under the level moved it. " + self.why())
         begin = self.by_hand((52, 1.0), (50, 0))
         went = [e for e in self.observer.events(begin) if abs(e["scalar"] - 0.52) < 0.006]
         self.assertTrue(went and self.observer.wait_scalar(0.5, 2), "the change by hand did not reach Windows. "
@@ -310,6 +316,25 @@ class VolumeRules(unittest.TestCase):
         while e2e.clock() < end:
             self.assertAlmostEqual(self.level(), level, delta=0.05, msg=f"after taps, {A2_RULE}. " + self.why())
             self.wait(0.5)
+
+    # At the level a tap raises the level itself (the owner 2026-12-31, #354): a third of what is left up to Windows
+    # 100% at full gain, Windows for all of it here since the gain is already full, and what it made heard is the new
+    # level. That raise is the listener's own, so the whole-case check leaves the tap's moment out (`self.gestures`):
+    # the page's level reading comes up to a quarter second after Windows lands.
+    @start(windows=50)
+    def test_a3_a_tap_at_the_level_raises_the_level(self):
+        level, heard = self.level(), self.heard()
+        self.assertAlmostEqual(heard, level, delta=0.25, msg="the case needs to start at the level. " + self.why())
+        before = self.ear.windows()["scalar"]
+        down, up = self.tap()
+        self.gestures.append((down, up + 2.0))
+        self.wait(1.5)
+        raised, heard = self.level(), self.heard()
+        self.assertGreater(self.ear.windows()["scalar"], before + 0.01, "the tap did not raise Windows. " + self.why())
+        self.assertGreater(raised, level + 0.9, f"a tap at the level raised the level by {raised - level:.2f} dB, not "
+                           "a third of the way to the top. " + self.why())
+        self.assertAlmostEqual(heard, raised, delta=0.25, msg="what the tap made heard is not the new level. "
+                               + self.why())
 
     # ---- (b) and (c) a tap leaves Windows alone ----
 
@@ -326,8 +351,7 @@ class VolumeRules(unittest.TestCase):
 
     # At 100% Windows and full gain the music is at the level, so a tap raises nothing and lowers nothing (R5): no
     # Windows Volume key press, which at 100% left Windows at 98% with the old keys and set a lower level, and no level
-    # moved by the taps. The taps come within a few seconds of the first sound, before the first drain step gives the
-    # return to 50% room for a step of its own.
+    # moved by the taps.
     @start(windows=100)
     def test_c_at_full_windows_and_full_gain_taps_change_nothing(self):
         level, heard = self.level(), self.heard()
@@ -391,68 +415,67 @@ class VolumeRules(unittest.TestCase):
                          f"what was heard before. " + self.why())
         self.assertLessEqual(self.level(), level + 0.05, "a raise in silence set the listener's level. " + self.why())
 
-    # ---- (f) the return to 50% ----
+    # ---- (f) Windows stays where the listener left it ----
 
-    def assert_the_return_keeps_heard_steady(self, seconds=30):
-        """Windows walks toward 50% (0.5 dB every 2 s) while the gain makes up for every step, so that only the drain
-        is heard (R4 of #280), checked at every change of Windows and of the gain (e2e.return_problems): never louder
-        than where it started, and never quieter than that minus the drain for longer than a step's dip. Where it
-        started is what was heard for most of the step period before (e2e.steady_before), not one sample, which a
-        step's dip could catch. Fails as well when what was heard is not known for most of the return, or Windows did
-        not come 2 dB closer to 50%, since then there was nothing to check."""
+    def assert_windows_stays_and_only_the_drain_is_heard(self, rule=F_RULE, seconds=20):
+        """The player never moves the Windows volume by itself (the owner 2026-12-31, #442, docs/adr/0013): with Windows
+        far from 50% and the gain under 0 dB, nothing moves Windows while the music plays, and what is heard only
+        drains (R2), checked at every change of Windows and of the gain (e2e.steady_problems): never louder than where
+        it started, and never quieter than that minus the drain. Where it started is what was heard for most of the
+        PERIOD_S before (e2e.steady_before), not one sample. Fails as well when what was heard is not known for most
+        of the check, since then there was nothing to check."""
         self.heard()                                    # the page plays and Windows has been read
-        self.wait(self.sounding_at + e2e.STEP_S - e2e.clock())     # a step period of sound to start from
+        self.wait(self.sounding_at + e2e.PERIOD_S - e2e.clock())   # a stretch of sound to start from
         since = e2e.clock()
         windows = self.ear.windows()
-        first = e2e.steady_before(self.ear.segments(since - e2e.STEP_S, since), since)
-        self.assertIsNotNone(first, "what was heard is not known for most of the step period before the return "
-                             "check. " + self.why())
-        end = since + seconds
-        while e2e.clock() < end and abs(self.ear.windows()["scalar"] * 100 - 50) > 1:
-            self.ear.heard()                            # for cache/e2e.log
-            self.wait(0.4)
-        self.wait(e2e.DIP_S)                           # a step's dip that began at the end has time to close
+        first = e2e.steady_before(self.ear.segments(since - e2e.PERIOD_S, since), since)
+        self.assertIsNotNone(first, "what was heard is not known for most of the stretch before the steady check. "
+                             + self.why())
+        self.wait(seconds)
         segments = self.ear.segments(since)
-        shortest = self.shortest("return")
+        shortest = self.shortest("steady")
         share = e2e.known_share(segments)
-        problems = e2e.return_problems(segments, first, since, shortest)
-        self.timeline.note("return", first=round(first, 3), changes=len(segments), known=round(share, 3),
-                           problems=problems, clock=self.ear.describe_clocks())
-        self.assertGreaterEqual(share, KNOWN_SHARE, f"what was heard is known for only {share:.0%} of the return, so "
-                                "its check saw too little. " + self.why())
-        self.assertEqual(problems, [], "the return to 50% was heard: " + "; ".join(problems) + ". " + self.why())
+        problems = e2e.steady_problems(segments, first, since, shortest)
+        moves = self.observer.events(since, e2e.clock())
+        self.timeline.note("steady", first=round(first, 3), changes=len(segments), known=round(share, 3),
+                           problems=problems, windows_moves=len(moves), clock=self.ear.describe_clocks())
+        self.assertGreaterEqual(share, KNOWN_SHARE, f"what was heard is known for only {share:.0%} of the steady "
+                                "check, so it saw too little. " + self.why())
+        self.assertEqual(moves, [], rule + ". " + self.why())
         now = self.ear.windows()
-        closer = abs(now["scalar"] - 0.5) < abs(windows["scalar"] - 0.5)
-        self.assertTrue(closer and (abs(now["db"] - windows["db"]) >= 2.0 or abs(now["scalar"] * 100 - 50) <= 1),
-                        f"the return to 50% did not bring Windows 2 dB closer within {seconds} s. " + self.why())
+        self.assertAlmostEqual(now["scalar"], windows["scalar"], delta=0.005, msg=rule + ". " + self.why())
+        self.assertEqual(problems, [], "what was heard changed by more than the drain: " + "; ".join(problems) + ". "
+                         + self.why())
 
     @start(windows=80, gain=-12)
-    def test_f1_the_return_from_above_keeps_what_is_heard_steady(self):
-        self.assert_the_return_keeps_heard_steady()
+    def test_f1_windows_above_50_stays_where_it_is(self):
+        self.assert_windows_stays_and_only_the_drain_is_heard(F_RULE)
 
     @start(windows=25)
-    def test_f2_the_return_from_below_keeps_what_is_heard_steady(self):
-        self.assert_the_return_keeps_heard_steady()
+    def test_f2_windows_below_50_stays_where_it_is(self):
+        self.assert_windows_stays_and_only_the_drain_is_heard(F_RULE)
 
     # ---- (g) holding the key ----
 
-    @start(windows=60)
-    def test_g_holding_left_ctrl_lowers_windows_and_settles_a_lower_level(self):
-        level, before = self.level(), self.ear.windows()["scalar"]
+    # The owner 2026-12-31 (#443): the volume key only adds, and the listener lowers with the Windows volume. Held
+    # 1.5 s, the key sends nothing: Windows stays, nothing rises, and the level stays. Until #443 a hold lowered
+    # Windows 2 points about every 90 ms from 0.5 s on, and the lowering became the level.
+    @start(windows=60, gain=-6)
+    def test_g_holding_left_ctrl_changes_nothing(self):
+        level, heard, before = self.level(), self.heard(), self.ear.windows()["scalar"]
         self.hold("LCTRL", 1.5)
-        self.wait(0.3)
-        self.assertLessEqual(self.ear.windows()["scalar"], before - 0.10, "holding the volume key did not lower the "
-                             "Windows volume by 10 points or more. " + self.why())
-        self.wait(SETTLE_S - 0.3)
-        heard, now = self.heard(), self.level()
-        self.assertLess(now, level - 3.0, "the lowering did not become the listener's level. " + self.why())
-        self.assertAlmostEqual(now, heard, delta=0.15, msg="the new level is not what is heard. " + self.why())
+        self.wait(SETTLE_S)
+        moved = abs(self.ear.windows()["scalar"] - before) > 0.005
+        now = self.heard()
+        self.assertFalse(moved or now > heard + 0.05 or now < heard - 0.2 or abs(self.level() - level) > 0.05,
+                         G_RULE + f" (Windows {before:.3f} -> {self.ear.windows()['scalar']:.3f}, heard {heard:.2f} -> "
+                         f"{now:.2f} dB, level {level:.2f} -> {self.level():.2f} dB). " + self.why())
 
     # ---- (h) left Ctrl that is not a volume gesture ----
 
-    # Left Ctrl held while the mouse wheel turns is a shortcut, not a volume gesture: the wheel cancels the tap and no
-    # hold starts while the key stays down (dev/SPEC.md section 10), so Windows does not go down and nothing rises. The
-    # old keys heard no mouse and lowered Windows 2 points every 75 ms from 300 ms on.
+    # Left Ctrl held while the mouse wheel turns is a shortcut, not a volume gesture: the wheel cancels the tap
+    # (dev/SPEC.md section 10), so Windows does not go down and nothing rises. The old keys heard no mouse and lowered
+    # Windows 2 points every 75 ms from 300 ms on.
     @start(windows=50, gain=-12)
     def test_h1_left_ctrl_with_the_mouse_wheel_does_not_lower(self):
         window = live.open_front_window("e2e neutral window", administrator=False)
@@ -461,7 +484,7 @@ class VolumeRules(unittest.TestCase):
         self.assertEqual(self.mouse.owner_at(x, y), window.pid, "the wheel would not turn over the neutral window")
         heard, before = self.heard(), self.ear.windows()["scalar"]
         # Timed with plain sleeps, as a short hold() is: a read of the page here could push the first wheel past
-        # the 0.5 s at which the keys take the press for a hold.
+        # the 0.5 s after which the press is no tap.
         down = e2e.clock()
         self.keyboard.down("LCTRL")
         time.sleep(0.1)
@@ -477,16 +500,16 @@ class VolumeRules(unittest.TestCase):
         self.assertGreaterEqual(now, heard - 0.1, "left Ctrl with the mouse wheel made it quieter. " + self.why())
         self.assertLessEqual(now, heard + 0.05, "left Ctrl with the mouse wheel counted as a tap. " + self.why())
 
-    # A 0.4 s press of the volume key is a tap, because a hold starts at 500 ms (keys.py LOWER_AFTER_MS, the owner
+    # A 0.4 s press of the volume key is a tap, because a tap lasts up to 500 ms (keys.py TAP_MAX_MS, the owner
     # 2026-12-30): it raises as a tap does and never lowers Windows. The old keys started a hold at 300 ms, so that
     # press took Windows down 4 points and sent no tap.
     @start(windows=50, gain=-12)
     def test_h2_a_slow_tap_of_left_ctrl_is_a_tap_and_does_not_lower(self):
         heard, before = self.heard(), self.ear.windows()["scalar"]
         down, up = self.hold("LCTRL", 0.4)
-        # A press the harness stretched to the hold's length tests nothing about a slow tap: an error, never the rule.
+        # A press the harness stretched past a tap's length tests nothing about a slow tap: an error, never the rule.
         self.assertLess(up - down, PRESS_HOLD_S, f"the harness held left Ctrl for {(up - down) * 1000:.0f} ms instead "
-                        f"of 0.4 s, as long as a hold, so the case cannot tell a slow tap. " + self.why())
+                        f"of 0.4 s, too long for a tap, so the case cannot tell a slow tap. " + self.why())
         self.wait(1.2)
         self.assertEqual(self.lowered(down, up + 1.0, before - 0.001), [], H2_RULE + ". " + self.why())
         self.assertGreater(self.heard(), heard + 1.0, "a 0.4 s press of the volume key did not raise as a tap. "

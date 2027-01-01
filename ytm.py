@@ -12,10 +12,11 @@ import time
 
 from ytmusicapi import YTMusic
 
+import player_paths
 import desktop
 from worklog import log
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = player_paths.HERE
 PROFILE = os.path.join(HERE, "browser", "firefox-profile")
 STATE = os.path.join(HERE, "auth", "state.json")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"

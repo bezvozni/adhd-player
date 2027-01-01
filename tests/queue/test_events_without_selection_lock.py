@@ -53,6 +53,8 @@ class EventsWithoutSelectionLockTests(unittest.TestCase):
         self.enterContext(patch.object(music, 'log'))
         self.enterContext(patch.object(player.local_audio, 'finish'))
         self.enterContext(patch.object(player.feedback, 'submit'))
+        # These tests time a full selection; a page's first ask is answered from the options offered last (#396).
+        self.enterContext(patch.object(player, '_remembered_options', return_value=None))
         self.con = music.db()
         self.addCleanup(self.con.close)
         player._tables(self.con)
@@ -212,6 +214,22 @@ class EventsWithoutSelectionLockTests(unittest.TestCase):
         self.assertEqual(self.rows('select videoId from served'), [(started['videoId'],)])
         self.assertEqual(set(ids(view)), everything - {started['videoId']})
         self.assertLess(waited, PROMPT, 'the start waited for the selection lock')
+
+    def test_tracks_the_page_played_last_are_not_offered_before_their_starts_are_recorded(self):
+        # The page sends what it played with its request: a busy worker records each start seconds later (#392).
+        played = self.tracks[0]['videoId']
+        offered = player.next_tracks(view=True, explore=True, recent=[played])
+        self.assertEqual(set(ids(offered)), {t['videoId'] for t in self.tracks} - {played})
+        self.assertEqual(set(ids(player.next_tracks(view=True, explore=True))), {t['videoId'] for t in self.tracks},
+                         'what one request sent does not stay for the next')
+
+    def test_tracks_the_page_played_last_are_not_admitted(self):
+        played, other = self.tracks[:2]
+        with patch.object(music, 'pool_ready', return_value=[dict(played), dict(other)]), \
+             patch.object(player.retention, 'pick', side_effect=lambda con, tracks, n, **kw: tracks[:n]), \
+             patch.object(player.local_audio, 'prepare'):
+            admitted = player.next_tracks(1, recent=[played['videoId']])
+        self.assertEqual(ids(admitted), [other['videoId']])
 
     def test_selection_in_flight_does_not_admit_the_track_that_started_meanwhile(self):
         started, other = self.tracks[:2]

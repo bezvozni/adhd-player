@@ -14,7 +14,9 @@ import os
 import sys
 from types import SimpleNamespace
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import player_paths
+
+HERE = player_paths.HERE
 PROFILE = os.path.join(HERE, "browser", "firefox-profile")
 SAVED = os.path.join(HERE, "state", "accounts", "cookies.json")   # written by the exe's own sign-in window
 # service -> (cookie domain suffix, cookie that exists only when signed in)

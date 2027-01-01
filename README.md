@@ -33,14 +33,14 @@ the global keys and system volume. Selection is still being tuned.
 
 The keys only listen (Windows Raw Input), so they keep working as usual in other apps and count only when pressed
 alone: Ctrl+C never touches the player. A mouse button or the wheel used while left Ctrl is down, or a key or a mouse
-button already held when it goes down (Ctrl during a drag), cancels its tap and stops a hold; what the hold lowered
-until then stays. Over administrator windows the helper hands over keys only, so there Ctrl+wheel past 0.5 s still
-lowers and Ctrl+click still raises, unless Windows lets the keys read the mouse buttons over that window.
+button already held when it goes down (Ctrl during a drag), cancels its tap. Over administrator windows the helper
+hands over keys only, so there Ctrl+click still raises, unless Windows lets the keys read the mouse buttons over that
+window.
 
 | Key | Tap | Hold |
 |---|---|---|
 | Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: pause / resume |
-| Left Ctrl | louder by a third of what is left up to your level; a tap that raises counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | 500 ms: quieter (2 points about every 90 ms) until you let go |
+| Left Ctrl | louder by a third of what is left up to your level, never past it; at your level it raises the level by a third of what is left up to Windows 100%; a tap that raises counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | nothing: the key only adds, and you lower with the Windows volume |
 | Both together | show the player window; keep holding to assign new keys | |
 
 Windows gives an ordinary program no keys while the active window belongs to a program started as administrator, so
@@ -51,8 +51,8 @@ only that one went down while a player key is held, never which
 arrows, media keys. New keys can be assigned only over an ordinary window. The helper lies in Program Files: turn the
 menu item off before you delete the player, and it is gone too.
 
-Your level is set with the Windows volume; the player then quietly brings Windows back to 50% and adjusts its own
-gain ([dev/volume-flow.md](dev/volume-flow.md)).
+Your level is set with the Windows volume, which is also the most the player plays: the player never moves it by
+itself, only quietly lowers its own gain, and the volume key raises toward your level ([dev/volume-flow.md](dev/volume-flow.md)).
 
 ## Run it
 
@@ -100,6 +100,7 @@ The `Visual` workflow runs them on every pull request and every three hours.
 |---|---|
 | `music.py` | the shared core: database, candidate pool, `verdict()`, taste; the command line |
 | `worker.py`, `server.py` | the background loop and the local HTTP API on 127.0.0.1:8791 |
+| `player_paths.py` | the player folder, the database path, the worker's lock file and port, for every module |
 | `player.py`, `player.html`, `page_bus.py` | the queue, the page and the page's command channel |
 | `ytsearch.py`, `spotify.py`, `sc.py`, `platforms/` | access to the platforms |
 | `sources/`, `rules/` | where candidates come from and how they are judged |

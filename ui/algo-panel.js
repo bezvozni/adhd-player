@@ -12,6 +12,7 @@ const ALGO_LABELS={experience:'Long-term listening',game:'This session',similari
 // start the worker itself starts no collection until its first pick has answered (player.stats); a page opened later,
 // on a worker that has been running, gets the usual background collection beside its first /api/next.
 const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
+const FIT_SLACK_PX=4, SHARE_ROWS=3, MAX_SHARE_ROUNDS=40;
 
 export function mount(host, saved){
   const {$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
@@ -41,7 +42,7 @@ export function mount(host, saved){
       track?.bet_contributions,track?.bet_components,track?.sources,sel?.selection_trust,sel?.selection_depth,
       sel?.selection_metrics,sel?.skip_burst,sel?.exploration?.length,stats?.bet_history,stats?.health,stats?.sources,
       stats?.counts,stats?.selection_metrics]);
-    if(signature===algoSignature) return;
+    if(signature===algoSignature){ fitRows(); return }
     algoSignature=signature;
     const percent=v=>Number.isFinite(v)?Math.round(v)+'%':'—';
     const metrics=sel?.selection_metrics??stats?.selection_metrics;
@@ -79,23 +80,76 @@ export function mount(host, saved){
     }
     $('algo-current').innerHTML=now;
 
-    const history=(stats?.bet_history||[]).slice(-8).reverse();
+    // Every row the worker sends (it sends the last 15 rated plays) and up to 20 sources: fitRows keeps the ones that
+    // fit whole, so a tall panel is filled and a short one shows the newest (#413).
+    const history=(stats?.bet_history||[]).slice(-15).reverse();
     $('algo-recent').innerHTML='<h2>Recent bets → what happened</h2>'+(history.length?
-      '<table class="algo-table"><tr><td></td><td>Bet</td><td>Heard</td></tr>'+history.map(t=>{
+      '<table class="algo-table"><tr class="algo-head"><td></td><td>Bet</td><td>Heard</td></tr>'+history.map(t=>{
         const bet=stakePoints(t.bet_score), got=stakePoints(t.reward), close=bet!==null&&got!==null&&Math.abs(bet-got)<=25;
         return '<tr><td title="'+attr(t.title||t.videoId||'')+'">'+esc(t.title||t.videoId||'Track')+'</td><td>'+stakeText(t.bet_score)+
           '</td><td class="'+(close?'algo-hit':'algo-miss')+'">'+stakeText(t.reward)+'</td></tr>';
       }).join('')+'</table>':'<p class="algo-line">'+(stats?'No rated plays yet.':'Loading…')+'</p>');
 
     const sources=[...(stats?.sources||[])].filter(r=>r.ready||r.liked||r.skipped||r.played)
-      .sort((a,b)=>(b.ready||0)-(a.ready||0)||(b.played||0)-(a.played||0)).slice(0,8);
+      .sort((a,b)=>(b.ready||0)-(a.ready||0)||(b.played||0)-(a.played||0)).slice(0,20);
     $('algo-sources').innerHTML='<h2>Sources feeding the picks</h2>'+(sources.length?
-      '<table class="algo-table"><tr><td></td><td title="Tracks ready to play">Ready</td><td>👍</td><td>👎</td></tr>'+sources.map(r=>{
+      '<table class="algo-table"><tr class="algo-head"><td></td><td title="Tracks ready to play">Ready</td><td>👍</td><td>👎</td></tr>'+sources.map(r=>{
         const title=sourceDisplayTitle(String(r.source||r.title||r.key||'Source')), platform=platformName(r.platform);
         const name=title.startsWith(platform.split(' ')[0])?title:platform+' · '+title;
         return '<tr><td title="'+attr(name)+'">'+esc(name)+'</td><td>'+(r.ready??0)+'</td><td>'+(r.liked??0)+'</td><td>'+(r.skipped??0)+'</td></tr>';
       }).join('')+'</table>'+(stats?.counts?'<p class="algo-line">Pool '+stats.counts.pool+' · 👍 '+stats.counts.liked+' · 👎 '+stats.counts.disliked+'</p>':''):
       '<p class="algo-line">'+(stats?'No source has ready tracks.':'Loading…')+'</p>');
+    fitRows();
+  }
+  // The panel takes the room the cards leave, which can end in the middle of a line. A line or a table row that does
+  // not fit whole is left out (data-cut), from the bottom up, so the panel never shows half a row (#384); a section
+  // that keeps only its heading goes whole. Where the sections stand one under another (a narrow panel), an upper
+  // section gives up its last rows, down to SHARE_ROWS, until the section under it shows SHARE_ROWS rows too, so a
+  // long list of bets does not push the sources out (#423). Measured again when the panel's size or contents change.
+  let fitKey=null;
+  // The panel's height also changes without a render, while the cards above it glide to their new size.
+  const resized=typeof globalThis.ResizeObserver==='function'?new ResizeObserver(()=>fitRows()):null;
+  resized?.observe($('algo-panel'));
+  const content=el=>el.tagName!=='H2'&&!el.classList.contains('algo-head');
+  const isCut=el=>'cut' in el.dataset;
+  function fitRows(){
+    const panel=$('algo-panel');
+    if(panel.hidden||typeof panel.getBoundingClientRect!=='function'||typeof panel.querySelectorAll!=='function') return;
+    const box=panel.getBoundingClientRect();
+    const key=algoSignature+'|'+Math.round(box.width)+'|'+Math.round(box.height);
+    if(key===fitKey) return;
+    fitKey=key;
+    const items=[...panel.querySelectorAll('#algo-summary, #algo-columns h2, #algo-columns .algo-line, #algo-columns tr')];
+    const sections=[...panel.querySelectorAll('#algo-columns>section')].map(node=>({node,own:[...node.querySelectorAll('h2, .algo-line, tr')]}));
+    const given=new Set();   // rows an upper section gave up for the one under it
+    const fit=()=>{
+      for(const el of items) if(given.has(el)) el.dataset.cut=''; else delete el.dataset.cut;
+      // In page order: leaving one out moves the later ones up, so each is measured after the ones before it. The last
+      // 4 px of a line or row are empty (a row's padding and border, the room under a line's letters), so they may go.
+      for(const el of items) if(!given.has(el)&&el.getBoundingClientRect().bottom>box.bottom+FIT_SLACK_PX) el.dataset.cut='';
+    };
+    fit();
+    for(let round=0;round<MAX_SHARE_ROUNDS;round++){
+      const shown=sections.map(({own})=>own.filter(el=>content(el)&&!isCut(el)));
+      let giver=null;
+      for(let lower=1;lower<sections.length&&!giver;lower++){
+        const wants=Math.min(SHARE_ROWS,sections[lower].own.filter(content).length);
+        if(shown[lower].length>=wants) continue;
+        const top=sections[lower].node.getBoundingClientRect().top;
+        for(let upper=lower-1;upper>=0;upper--){
+          const above=sections[upper].node.getBoundingClientRect().bottom<=top+1;   // in the same column, above it
+          if(above&&shown[upper].length>SHARE_ROWS){ giver={own:sections[upper].own,row:shown[upper].at(-1)}; break }
+        }
+      }
+      if(!giver) break;
+      // The row and every row after it in its section: a cut row below it must not slide up into the room it frees.
+      for(const el of giver.own.slice(giver.own.indexOf(giver.row))) given.add(el);
+      fit();
+    }
+    for(const {own} of sections){
+      if(own.some(el=>!isCut(el)&&content(el))) continue;
+      for(const el of own) el.dataset.cut='';
+    }
   }
   // Read the stats when the track changes (twice: the first answer is the snapshot the worker already had, and asking
   // with ?fresh=1 makes it collect a new one), after a like, and every 15 s.
@@ -123,7 +177,9 @@ export function mount(host, saved){
     }
   }
   return {render, refresh,
+    dispose(){ resized?.disconnect() },
+    remounted(){ resized?.observe($('algo-panel')) },   // also when the page brings this version back after a newer one failed
     recheckSoon(ms=0){ algoRecheckAt=host.now()+ms },                 // a like asks for a fresh read
-    reset(){ algoStats=null; algoSignature=null },
+    reset(){ algoStats=null; algoSignature=null; fitKey=null },
     state:()=>({stats:algoStats, recheckAt:algoRecheckAt})};
 }

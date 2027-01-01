@@ -3,6 +3,7 @@ import itertools
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,27 +15,27 @@ ESC, A = 0x1B, 0x41
 OLD = {"ok": True}             # what a worker without the volume module answers (every worker before #285)
 NEW = {"ok": True, "volume": "owner", "said": "raised"}
 LATER = object()               # Rig answer: the reply waits until the test calls Rig.answer_now()
-COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "hold volume ")
+COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "press skip: ")
 
 
 class Rig:
-    """The key logic with a fake worker, a fake Windows volume, a fake corner label and a fake real keyboard."""
+    """The key logic with a fake worker, a fake corner label and a fake real keyboard."""
 
-    def __init__(self, volume=50, keys=K.DEFAULTS, answer=OLD):
-        self.level, self.sent, self.bodies, self.shown, self.saved = volume, [], [], [], []
-        self.window, self.sets, self.times, self.lines, self.waiting = [], [], [], [], []
+    def __init__(self, keys=K.DEFAULTS, answer=OLD):
+        self.sent, self.bodies, self.shown, self.saved = [], [], [], []
+        self.window, self.times, self.lines, self.waiting = [], [], [], []
         self.answer = answer   # the worker's answer to a command that wants one; a function of the body, or LATER
         self.real = set()      # the keys the real keyboard holds now (GetAsyncKeyState)
-        self.k = K.Keys(keys, send=self.send, volume=lambda: self.level, set_volume=self.set,
+        self.k = K.Keys(keys, send=self.send,
                         show=lambda t, f: self.shown.append(t), hide=lambda: self.shown.append(None),
-                        save=self.saved.append, held=self.real.__contains__, hold_ids=itertools.count(1),
+                        save=self.saved.append, held=self.real.__contains__,
                         log=self.lines.append, clock=lambda: self.now,
                         peek=lambda: self.window.append("peek"), unpeek=lambda: self.window.append("unpeek"))
         self.now = 0
 
     @property
     def notes(self):
-        """The log lines other than the one line per tap, pause and hold start or end (#340)."""
+        """The log lines other than the one line per tap and pause (#340)."""
         return [line for line in self.lines if not line.startswith(COMMAND_LINES)]
 
     def send(self, body, reply=None):
@@ -45,17 +46,11 @@ class Rig:
             answer = self.answer(body) if callable(self.answer) else self.answer
             self.waiting.append((body, reply)) if answer is LATER else reply(answer)
 
-    def answer_now(self, answer, hold=None, cmd=None):
-        """Answer the commands still waiting (only those of one hold, or one command, when given)."""
-        for body, reply in [w for w in self.waiting if (hold is None or w[0].get("hold") == hold)
-                            and (cmd is None or w[0]["cmd"] == cmd)]:
+    def answer_now(self, answer, cmd=None):
+        """Answer the commands still waiting (only one command, when given)."""
+        for body, reply in [w for w in self.waiting if cmd is None or w[0]["cmd"] == cmd]:
             reply(answer)
             self.waiting.remove((body, reply))
-
-    def set(self, level):
-        self.sets.append(level)
-        self.level = level
-        return level
 
     def down(self, vk):
         self.real.add(vk)
@@ -85,8 +80,6 @@ class Rig:
             self.run(every)
             self.hand(vk) if handed else self.k.key_down(vk, self.now)
 
-    def voldowns(self):
-        return [b for b in self.bodies if b["cmd"] == "voldown"]
 
 
 class KeyLogic(unittest.TestCase):
@@ -97,14 +90,28 @@ class KeyLogic(unittest.TestCase):
         r.press(P, hold=700)                   # pause on the right key: hold the next-track key
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
 
+    def test_a_skip_tap_says_when_its_key_went_down(self):
+        # #448: the page tells a quick second tap (restore the previous track) by the presses, not by when two late
+        # answers arrive back to back (#445): each skip command carries its key-down as wall-clock ms.
+        r = Rig()
+        r.k.wall = lambda: 1_700_000_000_000 + r.now
+        r.now = 1_000
+        r.down(P)
+        r.now = 1_120
+        r.up(P)
+        r.now = 1_920
+        r.down(P)
+        r.now = 1_990
+        r.up(P)
+        self.assertEqual(r.bodies, [{"cmd": "altx", "at": 1_700_000_001_000}, {"cmd": "altx", "at": 1_700_000_001_920}])
+
     def test_a_volume_tap_sends_volup_and_nothing_else(self):
         """#278: no Windows volume key presses (they moved the volume), no volume setter: only the command."""
         for answer in (NEW, OLD, None, K.REFUSED):
-            r = Rig(volume=50, answer=answer)
+            r = Rig(answer=answer)
             r.press(Q)
             r.run(1000)
             self.assertEqual(r.bodies, [{"cmd": "volup"}], answer)
-            self.assertEqual((r.level, r.sets), (50, []), answer)
 
     def test_the_keys_press_no_keys_of_their_own(self):
         """The flyout came from Volume Up and Volume Down presses in run(), which no unit test drives (#278)."""
@@ -145,7 +152,6 @@ class KeyLogic(unittest.TestCase):
         r.run(1000)
         self.assertEqual(r.bodies, [{"cmd": "volup"}])
         self.assertEqual(r.shown, [])
-        self.assertEqual((r.level, r.sets), (50, []))
 
     def test_only_a_no_page_error_says_no_music(self):
         """An answer with an 'error' and no 'ok' says «Музыка не играет» when no page is open (409), from an older
@@ -163,153 +169,35 @@ class KeyLogic(unittest.TestCase):
             r.press(Q)
             r.run(1000)
             self.assertEqual(r.shown, ["Музыка не играет", None] if answer in no_music else [], answer)
-            self.assertEqual((r.level, r.sets), (50, []), answer)
 
-    def test_no_label_without_an_answer_and_none_over_a_hold(self):
+    def test_no_label_without_an_answer(self):
         r = Rig(answer=None)                                       # a timeout: nothing to say
         r.press(Q)
         r.run(1000)
         self.assertEqual(r.shown, [])
-        r = Rig(answer=lambda body: LATER if body["cmd"] == "volup" else NEW)
-        r.press(Q)
-        r.down(Q)
-        r.run(600)                                                 # the tap's answer comes during the next hold
-        r.answer_now(NEW)
-        r.run(100)
-        self.assertEqual(r.shown, ["Тише"])
-        r.up(Q)
-        r.run(1000)
-        self.assertEqual(r.shown, ["Тише", None])
 
     def test_a_press_of_0_4_s_is_a_tap(self):
         r = Rig(answer=OLD)
         r.press(Q, hold=400, step=10)
         r.run(1000)
         self.assertEqual(r.sent, ["volup"])
-        self.assertEqual((r.level, r.sets), (50, []))
 
-    def test_the_hold_starts_at_0_5_s(self):
-        """The owner 2026-12-30: 0.5 s instead of 0.3 s, so a slow tap still raises."""
-        self.assertEqual((K.LOWER_AFTER_MS, K.LOWER_EVERY_MS), (500, 75))
+    def test_a_long_press_of_the_volume_key_does_nothing(self):
+        """The owner 2026-12-31 (#443): the volume key only adds. A press of 0.5 s or longer is no tap, and nothing else
+        happens: no command, no label, no Windows change, whatever the worker would answer."""
+        self.assertEqual(K.TAP_MAX_MS, 500)
+        for answer in (NEW, OLD, K.REFUSED, None):
+            for hold in (500, 510, 3000):
+                with self.subTest(answer=answer, hold=hold):
+                    r = Rig(answer=answer)
+                    r.down(Q)
+                    r.run(hold, step=10)
+                    r.up(Q)
+                    r.run(1000)
+                    self.assertEqual((r.sent, r.shown, r.lines), ([], [], []))
         r = Rig(answer=NEW)
-        r.down(Q)
-        r.run(490, step=10)
-        self.assertEqual((r.sent, r.shown), ([], []))
-        r.run(10, step=10)
-        self.assertEqual(r.bodies, [{"cmd": "voldown", "hold": 1, "n": 1}])
-        self.assertEqual(r.shown, ["Тише"])
-
-    def test_a_hold_sends_voldown_every_75_ms_and_volcancel_on_release(self):
-        r = Rig(answer=NEW)
-        r.down(Q)
-        r.run(800, step=5)
-        self.assertEqual(r.voldowns(), [{"cmd": "voldown", "hold": 1, "n": n} for n in range(1, 6)])
-        self.assertEqual(r.times, [500, 575, 650, 725, 800])
-        r.up(Q)
-        self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1})
-        self.assertEqual(r.shown, ["Тише", None])
-        r.run(500)
-        self.assertEqual(r.sent, ["voldown"] * 5 + ["volcancel"])
-        self.assertEqual((r.level, r.sets), (50, []))              # the worker's volume module lowers, not the keys
-        r.press(Q, hold=600)                                       # the next hold has an id of its own
-        self.assertEqual({b["hold"] for b in r.bodies[6:]}, {2})
-        self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 2})
-
-    def test_hold_volume_lowers_windows_itself_with_an_older_worker(self):
-        """Every worker before the volume module (#285) answers without "volume": "owner"; with no page open it
-        answers 409. The keys then lower Windows themselves, as before, after one voldown that told them so."""
-        for answer in (OLD, {"error": "no player page open"}):
-            r = Rig(volume=50, answer=answer)
-            r.down(Q)
-            r.run(500, step=5)
-            self.assertEqual(r.bodies, [{"cmd": "voldown", "hold": 1, "n": 1}])
-            r.run(5, step=5)                                       # the answer is read: the first step at once
-            self.assertEqual(r.sets, [48])
-            r.run(225, step=5)
-            self.assertEqual(r.sets, [48, 46, 44, 42])
-            r.up(Q)
-            self.assertEqual(r.sent, ["voldown", "volcancel"])
-            r.run(500)
-            self.assertEqual(r.level, 42)
-            self.assertIn("hold: the worker has no volume module; the keys lower Windows themselves", r.lines)
-
-    def test_hold_volume_lowers_windows_itself_when_the_volume_module_cannot_reach_windows(self):
-        """A volume module without the Windows volume (it failed to open it) answers a new hold without "volume":
-        "owner" and says so; the keys then lower Windows for that hold themselves, so one writer still lowers."""
-        r = Rig(volume=50, answer={"ok": True, "said": "no_system_volume"})
-        r.down(Q)
-        r.run(505, step=5)
-        self.assertEqual((r.bodies, r.sets), ([{"cmd": "voldown", "hold": 1, "n": 1}], [48]))
-        r.run(75, step=5)
-        r.up(Q)
-        self.assertEqual((r.sent, r.sets), (["voldown", "volcancel"], [48, 46]))
-        self.assertIn("hold: the worker's volume module cannot reach Windows; the keys lower Windows themselves",
-                      r.lines)
-
-    def test_hold_volume_lowers_windows_itself_when_no_worker_listens(self):
-        r = Rig(volume=50, answer=K.REFUSED)
-        r.press(Q, hold=900)
-        self.assertLess(r.level, 45)
-        self.assertEqual(r.sent, ["voldown", "volcancel"])
-        self.assertIn("hold: no worker answers; the keys lower Windows themselves", r.lines)
-
-    def test_a_timeout_never_makes_the_keys_lower_windows(self):
-        r = Rig(volume=50, answer=None)
-        r.press(Q, hold=1200)
-        self.assertEqual((r.level, r.sets), (50, []))
-        self.assertGreater(len(r.voldowns()), 5)                   # the hold goes on telling the worker
-        self.assertEqual(r.sent[-1], "volcancel")
-
-    def test_an_answer_that_comes_late_decides_then(self):
-        r = Rig(volume=50, answer=LATER)
-        r.down(Q)
-        r.run(800)
-        self.assertEqual(r.sets, [])
-        self.assertEqual([b["n"] for b in r.voldowns()], [1, 2, 3, 4])
-        r.answer_now(OLD)                                          # four late answers from an older worker
-        r.run(30)
-        self.assertEqual(r.sets, [48])
-        r.up(Q)
-        self.assertEqual(r.sent[-1], "volcancel")
-
-    def test_an_answer_for_a_hold_that_has_ended_changes_nothing(self):
-        r = Rig(volume=50, answer=LATER)
-        r.press(Q, hold=700)                                       # the first hold's answers wait
-        r.run(300)
-        r.down(Q)
-        r.run(700)
-        r.answer_now(OLD, hold=1)                                  # they come during the second hold
-        r.run(300)
-        self.assertEqual(r.sets, [])
-        r.answer_now(OLD, hold=2)
-        r.run(30)
-        self.assertEqual(r.sets, [48])
-        r.up(Q)
-        self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 2})
-
-    def test_late_answers_one_tick_apart_keep_the_pace_of_75_ms(self):
-        """Only the first answer switches a hold to lowering here; later ones must not restart its steps."""
-        r = Rig(volume=50, answer=LATER)
-        r.down(Q)
-        r.run(800)
-        self.assertEqual(len(r.waiting), 4)
-        for _ in range(4):                                         # a slow older worker: one answer per tick
-            body, reply = r.waiting.pop(0)
-            reply(OLD)
-            r.run(30)
-        self.assertEqual(r.sets, [48, 46])                         # 120 ms: steps at 0 and 90 ms, not every tick
-
-    def test_a_label_shown_after_a_tap_label_stays_until_its_own_end(self):
-        """«Тише» shown 0.5 s after a tap's «Громче» is not taken away when the tap's 0.6 s are up."""
-        r = Rig(answer=NEW)
-        r.press(Q)
-        r.run(30)
-        self.assertEqual(r.shown, ["Громче"])
-        r.down(Q)                                                  # pressed again at once, and held
-        r.run(900)
-        self.assertEqual(r.shown, ["Громче", "Тише"])
-        r.up(Q)
-        self.assertEqual(r.shown, ["Громче", "Тише", None])
+        r.press(Q, hold=490, step=10)
+        self.assertEqual(r.sent, ["volup"], "a press just under 0.5 s is still a tap")
 
     def test_a_tap_answer_leaves_the_pause_and_reassign_labels_as_they_are(self):
         r = Rig(answer=lambda body: LATER if body["cmd"] == "volup" else NEW)
@@ -328,22 +216,47 @@ class KeyLogic(unittest.TestCase):
         r.run(60)
         self.assertEqual(r.shown[-1], "Нажми новую клавишу громкости (Esc — отмена)")
 
-    def test_another_key_during_a_hold_stops_it(self):
-        for answer in (NEW, OLD):
-            r = Rig(volume=50, answer=answer)
-            r.down(Q)
-            r.run(600)
-            level, count = r.level, len(r.bodies)
-            r.down(A)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1})
-            r.run(300)
-            r.up(A)
-            r.run(300)                                             # the volume key still down: no new hold
-            r.up(Q)
-            r.run(300)
-            self.assertEqual(len(r.bodies), count + 1, answer)
-            self.assertEqual(r.level, level)
-            self.assertEqual(r.shown[-1], None)
+    def test_a_late_tap_answer_never_cuts_the_pause_label_short(self):
+        """A label shown after a tap's answer stays until its own end: the tap's 0.6 s never hides it."""
+        r = Rig(answer=lambda body: LATER if body["cmd"] == "volup" else NEW)
+        r.press(Q)
+        r.down(P)
+        r.run(510)                                                 # the skip key held, not yet a pause
+        r.answer_now(NEW)                                          # the tap's answer comes late
+        r.run(30)
+        self.assertEqual(r.shown, ["Громче"])
+        r.run(120)                                                 # the pause, inside the tap label's 0.6 s
+        r.run(900)                                                 # past the tap label's end, the key still held
+        self.assertEqual(r.shown, ["Громче", "Пауза / продолжить"])
+
+    def test_a_long_press_with_no_tick_before_its_release_does_nothing(self):
+        """A starved timer: no tick between the press and a release 0.8 s later. Still no tap (#443)."""
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.now = 800
+        r.up(Q)
+        r.run(1000)
+        self.assertEqual((r.sent, r.shown), ([], []))
+        r.down(Q)
+        r.now += 499
+        r.up(Q)
+        self.assertEqual(r.sent, ["volup"], "a press under 0.5 s is a tap, ticks or none")
+
+    def test_a_handed_press_taken_up_again_near_half_a_second_does_nothing_at_its_late_release(self):
+        """Forgotten at 0.48 s while still a tap (the keyboard showed it up over an administrator window), taken up
+        again with its tap by the helper's next repeat, and let go at 0.54 s before the next tick: no tap (#443)."""
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.run(420)
+        r.real.discard(Q)                                          # the keyboard shows it up; no release came
+        r.run(60)                                                  # two ticks: forgotten, still a tap
+        self.assertNotIn(Q, r.k.down)
+        r.hand(Q)                                                  # the helper's repeat: its press goes on
+        self.assertIn(Q, r.k.tap)
+        r.now = 540
+        r.hand(Q, up=True)                                         # its release, with no tick in between
+        r.run(300)
+        self.assertEqual(r.sent, [])
 
     def test_auto_repeat_is_one_press(self):
         r = Rig()
@@ -413,7 +326,7 @@ class KeyLogic(unittest.TestCase):
     def test_other_keys_do_nothing(self):
         r = Rig()
         r.press(A)
-        self.assertEqual((r.sent, r.level), ([], 50))
+        self.assertEqual(r.sent, [])
 
     def test_both_keys_show_the_window_and_count_down_then_assign_two_keys(self):
         r = Rig()
@@ -439,7 +352,7 @@ class KeyLogic(unittest.TestCase):
         r.down(Q); r.down(P); r.run(300)
         self.assertEqual((r.k.holding, r.window), (True, ["peek"]))
         r.up(Q); r.up(P)
-        self.assertEqual((r.sent, r.level, r.window), ([], 50, ["peek", "unpeek"]))
+        self.assertEqual((r.sent, r.window), ([], ["peek", "unpeek"]))
         r.down(Q); r.down(P); r.run(1600)
         self.assertTrue(r.k.assigning)
         r.up(Q); r.up(P)
@@ -589,8 +502,7 @@ class KeyLogic(unittest.TestCase):
 
 class TapLog(unittest.TestCase):
     """#340: a key that "does nothing" can be told apart in cache/keys.log. Every tap of the volume key and of the skip
-    key, and every pause, leaves one line with the worker's answer and how long it took; a hold leaves one line when it
-    starts and one when it ends, not one per voldown."""
+    key, and every pause, leaves one line with the worker's answer and how long it took."""
 
     def commands(self, r):
         return [line for line in r.lines if line.startswith(COMMAND_LINES)]
@@ -635,143 +547,6 @@ class TapLog(unittest.TestCase):
         self.assertEqual(r.sent, ["altx", "pausetoggle"])
         self.assertEqual(self.commands(r), ["tap skip: ok, 60 ms", "pause: error no player page open, 90 ms"])
 
-    def test_a_hold_leaves_a_line_when_it_starts_and_one_when_its_volcancel_is_answered(self):
-        owner = {"ok": True, "volume": "owner", "said": "lowering"}
-        r = Rig(answer=lambda body: {"ok": True, "volume": "owner", "steps": 14} if body["cmd"] == "volcancel" else owner)
-        r.down(Q)
-        r.run(3000)                                     # the hold starts at 510 ms, a voldown every 90 ms
-        r.up(Q)
-        r.run(300)
-        self.assertEqual(r.sent.count("voldown"), 28)
-        self.assertEqual(r.sent[-1], "volcancel")
-        self.assertEqual(self.commands(r), ["hold volume 1 started",
-                                            "hold volume 1 ended after 2490 ms: 28 voldown sent, 28 answered, "
-                                            "28 taken by the volume module (14 steps down), slowest answer 0 ms"])
-
-    def test_a_hold_counts_the_answers_to_its_voldowns_until_its_volcancel_is_answered(self):
-        r = Rig(answer=lambda body: LATER)
-        r.down(Q)
-        r.run(600)                                      # the hold starts at 510 ms: voldown 1, then 2 at 600
-        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
-        r.run(90)                                       # voldown 3 at 690, still on its way at the release
-        r.run(30)
-        r.up(Q)                                         # at 720 ms: the key was held 210 ms after the hold began
-        r.answer_now({"ok": True, "volume": "owner", "said": "ended"}, cmd="voldown")
-        r.run(30)
-        self.assertEqual(self.commands(r), ["hold volume 1 started"], "the line waits for the volcancel's answer")
-        r.answer_now({"ok": True, "volume": "owner", "steps": 2}, cmd="volcancel")
-        r.run(30)
-        self.assertEqual(self.commands(r), ["hold volume 1 started",
-                                            "hold volume 1 ended after 210 ms: 3 voldown sent, 3 answered, "
-                                            "2 taken by the volume module (2 steps down), slowest answer 90 ms"])
-
-    def test_an_answer_read_after_the_release_still_counts(self):
-        # The answer came before the release but is read on the next tick, after it.
-        r = Rig(answer=lambda body: LATER if body["cmd"] == "voldown" else {"ok": True, "volume": "owner", "steps": 1})
-        r.down(Q)
-        r.run(510)                                      # voldown 1 at 510
-        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"})
-        r.up(Q)
-        r.run(60)
-        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
-                                               "1 taken by the volume module (1 steps down), slowest answer 0 ms")
-
-    def test_no_answer_and_no_worker_are_counted_apart_from_the_answers(self):
-        r = Rig(answer=lambda body: LATER)
-        r.down(Q)
-        r.run(600)                                      # voldowns 1 and 2
-        r.answer_now(None)                              # both timed out
-        r.run(30)
-        r.up(Q)
-        r.answer_now(None, cmd="volcancel")
-        r.run(30)
-        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 120 ms: 2 voldown sent, 0 answered, "
-                                               "2 no answer, 0 taken by the volume module, slowest answer 90 ms; "
-                                               "volcancel: no answer")
-        r = Rig(volume=50, answer=K.REFUSED)
-        r.down(Q)
-        r.run(600)                                      # voldown 1 refused: the keys lower Windows once by 600
-        r.up(Q)
-        r.run(30)
-        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 90 ms: 1 voldown sent, 0 answered, "
-                                               "1 no worker, 0 taken by the volume module, slowest answer 0 ms; "
-                                               "volcancel: no worker; the keys lowered Windows 1 steps themselves")
-
-    def test_a_volcancel_never_answered_still_leaves_the_line_after_the_wait(self):
-        r = Rig(answer=lambda body: {"ok": True, "volume": "owner", "said": "lowering"} if body["cmd"] == "voldown"
-                else LATER)
-        r.down(Q)
-        r.run(510)
-        r.up(Q)
-        r.run(K.END_WAIT_MS - 30)
-        self.assertEqual(self.commands(r), ["hold volume 1 started"])
-        r.run(60)
-        self.assertEqual(self.commands(r), ["hold volume 1 started",
-                                            "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
-                                            "1 taken by the volume module, slowest answer 0 ms; volcancel not answered"])
-        r.answer_now({"ok": True, "volume": "owner", "steps": 1})          # too late: no second line
-        r.run(30)
-        self.assertEqual(len([line for line in self.commands(r) if "ended" in line]), 1)
-
-    def test_voldowns_dropped_as_stale_are_counted_apart(self):
-        r = Rig(answer=lambda body: LATER)
-        r.down(Q)
-        r.run(600)                                      # voldowns 1 and 2
-        r.answer_now(K.DROPPED, cmd="voldown")          # what Sender replies for a voldown it dropped
-        r.up(Q)
-        r.answer_now({"ok": True, "volume": "owner", "steps": 0}, cmd="volcancel")
-        r.run(30)
-        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 90 ms: 2 voldown sent, 2 of them dropped "
-                                               "as stale, 0 answered, 0 taken by the volume module (0 steps down), slowest answer 0 ms")
-
-    def test_the_wait_for_a_volcancel_runs_from_the_last_answer_read(self):
-        # A slow worker works through earlier holds' volcancels first: while their answers keep coming, this hold's
-        # line waits for its own answer instead of saying it never came.
-        r = Rig(answer=lambda body: LATER)
-        r.down(Q)
-        r.run(510)
-        r.up(Q)                                         # hold 1 ends at 510; its voldown and volcancel wait
-        r.run(K.END_WAIT_MS - 1000)
-        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"}, cmd="voldown")
-        r.run(K.END_WAIT_MS - 1000)                     # past the end + END_WAIT_MS, but not past the last answer's
-        self.assertEqual(self.commands(r), ["hold volume 1 started"])
-        r.answer_now({"ok": True, "volume": "owner", "steps": 1}, cmd="volcancel")
-        r.run(30)
-        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
-                                               "1 taken by the volume module (1 steps down), slowest answer 7980 ms")
-
-    def test_a_late_answer_of_an_earlier_hold_counts_for_that_hold(self):
-        r = Rig(answer=lambda body: LATER)
-        r.down(Q)
-        r.run(510)                                      # hold 1: voldown 1
-        r.up(Q)
-        r.run(30)
-        r.down(Q)
-        r.run(510)                                      # hold 2: its voldown 1
-        r.answer_now({"ok": True, "volume": "owner", "said": "lowering"}, hold=1, cmd="voldown")
-        r.answer_now({"ok": True, "volume": "owner", "steps": 1}, hold=1, cmd="volcancel")
-        r.run(30)
-        r.up(Q)
-        r.answer_now({"ok": True, "volume": "owner", "said": "ended"}, hold=2)
-        r.run(30)
-        ends = [line for line in self.commands(r) if "ended" in line]
-        self.assertEqual(ends, ["hold volume 1 ended after 0 ms: 1 voldown sent, 1 answered, "
-                                "1 taken by the volume module (1 steps down), slowest answer 540 ms",
-                                "hold volume 2 ended after 30 ms: 1 voldown sent, 1 answered, "
-                                "0 taken by the volume module, slowest answer 30 ms"])
-
-    def test_a_hold_the_keys_lower_themselves_says_how_many_steps_they_took(self):
-        r = Rig(volume=50, answer=OLD)
-        r.down(Q)
-        r.run(505, step=5)
-        r.run(225, step=5)
-        r.up(Q)
-        r.run(30)
-        self.assertEqual(r.sets, [48, 46, 44, 42])
-        self.assertEqual(self.commands(r)[-1], "hold volume 1 ended after 230 ms: 1 voldown sent, 1 answered, "
-                                               "0 taken by the volume module, slowest answer 0 ms; "
-                                               "the keys lowered Windows 4 steps themselves")
-
     def test_a_tap_cancelled_by_another_key_leaves_no_line(self):
         r = Rig(answer=NEW)
         r.down(Q)
@@ -780,6 +555,137 @@ class TapLog(unittest.TestCase):
         r.up(Q)
         r.run(60)
         self.assertEqual((r.sent, self.commands(r)), ([], []))
+
+    def test_a_skip_press_that_ends_without_a_tap_says_why(self):
+        # #440: the listener pressed the skip key and nothing happened. Every press the keys heard and carried out
+        # leaves a "tap skip" line; one that ends without a tap leaves one with why, so a press with no line at all
+        # never reached the keys.
+        for name, steps, why in (
+                ("another key", lambda r: (r.k.key_down(A, r.now), r.k.key_up(A, r.now)),
+                 "another key (0x41) went down while it was held"),
+                ("the volume key", lambda r: (r.down(Q), r.up(Q)), "both player keys were down"),
+                ("a mouse button", lambda r: r.k.mouse(r.now), None)):
+            with self.subTest(name):
+                r = Rig(answer=NEW)
+                r.down(P)
+                steps(r)
+                r.up(P)
+                r.run(60)
+                self.assertEqual(r.sent, [] if why else ["altx"])
+                lines = [line for line in r.lines if line.startswith("press skip: ")]
+                self.assertEqual(lines, [f"press skip: no tap, {why}"] if why else [],
+                                 "a mouse button cancels only the volume key's tap")
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.down(P)
+        r.up(Q)
+        r.up(P)
+        self.assertIn("press skip: no tap, both player keys were down", r.lines, "the skip key went down second")
+        r = Rig(answer=NEW)
+        r.down(P)
+        r.up(P)
+        r.run(60)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [], "a tap leaves only its own line")
+        self.assertEqual(r.sent, ["altx"])
+        r.down(Q)
+        r.k.key_down(A, r.now)
+        r.k.key_up(A, r.now)
+        r.up(Q)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
+                         "the volume key's Ctrl+C leaves no line")
+        r = Rig(answer=NEW)
+        r.down(Q)
+        r.down(P)
+        r.run(K.ASSIGN_AFTER_MS + 100)                  # the reassign prompt opens
+        r.up(P)
+        r.up(Q)
+        self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
+                         "a release while the reassign prompt shows leaves no line")
+
+
+
+class UnheardPresses(unittest.TestCase):
+    """#470: a press that never reached the keys says where it was lost."""
+
+    def test_a_player_key_the_keyboard_holds_with_no_event_is_logged_once_with_the_program_in_front(self):
+        for vk, name in ((P, "skip"), (Q, "volume")):
+            with self.subTest(name):
+                r = Rig(answer=NEW)
+                r.k.front = "claude.exe"
+                r.run(30)                                          # the keys have seen it up once
+                r.real.add(vk)                                     # the keyboard has it down; no key_down came
+                r.run(300)
+                r.real.discard(vk)
+                r.run(60)
+                self.assertEqual(r.lines, [f"press {name} unheard: the keyboard shows it down, but no key event came "
+                                           "(in front: claude.exe)"])
+                self.assertEqual(r.sent, [], "an unheard press does nothing")
+                r.real.add(vk)                                     # the next unheard press: one more line
+                r.run(60)
+                self.assertEqual(len(r.lines), 2)
+
+    def test_a_heard_press_and_a_single_tick_leave_no_unheard_line(self):
+        r = Rig(answer=NEW)
+        r.press(P)
+        r.press(Q)
+        r.real.add(P)                                              # down for one tick only
+        r.run(30)
+        r.real.discard(P)
+        r.run(90)
+        self.assertEqual(r.notes, [])
+        self.assertEqual(r.sent, ["altx", "volup"])
+
+    def test_keys_started_while_a_player_key_is_held_blame_nobody(self):
+        r = Rig()
+        r.real.add(Q)                                              # held as the keys start (or restart after an update)
+        r.run(300)
+        self.assertEqual(r.lines, [])
+        r.real.discard(Q)
+        r.run(30)
+        r.real.add(Q)                                              # the next press, unheard: now it counts
+        r.run(60)
+        self.assertEqual(len(r.lines), 1)
+
+    def test_no_program_name_when_none_is_known(self):
+        r = Rig()
+        r.run(30)
+        r.real.add(P)
+        r.run(60)
+        self.assertEqual(r.lines, ["press skip unheard: the keyboard shows it down, but no key event came"])
+
+    def test_without_the_real_keyboard_nothing_is_unheard(self):
+        k = K.Keys(K.DEFAULTS, send=lambda body, reply=None: None, show=lambda t, f: None, hide=lambda: None,
+                   save=lambda keys: None, log=self.fail)
+        k.tick(30)
+        k.tick(60)
+
+
+class FrontLine(unittest.TestCase):
+    """#470: one keys.log line when a program run as administrator comes to the front, saying what the helper does."""
+
+    def test_an_ordinary_program_says_nothing(self):
+        self.assertIsNone(K.front_line("claude.exe", False, False, False))
+
+    def test_an_administrator_program_with_the_helper_off_names_the_tray_item(self):
+        line = K.front_line("claude.exe", True, False, False)
+        self.assertEqual(line, "in front: claude.exe runs as administrator: the administrator helper is off, so the "
+                               "player keys do nothing there; turn it on in the tray menu, Клавиши поверх окон "
+                               "администратора")
+
+    def test_the_helper_running_or_installed_and_unreadable_rights(self):
+        self.assertTrue(K.front_line("x.exe", True, True, True).endswith(
+            "the administrator helper is running and hands the player keys over"))
+        self.assertTrue(K.front_line("x.exe", True, False, True).endswith(
+            "the administrator helper is turned on but not running yet"))
+        self.assertTrue(K.front_line("", None, True, True).startswith(
+            "in front: a program has rights these keys cannot read (mostly: runs as administrator)"))
+
+    def test_run_watches_the_front_every_tick_before_the_keys_tick(self):
+        """run() is Windows only: the program in front is known before the tick that may log an unheard press."""
+        run = Path(K.__file__).read_text(encoding="utf-8").split("\ndef run(", 1)[1]
+        timer = run.split("elif msg == WM_TIMER:", 1)[1]
+        self.assertLess(timer.index("watch_front(now)"), timer.index("keys.tick(now)"))
+        self.assertIn("keys.front = name", run)
 
 
 class KeysLogFile(unittest.TestCase):
@@ -897,7 +803,6 @@ class Defaults(unittest.TestCase):
         r.k.key_down(Q, 0); r.k.key_down(0x43, 50); r.k.key_up(0x43, 80); r.k.key_up(Q, 120)   # Ctrl+C
         r.k.key_down(P, 200); r.k.key_down(0x56, 220); r.k.key_up(0x56, 240); r.k.key_up(P, 260)   # right Ctrl+V
         self.assertEqual(r.sent, [])
-        self.assertEqual(r.level, 50)
 
     def test_held_shortcut_does_not_lower(self):
         r = Rig()
@@ -908,7 +813,6 @@ class Defaults(unittest.TestCase):
         self.assertIn(Q, r.k.down)
         r.real.discard(Q)
         r.k.key_up(0x43, 900); r.k.key_up(Q, 910)
-        self.assertEqual(r.level, 50)
         self.assertEqual(r.sent, [])
 
 
@@ -944,44 +848,28 @@ class Mouse(unittest.TestCase):
         r.run(1000)
         r.up(Q)
         r.run(300)
-        self.assertEqual((r.sent, r.level), ([], 50))
-
-    def test_a_mouse_press_during_a_hold_stops_it(self):
-        for answer in (NEW, OLD):
-            r = Rig(volume=50, answer=answer)
-            r.down(Q)
-            r.run(700)
-            level, count = r.level, len(r.bodies)
-            self.assertTrue(r.voldowns())
-            r.k.mouse(r.now)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1})
-            r.run(600)
-            r.up(Q)
-            r.run(300)
-            self.assertEqual((len(r.bodies), r.level), (count + 1, level), answer)
-            if answer is OLD:
-                self.assertLess(level, 50)                         # it did lower until the wheel
+        self.assertEqual(r.sent, [])
 
     def test_a_mouse_button_held_as_the_volume_key_goes_down_makes_it_a_shortcut(self):
-        """A drag, then Ctrl to copy: no tap and no hold, whichever button and whichever worker."""
+        """A drag, then Ctrl to copy: no tap, whichever button and whichever worker."""
         for button, answer in itertools.product((0x01, 0x02, 0x04, 0x05, 0x06), (OLD, NEW)):
-            r = Rig(volume=50, answer=answer)
+            r = Rig(answer=answer)
             r.real.add(button)                                     # the button is down before the volume key
             r.press(Q)
             r.down(Q)
             r.run(1500)
             r.up(Q)
             r.run(300)
-            self.assertEqual((r.sent, r.level, r.shown), ([], 50, []), (hex(button), answer))
+            self.assertEqual((r.sent, r.shown), ([], []), (hex(button), answer))
             r.down(Q)                                              # a tap between two ticks: no tick sees the button
             r.up(Q)
             r.run(300)
             self.assertEqual(r.sent, [], (hex(button), answer))
 
     def test_a_mouse_button_going_up_during_the_press_cancels_it(self):
-        """The drop of a drag that began before the volume key, or a click made with it: no tap, no hold."""
-        for at in (100, 700):                                      # before the hold would start, and after
-            r = Rig(volume=50, answer=NEW)
+        """The drop of a drag that began before the volume key, or a click made with it: no tap."""
+        for at in (100, 700):                                      # before a tap's 0.5 s are up, and after
+            r = Rig(answer=NEW)
             r.real.add(0x01)
             r.down(Q)
             r.run(at)
@@ -990,8 +878,8 @@ class Mouse(unittest.TestCase):
             r.run(1000)
             r.up(Q)
             r.run(300)
-            self.assertEqual((r.sent, r.level), ([], 50), at)
-        r = Rig(volume=50, answer=NEW)                             # a click that began with the volume key down
+            self.assertEqual(r.sent, [], at)
+        r = Rig(answer=NEW)                             # a click that began with the volume key down
         r.down(Q)
         r.run(100)
         r.k.mouse(r.now)                                           # down
@@ -1001,9 +889,9 @@ class Mouse(unittest.TestCase):
         self.assertEqual(r.sent, [])
 
     def test_a_key_held_as_the_volume_key_goes_down_makes_it_a_shortcut(self):
-        """Shift+Ctrl or Alt+Ctrl shortcuts begin before the volume key: no tap and no hold."""
+        """Shift+Ctrl or Alt+Ctrl shortcuts begin before the volume key: no tap."""
         for key in (0xA0, 0xA4, A):                                # left Shift, left Alt, a letter
-            r = Rig(volume=50, answer=OLD)
+            r = Rig(answer=OLD)
             r.down(key)
             r.press(Q)
             r.down(Q)
@@ -1011,7 +899,7 @@ class Mouse(unittest.TestCase):
             r.up(Q)
             r.up(key)
             r.run(300)
-            self.assertEqual((r.sent, r.level), ([], 50), hex(key))
+            self.assertEqual(r.sent, [], hex(key))
             r.press(Q)                                             # alone again: a tap
             self.assertEqual(r.sent, ["volup"], hex(key))
 
@@ -1022,15 +910,15 @@ class Mouse(unittest.TestCase):
         r.press(Q)
         self.assertEqual(r.sent, ["volup"])
         sent = []                                                  # without the real keyboard, the key events decide
-        k = K.Keys(K.DEFAULTS, send=lambda body, reply=None: sent.append(body["cmd"]), volume=lambda: 50,
-                   set_volume=lambda level: level, show=lambda t, f: None, hide=lambda: None, save=lambda keys: None)
+        k = K.Keys(K.DEFAULTS, send=lambda body, reply=None: sent.append(body["cmd"]),
+                   show=lambda t, f: None, hide=lambda: None, save=lambda keys: None)
         k.key_down(A, 0), k.key_down(Q, 10), k.tick(40), k.key_up(Q, 60), k.key_up(A, 70)
         k.key_down(Q, 100), k.tick(130), k.key_up(Q, 150)
         self.assertEqual(sent, ["volup"])
 
-    def test_a_mouse_button_seen_down_on_a_tick_cancels_the_tap_and_stops_a_hold(self):
+    def test_a_mouse_button_seen_down_on_a_tick_cancels_the_tap(self):
         """Raw Input may not report a click (its mouse registration failed, or an administrator window is in front):
-        while the volume key's tap or hold is live, the keys also look at the five buttons on every tick."""
+        while the volume key's tap is live, the keys also look at the five buttons on every tick."""
         for button in (0x01, 0x02, 0x04, 0x05, 0x06):
             r = Rig(answer=NEW)
             r.down(Q)
@@ -1042,18 +930,6 @@ class Mouse(unittest.TestCase):
             r.up(Q)
             r.run(300)
             self.assertEqual(r.sent, [], hex(button))
-            r = Rig(volume=50, answer=OLD)
-            r.down(Q)
-            r.run(700)
-            level, count = r.level, len(r.bodies)
-            r.real.add(button)
-            r.run(30)
-            self.assertEqual((r.bodies[-1], len(r.bodies)), ({"cmd": "volcancel", "hold": 1}, count + 1), hex(button))
-            r.real.discard(button)
-            r.run(600)
-            r.up(Q)
-            r.run(300)
-            self.assertEqual((len(r.bodies), r.level), (count + 1, level), hex(button))
         r = Rig(answer=NEW)                                        # Ctrl+click over an administrator window, where
         r.hand(Q)                                                  # the keys can read the mouse buttons
         r.run(60)
@@ -1098,20 +974,19 @@ class ReleaseNeverCame(unittest.TestCase):
         r.run(60)                                                  # two ticks
         self.assertNotIn(Q, r.k.down)
         r.run(2000)
-        self.assertEqual((r.sent, r.level, r.shown), ([], 50, []))
+        self.assertEqual((r.sent, r.shown), ([], []))
         self.assertIn("key 0xa2 forgotten: the keyboard has it up, but its release never came", r.lines)
 
     def test_a_hold_whose_release_never_came_stops(self):
         for answer in (NEW, OLD):
-            r = Rig(volume=50, answer=answer)
+            r = Rig(answer=answer)
             r.down(Q)
             r.run(700)
             self.lose_release(r, Q)
             r.run(60)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, answer)
-            level, count = r.level, len(r.bodies)
+            self.assertNotIn(Q, r.k.down, answer)
             r.run(2000)
-            self.assertEqual((len(r.bodies), r.level), (count, level), answer)
+            self.assertEqual(r.bodies, [], answer)
 
     def test_one_tick_without_the_key_is_not_yet_a_lost_release(self):
         """A release can reach the keyboard state a moment before its event reaches the keys."""
@@ -1148,10 +1023,10 @@ class ReleaseNeverCame(unittest.TestCase):
         r.k.key_up(Q, r.now)
         self.assertEqual(r.sent, ["volup", "volup"])
 
-    def test_an_administrator_window_coming_to_the_front_during_a_hold(self):
+    def test_an_administrator_window_coming_to_the_front_during_a_long_press(self):
         """The volume key held in an ordinary window, then an administrator window comes to the front: its repeats
         and its release come from the helper (docs/adr/0008). The key is not forgotten, and a repeat is no fresh press:
-        no raise at the end of a lowering, and no second hold."""
+        no raise at the end of a long press."""
         for still_held in (300, 1500):
             r = Rig(answer=NEW)
             r.down(Q)
@@ -1162,9 +1037,8 @@ class ReleaseNeverCame(unittest.TestCase):
                 K.handed_over(r.k, Q, False, r.now)                # the helper hands over the auto-repeat
             K.handed_over(r.k, Q, True, r.now)
             r.run(300)
-            self.assertNotIn("volup", r.sent, still_held)
-            self.assertEqual({b["hold"] for b in r.bodies}, {1}, still_held)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, still_held)
+            self.assertEqual(r.sent, [], still_held)
+            self.assertFalse(any("forgotten" in line for line in r.lines), still_held)
 
     def test_a_skip_tap_while_the_volume_key_is_stuck_skips(self):
         r = Rig()
@@ -1238,15 +1112,15 @@ class ReleaseNeverCame(unittest.TestCase):
         r.hand(Q)
         r.run(480)
         r.repeat(Q, 1500)                                          # the keyboard's auto-repeat, every 30 ms
-        self.assertEqual([b["n"] for b in r.voldowns()], list(range(1, 18)))       # every third tick for 1.5 s
+        self.assertIn(Q, r.k.down)
         r.hand(Q, up=True)
-        self.assertEqual(r.sent[-1], "volcancel")
+        self.assertEqual((r.sent, r.k.down), ([], set()))
         self.assertFalse(any("forgotten" in line for line in r.lines))
 
     def test_a_handed_press_the_keyboard_has_shown_down_is_checked(self):
         """Where the keys can read the keyboard over an administrator window, a handed press whose release is lost (a
         secure desktop opened, the helper ended) is caught like any other: two ticks after the keyboard shows it up."""
-        r = Rig(volume=50, answer=OLD)                             # a tap
+        r = Rig(answer=OLD)                             # a tap
         r.real.add(Q)
         r.hand(Q)
         r.run(90)
@@ -1254,19 +1128,18 @@ class ReleaseNeverCame(unittest.TestCase):
         r.run(60)
         self.assertNotIn(Q, r.k.down)
         r.run(3000)
-        self.assertEqual((r.sent, r.level), ([], 50))
-        for answer in (NEW, OLD):                                  # a hold
-            r = Rig(volume=50, answer=answer)
+        self.assertEqual(r.sent, [])
+        for answer in (NEW, OLD):                                  # a long press
+            r = Rig(answer=answer)
             r.real.add(Q)
             r.hand(Q)
             r.run(480)
             r.repeat(Q, 300)
             self.lose_release(r, Q)                                # no more repeats, no release
             r.run(60)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, answer)
-            level, count = r.level, len(r.bodies)
+            self.assertNotIn(Q, r.k.down, answer)
             r.run(5000)
-            self.assertEqual((len(r.bodies), r.level), (count, level), answer)
+            self.assertEqual(r.bodies, [], answer)
             self.assertIn("key 0xa2 forgotten: the keyboard has it up, but its release never came", r.lines)
 
     def test_a_handed_hold_whose_release_is_lost_stops_when_its_repeats_stop(self):
@@ -1274,16 +1147,14 @@ class ReleaseNeverCame(unittest.TestCase):
         helper hands over, shows it is still held. No key_down for 1.1 s: it was let go where nobody heard it (a
         secure desktop opened, the helper ended)."""
         for answer in (NEW, OLD):
-            r = Rig(volume=50, answer=answer)                      # no repeat at all (second review, case 1)
+            r = Rig(answer=answer)                      # no repeat at all (second review, case 1)
             r.hand(Q)
             r.run(1080)
             self.assertIn(Q, r.k.down, answer)
             r.run(30)                                              # 1.11 s after its only key_down
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, answer)
             self.assertNotIn(Q, r.k.down, answer)
-            level, count = r.level, len(r.bodies)
             r.run(5000)
-            self.assertEqual((len(r.bodies), r.level), (count, level), answer)
+            self.assertEqual(r.bodies, [], answer)
             self.assertIn("key 0xa2 forgotten: no repeat for 1100 ms, and its release never came", r.lines)
         r = Rig(answer=NEW)                                        # repeats for 1.5 s, then the helper ends
         r.hand(Q)
@@ -1293,20 +1164,22 @@ class ReleaseNeverCame(unittest.TestCase):
         r.run(1080)
         self.assertIn(Q, r.k.down)
         r.run(30)
-        self.assertEqual((r.sent[-1], r.times[-1]), ("volcancel", last + 1110))
+        self.assertNotIn(Q, r.k.down)
+        self.assertEqual(r.now, last + 1110)
         r.hand(Q, up=True)                                         # a release that comes after all raises nothing
         r.run(300)
-        self.assertEqual((r.sent[-1], r.sent.count("volcancel"), r.sent.count("volup")), ("volcancel", 1, 0))
+        self.assertEqual(r.sent, [])
 
-    def test_a_slow_auto_repeat_keeps_a_handed_hold_going(self):
+    def test_a_slow_auto_repeat_keeps_a_handed_press_going(self):
         """The longest wait for the first repeat is 1 s, the slowest repeat about 2.5 a second."""
         r = Rig(answer=NEW)
         r.hand(Q)
         r.run(990)
         r.hand(Q)
         r.repeat(Q, 2000, every=390)
+        self.assertIn(Q, r.k.down)
         r.hand(Q, up=True)
-        self.assertEqual(({b["hold"] for b in r.bodies}, r.sent[-1], r.sent.count("volcancel")), ({1}, "volcancel", 1))
+        self.assertEqual(r.sent, [])
         self.assertFalse(any("forgotten" in line for line in r.lines))
 
     def test_a_countdown_over_an_administrator_window_is_left_alone(self):
@@ -1325,28 +1198,27 @@ class ReleaseNeverCame(unittest.TestCase):
             r.hand(P, up=True)
             r.run(60)
             self.assertEqual((r.window, r.sent, r.saved), (["peek", "unpeek"], [], []), hex(first))
-        r = Rig(answer=NEW)                                        # a hold first, then the skip key as well
+        r = Rig(answer=NEW)                                        # a long press first, then the skip key as well
         r.hand(Q)
         r.run(480)
         r.repeat(Q, 300)
         r.hand(P)
-        self.assertEqual(r.sent[-1], "volcancel")
+        self.assertEqual(r.sent, [])
         r.run(480)
         r.repeat(P, 3600)
         self.assertEqual((r.k.down, r.k.holding, r.window), ({Q, P}, True, ["peek"]))
         r.hand(P, up=True)
         r.hand(Q, up=True)
-        self.assertEqual((r.window, r.sent.count("volcancel"), r.sent[-1]), (["peek", "unpeek"], 1, "volcancel"))
+        self.assertEqual((r.window, r.sent), (["peek", "unpeek"], []))
 
-    def test_a_hold_the_keys_hear_themselves_needs_no_repeats(self):
+    def test_a_press_the_keys_hear_themselves_needs_no_repeats(self):
         """Not handed: the real keyboard tells whether the key is held (keys a test injects do not repeat)."""
         r = Rig(answer=NEW)
         r.down(Q)
         r.run(3000)
-        self.assertEqual((Q in r.k.down, "volcancel" in r.sent), (True, False))
-        self.assertGreater(r.sent.count("voldown"), 25)
+        self.assertIn(Q, r.k.down)
         r.up(Q)
-        self.assertEqual(r.sent[-1], "volcancel")
+        self.assertEqual((r.sent, r.k.down), ([], set()))
 
     def forgotten_early(self, vk):
         """Pressed in an ordinary window; an administrator window comes to the front 0.21 s later, where the keys
@@ -1361,7 +1233,7 @@ class ReleaseNeverCame(unittest.TestCase):
 
     def test_an_administrator_window_coming_to_the_front_before_the_first_repeat(self):
         """Second review, case 2: the helper's first repeat at 0.5 s shows the key was held all along. The press goes
-        on: a hold from 0.5 s, and no raise."""
+        on, too long for a tap from 0.5 s: no raise."""
         for release in (1500, 900):
             r = self.forgotten_early(Q)
             r.run(210)
@@ -1369,19 +1241,18 @@ class ReleaseNeverCame(unittest.TestCase):
             r.repeat(Q, release - 510)
             r.hand(Q, up=True)
             r.run(300)
-            self.assertNotIn("volup", r.sent, release)
-            self.assertEqual(({b["hold"] for b in r.bodies}, r.times[0]), ({1}, 540), release)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, release)
+            self.assertEqual((r.sent, r.k.down), ([], set()), release)
+            self.assertIn("key 0xa2 was held all along: its press goes on", r.lines, release)
         r = self.forgotten_early(Q)                                # the longest wait for the first repeat, 1 s
         r.run(690)
         r.hand(Q)
         r.repeat(Q, 600)
         r.hand(Q, up=True)
-        self.assertEqual((r.sent[0], r.times[0], r.sent[-1], "volup" in r.sent), ("voldown", 1020, "volcancel", False))
+        self.assertEqual(r.sent, [])
         r = self.forgotten_early(Q)                                # let go before the first repeat: a tap
         r.hand(Q, up=True)
         self.assertEqual(r.sent, ["volup"])
-        r = self.forgotten_early(Q)                                # let go after a hold would have started: nothing
+        r = self.forgotten_early(Q)                                # let go after a tap's 0.5 s: nothing
         r.run(240)                                                 # 0.54 s into the press
         r.hand(Q, up=True)
         r.run(300)
@@ -1406,10 +1277,10 @@ class ReleaseNeverCame(unittest.TestCase):
         r.hand(P, up=True)
         self.assertEqual(r.sent, [])
 
-    def test_a_hold_forgotten_between_two_slow_repeats_goes_on(self):
-        """An auto-repeat of 2.5 a second: the administrator window comes to the front between two repeats, the keys
-        forget the key and stop the hold; the helper's next repeat shows it is still held, and the lowering goes on
-        as a new hold at once. A release that comes instead raises nothing."""
+    def test_a_press_forgotten_between_two_slow_repeats_goes_on(self):
+        """An auto-repeat of 2.5 a second: the administrator window comes to the front between two repeats, and the keys
+        forget the key; the helper's next repeat shows it is still held, and the press goes on. Neither a release that
+        comes then nor one that comes instead raises anything."""
         for goes_on in (True, False):
             r = Rig(answer=NEW)
             r.down(Q)
@@ -1417,18 +1288,15 @@ class ReleaseNeverCame(unittest.TestCase):
             r.repeat(Q, 390, every=390, handed=False)
             r.real.discard(Q)                                      # the window comes to the front at 0.9 s
             r.run(90)
-            self.assertEqual(r.bodies[-1], {"cmd": "volcancel", "hold": 1}, goes_on)
+            self.assertNotIn(Q, r.k.down, goes_on)
             r.run(300)
             if goes_on:
                 r.hand(Q)                                          # the next repeat, at 1.29 s
+                self.assertIn(Q, r.k.down)
                 r.repeat(Q, 1170, every=390)
-                self.assertEqual(r.bodies[r.sent.index("volcancel") + 1], {"cmd": "voldown", "hold": 2, "n": 1})
-                self.assertEqual(r.times[r.sent.index("volcancel") + 1], 1320)    # the tick after it
             r.hand(Q, up=True)
             r.run(300)
-            self.assertEqual(({b["hold"] for b in r.bodies}, r.bodies[-1]["cmd"]),
-                             ({1, 2} if goes_on else {1}, "volcancel"), goes_on)
-            self.assertNotIn("volup", r.sent, goes_on)
+            self.assertEqual(r.sent, [], goes_on)
 
     def test_a_forgotten_key_is_a_new_press_after_its_release_another_key_or_1_1_s(self):
         def new_tap(r):
@@ -1462,7 +1330,7 @@ class ReleaseNeverCame(unittest.TestCase):
 
     def test_a_key_the_keyboard_never_showed_down_works_as_before(self):
         """A reassigned player key (any but left or right Ctrl) may be one the real keyboard knows by another code than
-        Raw Input: never forgotten, never broken. The repeat rule is for handed keys only: a hold Raw Input heard goes
+        Raw Input: never forgotten, never broken. The repeat rule is for handed keys only: a press Raw Input heard goes
         on without repeats until its release."""
         V, S = 0x78, 0x79                                          # F9, F10
         r = Rig(keys=(V, S))
@@ -1473,8 +1341,9 @@ class ReleaseNeverCame(unittest.TestCase):
         r = Rig(keys=(V, S), answer=NEW)
         r.k.key_down(V, r.now)
         r.run(3000)
+        self.assertIn(V, r.k.down)
         r.k.key_up(V, r.now)
-        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.sent.count("volcancel")), (28, "volcancel", 1))
+        self.assertEqual((r.sent, r.notes), ([], []))
         r = Rig(keys=(V, S), answer=NEW)
         r.k.key_down(S, r.now)
         r.run(300)
@@ -1494,9 +1363,9 @@ class ReleaseNeverCame(unittest.TestCase):
         """Sixth review, the one-tick race: left or right Ctrl pressed in an ordinary window, and before the next tick
         an administrator window comes to the front where the keys cannot read the keyboard (the helper off) or a secure
         desktop opens; the key is let go there, and nobody hears it. The keyboard state knows both Ctrl keys by these
-        codes, so a press Raw Input hears is checked from its key_down: forgotten two ticks later, with no tap, no hold,
-        no pause, and no reassign from the other key's next tap. Before, it stayed down: a hold lowered until another
-        key, and right Ctrl paused by itself."""
+        codes, so a press Raw Input hears is checked from its key_down: forgotten two ticks later, with no tap, no pause,
+        and no reassign from the other key's next tap. Before, it stayed down: a hold lowered until another key (before
+        #443), and right Ctrl paused by itself."""
         for keys in (K.DEFAULTS, (P, Q)):                          # also with the two Ctrl keys swapped
             for vk in keys:
                 case = f"keys {keys[0]:#04x},{keys[1]:#04x}, {vk:#04x}"
@@ -1514,14 +1383,15 @@ class ReleaseNeverCame(unittest.TestCase):
                 r.run(1600)
                 self.assertEqual((r.sent, r.window, r.k.assigning), (["altx" if other == keys[1] else "volup"], [],
                                                                      False), case)
-        r = Rig(answer=NEW)                                        # where the keyboard shows it, a hold is as before
+        r = Rig(answer=NEW)                                        # where the keyboard shows it, nothing is forgotten
         r.down(Q)
         r.run(3000)
+        self.assertIn(Q, r.k.down)
         r.up(Q)
-        self.assertEqual((r.sent.count("voldown"), r.sent[-1], r.notes), (28, "volcancel", []))
+        self.assertEqual((r.sent, r.notes), ([], []))
 
     def test_a_handed_shortcut_whose_release_is_lost_is_forgotten_too(self):
-        """The repeat rule covers a handed volume key that is down, not only a hold: one whose tap a mouse button or
+        """The repeat rule covers a handed volume key that is down, not only one held long: one whose tap a mouse button or
         the wheel cancelled, and whose release was then lost, is forgotten 1.1 s after its last key_down, and the
         next tap raises."""
         r = Rig(answer=NEW)
@@ -1549,7 +1419,7 @@ class ReleaseNeverCame(unittest.TestCase):
         """Raw Input hears keys only while no administrator window is in front, and then the keys can read the
         keyboard: a handed key whose release was lost is forgotten at once."""
         r = self.stuck(Q)
-        self.assertEqual((r.sent[-1], r.k.wants_mouse()), ("volcancel", True))
+        self.assertEqual((r.sent, r.k.wants_mouse()), ([], True))
         r.press(A)                                                 # typed in an ordinary window
         r.run(30)
         self.assertEqual((r.k.down, r.k.wants_mouse()), (set(), False))
@@ -1580,7 +1450,7 @@ class ReleaseNeverCame(unittest.TestCase):
                 r.hand(Q), r.run(60), r.hand(Q, up=True)
             self.assertEqual(r.sent[-1], "volup", heard)
             self.assertIn("key 0xa2 forgotten: pressed again, so its release never came", r.lines)
-        r = Rig(answer=NEW)                                        # soon after the other key: a tap, no hold
+        r = Rig(answer=NEW)                                        # soon after the other key: a tap
         r.hand(Q)
         r.run(300)
         r.hand(0)
@@ -1622,7 +1492,7 @@ class ReleaseNeverCame(unittest.TestCase):
             r = self.stuck(Q)
             r.press(P)
             r.run(60)
-            self.assertEqual((r.sent[-2:], r.window, r.k.down), (["volcancel", "altx"], [], set()))
+            self.assertEqual((r.sent, r.window, r.k.down), (["altx"], [], set()))
             self.assertFalse(any(text and text.startswith("Переназначение") for text in r.shown))
 
     def test_a_handed_press_whose_release_raw_input_hears_is_released_as_usual(self):
@@ -1692,8 +1562,9 @@ class ReleaseNeverCame(unittest.TestCase):
 class SlowAutoRepeat(unittest.TestCase):
     """Third review: a press over an administrator window whose auto-repeat is slow or missing (Filter Keys with a
     delay or rate of 1.5 s or 2 s, or no repeat; a keyboard at its longest delay). Where the keys can read the keyboard
-    there, it shows the key held, and the hold lasts until the release. Where they cannot, the hold stops 1.1 s after
-    the last key_down and goes on at the next repeat with a new id. Neither raises at the end."""
+    there, it shows the key held, and the press lasts until the release. Where they cannot, the keys forget the key
+    1.1 s after the last key_down and take it up again at the next repeat. Neither raises at the end (since #443 a
+    long press does nothing at all)."""
 
     CASES = {  # the reviewer's probes: (answer, first repeat, then one every, let go at), in ms
         "P1 no repeat, let go at 3 s": (OLD, None, None, 3000),
@@ -1707,7 +1578,7 @@ class SlowAutoRepeat(unittest.TestCase):
     def press(self, reads, answer, first_repeat, every, release_at):
         """The helper hands over the press, its repeats (on the first tick at or after each) and its release. reads:
         the keys can read the keyboard over that window (test_keys_admin_live.py prints which holds on the runner)."""
-        r = Rig(volume=80, answer=answer)
+        r = Rig(answer=answer)
         if reads:
             r.real.add(Q)
         r.hand(Q)
@@ -1724,54 +1595,31 @@ class SlowAutoRepeat(unittest.TestCase):
         r.run(600)
         return r
 
-    def test_where_the_keys_read_the_keyboard_a_hold_lasts_until_its_release(self):
+    def test_where_the_keys_read_the_keyboard_a_press_lasts_until_its_release(self):
         for name, case in self.CASES.items():
             r = self.press(True, *case)
-            self.assertEqual((r.times[0], "volup" in r.sent), (510, False), name)
-            self.assertEqual(({b["hold"] for b in r.bodies}, r.sent.count("volcancel"), r.sent[-1], r.times[-1]),
-                             ({1}, 1, "volcancel", r.released), name)
+            self.assertEqual((r.sent, r.k.down), ([], set()), name)
             self.assertFalse(any("forgotten" in line for line in r.lines), name)
-        r = self.press(True, NEW, None, None, 3000)                # no repeat at all: a voldown every third tick
-        self.assertEqual([b["n"] for b in r.voldowns()], list(range(1, 29)))
-        self.assertEqual(r.times[r.sent.index("volcancel")], 3000)
-        r = self.press(True, *self.CASES["P1 no repeat, let go at 3 s"])
-        self.assertLess(r.level, 80 - 14)                          # an older worker: lowered until the release
 
     def test_where_the_keys_cannot_read_the_keyboard_a_slow_repeat_makes_a_gap_not_a_raise(self):
-        stops = {  # name: when hold 1 stopped (1.1 s after the last key_down), when hold 2 started (or None)
-            "P1 no repeat, let go at 3 s": (1110, None),
-            "P2a first repeat at 1.5 s, let go at 1.8 s": (1110, 1530),
-            "P2b first repeat at 1.5 s, let go at 3 s": (1110, 1530),
-            "P4a first repeat at 1.2 s, let go at 1.5 s": (1110, 1230),
-            "P4b first repeat at 1.2 s, let go at 3 s": (1110, 1230),
-            "P7 a repeat every 2 s, let go at 4 s": (1620, 2550),
-        }
         for name, case in self.CASES.items():
             r = self.press(False, *case)
-            self.assertEqual((r.sent[-1], "volup" in r.sent), ("volcancel", False), name)
-            stopped, again = stops[name]
-            first_cancel = r.sent.index("volcancel")
-            self.assertEqual((r.times[0], r.times[first_cancel], r.bodies[first_cancel]["hold"]), (510, stopped, 1),
-                             name)
-            self.assertEqual({b["hold"] for b in r.bodies}, {1} if again is None else {1, 2}, name)
-            if again is not None:
-                self.assertEqual((r.bodies[first_cancel + 1]["hold"], r.times[first_cancel + 1]), (2, again), name)
-        r = self.press(False, *self.CASES["P1 no repeat, let go at 3 s"])
-        self.assertEqual(r.level, 80 - 14)                         # an older worker: 0.6 s of lowering, then nothing
+            self.assertEqual((r.sent, r.k.down), ([], set()), name)
+            self.assertIn("key 0xa2 forgotten: no repeat for 1100 ms, and its release never came", r.lines, name)
 
     def test_a_late_key_down_takes_the_press_up_again_only_within_2_5_s(self):
         """After the repeat rule forgot a key the keys cannot read: a handed key_down less than 2.5 s after the last
         one is a slow repeat, and the press goes on with no tap. Later, or after its release or another key, it is
         a new press. So a release lost over an administrator window costs at most a press within 2.5 s."""
-        for gap, after in ((2400, ["volcancel", "voldown", "volcancel"]), (2550, ["volcancel", "volup"])):
+        for gap, after in ((2400, []), (2550, ["volup"])):
             r = Rig(answer=NEW)
             r.hand(Q)
             r.run(gap)                                             # no repeat: forgotten at 1.11 s
-            first_cancel = r.sent.index("volcancel")
+            self.assertNotIn(Q, r.k.down, gap)
             r.hand(Q)
             r.run(60)
             r.hand(Q, up=True)
-            self.assertEqual(r.sent[first_cancel:], after, gap)
+            self.assertEqual(r.sent, after, gap)
         for between in ("release", "another key"):
             r = Rig(answer=NEW)
             r.hand(Q)
@@ -1779,12 +1627,11 @@ class SlowAutoRepeat(unittest.TestCase):
             r.hand(Q, up=True) if between == "release" else r.hand(0)
             r.run(300)
             r.hand(Q), r.run(60), r.hand(Q, up=True)
-            self.assertEqual(r.sent[-2:], ["volcancel", "volup"], between)
+            self.assertEqual(r.sent, ["volup"], between)
 
 
 class Sending(unittest.TestCase):
-    """Sender: a hold's commands go out in order from one thread, so a volcancel never overtakes the voldown before
-    it; a voldown still waiting when a newer one or a volcancel comes is dropped; a volcancel never is."""
+    """Sender: every command goes out on a thread of its own, so a slow answer never holds up the next key."""
 
     def worker(self, slow):
         """A fake post(): records each body as it reaches the worker; the answer to `slow` waits for the test."""
@@ -1799,137 +1646,22 @@ class Sending(unittest.TestCase):
         self.addCleanup(self.go.set)
         return deliver
 
-    def settle(self, count):
-        for _ in range(500):
-            if len(self.arrived) >= count:
-                break
-            threading.Event().wait(0.01)
-        threading.Event().wait(0.05)                               # and nothing more comes
-
-    def test_a_volcancel_waits_for_the_answer_to_the_voldown_before_it(self):
-        down = [{"cmd": "voldown", "hold": 7, "n": n} for n in (1, 2, 3)]
-        cancel = {"cmd": "volcancel", "hold": 7}
-        send, replies = K.Sender(self.worker(slow=down[0])), []
-        send(down[0], reply=lambda outcome: replies.append(1))
-        self.assertTrue(self.started.wait(5))                      # the first voldown is with a slow worker
-        self.outcomes = []
-        send(down[1], reply=lambda outcome: (replies.append(2), self.outcomes.append(outcome)))
-        send(down[2], reply=lambda outcome: (replies.append(3), self.outcomes.append(outcome)))
-        send(cancel)
-        threading.Event().wait(0.1)
-        self.assertEqual(self.arrived, [down[0]])                  # nothing reaches the worker before its answer
-        self.go.set()
-        self.settle(2)
-        self.assertEqual(self.arrived, [down[0], cancel])          # the stale voldowns 2 and 3 were dropped
-        self.assertEqual(replies, [2, 3, 1])                       # a dropped voldown is told so at once ...
-        self.assertEqual(self.outcomes[:2], [K.DROPPED, K.DROPPED])  # ... and never reaches the worker
-
-    def test_a_volcancel_is_never_dropped_and_a_newer_voldown_replaces_a_waiting_one(self):
-        first = {"cmd": "voldown", "hold": 1, "n": 4}
-        send = K.Sender(self.worker(slow=first))
-        send(first)
-        self.assertTrue(self.started.wait(5))
-        later = [{"cmd": "volcancel", "hold": 1}, {"cmd": "voldown", "hold": 2, "n": 1},
-                 {"cmd": "voldown", "hold": 2, "n": 2}, {"cmd": "volcancel", "hold": 2},
-                 {"cmd": "voldown", "hold": 3, "n": 1}, {"cmd": "voldown", "hold": 3, "n": 2}]
-        for body in later:
-            send(body)
-        self.go.set()
-        self.settle(4)
-        self.assertEqual(self.arrived, [first, later[0], later[3], later[5]])
-
-    def test_a_tap_does_not_wait_behind_a_slow_hold_command(self):
-        slow = {"cmd": "voldown", "hold": 1, "n": 1}
+    def test_a_tap_does_not_wait_behind_a_slow_command(self):
+        slow = {"cmd": "altx", "at": 1}
         send, answered = K.Sender(self.worker(slow=slow)), threading.Event()
+        began = time.monotonic()
         send(slow)
+        self.assertLess(time.monotonic() - began, 2, "sending a command returns at once, whatever the worker does")
         self.assertTrue(self.started.wait(5))
         send({"cmd": "volup"}, reply=lambda outcome: answered.set())
         self.assertTrue(answered.wait(5))
         self.assertEqual(self.arrived, [slow, {"cmd": "volup"}])
 
-    def test_a_refusal_drops_the_volcancels_still_waiting(self):
-        """No worker: there is nothing to cancel, and the next hold need not wait behind a volcancel that would be
-        refused too (Windows takes about 2 s to refuse a connection to a closed port)."""
-        first = {"cmd": "voldown", "hold": 1, "n": 1}
-        self.arrived, started, go = [], threading.Event(), threading.Event()
-
-        def deliver(body):
-            self.arrived.append(body)
-            if body == first:
-                started.set()
-                go.wait(5)
-            return K.REFUSED
-        self.addCleanup(go.set)
-        send, replies = K.Sender(deliver), []
-        send(first, reply=replies.append)
-        self.assertTrue(started.wait(5))
-        later = [{"cmd": "volcancel", "hold": 1}, {"cmd": "voldown", "hold": 2, "n": 1}]
-        cancelled = []
-        send(later[0], reply=cancelled.append)
-        send(later[1], reply=replies.append)
-        go.set()
-        self.settle(2)
-        self.assertEqual(self.arrived, [first, later[1]])
-        self.assertEqual(replies, [K.REFUSED, K.REFUSED])
-        self.assertEqual(cancelled, [K.REFUSED])                   # the dropped volcancel is told there is no worker
-        send({"cmd": "volcancel", "hold": 2})                      # it was not waiting during a refusal: it goes
-        self.settle(3)
-        self.assertEqual(self.arrived[2:], [{"cmd": "volcancel", "hold": 2}])
-
-    def test_a_refused_tap_drops_no_volcancel(self):
-        """A tap goes on a thread of its own: refused while a voldown is still on its way, it leaves the volcancel
-        waiting, so the hold's line still counts that voldown's answer before its volcancel's."""
-        first, cancel = {"cmd": "voldown", "hold": 1, "n": 1}, {"cmd": "volcancel", "hold": 1}
-        self.arrived, started, go = [], threading.Event(), threading.Event()
-
-        def deliver(body):
-            self.arrived.append(body)
-            if body == first:
-                started.set()
-                go.wait(10)
-            return K.REFUSED
-        self.addCleanup(go.set)
-        send, replies, tapped = K.Sender(deliver), [], threading.Event()
-        send(first, reply=lambda outcome: replies.append(("voldown", outcome)))
-        self.assertTrue(started.wait(5))
-        send(cancel, reply=lambda outcome: replies.append(("volcancel", outcome)))
-        send({"cmd": "volup"}, reply=lambda outcome: tapped.set())
-        self.assertTrue(tapped.wait(5))
-        threading.Event().wait(0.05)
-        self.assertEqual(replies, [], "the tap's refusal dropped nothing")
-        go.set()
-        self.settle(3)
-        # The voldown's own refusal then drops the volcancel, which is told so after the voldown's answer.
-        self.assertEqual(replies, [("voldown", K.REFUSED), ("volcancel", K.REFUSED)])
-        self.assertNotIn(cancel, self.arrived)
-
-    def test_a_timeout_drops_no_volcancel(self):
-        """A worker that does not answer in time is still there, and its hold has to end: the volcancel waiting behind
-        a voldown that timed out still goes. Only a refusal (no worker) drops it."""
-        first, cancel = {"cmd": "voldown", "hold": 1, "n": 1}, {"cmd": "volcancel", "hold": 1}
-        self.arrived, started, go = [], threading.Event(), threading.Event()
-
-        def deliver(body):
-            self.arrived.append(body)
-            if body == first:
-                started.set()
-                go.wait(10)
-                return None                                        # post() gave up waiting
-            return {"ok": True, "volume": "owner"}
-        self.addCleanup(go.set)
-        send, replies = K.Sender(deliver), []
-        send(first, reply=replies.append)
-        self.assertTrue(started.wait(5))
-        send(cancel)
-        go.set()
-        self.settle(2)
-        self.assertEqual((self.arrived, replies), ([first, cancel], [None]))
-
     def test_the_keys_send_through_post_by_default(self):
         self.assertIs(K.Sender().deliver, K.post)
 
     def test_the_keys_send_through_a_sender(self):
-        """run() is Windows only: a thread per command there would let a volcancel overtake its voldown again."""
+        """run() is Windows only: its keys send through a Sender, so a slow worker never holds up a key."""
         run = Path(K.__file__).read_text(encoding="utf-8").split("\ndef run(", 1)[1]
         self.assertIn("keys = Keys(keys_file.load(), send=Sender(),", run)
 
@@ -1968,13 +1700,13 @@ class Post(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        self.assertIs(K.post({"cmd": "voldown"}, f"http://127.0.0.1:{port}"), K.REFUSED)
+        self.assertIs(K.post({"cmd": "volup"}, f"http://127.0.0.1:{port}"), K.REFUSED)
 
     def test_no_answer_in_time(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             s.listen(1)                                            # takes the connection, never answers
-            self.assertIsNone(K.post({"cmd": "voldown"}, f"http://127.0.0.1:{s.getsockname()[1]}", timeout=0.2))
+            self.assertIsNone(K.post({"cmd": "volup"}, f"http://127.0.0.1:{s.getsockname()[1]}", timeout=0.2))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@ Only the player's own page and programs on this machine get an answer; another w
 
   GET  /                  the page (uncached, so an edit shows at once)
   GET  /video             YouTube's player for the track card, framed from localhost (app/video.html)
-  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track
+  GET  /api/next          committed queue plus reserve; view=1 adds trust, v identifies the current track,
+                          recent=<id,...> the tracks the page played last (left out, #392)
   POST /api/event         {queue_id, videoId, kind: start|end|early|alt_x|unplayable:*|unheard|stalled, pos, dur, ...}
   POST /api/rate          {videoId, rating: LIKE|DISLIKE[, dwell|pos, dur]}
   GET  /api/cmd           the page's long-poll for key commands (25 s); POST sends one to the active page
@@ -35,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import player_paths
 import codex_planner
 import desktop
 import drive_audio
@@ -45,6 +47,7 @@ import local_audio
 import music
 import page_bus
 import player
+import recommendation_archive
 import resource_usage
 import start_timing
 import track_media
@@ -52,7 +55,7 @@ import updates
 import volume_events
 from volume import owner as volume_owner
 
-PORT = 8791
+PORT = player_paths.PORT
 WORKER_STARTED = time.monotonic()   # worker.run() sets it to the process start before the server opens (#89)
 PLAYER_ORIGINS = (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -68,12 +71,10 @@ VIDEO_PAGE = APP_DIR / "video.html"   # GET /video: YouTube's player for the tra
 
 
 def ui_version():
-    """Changes whenever player.html changes on disk (an edit, or an update pulled from main)."""
-    try:
-        st = Path(PAGE_FILE).stat()
-        return f"{st.st_mtime_ns:x}-{st.st_size:x}"
-    except OSError:
-        return ""
+    """Changes whenever player.html changes on disk (an edit, or an update pulled from main), except while a worker
+    update holds the page: then the version of the page the old worker keeps serving (updates.page_snapshot, #455)."""
+    held = updates.page_snapshot()
+    return held["page"][0] if held else updates.file_version(PAGE_FILE)
 
 
 # UI blocks: parts of the page kept in their own files (ui/<name>.js). The page loads each one and loads it again
@@ -83,12 +84,40 @@ UI_BLOCK = re.compile(r"^/ui/([a-z0-9-]+)\.js$")
 
 
 def ui_blocks():
-    """Name -> version of every block file; a version changes when the file does."""
+    """Name -> version of every block file; a version changes when the file does, except while a worker update holds
+    the page (then the blocks the old worker keeps serving)."""
+    held = updates.page_snapshot()
+    if held:
+        return {name: version for name, (version, _data) in held["blocks"].items()}
     found = {}
     for path in sorted(Path(UI_DIR).glob("*.js")):
-        st = path.stat()
-        found[path.stem] = f"{st.st_mtime_ns:x}-{st.st_size:x}"
+        version = updates.file_version(path)
+        if version:
+            found[path.stem] = version
     return found
+
+
+def app_file(name):
+    """The bytes of app/<name> the page gets: while a worker update holds the page, the old ones (#455)."""
+    held = updates.page_snapshot()
+    if held:
+        return held["app"].get(name)
+    try:
+        return (APP_DIR / name).read_bytes()
+    except OSError:
+        return None
+
+
+def ui_block(name):
+    """The bytes of ui/<name>.js the page gets, or None: while a worker update holds the page, the old ones."""
+    held = updates.page_snapshot()
+    if held:
+        return (held["blocks"].get(name) or (None, None))[1]
+    path = Path(UI_DIR) / (name + ".js")
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
 
 
 def _local_origin(origin):
@@ -238,6 +267,9 @@ def get_audio(h, qs):
 # ---------------- GET ----------------
 
 def get_page(h, qs):
+    held = updates.page_snapshot()   # while a worker update holds the page, the page the old worker fits (#455)
+    if held and held["page"][1] is not None:
+        return h._send(200, held["page"][1], "text/html")
     return h._send(200, PAGE_FILE.read_text(encoding="utf-8"), "text/html")
 
 
@@ -253,12 +285,21 @@ def get_next(h, qs):
         return h._send(400, '{"error":"n must be a whole number"}')
     note = start_timing.begin("next")   # the start record joins the worker's own time for it (issue #287)
     try:
+        recent = [v for v in qs.get('recent', [''])[0].split(',') if v and len(v) <= 128][:player.RECENT_MAX]
         tracks = player.next_tracks(n, current=qs.get('v', [''])[0], view='view' in qs, explore='explore' in qs,
-                                    settled=qs.get('settled') == ['1'])
+                                    settled=qs.get('settled') == ['1'], recent=recent)
     finally:
         start_timing.end(note)
         player.first_pick_answered()   # answered, or failed: from now on /api/stats may collect its numbers
     return h._json(tracks)
+
+
+def _archive_stall(con):
+    """drive_archive.stalled (issue #430); an alarm that cannot be read never costs the rest of the usage answer."""
+    try:
+        return recommendation_archive.stall(con)
+    except Exception:
+        return None
 
 
 def get_jev_usage(h, qs):
@@ -270,7 +311,8 @@ def get_jev_usage(h, qs):
             usage['drive_tracks'] = drive['tracks']
             usage['drive_archive'] = dict(drive, auth=drive_audio.auth_state(),
                                           reconnecting=bool(drive_audio.AUTH.get('reconnecting')),
-                                          needs_client=bool(drive_audio.AUTH.get('client_required')))
+                                          needs_client=bool(drive_audio.AUTH.get('client_required')),
+                                          stalled=_archive_stall(con))
             usage['ffmpeg'] = ffmpeg_tool.status()
     except sqlite3.Error:
         return h._send(503, '{"error":"usage unavailable"}')
@@ -315,7 +357,9 @@ def get_cmd(h, qs):
     pid = (qs.get("pid") or ["?"])[0]
     if (qs.get("playing") or [""])[0] == "1":
         page_bus.sounding(pid)
-    return h._json({"cmd": page_bus.poll_command(pid)})
+    command = page_bus.poll_command(pid)
+    stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
+    return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})
 
 
 def get_volume_wait(h, qs):
@@ -440,7 +484,13 @@ def post_cmd(h, body):
             return h._json({"error": str(error), "volume": "owner"}, 400)
         status, answer = owner.command(parsed)
         return h._json(answer, status)
-    if not page_bus.send(body.get("cmd")):
+    # When the keys pressed it (at) and when the worker got it (got), in ms since the epoch: the page judges a quick
+    # second tap by the press times, never by when the commands reach it (issue #445), and logs both delays.
+    stamps = {"got": int(time.time() * 1000)}
+    at = body.get("at")
+    if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at):
+        stamps["at"] = int(at)
+    if not page_bus.send(body.get("cmd"), stamps):
         return h._send(409, '{"error":"no player page open"}')
 
 
@@ -480,10 +530,15 @@ def post_volume(h, body):
 
 
 def post_start_timing(h, body):
-    """The page's record of the silence before a track start: one worker log line (start_timing.py, issue #287).
+    """The page's record of the silence before a track start, or of a stall after it: one worker log line
+    (start_timing.py, issues #287 and #371).
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
-    now = time.time()
-    line = start_timing.record(body, now, time.monotonic() - WORKER_STARTED)   # WORKER_STARTED is monotonic (#89)
+    now, up = time.time(), time.monotonic() - WORKER_STARTED   # WORKER_STARTED is monotonic (#89)
+    # A stall of a track that had sounded (issue #371) comes the same way, with kind 'stall'.
+    # A skip key command the page got (issue #445) too, with kind 'key'.
+    kind = body.get("kind") if isinstance(body, dict) else None
+    line = (start_timing.stall(body, up) if kind == "stall" else start_timing.key(body, up) if kind == "key"
+            else start_timing.record(body, now, up))
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)
@@ -654,15 +709,21 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         with timed("GET", answer_path(u.path, GET_ROUTES), started):
             if u.path.startswith("/app/") and u.path[5:] in APP_FILES:
-                return self._send(200, (APP_DIR / u.path[5:]).read_bytes(), APP_FILES[u.path[5:]])
+                data = app_file(u.path[5:])
+                if data is None:
+                    return self._send(404, '{"error":"not found"}')
+                return self._send(200, data, APP_FILES[u.path[5:]])
             if u.path == "/video":
                 port = self.server.server_address[1]
                 mine = " ".join(f"http://{name}:{port}" for name in ("127.0.0.1", "localhost"))
-                return self._send(200, VIDEO_PAGE.read_bytes(), "text/html",
-                                  [("Content-Security-Policy", f"frame-ancestors {mine}")])
+                data = app_file(VIDEO_PAGE.name)
+                if data is None:
+                    return self._send(404, '{"error":"not found"}')
+                return self._send(200, data, "text/html", [("Content-Security-Policy", f"frame-ancestors {mine}")])
             block = UI_BLOCK.match(u.path)
-            if block and (Path(UI_DIR) / (block.group(1) + ".js")).is_file():
-                return self._send(200, (Path(UI_DIR) / (block.group(1) + ".js")).read_bytes(), "text/javascript")
+            data = ui_block(block.group(1)) if block else None
+            if data is not None:
+                return self._send(200, data, "text/javascript")
             route = GET_ROUTES.get(u.path)
             if route is None:
                 return self._send(404, '{"error":"not found"}')

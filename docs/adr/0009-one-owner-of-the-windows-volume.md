@@ -1,6 +1,8 @@
 # ADR-0009: One owner of the Windows volume
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR-0013](0013-the-player-never-moves-the-windows-volume.md) (no return to 50%)
+  and by [#443](https://github.com/bezvozni/adhd-player/issues/443) (the volume key only adds: the keys send no hold
+  and never set Windows, so the fallback below is gone; the owner still answers a hold from older keys)
 - **Date:** 2026-12-30
 - **Decided by:** the owner decided on 2026-12-30 to build the volume module first, as the single owner of the
   Windows volume ([#280](https://github.com/bezvozni/adhd-player/issues/280)); the design is the agent's, in the
