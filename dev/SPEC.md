@@ -1026,7 +1026,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (`retention.SOUND_GAP_S`); the list layout's playback keeps it going too. The record is kept in localStorage, so a
   new page version, a reload or a worker restart within the session keeps it. Bar height = the chance that the listener keeps the track (`keep_chance`:
   heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
-  (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
+  (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned: the slope from the
+  latest 300 plays alike, the level from the latest ones, each weighing half as much as the one 15 plays later
+  (`KEEP_HALF_LIFE`, #537), so a skim that keeps almost nothing shows single digits within a few dozen plays instead of
+  the share of the day before (`test_keep_chance.py`). When a visible
   track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
   the same scale, with a record of its own; at the start of a session one or equal bars reach the top
   (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`, `testTimelineTopIsTheSessionRecord`,

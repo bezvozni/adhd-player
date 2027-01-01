@@ -959,19 +959,25 @@ KEEP_MIN_PLAYS = 30         # fewer: no chance is given
 KEEP_WINDOW = 3000          # only the latest plays rows are looked at, by id, so no read scans the whole table (#83)
 KEEP_FLOOR = 0.02           # never a sure 0% or 100%: a few hundred plays cannot promise that
 KEEP_RIDGE = 1.0            # pulls the slope toward 0 (every track at the plain keep rate) while data is thin
+KEEP_HALF_LIFE = 15         # plays: for the level, each play counts half as much as the one 15 plays later (#537)
 _keep_memo = {}             # database path -> (latest play id, (intercept, slope))
 
 
 def keep_fit(pairs):
-    """(intercept, slope) of P(kept) = 1 / (1 + exp(-(a + b * bet))) from (bet_score, reward) pairs, or None."""
-    rows = [(max(-1.0, min(1.0, float(b))), 1.0 if float(r) >= 1.0 else 0.0) for b, r in pairs
+    """(intercept, slope) of P(kept) = 1 / (1 + exp(-(a + b * bet))) from (bet_score, reward) pairs, newest first,
+    or None. The slope (how much more a higher bet is kept) is learned from all the plays alike; the level then from
+    the latest ones, each play weighing half as much as the one KEEP_HALF_LIFE plays later (#537). The listener's mode
+    changes within a session (a skim keeps almost nothing, a settled hour keeps a third), and with equal weights the
+    chance lagged it by hundreds of plays, showing 26% while the latest 50 plays kept 2."""
+    rows = [(max(-1.0, min(1.0, float(b))), 1.0 if float(r) >= 1.0 else 0.0, 0.5 ** (i / KEEP_HALF_LIFE))
+            for i, (b, r) in enumerate(pairs)
             if isinstance(b, (int, float)) and isinstance(r, (int, float)) and math.isfinite(b) and math.isfinite(r)]
     if len(rows) < KEEP_MIN_PLAYS:
         return None
     a, b = 0.0, 0.0
     for _ in range(30):   # Newton steps on the ridge-penalised log-likelihood
         ga = gb = haa = hab = hbb = 0.0
-        for x, y in rows:
+        for x, y, _ in rows:
             p = 1.0 / (1.0 + math.exp(-(a + b * x)))
             w = p * (1.0 - p)
             ga += y - p
@@ -988,6 +994,20 @@ def keep_fit(pairs):
         db = (haa * gb - hab * ga) / det
         a, b = a + da, b + db
         if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return None
+    for _ in range(30):   # the level: Newton steps on the recency-weighted log-likelihood, the slope held
+        g = h = 0.0
+        for x, y, weight in rows:
+            p = 1.0 / (1.0 + math.exp(-(a + b * x)))
+            g += weight * (y - p)
+            h += weight * p * (1.0 - p)
+        if h <= 1e-12:
+            break
+        step = max(-5.0, min(5.0, g / h))
+        a += step
+        if abs(step) < 1e-9:
             break
     return (a, b) if math.isfinite(a) and math.isfinite(b) else None
 

@@ -32,20 +32,22 @@ class KeepFitTests(unittest.TestCase):
     def test_inflated_bets_come_out_at_the_rate_the_tracks_are_kept(self):
         # The live picture on 2026-12-31: bets around 85 points (raw 0.7) while half the tracks were kept.
         pairs = [(0.7, 1.0 if i % 2 else -0.4) for i in range(200)]
-        self.assertAlmostEqual(retention.keep_chance(retention.keep_fit(pairs), 0.7), 0.5, places=2)
+        self.assertAlmostEqual(retention.keep_chance(retention.keep_fit(pairs), 0.7), 0.5, delta=0.02)
 
     def test_the_mean_chance_matches_the_kept_share_and_higher_bets_get_more(self):
         pairs = plays(300, lambda bet: 0.2 + 0.5 * max(0.0, bet))
         fit = retention.keep_fit(pairs)
+        weights = [0.5 ** (i / retention.KEEP_HALF_LIFE) for i in range(len(pairs))]
         chances = [retention.keep_chance(fit, bet) for bet, _ in pairs]
-        kept = sum(1 for _, reward in pairs if reward >= 1) / len(pairs)
-        self.assertAlmostEqual(sum(chances) / len(chances), kept, delta=0.01)
+        kept = sum(w for w, (_, reward) in zip(weights, pairs) if reward >= 1) / sum(weights)
+        mean = sum(w * c for w, c in zip(weights, chances)) / sum(weights)
+        self.assertAlmostEqual(mean, kept, delta=0.02, msg='the recency-weighted kept share')
         self.assertGreater(retention.keep_chance(fit, 0.9), retention.keep_chance(fit, 0.0))
 
     def test_only_a_track_heard_through_or_liked_counts_as_kept(self):
         # A reward of 0.57 (about a minute heard) is not kept: only reward 1 is.
-        pairs = [(0.5, 0.57)] * 40 + [(0.5, 1.0)] * 10
-        self.assertAlmostEqual(retention.keep_chance(retention.keep_fit(pairs), 0.5), 0.2, places=2)
+        pairs = ([(0.5, 0.57)] * 2 + [(0.5, 1.0)] + [(0.5, 0.57)] * 2) * 10   # one in five kept, spread evenly
+        self.assertAlmostEqual(retention.keep_chance(retention.keep_fit(pairs), 0.5), 0.2, delta=0.02)
 
     def test_separable_plays_keep_a_finite_slope_and_no_sure_chance(self):
         pairs = [(-0.5, -0.6)] * 40 + [(0.5, 1.0)] * 40
@@ -53,6 +55,16 @@ class KeepFitTests(unittest.TestCase):
         self.assertLess(abs(b), 10, 'the ridge holds the slope')
         self.assertLessEqual(retention.keep_chance((a, b), 1.0), 1 - retention.KEEP_FLOOR)
         self.assertGreaterEqual(retention.keep_chance(retention.keep_fit([(0.5, -0.6)] * 40), 0.5), retention.KEEP_FLOOR)
+
+    def test_the_chance_follows_how_the_listener_listens_now(self):
+        # #537, the live picture on 2027-01-01: a third kept the day before, then a skim that kept 2 of the last 50.
+        # Newest first, as keep_calibration reads them.
+        pairs = plays(50, lambda bet: 0.04, seed=3) + plays(250, lambda bet: 0.3, seed=4)
+        chance = retention.keep_chance(retention.keep_fit(pairs), 0.5)
+        self.assertLess(chance, 0.12, 'single digits while skimming, not the 25% of the last 300 plays')
+        settled = plays(40, lambda bet: 0.5, seed=5) + pairs
+        self.assertGreater(retention.keep_chance(retention.keep_fit(settled), 0.5), 0.3,
+                           'and up again within a few dozen plays heard through')
 
     def test_odd_rows_are_skipped_not_fatal(self):
         pairs = plays(40, lambda bet: 0.5) + [(None, 1.0), ('x', 1.0), (float('nan'), 1.0), (0.5, None)]
