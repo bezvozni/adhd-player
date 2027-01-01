@@ -144,7 +144,7 @@ namespace AdhdPlayer
             Quiet = quit == null;   // before Busy: a paint in between must not take a manual download for a quiet one
             Busy = true;
             Error = "";                  // the menu shows this download, not why the last one ended
-            Download.Begin(assetSize);   // the progress the title bar shows, and no cancel left from an earlier update
+            Download.Begin(assetSize);   // the progress the tray shows, and no cancel left from an earlier update
             string exe = Program.Exe;
             string part = Download.PartPath(Program.Root);
             string old = Path.Combine(Program.Home, "ADHDPlayer.old.exe");
@@ -203,7 +203,7 @@ namespace AdhdPlayer
             finally { pending = null; Busy = false; Interlocked.Exchange(ref claim, 0); }
         }
 
-        // From the update menu and when the player quits: the download stops now, also while a request waits for an
+        // When the player quits: the download stops now, also while a request waits for an
         // answer or for the next bytes (abort makes it throw at once). Apply's catch deletes the part file.
         public static void Cancel()
         {

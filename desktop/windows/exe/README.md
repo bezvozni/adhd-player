@@ -137,44 +137,45 @@ decides at every start of an exe whose id differs from `player\.payload-id`:
 
 To make a test build unpack everything beside an updated folder, delete `player\.source-sha` first.
 
-## Updates in the title bar
+## Updates
 
-The pill left of the window buttons shows whether GitHub `main` is ahead of the player (`updates.py`, the worker's
-`/api/update`). A checkout (`--root`) is checked with `git fetch` and updated with `git merge --ff-only`; the folder
-the exe unpacked uses the GitHub API with a read-only token in `github-token.txt` beside the exe (or
-`state/github-token.txt`). The token comes from **Войти через GitHub** in that menu (`GitHubLogin.cs`): GitHub's
-device flow for the "ADHD Player updates" GitHub App (Contents: read-only, installed only on this repo, device flow
-on, user-token expiration opted out). The exe shows a short code, opens github.com/login/device, and writes the token
-to `state/github-token.txt`; **Выйти** deletes it. The app's public Client ID is built in (`ClientIdBuiltIn`) or read
-from `github-client-id.txt` beside the exe. The menu holds the auto-update settings (`state/update-settings.json`):
+Updates install themselves (the owner, 2027-01-01, #486): the listener never has to think about them. The window has
+no update pill, and the tray's **Обновления** holds no buttons: it shows which versions run (the interface and the
+worker, each with when it began, and the exe), what is under way ("Есть обновление: встанет само", "Скачиваю exe: 46 /
+116 МБ", "Новый exe скачан: встанет при выходе или при следующем запуске", an error), and one checkbox,
+**«Агрессивные обновления»**. The worker (`updates.py`, the worker's `/api/update`) checks GitHub `main`: a checkout
+(`--root`) with `git fetch` and `git merge --ff-only`; the folder the exe unpacked through the GitHub API with a
+read-only token in `github-token.txt` beside the exe (or `state/github-token.txt`). The token comes from the tray's
+**GitHub (обновления): войти** (`GitHubLogin.cs`): GitHub's device flow for the "ADHD Player updates" GitHub App
+(Contents: read-only, installed only on this repo, device flow on, user-token expiration opted out). The exe shows a
+short code, opens github.com/login/device, and writes the token to `state/github-token.txt`; **выйти** deletes it. The
+app's public Client ID is built in (`ClientIdBuiltIn`) or read from `github-client-id.txt` beside the exe.
 
-- **web part** (on by default): commits that change only the page are applied at once; the open page swaps itself.
-- **worker logic** (off by default): commits that change Python are applied right after a track ends or is skipped,
-  then the worker restarts.
-- **the exe itself** from Releases: CI publishes `exe-<commit>` when the shell on main differs from the newest such
-  release (an older commit never replaces a newer release); the exe downloads it to
-  `player\cache\exe-update.part` (never under an exe name: a download that was cut off must not look like the
-  program), checks the file against the release's size and SHA-256 (`Download.cs`: a short or different download is
-  deleted and the running exe stays), swaps itself between tracks and the new one starts with `--replace`
-  (`SelfUpdate.cs`). A start removes what an interrupted download left, also the `ADHDPlayer.new.exe` that older
-  versions kept beside the exe. While it downloads, the pill reads "Обновляю exe · 46 / 116 МБ" (repainted once a
-  second) and the menu has "Отменить обновление exe". A cancel stops the download at once (also one that waits for
-  the server) and wins until the moment of the swap. A cancelled release is not downloaded again by the automatic
-  update, also after a restart (`state/exe-cancelled.txt`), only by "Обновить exe сейчас" or when a newer one comes
-  out. Quitting the player cancels the download too, so no new window opens after "Выход".
+- **The page** (`auto_web` in `state/update-settings.json`, on by default): commits that change only the page apply at
+  once; the open page swaps itself.
+- **The worker** (`auto_core`, on by default since #486): commits that change Python apply at the player's start or
+  at a quiet minute, then the worker restarts; never mid-track (#368). Both settings stay in the file for whoever
+  edits it, and the menu no longer shows them.
+- **The exe itself** from Releases: CI publishes `exe-<commit>` when the shell on main differs from the newest such
+  release (an older commit never replaces a newer release). The exe downloads it to `player\cache\exe-update.part`
+  (never under an exe name: a download that was cut off must not look like the program) and checks the file against
+  the release's size and SHA-256 (`Download.cs`: a short or different download is deleted and the running exe stays).
+  A start removes what an interrupted download left, also the `ADHDPlayer.new.exe` that older versions kept beside
+  the exe. Quitting the player cancels a download, so no new window opens after "Выход"; nothing else cancels one.
+  An older exe's `state/exe-cancelled.txt` is deleted at start.
+- **Without «Агрессивные обновления»** (#485) the exe updates itself quietly: a new release is downloaded and checked
+  while the player runs (`SelfUpdate.Stage`, the same checked download) and kept as `player\cache\exe-staged.bin`
+  with a note of its tag, size, digest and publish time (`exe-staged.txt`). It takes the exe's place when the
+  listener quits ("Выход"), so the next start is the new exe, or, when the player was not quit (a shutdown), at the
+  next start before anything opens. The swap checks the file against its note again and takes only a release
+  published after the running exe was built; anything else is deleted. The tray's tooltip says nothing of it, and the
+  music is never cut for it. The old `auto_exe` setting (a swap between tracks, which reopened the window) is no
+  longer read by the exe (#486).
 - **«Агрессивные обновления»** (off by default, #444): every update applies as soon as it is out, mid-track too. The
   worker checks `main` every minute and applies page and worker changes at once (`updates.py`, rule U25 in
-  `updater/rules.py`); the exe asks Releases every minute and swaps to a new `exe-<commit>` at once, whatever the exe
-  setting says. A cancelled release stays cancelled.
-- **Without «Агрессивные обновления»** (#485) the exe updates itself quietly, whatever the exe setting says: a new
-  release is downloaded and checked while the player runs (`SelfUpdate.Stage`, the same checked download) and kept as
-  `player\cache\exe-staged.bin` with a note of its tag, size, digest and publish time (`exe-staged.txt`). It takes the
-  exe's place when the listener quits ("Выход"), so the next start is the new exe, or, when the player was not quit (a
-  shutdown), at the next start before anything opens. The swap checks the file against its note again and takes only
-  a release published after the running exe was built; anything else is deleted. The menu then says "Новый exe скачан:
-  встанет при выходе или при следующем запуске"; the title bar and the tray say nothing of a quiet download or a staged
-  release. The music is never cut for it. (The exe setting's swap between tracks waits for the worker to report
-  track boundaries again, #330 stage 4; today it never fires.)
+  `updater/rules.py`); the exe asks Releases every minute and swaps to a new `exe-<commit>` at once; the new one
+  starts with `--replace` (`SelfUpdate.cs`). While it downloads, the tray's tooltip reads "Обновляю exe · 46 / 116 МБ".
+  A swap that failed waits 10 minutes before it is tried again.
 
 Above the settings the menu shows the versions: the commit the interface and the worker run, each with the time it
 began (the worker's `versions` in `/api/update`; an older worker shows none), and the exe's own release.

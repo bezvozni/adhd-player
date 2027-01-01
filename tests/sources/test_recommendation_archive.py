@@ -22,6 +22,14 @@ from tests.paths import CACHE, ROOT
 from tests.paths import ROOT
 
 
+def setUpModule():
+    # An archived recording is queued for sound analysis (#174). Here nothing loads the models: a machine with torch
+    # would load them on the GPU in the middle of the tests.
+    quiet = patch.object(archive.audio_features, 'submit')
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)
+
+
 class RecommendationArchiveTests(unittest.TestCase):
     def test_unavailable_recommendation_does_not_starve_untouched_candidates(self):
         self.con.executemany('insert into recommendation_audio(videoId,updated) values(?,?)',
@@ -244,9 +252,11 @@ class RecommendationArchiveTests(unittest.TestCase):
                  patch.object(archive.local_audio, 'download_bytes', side_effect=download_bytes), \
                  patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], None, 100.0)), \
                  patch.object(archive.intro, 'cache'), \
-                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])):
+                 patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])), \
+                 patch.object(archive.audio_features, 'submit') as submit:
                 result = archive.archive_one(self.con)
             self.assertIsNotNone(result)
+            submit.assert_called_once_with(vid, data)   # #174: every archived recording gets its sound measured
             self.assertEqual(list(Path(directory, 'cache/audio').iterdir()), [])
         self.assertEqual(self.con.execute('select videoId,src_pl from pool').fetchone(), (vid, None))
         self.assertEqual(self.con.execute('select state,path from local_audio').fetchone(), ('ready', None))

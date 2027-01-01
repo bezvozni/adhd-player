@@ -398,6 +398,15 @@ handler does, so time before that (the connection, the thread start) shows only 
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
+- Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again
+  (`_blocked`), yet a repeat of a kept track was kept 66% of the time against 44% for a first play. So a third of an
+  exploration answer's options, rounded up (`FAVOURITE_SHARE`: 2 of the usual 4), are tracks the listener held through
+  or liked with a mean reward of at least `FAVOURITE_MEAN` over their plays, with audio ready, not disliked or
+  unplayable, not started in the last 3 days and not just left unheard, least recently played first; they take turns
+  with the new options, fill what new options leave (a sung one, #447, takes no kept slot; the untried-source slot of
+  M69 stays), carry `favourite` and start their `why_pick` with «заходил раньше». They go through the same playable
+  walk (while Drive is the only store, only cached ones, and two others are asked from Drive), so H1 holds
+  (`test_kept_tracks_return.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy
@@ -603,7 +612,9 @@ database starts with two tracks (README "Постоянная очередь"; `
 ### 4.8 Audio features (audio_features.py)
 
 - Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
-  its staging copy is removed. Submission never blocks and counts dropped work. Missing models disable the module
+  its staging copy is removed, and so is every recording the recommendation archive stores on Drive, while its bytes
+  are in memory (#174; `test_recommendation_archive.py`), while the analysis queue is less than half full. The selection reads the
+  CLAP vectors (6). Submission never blocks and counts dropped work. Missing models disable the module
   without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
   at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
 
@@ -646,6 +657,20 @@ database starts with two tracks (README "Постоянная очередь"; `
   A whole read in the background, at most every 5 minutes, brings in what changes without a play: a played track's
   new source links or shelves, its pool row, a source's title. An emptied or replaced `plays` table is read whole
   again. The picks are those a whole read gives (`test_source_selection.py`).
+- **Sound of the session (#174):** on top of the sources, the whole-track CLAP vector (4.8) of each candidate is
+  compared with the session's latest plays (up to 10, back to a pause of 30 min, unheard skips left out). Vectors are
+  centred on the archive's usual sound (the mean of about 1000 vectors read at random points of the videoId order,
+  sampled again every 30 min; none below 50), so likeness means closer than usual, also for a lone committed track.
+  The vectors are read by a background thread on its own read-only connection, never under the selection lock (a
+  keyed read took about 30 ms on the owner's 14 GB database); a pick uses what is known, the next one has the rest.
+  A database in memory is read at once. Each play pulls toward
+  its sound by its score (a kept track pulls, a skipped one pushes), the newest counting most (×0.7 per older play);
+  the result, at most ±0.5, is added to the source score, and `why_pick` says «звучит как дослушанное» or «звучит как
+  пропущенное» from ±0.03. A track or session without measured sound, or an unreadable record, gets nothing
+  (`test_sound_selection.py`). On the owner's 1381 plays (2027-01-01) the bench (`selection/bench.py`, models
+  `clap_session`, `source+clap_session`) found: on 590 plays with measured sound, the sources alone ranked kept
+  above skipped with AUC 0.73 (0.56 within a session), sources with the session's sound 0.79 (0.61), with the
+  sound learning about half the sources' weight.
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
@@ -1073,10 +1098,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   it is newer than what the folder holds: a folder updated after the exe was built keeps its files and `.source-sha`;
   an exe older than the one that last unpacked there writes nothing (`desktop/windows/exe/Payload.cs`,
   `test_exe_unpack.py`).
-- Settings in `state/update-settings.json`:
+- Settings in `state/update-settings.json`. Since #486 (the owner, 2027-01-01) the exe's menu shows only
+  `aggressive`; the others stay in the file for whoever edits it, and everything installs itself with their defaults:
   - `auto_web` (on by default): commits that change only the page, app files, docs or tests apply at once; the open
     page swaps itself (2.6).
-  - `auto_core` (off by default): Python changes apply, and the worker restarts, at the player's start or at a quiet
+  - `auto_core` (on by default since #486): Python changes apply, and the worker restarts, at the player's start or at a quiet
     moment, never in the middle of a track and never at a track change (#368, the plan in #330; the owner hardly ever
     pauses, so the start is the main moment, 2026-12-31). The first check runs as soon as the worker starts, and
     again at each look while it fails in the first `BOOT_WINDOW` (no network yet). Both moments count from the moment
@@ -1093,9 +1119,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
     worker has watched for 60 s, no key command for 10 s, and every open page has said once to this worker that its
     music sounds and polled within 30 s; a page that never said so may play music it does not report, so it blocks
     the moment, and with no page open it is quiet (`test_updates.py::AutoCoreMoments`).
-  - `auto_exe`: the exe updates itself from Releases when the worker stamps `boundary_at`. Since #368 nothing stamps
-    it (a track boundary is no safe moment, #318): the automatic exe swap waits for reported pauses and the exe batch
-    of #330; the tray's manual exe update still works.
+  - `auto_exe`: no longer read by the exe (#486). It swapped the exe when the worker stamped `boundary_at`, which
+    nothing stamps since #368 (a track boundary is no safe moment, #318). Without `aggressive` the exe downloads a new
+    release quietly and swaps it in when the listener quits or at the next start (#485); the exe has no manual
+    update any more.
   - `aggressive` (off by default; the tray checkbox «Агрессивные обновления», the owner 2026-12-31, #444, rule U25 in
     `updater/rules.py`): every update applies as soon as it is seen, mid-track too. Main is checked every 60 s
     (`AGGRESSIVE_EVERY`) instead of 10 min; a page-only change applies whatever `auto_web` says; a worker change is
@@ -1107,7 +1134,8 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - `/api/update` reports `versions`: `{"page": {"sha", "at"}, "worker": {"sha", "at"}}`, the commit the page runs (the
   held one while a worker update waits for its restart) and the commit the worker started with, each with when it
   began, in seconds since the epoch, for the tray (#444).
-- The button ("Обновить сейчас", `POST /api/update {action: apply}`) does not interrupt a track either (H9, #108).
+- The button ("Обновить сейчас", `POST /api/update {action: apply}`; exes since #486 no longer show it, older ones
+  do) does not interrupt a track either (H9, #108).
   While a page has said within the last minute that its music sounds (each poll of `/api/cmd` while it does, and
   each track start; `page_bus.playing`), an update that restarts the worker waits for the next track boundary,
   whatever `auto_core` says, and is downloaded, written and restarted only then: written at once, the open page would

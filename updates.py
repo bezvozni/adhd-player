@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Updates from GitHub main, shown in the exe's title bar (2026-12-08: the title bar shows that an update is available and
-offers to install it).
+"""Updates from GitHub main. They install themselves (the owner, 2027-01-01, #486); the exe's tray menu «Обновления» shows
+the versions and what is under way.
 
 Two kinds of player folder:
   git    a checkout (a developer's): `git fetch origin main` every 10 minutes; updating = `git merge --ff-only origin/main`.
@@ -19,7 +19,7 @@ package lock, that helper installs the packages before the worker starts (sync_p
 Updates never interrupt a track (dev/SPEC.md H9). An automatic update that restarts the worker (auto_core) applies at
 the player's start, before any page has reported sound to this worker (boot), or at a quiet moment (quiet(): nothing
 has played for a minute and every open page can say so); never at a track change (#368, the update module plan in
-#330). The button ("Обновить сейчас", action apply) for such an update waits, while music plays, for the next track
+#330). The button of exes before #486 ("Обновить сейчас", action apply) for such an update waits, while music plays, for the next track
 boundary, and then downloads, writes and restarts in one go (issue #108); with no music for a minute it applies at
 once.
 
@@ -159,17 +159,18 @@ def page_snapshot():
 #              no restart, the open page swaps itself in place.
 #   auto_core  also apply commits that change the worker's Python; the worker restarts at the player's start or at a
 #              quiet moment (#368), never in the middle of a track and never at a track change.
-#   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs) when the worker
-#              stamps boundary_at. Since #368 nothing stamps it: the automatic exe swap waits for reported pauses
-#              (stage 4 of #330). Without «Агрессивные обновления» the exe downloads a new release quietly and swaps
-#              it in when the listener quits or at the next start (#485).
+#   auto_exe   read only by exes before #486: swap ADHDPlayer.exe when the worker stamps boundary_at (nothing stamps
+#              it since #368). Exes since #486 ignore it: without «Агрессивные обновления» the exe downloads a new
+#              release quietly and swaps it in when the listener quits or at the next start (#485).
+# The owner 2027-01-01 (#486): updates install themselves, so the exe's menu shows only «Агрессивные обновления» and the
+# versions; auto_core is on by default, and the other settings stay for whoever edits update-settings.json.
 # The owner 2026-12-31 (#444): a tray checkbox «Агрессивные обновления».
 #   aggressive every update applies as soon as it is seen, mid-track too: a check every AGGRESSIVE_EVERY seconds, a
 #              page-only change at once whatever auto_web says, a worker change at once with a restart; a restart that
 #              failed keeps its back-off. The exe swaps itself at once too, with its own 10-minute wait after a
 #              failed swap (Frame.cs AutoExe, #444).
 #              Off: as above.
-DEFAULTS = {"auto_web": True, "auto_core": False, "auto_exe": False, "aggressive": False}
+DEFAULTS = {"auto_web": True, "auto_core": True, "auto_exe": False, "aggressive": False}
 SETTINGS = HERE / "state" / "update-settings.json"
 
 
@@ -563,7 +564,7 @@ def check(root=HERE):
         with _lock:
             _state["mode"] = m
         found = check_git(root) if m == "git" else check_token(root) if m == "token" else {}
-        error = "" if m != "none" else "нет входа в GitHub (кнопка в меню обновлений)"
+        error = "" if m != "none" else "нет входа в GitHub (в меню трея: «GitHub (обновления): войти»)"
     except Exception as e:  # network, auth, git: shown in the bar, retried next round
         found, error = {}, f"{type(e).__name__}: {e}"[:200]
         _log("check " + error)
@@ -708,7 +709,7 @@ def after_silence(root=HERE):
 
 
 def apply(root=HERE):
-    """The button: "Обновить сейчас" in the exe's update menu (POST /api/update {action: apply}). An update that
+    """The button of exes before #486: "Обновить сейчас" in their update menu (POST /api/update {action: apply}). An update that
     restarts the worker waits, while a page plays, for the next track boundary (track_boundary, or after_silence once
     the music has stopped), as auto_core does, whatever auto_core says. It is downloaded and written only then: written
     now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109). A press
