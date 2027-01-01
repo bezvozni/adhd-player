@@ -931,6 +931,8 @@ const BLOCK_HOSTS={
   // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
   'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(path,body)=>backgroundApi(path,body,mediaOfShown(path)), now:()=>Date.now(),
     position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
+    // #497: one worker log line per video of the card, as the stall records go (start_timing.py).
+    record:data=>{ if(!GUEST&&!PREVIEW&&LIVE.alive()) navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,...data})) },
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};

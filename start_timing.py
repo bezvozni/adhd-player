@@ -39,6 +39,17 @@ LINE = ("silence_ms", "cause", "ended", "named_ms", "worker_ms", "event_ms", "ne
 STALL_ENDINGS = ("playing", "left")
 STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
 
+# A video of the track card (issue #497): the page sends one record per /video frame it made, when the video is first
+# shown or when the frame goes before that. screen: which video; ended: 'shown', 'left' (the track, the screen or the
+# block's version went first), 'failed' (YouTube said it cannot play) or 'poor' (found too poor for a screen while this
+# frame lived); frame: 1 for the screen's first frame, more for one made again after the screen lost its place; at_s:
+# where in the song this screen was built; made_ms: from then to the frame; ready_ms, playing_ms: from the frame to
+# YouTube's player being ready and the video playing; end_ms: from the frame to its end (shown, or gone); lines: the
+# stream's quality then. The times count a hidden window or a paused song too: the video waits then.
+VIDEO_SCREENS = ("clip", "live")
+VIDEO_ENDINGS = ("shown", "left", "failed", "poor")
+VIDEO_LINE = ("screen", "ended", "frame", "at_s", "made_ms", "ready_ms", "playing_ms", "end_ms", "lines", "up_s", "v")
+
 # A skip key command the page got (issue #445): one record per `altx`, with kind 'key'. did: what the page did with it,
 # 'skip', 'restore' (a second tap under 200 ms after the first, by the press times), 'later' (kept while a skip still
 # waits for its next track to sound; it skips that track once it sounds, with a 'skip' line of its own, #479),
@@ -169,6 +180,20 @@ def stall(body, up_s=None):
                   up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
                   v=_token(body.get("v"), 40))
     return "player: stall " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in STALL_LINE)
+
+
+def video(body, up_s=None):
+    """The worker log line for one video of the track card (issue #497), or None when the body is not a video record."""
+    if not isinstance(body, dict) or body.get("kind") != "video":
+        return None
+    screen, ended = _choice(body.get("screen"), VIDEO_SCREENS), _choice(body.get("ended"), VIDEO_ENDINGS)
+    if screen is None or ended is None:
+        return None
+    values = {key: _number(body.get(key)) for key in ("frame", "at_s", "made_ms", "ready_ms", "playing_ms", "end_ms", "lines")}
+    values.update(screen=screen, ended=ended,
+                  up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
+                  v=_token(body.get("v"), 40))
+    return "player: video " + " ".join(f"{key}={'-' if values.get(key) is None else values[key]}" for key in VIDEO_LINE)
 
 
 def key(body, up_s=None):
