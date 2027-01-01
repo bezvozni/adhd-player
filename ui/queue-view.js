@@ -144,12 +144,12 @@ export function mount(host){
   }
   function fillTrackCard(card,track,border){
     const mediaMarks=[[['audio',track.audio_platform],track.mediaNote]], originMarks=trackOriginMarks(track);
-    if(track.platform!==track.audio_platform) mediaMarks.push([[track.platform],'Catalog: '+platformName(track.platform)]);
+    if(track.platform!==track.audio_platform) mediaMarks.push([[track.platform],'Каталог: '+platformName(track.platform)]);
     card.row.dataset.key=track.key;
     card.row.setAttribute('data-platform',trackTheme(track.platform));
     card.row.style.borderLeftColor=border;
     if(card.details) card.details.style.borderLeftColor=border;
-    card.stake.textContent=keepPercent(track)===null?'Bet '+stakeText(track.bet_score):'Шанс дослушать '+keepPercent(track)+'%';
+    card.stake.textContent=keepPercent(track)===null?'Ставка '+stakeText(track.bet_score):'Шанс дослушать '+keepPercent(track)+'%';
     card.reasons.textContent=choiceReasons(track);
     card.components.textContent=trackComponents(track);
     renderTrackMarks(card.platforms,mediaMarks);
@@ -167,8 +167,8 @@ export function mount(host){
     fillTrackCard(node,filled,border);
     node.name.textContent=track.title||'';
     node.artist.textContent=track.artists||'';
-    node.time.textContent=duration==null?'Duration unavailable':formatClock(duration);
-    node.button.textContent=barText(track)+' · '+(track.title||'Track');
+    node.time.textContent=duration==null?'Длительность неизвестна':formatClock(duration);
+    node.button.textContent=barText(track)+' · '+(track.title||'Трек');
     if(list.children[index]!==node.row) list.insertBefore(node.row,list.children[index]||null);
   }
   function chartDuration(track){
@@ -586,10 +586,10 @@ export function mount(host){
       n.segment.setAttribute('y',baseline+5);
       n.segment.setAttribute('data-duration',durations[i]==null?'unknown':'known');
       n.value.textContent=barText(t);   // updateChartProgress sets the scale the whole chart shares
-      const audio='Audio: '+(t.audio_platform?platformName(t.audio_platform):'Local file')+(t.excerpt?' · Excerpt':'');
-      const catalog='Catalog: '+platformName(t.platform);
-      const tooltip=full+(chance===null?'':' · Шанс дослушать '+chance+'%')+' · Bet '+(bet!==null?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
-        +(durations[i]==null?'\nDuration unavailable':'');
+      const audio='Звук: '+(t.audio_platform?platformName(t.audio_platform):'локальный файл')+(t.excerpt?' · отрывок':'');
+      const catalog='Каталог: '+platformName(t.platform);
+      const tooltip=full+(chance===null?'':' · Шанс дослушать '+chance+'%')+' · '+(bet!==null?'Ставка '+stakeText(t.bet_score):'Ставки ещё нет')+'\n'+audio+'\n'+catalog+'\n'+origins
+        +(durations[i]==null?'\nДлительность неизвестна':'');
       if(n.title.textContent!==tooltip)n.title.textContent=tooltip;
       n.g.setAttribute('aria-label',n.title.textContent);
       renderTrackRow(t,n,durations[i],audio,i+(host.cur()?0:1));

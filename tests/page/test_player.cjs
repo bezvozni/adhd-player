@@ -2011,7 +2011,7 @@ async function testBetContributionsWorkedOutOnce(){
   assert.deepEqual(JSON.parse(page.run('JSON.stringify(betContributions(cur))')),
     {experience:.2,game:-.1,similarity:.05,prior:-.06,account:.6});
   assert.equal(page.run('choiceReasons(cur)'),
-    'Past listening ↑ · This session ↓ · Similar tracks ↑ · Initial rank ↓ · Personal library ↑','Card reasons as before');
+    'Долгий опыт ↑ · Эта сессия ↓ · Похожие треки ↑ · Исходный ранг ↓ · Твоя библиотека ↑','Card reasons as before, in Russian (#555)');
   const rows=()=>[...page.dom.get('algo-current').innerHTML.matchAll(/data-signal="(\w+)".*?<\/td><td>([^<]*)<\/td><\/tr>/g)]
     .map(([,key,points])=>key+' '+points);
   assert.deepEqual(rows(),['account +30.0','experience +10.0','game −5.0','prior −3.0','similarity +2.5'],
@@ -2290,13 +2290,13 @@ function testPlatformPresentation(){
   const artist=view.dom.get('artist').innerHTML;
   assert(artist.includes('Uploader &amp; &lt;Artist&gt;'));
   assert.equal(view.dom.get('artist').textContent,'Uploader & <Artist>','Header contains only artist, not verbose platform metadata');
-  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: YouTube Music'));
-  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Catalog: SoundCloud'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Звук: YouTube Music'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Каталог: SoundCloud'));
   view.run("cur={...cur,platform:'spotify',audio_platform:'soundcloud',url:'https://open.spotify.com/track/fixture',source_url:'https://soundcloud.com/actual/audio'}; showTrack(); render()");
-  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: SoundCloud'));
-  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Catalog: Spotify'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Звук: SoundCloud'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Каталог: Spotify'));
   view.run('delete cur.audio_platform; showTrack(); render()');
-  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: Local file'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Звук: локальный файл'));
 
   for(const url of ['javascript:alert(1)','https://soundcloud.com.evil.invalid/song',
                     'https://user@soundcloud.com/song','https://soundcloud.com:8443/song',
@@ -2326,8 +2326,8 @@ function testPlatformPresentation(){
   view.run('W=null; render()');
   assert.equal(view.dom.get('platform-feedback').innerHTML,'','Feedback from the previous track is cleared');
   view.run("cur={...cur,platform:'tiktok',audio_platform:'tiktok',excerpt:true,url:'https://www.tiktok.com/music/original-123',source_url:'https://www.tiktok.com/music/original-123'};showTrack();render()");
-  assert(view.dom.get('artist').textContent.endsWith(' · Excerpt'));
-  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Audio: TikTok · Excerpt'));
+  assert(view.dom.get('artist').textContent.endsWith(' · отрывок'));
+  assert(view.run("chartNodes.get('q:presentation').title.textContent").includes('Звук: TikTok · отрывок'));
   assert.equal(view.run('platformLink("https://signed.tiktokcdn.com/audio?token=private", "tiktok", "TikTok")'),'TikTok');
 }
 
@@ -2353,12 +2353,12 @@ async function testPriorityChartAndStartPolicy(){
   assert.equal(priority.run("chartNodes.get('q:q-b').row===row"),true,'Track row identity survives reordering');
   assert.equal(priority.run("row.style.borderLeftColor===color"),true,'Track color survives reordering');
   assert.notEqual(priority.run('barGroup.style.transform'),priority.run('oldTransform'));
-  assert(priority.run("chartNodes.get('q:q-b').title.textContent").includes('Bet 100'));
+  assert(priority.run("chartNodes.get('q:q-b').title.textContent").includes('Ставка 100'));
   assert.equal(priority.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))"),priority.run('chartTimeline.baseline'));
   assert(!priority.run("chartNodes.get('q:q-b').title.textContent").includes('%'));
   assert.equal(priority.run("chartNodes.get('q:unknown').g.getAttribute('data-unknown')"),'true');
   assert.equal(priority.run("chartNodes.get('q:unknown').bar.getAttribute('height')"),'0');
-  assert(priority.run("chartNodes.get('q:unknown').title.textContent").includes('pending'));
+  assert(priority.run("chartNodes.get('q:unknown').title.textContent").includes('Ставки ещё нет'));
   assert.equal(priority.run("chartNodes.has('q:past')"),false,'History is separate from the current queue graph');
   assert(priority.dom.get('bet-history').innerHTML.includes('Past song'));
   assert(priority.dom.get('bet-history').innerHTML.includes('>85<'));
@@ -2372,9 +2372,9 @@ async function testPriorityChartAndStartPolicy(){
   assert.equal(priority.run('stakePoints(-2)'),0);
   assert.equal(priority.run('stakePoints(NaN)'),null);
   assert.equal(priority.run("choiceReasons({bet_contributions:{game:-.18,similarity:.03,account:0}})"),
-    'This session ↓ · Similar tracks ↑');
+    'Эта сессия ↓ · Похожие треки ↑');
   assert.equal(priority.run("choiceReasons({bet_components:{experience:0,account:0},bet_prior:0})"),
-    'Personal library ↑');
+    'Твоя библиотека ↑');
   assert.equal(priority.run("choiceReasons({platform:'spotify',sources:[{title:'Playlist'}]})"),'');
 
   const immediate=gestureHarness(); await immediate.start();
@@ -2448,22 +2448,33 @@ async function testColoredTrackList(){
     assert.equal(n.bar.getAttribute('fill'),n.color);
     assert.equal(n.details.getAttribute('popover'),n.inside?null:'auto','Narrow bars expose full details through a compact label');
     const origins=n.source.children.map(mark=>mark.getAttribute('aria-label'));
-    assert(origins.includes('SoundCloud · Search · Melodic search '+i));
-    assert(origins.includes('Spotify · Playlist · Playlist & <name> '+i));
+    assert(origins.includes('SoundCloud · Поиск · Melodic search '+i));
+    assert(origins.includes('Spotify · Плейлист · Playlist & <name> '+i));
     assert(!origins.some(label=>label.includes('Historical ignored')));
     assert.deepEqual(n.source.children[0].children.map(icon=>icon.getAttribute('data-mark')),['soundcloud','search']);
-    assert.deepEqual(n.platforms.children.map(mark=>mark.getAttribute('title')),['Audio: YouTube Music','Catalog: SoundCloud']);
+    assert.deepEqual(n.platforms.children.map(mark=>mark.getAttribute('title')),['Звук: YouTube Music','Каталог: SoundCloud']);
     assert.equal(n.details.children[0].children[2].children.length,3,'Secondary info shares a responsive grid');
   }
   assert(all.run("chartNodes.get('q:whole-3').name.textContent").includes('ОченьДлинноеНазваниеБезОбрезки '.repeat(12)));
   assert(all.dom.get('track-current-origins').children.some(mark=>
-    mark.getAttribute('aria-label')==='YouTube Music · Recommendations · Radio · Actual Radio'));
+    mark.getAttribute('aria-label')==='YouTube Music · Рекомендации · Радио · Actual Radio'));
   assert.equal(all.run('new Set([...chartNodes.values()].map(n=>n.color)).size'),26);
-  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'artist',title:'Actual Artist'}]})"),'Spotify · Artist catalog · Actual Artist');
-  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlists',title:'Imported playlist'}]})"),'Spotify · Playlist · Imported playlist');
-  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlist',title:'Spotify: плейлист Моя музыка'}]})"),'Spotify · Playlist · Spotify playlist: Моя музыка');
-  assert(all.run("provenanceText({platform:'soundcloud',sources:[{platform:'soundcloud',kind:'historical',title:'Actual legacy'}]})").includes('Other source · Historical record'));
-  assert(all.run("provenanceText({platform:'tiktok',sources:[]})").includes('TikTok · Other source · Unspecified'));
+  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'artist',title:'Actual Artist'}]})"),'Spotify · Каталог исполнителя · Actual Artist');
+  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlists',title:'Imported playlist'}]})"),'Spotify · Плейлист · Imported playlist');
+  assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlist',title:'Spotify: плейлист Моя музыка'}]})"),'Spotify · Плейлист · Моя музыка');
+  assert(all.run("provenanceText({platform:'soundcloud',sources:[{platform:'soundcloud',kind:'historical',title:'Actual legacy'}]})").includes('Другой источник · старая запись'));
+  // #555: the components use short forms of the panel's signal names, on the card and the track line.
+  assert.equal(all.run("componentText({bet_components:{experience:.2,game:.1,similarity:0,account:-.4}})"),
+    'Опыт 60 · Сессия 55 · Похожие 50 · Библиотека 30');
+  // #555: a source title loses its platform, and its kind word only where the label names the same kind.
+  for(const [source,label] of [
+    [{platform:'youtube',kind:'radio',title:'YouTube Music: радио Bonobo'},'YouTube Music · Рекомендации · Радио · Bonobo'],
+    [{platform:'soundcloud',kind:'related',title:'SoundCloud: похожие на Burial'},'SoundCloud · Рекомендации · Похожие · Burial'],
+    [{platform:'spotify',kind:'artist_catalog',title:'Spotify: каталог Idle'},'Spotify · Каталог исполнителя · Idle'],
+    [{platform:'spotify',kind:'saved',title:'Spotify: сохранённые треки'},'Spotify · Библиотека · сохранённые треки'],
+    [{platform:'youtube',kind:'historical',title:'YouTube Music: радио X'},'YouTube Music · Другой источник · старая запись · радио X']])
+    assert.equal(all.run('provenanceText('+JSON.stringify({platform:source.platform,sources:[source]})+')'),label);
+  assert(all.run("provenanceText({platform:'tiktok',sources:[]})").includes('TikTok · Другой источник · не указан'));
   // Fixed scale (2026-12-08): the far end of a long queue is off the left edge and hidden.
   const coords=all.run("[...chartNodes.values()].filter(n=>n.g.getAttribute('visibility')==='visible').map(n=>Number(n.g.style.transform.match(/translate\\(([-.0-9]+)/)[1]))");
   assert(coords.length>1&&coords.length<26,'Some tracks show, the rest wait past the left edge');
@@ -2656,8 +2667,8 @@ async function testDurationTimelineAndNaturalHandoff(){
   assert.equal(time.run("band('a','width')"),0);
   assert.equal(time.run("chartNodes.get('q:q-a').g.getAttribute('visibility')"),'hidden');
   assert.equal(time.dom.get('track-current').dataset.key,'q:q-a');
-  assert.equal(time.dom.get('track-current-stake').textContent,'Bet 90');
-  assert.equal(time.dom.get('track-current-reasons').textContent,'This session ↑');
+  assert.equal(time.dom.get('track-current-stake').textContent,'Ставка 90');
+  assert.equal(time.dom.get('track-current-reasons').textContent,'Эта сессия ↑');
   assert.equal(time.dom.get('track-current').hidden,true,'Nothing stays pinned after the bar exits');
   assert.equal(time.dom.get('track-current').style.width,'0px');
   // #501: the finished track's bar leaves the chart, but its bet stays the session's record at the top.
@@ -3201,7 +3212,7 @@ async function testBlocksReadThePageThroughTheirHost(){
     assert.deepEqual(JSON.parse(page.run('JSON.stringify(drawErrors.splice(0))')),[],'The blocks draw from their host alone: '+draw);
   }
   await assert.doesNotReject(()=>page.run("blocks['algo-panel'].refresh()"),'The algorithm panel refreshes from its host alone');
-  assert(page.dom.get('track-current-stake').textContent.includes('Bet 30'),'The card of the current track describes it');
+  assert(page.dom.get('track-current-stake').textContent.includes('Ставка 30'),'The card of the current track describes it');
   assert(page.dom.get('selection-work').innerHTML.includes('Bet:'),'The selection lab drew the current track');
 }
 // Issue #168: a block whose code throws (a defect in ui/*.js reaches open windows without a reload) stays inside its
@@ -3255,7 +3266,7 @@ async function testBetGraphWithAnEmptyQueue(){
   assert.equal(empty.dom.get('elapsed').textContent,'0:20');
   assert.equal(empty.dom.get('progress-fill').style.width,'20.000%','Top progress bar matches current playback percentage');
   assert.equal(empty.dom.get('playback-bar').getAttribute('aria-valuenow'),'20');
-  assert(empty.dom.get('track-current-stake').textContent.includes('Bet 30'));
+  assert(empty.dom.get('track-current-stake').textContent.includes('Ставка 30'));
   assert.equal(empty.dom.get('bet-bars').children.length,1);
   assert.equal(empty.dom.get('track-list').children.length,1);
   assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
@@ -3313,7 +3324,7 @@ async function testCurrentInfoStaysInsideItsBetColumn(){
   view.run('cur.bet_score=.9; tracks[1].bet_score=-.9; fit()');
   assert.equal(view.dom.get('track-current').hidden,false);
   assert(view.run("choiceReasons({bet_contributions:{experience:.02,session_mood:.4,jev:.1}})")
-    .startsWith('Current session mood ↑'), 'The strongest recorded mood contribution survives compact clipping');
+    .startsWith('Настроение сессии ↑'), 'The strongest recorded mood contribution survives compact clipping');
   view.run('X.seek(99); fit()');
   assert.equal(view.dom.get('track-current').hidden,true,'Final-second metadata must leave with the column');
 }
