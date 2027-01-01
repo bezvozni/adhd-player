@@ -551,13 +551,16 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
 SOUND_NEAR_RECENT = 8   # the page's latest plays that options are compared with, beside the worker's session
 
 
+MOMENTS_WAIT_S = 0.2   # a locked snippet store is skipped, never waited for: /api/next answers a skip
+
+
 def _moments(options):
     """{videoId: [s, ...]} of the options' signature moments from the snippet store (#543), which the skip wind lands
     on (#556). Read-only on its own file; a missing or broken store gives none, and the wind jumps evenly as before."""
     try:
         if not os.path.exists(player_paths.SNIPPETS):
             return {}
-        con = snippets.connect(readonly=True)
+        con = snippets.connect(readonly=True, timeout=MOMENTS_WAIT_S)
         try:
             return snippets.moments(con, [t['videoId'] for t in options])
         finally:

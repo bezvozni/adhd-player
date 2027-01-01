@@ -139,13 +139,17 @@ class MomentsTest(unittest.TestCase):
                                                   dict(kind='moment1', at_s=60.0, from_s=3.0)])
         snippets.store(con, 'v2', 'r1', b'opus', [dict(kind='head', at_s=0.0, from_s=0.0)])
         snippets.store(con, 'v3', 'r1', b'opus', [dict(kind='moment1', at_s='x'), 'junk'])
+        snippets.store(con, 'v4', 'r1', b'opus', [dict(kind='moment1', at_s=float('nan')), dict(kind='moment2', at_s=True),
+                                                  dict(kind='moment3', at_s=30)])
+        con.execute("insert into snippet(videoId, recipe, parts, data) values('v5', 'r1', '{not json', x'00')")
         con.commit()
         con.close()
 
     def test_moments_of_the_recordings_that_have_them_in_order_without_the_head(self):
         con = snippets.connect(self.path, readonly=True)
         self.addCleanup(con.close)
-        self.assertEqual(snippets.moments(con, ['v1', 'v2', 'v3', 'missing', 'v1']), {'v1': [60.0, 120.25]})
+        self.assertEqual(snippets.moments(con, ['v1', 'v2', 'v3', 'v4', 'v5', 'missing', 'v1']),
+                         {'v1': [60.0, 120.25], 'v4': [30.0]}, 'no NaN or bool; a broken row costs only itself')
 
     def test_the_options_carry_them_and_a_missing_store_gives_none(self):
         import player
@@ -157,6 +161,21 @@ class MomentsTest(unittest.TestCase):
         with patch.object(player.player_paths, 'SNIPPETS', str(self.path)), \
                 patch.object(player.snippets, 'connect', side_effect=OSError('locked')):
             self.assertEqual(player._moments([{'videoId': 'v1'}]), {}, 'a broken store gives none')
+
+    def test_a_locked_store_is_skipped_at_once(self):
+        import sqlite3
+        import time
+        import player
+        holder = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('pragma locking_mode=exclusive')
+        holder.execute('begin exclusive')
+        holder.execute("update snippet set created=1 where videoId='v1'")
+        began = time.monotonic()
+        with patch.object(player.player_paths, 'SNIPPETS', str(self.path)):
+            found = player._moments([{'videoId': 'v1'}])
+        self.assertLess(time.monotonic() - began, 1.5, 'a skip never waits for the snippet store')
+        self.assertEqual(found, {})
 
 
 class BackfillTest(unittest.TestCase):
