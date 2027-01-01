@@ -477,11 +477,13 @@ export function mount(host){
     });
   }
   function renderChart(){
-    const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();
     const list=$('track-list'), currentRow=$('track-current');
-    // A page whose code was replaced in place gets one stand-in node for every id (#372): it draws nowhere, and a node
-    // cannot go inside itself.
-    if(list!==currentRow&&list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
+    // A page whose code was replaced in place draws nowhere (#372): a frame it asked for before the swap still runs,
+    // and its $() answers every id with one stand-in node (only then are the list and the card one node), so any move
+    // of nodes below, the cover's included, would put that node inside itself.
+    if(list===currentRow) return;
+    const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();
+    if(list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
     if(!host.cur()){
       currentRow.dataset.key='';
       currentRow.dataset.hide='';

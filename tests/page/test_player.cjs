@@ -2968,7 +2968,10 @@ async function testBlocksReadThePageThroughTheirHost(){
 async function testReplacedGenerationDrawsNowhere(){
   const page=gestureHarness(); await page.start();
   page.run('var blockErrors=[]; console={...console,error:(...a)=>blockErrors.push(String(a[0]))}');
-  page.run('LIVE.alive=()=>false; fit()');
+  // As in Chromium, earlier retired draws can leave nodes inside the stand-in: give it the card's .track-info, so a
+  // draw that carries on reaches the cover's move (placeCurrentMedia) and puts the stand-in inside its own child.
+  page.run("LIVE.alive=()=>false; var stand=$('track-current'), info=document.createElement('div'); stand.appendChild(info);"+
+    "info.querySelector=()=>null; stand.querySelector=s=>s==='.track-info'?info:null; fit()");
   assert.deepEqual(JSON.parse(page.run('JSON.stringify(blockErrors)')),[],'A replaced page draws nowhere and logs no error');
   assert.equal(page.run("$('track-list')===$('track-current')"),true,'(every id gives the same stand-in node)');
 }
