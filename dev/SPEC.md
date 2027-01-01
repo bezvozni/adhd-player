@@ -488,6 +488,12 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
+- Only measured tracks are offered (#567, the owner, 2027-01-01): an exploration answer's options, kept tracks
+  included, leave out every track whose whole-track sound (`audio_features` CLAP vector) the picks do not know yet, so
+  the sound-based picks (#507, #528, #570) work on every option. Nothing is deleted: a track is offered once the
+  backfill has measured it. While fewer measured tracks are playable than one answer's reserve and its
+  `SPARE_OPTIONS`, every track is offered as before, and a broken sound record changes nothing (`_measured_only`,
+  `MEASURED_ONLY`; `test_measured_only.py`).
 - Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again
   (`_blocked`), yet a repeat of a kept track was kept 66% of the time against 44% for a first play. So a third of an
   exploration answer's options, rounded up (`FAVOURITE_SHARE`: 2 of the usual 4), are tracks the listener held through

@@ -440,6 +440,32 @@ def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False, explore_s
     return picked + songs[:max(0, limit - len(picked))]
 
 
+# #567 (the owner, 2027-01-01): offer only tracks whose sound is measured, so that the sound-based picks (#507, #528,
+# #570) work on every option; nothing is deleted, and an unmeasured track is offered once the backfill has measured
+# it. Playback never breaks for it: while too few measured tracks are playable for one answer's options and spares,
+# every track is offered, as before. MEASURED_ONLY off offers every track always.
+MEASURED_ONLY = True
+MEASURED_ENOUGH = SPARE_OPTIONS   # beyond the reserve: the options and the spares of one answer
+
+
+def _measured_only(con, options, favourites, reserve):
+    """options and favourites without the tracks whose sound is not measured, when at least the reserve and
+    MEASURED_ENOUGH more measured ones are playable; otherwise both as they were. What is measured
+    comes from memory (retention.sound_known); a broken sound record leaves both lists as they were."""
+    if not MEASURED_ONLY or not options + favourites:
+        return options, favourites
+    try:
+        with music._lock:
+            vectors, _ = retention.sound_known(con, [t['videoId'] for t in options + favourites])
+    except Exception as e:
+        retention._log_once('measured-only', f"selection: sound record unreadable, unmeasured tracks offered too ({type(e).__name__})")
+        return options, favourites
+    measured = set(vectors)
+    if sum(t['videoId'] in measured for t in options + favourites) < reserve + MEASURED_ENOUGH:
+        return options, favourites   # too few measured yet: every track, as before
+    return ([t for t in options if t['videoId'] in measured], [t for t in favourites if t['videoId'] in measured])
+
+
 def _start_fraction(track, rapid):
     moment, duration = track.get('start_moment'), track.get('duration_s')
     if rapid and type(moment) in (int, float) and type(duration) in (int, float) and 8 <= moment < duration - 8:
@@ -496,6 +522,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                             if vid not in kept_asks][:COLD_PREFETCH]
         favourites = [t for t in favourites if t['videoId'] in cached]
     favourites = local_audio.ready_tracks(con, favourites) if favourites else []
+    options, favourites = _measured_only(con, options, favourites, reserve)
     if cold:
         local_audio.prefetch(con, cold)
     with music._lock:
