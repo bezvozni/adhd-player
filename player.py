@@ -626,6 +626,48 @@ def _remember_options(answer):
         pass   # only the next page's first track waits for a selection, as before
 
 
+# When what is left of the remembered answer runs low, kept tracks fill it up without a selection (#580): a third open
+# of the window in a row had used up the options and the spares, and its first skip waited 21-26 s for a selection on
+# a busy worker. The real selection, with its order and share rules (#490, #553), still runs on the page's next ask.
+REMEMBERED_MIN = 4    # fewer playable tracks left than this: kept tracks are added
+REMEMBERED_FILL = 6   # up to this many in all
+
+
+def _kept_fill(con, exclude, count, cloud_primary):
+    """Up to `count` kept tracks (_favourite_rows) as playable answer entries, read on the caller's read-only
+    connection without music._lock: a held file, or a Drive recording already in memory or on disk. Not started since,
+    not rejected, audio present, as the remembered options are checked."""
+    if count <= 0:
+        return []
+    rows = [r for r in _favourite_rows(con, exclude, limit=count * 4) if r[0] not in _recent_ids()]
+    if not rows:
+        return []
+    keyed = json.dumps([vid for vid, _, _ in rows])
+    files = {vid: (p, url) for vid, p, url in con.execute(
+        "select videoId,path,source_url from local_audio where state='ready' and videoId in (select value from json_each(?))",
+        (keyed,))}
+    cloud = drive_audio.recordings(con, [vid for vid, _, _ in rows])
+    out = []
+    for vid, title, artists in rows:
+        track = dict(videoId=vid, title=title, artists=artists, source='', platform=catalog.player_identity(vid)[0],
+                     favourite=True, why_pick='заходил раньше')
+        if music.disliked(con, track):
+            continue
+        if vid in cloud:
+            if vid not in files or not drive_audio.available(cloud[vid]):
+                continue
+            track.update(audio_url='/api/audio?v=' + quote(vid, safe=''), audio_storage='google_drive',
+                         duration_s=cloud[vid]['duration'])
+        else:
+            path = None if cloud_primary or vid not in files else local_audio.complete_path(files[vid][0])
+            if path is None:
+                continue
+            track = local_audio.with_audio(track, path, files[vid][1])
+        out.append(track)
+    out = _not_started(out)
+    return out[:count]
+
+
 def _remembered_options():
     """The options offered last, and their spares, without what was served or played since, what started meanwhile
     and what has no audio any more; None when nothing is left."""
@@ -669,6 +711,9 @@ def _remembered_options():
 
             planned, options, spares = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
                                         for part in (planned, options, spares))
+            left = {t['videoId'] for t in planned + options + spares}
+            kept = (_kept_fill(con, left | unavailable | rejected, REMEMBERED_FILL - len(left), cloud_primary)
+                    if len(left) < REMEMBERED_MIN else [])
     except (sqlite3.Error, TypeError, AttributeError, KeyError, ValueError):
         return None   # a damaged file: the selection runs, and its answer replaces the file
     # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered
@@ -683,6 +728,8 @@ def _remembered_options():
     # left, and its first skip then waited 24 s for a selection on a busy worker.
     taken = {t['videoId'] for t in planned + options}
     spares = [fresh(t, queue_id=-(secrets.randbits(52) or 1), spare=True) for t in spares if t['videoId'] not in taken]
+    taken |= {t['videoId'] for t in spares}
+    spares += [fresh(t, queue_id=-(secrets.randbits(52) or 1), spare=True) for t in kept if t['videoId'] not in taken]
     if not planned and not options:
         if not spares:
             return None

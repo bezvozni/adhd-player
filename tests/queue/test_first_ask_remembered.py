@@ -217,6 +217,57 @@ class FirstAskRememberedTests(unittest.TestCase):
         player._remember_options({'tracks': [], 'exploration': [], 'spare': [{'videoId': 'x', 'audio_url': '/a'}]})
         self.assertTrue(player._options_file().exists())
 
+    def keep(self, number, days_ago=5):
+        """A held, playable track the listener heard through days ago (#490's kept tracks)."""
+        vid = self.add_track(number)
+        self.con.execute("insert into plays(videoId,title,artists,outcome,at,reward) "
+                         "values(?,?,'Fixture','done',datetime('now',?),1.0)", (vid, str(number), f'-{days_ago} day'))
+        self.con.commit()
+        return vid
+
+    def test_kept_tracks_fill_up_a_remembered_answer_that_runs_low(self):
+        # #580: a third open in a row had used up the options and the spares; the first skip waited 21-26 s.
+        offered = self.offered()
+        kept = [self.keep(20 + n) for n in range(6)]
+        for vid in offered[1:]:
+            self.con.execute("insert into served(videoId,at) values(?,datetime('now'))", (vid,))
+        self.con.commit()
+        answer = self.first_ask()
+        self.assertEqual(ids(answer), offered[:1], 'what is left of the remembered options comes first')
+        spares = answer['spare']
+        self.assertEqual(len(spares), player.REMEMBERED_FILL - 1, 'filled up to REMEMBERED_FILL in all')
+        self.assertTrue(set(t['videoId'] for t in spares) <= set(kept))
+        self.assertTrue(all(t['spare'] and t['favourite'] and t['audio_url'] and t['queue_id'] < 0 for t in spares))
+
+    def test_kept_tracks_start_when_nothing_of_the_remembered_answer_is_left(self):
+        offered = self.offered()
+        kept = [self.keep(20 + n) for n in range(2)]
+        for vid in offered:
+            self.con.execute("insert into served(videoId,at) values(?,datetime('now'))", (vid,))
+        self.con.commit()
+        answer = self.first_ask()
+        self.assertEqual(ids(answer) + [t['videoId'] for t in answer['spare']], kept, 'least recently played first')
+        self.assertNotIn('spare', answer['exploration'][0])
+
+    def test_a_kept_track_served_rejected_unheld_or_started_is_not_added(self):
+        offered = self.offered()
+        served, disliked, lost, started, fine = (self.keep(20 + n) for n in range(5))
+        for vid in offered + [served]:
+            self.con.execute("insert into served(videoId,at) values(?,datetime('now'))", (vid,))
+        self.con.execute('insert into disliked(videoId) values(?)', (disliked,))
+        self.con.commit()
+        music._dis_cache['at'] = 0.0
+        self.paths[lost].unlink()
+        with patch.object(player, '_started', {(music.DB, started)}):
+            answer = self.first_ask()
+        self.assertEqual(ids(answer) + [t['videoId'] for t in answer['spare']], [fine])
+
+    def test_a_remembered_answer_with_enough_left_gets_no_kept_tracks(self):
+        offered = self.offered()
+        self.keep(20)
+        answer = self.first_ask()
+        self.assertEqual((ids(answer), answer['spare']), (offered, []))
+
     def test_an_ask_with_a_current_track_still_runs_a_fresh_selection(self):
         self.offered()
         with patch.object(player, '_exploration_options', return_value=[]) as selection:
