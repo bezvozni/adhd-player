@@ -78,18 +78,27 @@ export function mount(host, saved){
     }
   }
   const copyHeight=image=>Math.max(COPY/4,Math.min(COPY*2,Math.round(COPY*(image.naturalHeight/image.naturalWidth)||COPY)));
-  // The blurred copy that the background shows: `source` drawn once with `filter` and the blur, past the copy's edges so
-  // that they stay as solid as its middle. The copy is stretched over the window (110vw × 90vh, object-fit: cover), so
-  // its blur is BLUR divided by that stretch. null where a canvas has no filter: the caller keeps a CSS one.
+  // The blurred copy that the background shows: `source` drawn once with `filter` and the blur. The copy is stretched
+  // over the window (110vw × 90vh, object-fit: cover), so its blur is BLUR divided by that stretch, for a window of at
+  // least 400 × 600 (a hidden window reports none). Its outer pixels are repeated past its edges first, so the blur has
+  // picture to take there and the edges stay as solid as the middle. null where a canvas has no filter: the caller
+  // keeps a CSS one.
   function blurred(source,height,filter=''){
     try{
       const canvas=document.createElement('canvas'), context=(canvas.width=COPY,canvas.height=height,canvas.getContext?.('2d'));
       if(!context||!('filter' in context)) return null;
-      const stretch=Math.max(1,1.1*(globalThis.innerWidth||0)/COPY,.9*(globalThis.innerHeight||0)/height);
+      const stretch=Math.max(1.1*Math.max(400,globalThis.innerWidth||0)/COPY,.9*Math.max(600,globalThis.innerHeight||0)/height);
       const blur=Math.max(1,BLUR/stretch), edge=Math.ceil(3*blur);
-      context.imageSmoothingQuality='high';
+      const padded=document.createElement('canvas'), pad=(padded.width=COPY+2*edge,padded.height=height+2*edge,padded.getContext('2d'));
+      pad.imageSmoothingQuality='high';
+      pad.drawImage(source,edge,edge,COPY,height);
+      pad.imageSmoothingEnabled=false;   // a row or column of pixels, repeated as it is
+      pad.drawImage(padded,edge,edge,COPY,1,edge,0,COPY,edge);                                   // the top row, upward
+      pad.drawImage(padded,edge,edge+height-1,COPY,1,edge,edge+height,COPY,edge);                // the bottom row, downward
+      pad.drawImage(padded,edge,0,1,height+2*edge,0,0,edge,height+2*edge);                       // the left column, corners too
+      pad.drawImage(padded,edge+COPY-1,0,1,height+2*edge,edge+COPY,0,edge,height+2*edge);        // the right column
       context.filter=(filter+' blur('+blur.toFixed(2)+'px)').trim();
-      context.drawImage(source,-edge,-edge,COPY+2*edge,height+2*edge);
+      context.drawImage(padded,-edge,-edge);
       canvas.className='track-ambient-image';
       return canvas;
     }catch{ return null }

@@ -151,6 +151,7 @@ export class StandIn {
     this.largeCovers = true;           // whether the covers' 1280x720 files exist
     this.coverSize = null;             // [width, height] of the covers the worker names, instead of 480x360
     this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
+    this.coversReadable = true;        // false: a cover asked for with CORS is refused (404), as by a host that does not allow it
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
     // protocol 2, adopts the gain the page plays and its stored level, and publishes them. At an in-place swap it
@@ -318,6 +319,7 @@ export class StandIn {
         return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, ...stillOf(video, name) });
       }
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
+      if (track && !this.coversReadable && request.headers().origin) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
       if (track && !this.largeCovers && path.endsWith('/maxresdefault.jpg')) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
       return track ? route.fulfill({ contentType: 'image/svg+xml', body: this.coverSize && !path.endsWith('/maxresdefault.jpg') ? picture(...this.coverSize, '', '#4a6') : cover(track, this.coverFill, path.endsWith('/maxresdefault.jpg')) }) : route.fulfill({ status: 404, body: '' });
     }

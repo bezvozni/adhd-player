@@ -516,14 +516,18 @@ test.describe('a dense display', () => {
 });
 
 // The card's background is the track's own cover (#264): its grey text (#aaa) stays readable on the brightest covers,
-// wherever in the card it stands.
-for (const fill of ['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots']) {
-  test('the card text is readable over a cover of ' + fill, async ({ player, standin, page }) => {
+// wherever in the card it stands. A cover whose host refuses CORS cannot be read, and is darkened by a filter drawn into
+// its copy (#491): both are a canvas drawn once, with no CSS filter.
+for (const [fill, readable] of [...['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots'].map((fill) => [fill, true]),
+  ['#ffffff', false], ['spots', false]]) {
+  test('the card text is readable over a cover of ' + fill + (readable ? '' : ' that cannot be read'), async ({ player, standin, page }) => {
     standin.coverFill = fill;
+    if (!readable) { standin.coversReadable = false; player.expectError(/Failed to load resource.* 404/) }
     await player.open();
     await player.untilHeard('amber');
     await expect(page.locator('#track-ambient')).toHaveAttribute('data-cover', 'shown');
     await expect(page.locator('.track-ambient-image')).toHaveCSS('opacity', '0.9');
+    expect(await page.locator('.track-ambient-image').evaluate((el) => [el.tagName, getComputedStyle(el).filter]), 'a copy drawn once').toEqual(['CANVAS', 'none']);
     await page.addStyleTag({ content: '#track-current .track-info{visibility:hidden}' });
     const picture = (await page.locator('#track-current').screenshot({ animations: 'disabled' })).toString('base64');
     const { brightest, contrast } = await page.evaluate(async (data) => {

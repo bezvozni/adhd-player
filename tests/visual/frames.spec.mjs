@@ -10,7 +10,8 @@ import { MEDIA } from './support/standin.mjs';
 
 const SLOWER = 4;          // CPU slowdown: the owner's machine also downloads and fingerprints the archive meanwhile
 const SECONDS = 16;        // from 0:08 to 0:24 of the track: the large screen changes at 0:12 and at 0:24, so a glide is in it
-const LIMITS = { dropped: 0.04, longFrameMs: 100 };   // share of frames that came late; the longest a frame may take
+// The share of frames that may come late, and how many may take over 100 ms (one pause of a shared CI machine is no finding).
+const LIMITS = { dropped: 0.04, longMs: 100, long: 2 };
 
 // Runs in the page before its scripts: the time of every frame, and the long frames with the scripts that made them.
 function installFrameClock() {
@@ -53,9 +54,7 @@ for (const [name, viewport] of Object.entries(WINDOWS)) {
       await player.untilHeard('amber');
       await player.untilDrawn();
       await page.evaluate(() => window.__ear.jump(8));
-      if (await page.locator('.track-screen').count()) {
-        await expect(page.locator('.track-screen[data-screen="clip"]'), 'the music video plays').toHaveAttribute('data-playing', /.*/, { timeout: 15_000 });
-      }
+      await expect(page.locator('.track-screen[data-screen="clip"]'), 'the music video plays').toHaveAttribute('data-playing', /.*/, { timeout: 15_000 });
       await expect(page.locator('#track-ambient'), 'the cover is behind the card').toHaveAttribute('data-cover', 'shown');
       expect.soft(await page.evaluate(redrawnEachFrame), 'nothing in the window carries a CSS filter, which is drawn again on every frame').toEqual([]);
 
@@ -68,7 +67,7 @@ for (const [name, viewport] of Object.entries(WINDOWS)) {
 
       const turn = 1000 / 60, expected = gaps.reduce((sum, gap) => sum + gap, 0) / turn;
       const late = gaps.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / turn) - 1), 0);
-      const longest = Math.max(0, ...gaps);
+      const longest = Math.max(0, ...gaps), over = gaps.filter((gap) => gap > LIMITS.longMs);
       const measured = { frames: gaps.length, expected: Math.round(expected), late, share: +(late / expected).toFixed(4), longestMs: +longest.toFixed(1), long };
       const file = info.outputPath('frames.json');
       writeFileSync(file, JSON.stringify(measured, null, 2));
@@ -76,7 +75,7 @@ for (const [name, viewport] of Object.entries(WINDOWS)) {
       info.annotations.push({ type: 'frames', description: `${late} of ${Math.round(expected)} frames late, longest ${longest.toFixed(0)} ms` });
       const culprits = long.slice(0, 8).map((frame) => `${frame.ms} ms: ${frame.scripts.join('; ') || 'drawing, no script'}`).join(' | ');
       expect(late / expected, `frames that came late (${late} of ${Math.round(expected)}); long frames: ${culprits || 'none'}`).toBeLessThanOrEqual(LIMITS.dropped);
-      expect(longest, `the longest frame; long frames: ${culprits || 'none'}`).toBeLessThanOrEqual(LIMITS.longFrameMs);
+      expect(over.length, `frames over ${LIMITS.longMs} ms (${over.map((gap) => gap.toFixed(0)).join(', ') || 'none'}); long frames: ${culprits || 'none'}`).toBeLessThanOrEqual(LIMITS.long);
     });
   });
 }
