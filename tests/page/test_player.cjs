@@ -3423,7 +3423,7 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   assert.equal(p.cur(),'b','A hold skips at once: it is the press\'s own skip');
   assert.ok(p.run('!!skim'),'...and skims on');
   p.tick(1000);
-  assert.equal(p.events().filter(e=>e.kind==='early').length,1,'Each step is a skip the worker hears, with its heard time');
+  assert.equal(p.events().filter(e=>e.kind==='early').length,1,'Each step is a skip the worker hears');
   p.tick(499);
   assert.equal(p.cur(),'b','A track sounds 1.5 s before the next step, long enough for a glance');
   p.tick(101);
@@ -3557,6 +3557,14 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   order.run(`command({cmd:'altx',at:${o0-100},got:${o0}})`);
   order.run(`command({cmd:'skimstart',at:${o0-1000},got:${o0+20}})`);
   assert.equal(order.cur(),'c','The tap and the hold each skip once');
+  // The hold's release came first, then its late start, then a tap pressed after the release: two skips.
+  const order2=await harness();
+  const r0=order2.at();
+  order2.run(`command({cmd:'skimstop',at:${r0-300},got:${r0}})`);
+  order2.run(`command({cmd:'skimstart',at:${r0-1000},got:${r0+5}})`);
+  order2.tick(50);
+  order2.run(`command({cmd:'altx',at:${order2.at()},got:${order2.at()}})`);
+  assert.equal(order2.cur(),'c','A tap right after a late hold is a skip of its own, never an undo');
 
   const paused=await harness();
   paused.run('emergencyPause()');

@@ -2054,18 +2054,19 @@ function skimStart(c){
   skim={at,began:performance.now(),stepAt:performance.now(),timer:null};
   // The press's own skip, unless a track still waits to sound: then that wait is the press's skip (2.1), and the
   // skim steps on once the track has sounded the dwell.
+  skim.timer=setTimeout(skimTick,SKIM_TICK_MS);   // first: a step that throws must not leave the skim without its end
   if(!handoff&&started) skimStep(true);
-  if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
 }
 // own: the hold's first step, the skip the press itself makes; a release never takes it back.
 function skimStep(own=false){
   commitAltx();   // a tap still open is a skip of its own, never undone by a step that follows it
   const now=Date.now();
   altx({cmd:'skimstep',at:now,got:now,skimStep:true});
-  if(!skim) return;
+  const g=altxGesture, mine=g&&g.at===now;
+  if(mine) g.skim=true;   // a skim's step, never a tap, also when the hold was over before it began
+  if(!skim){ if(mine) g.own=true; return }
   skim.stepAt=performance.now();
-  const g=altxGesture;
-  if(g&&g.at===now){ clearTimeout(g.timer); g.skim=true; g.own=own; g.since=performance.now(); g.timer=setTimeout(()=>skimKeep(g),SKIM_UNDO_MS) }
+  if(mine){ clearTimeout(g.timer); g.own=own; g.since=performance.now(); g.timer=setTimeout(()=>skimKeep(g),SKIM_UNDO_MS) }
 }
 // A step stays open while its track has not sounded (the listener still hears the track left), up to SKIM_WAIT_MS.
 function skimKeep(g){
@@ -2079,10 +2080,10 @@ function skimTick(){
   if(!LIVE.alive()){ skim=null; return }
   const now=performance.now();
   if(now-skim.began>SKIM_MAX_MS) return skimEnd(null);
+  skim.timer=setTimeout(skimTick,SKIM_TICK_MS);   // first, as in skimStart
   const a=X?.audio;
   if(!handoff&&!trackWait&&!emergencyPaused&&!altxGesture&&started&&a&&!a.paused&&begunAt>=skim.stepAt&&
     now-begunAt>=SKIM_DWELL_MS) skimStep();
-  if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
 }
 function skimStop(c){
   const at=Number.isFinite(c.at)?c.at:Date.now();
@@ -2130,6 +2131,7 @@ async function yieldToActivePage(){
 }
 async function yieldIfAnotherPlays(){
   // A queued yield may arrive after this window has started playing again.
+  skimEnd(null);   // another window plays: a skim here ends, and its steps no longer change this window (#544)
   if(altxGesture) await new Promise(resolve=>setTimeout(resolve,200));
   const generation=B.local.generation, version=playVersion, wasPlaying=started;
   if(eventDelivery) await eventDelivery;
@@ -2137,7 +2139,6 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
-  skimEnd(null);   // this window gives way: its skim ends, and the release may go to the other page (#544)
   ++playVersion; stopRetry(); clearTimeout(gate); dropHandoff(); takeOverTrackWait(); closeSilence('yielded');
   X?.pause();
   $('startbtn').hidden=!X?.audio;
