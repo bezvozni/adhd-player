@@ -21,8 +21,12 @@ The rules (issue #280; each lives in one place below, and its comment names it):
 
 R1  heard = Windows dB + gain dB. Every automatic change is inaudible; the player is never louder than the listener's
     level (the owner 2026-12-04, dev/SPEC.md H3). Every rule uses the published gain, never the gain a page reports.
-R2  Drain: the gain falls by DRAIN_DB (half a percent of loudness) once per interval, 10 s plus 10 s per raise in the
-    last 10 minutes, at most 120 s (M44); floor -40 dB. Only while audible.
+R2  Drain: the gain falls by DRAIN_DB (half a percent of loudness) once per interval, only while audible; floor -40 dB.
+    The interval follows how loud the music is heard (the owner 2027-01-01, #583: a loud volume comes down fast, and
+    the quieter, the slower): 10 s at DRAIN_REF_BELOW_DB (16 dB) under Windows' 100% at gain 0 dB, halved for every
+    DRAIN_HALVES_DB (6 dB) louder and doubled for every 6 dB quieter, between 2.5 s (about 1 dB a minute, in steps of
+    0.04 dB, still too slow to hear) and 20 s; 10 s while the Windows volume is unknown. Each raise in the last 10
+    minutes adds that interval again, at most 120 s (M44).
 R3  Level: the listener sets it with the Windows volume. A gesture settles SETTLE_MS after its last change, and counts
     only if music sounded at some moment during it (the owner 2026-12-29, #104). Its last change made while the music
     sounded decides: the net change from the gesture's start to that change, and what was heard right after it. A net
@@ -136,8 +140,12 @@ SILENT_PCT = 2.0             # Windows below this is silence
 GAIN_FLOOR_DB = -40.0
 GAIN_CEIL_DB = 0.0
 DRAIN_DB = 20 * math.log10(0.995)      # about -0.04354
-DRAIN_MIN_MS = 10_000
+DRAIN_MIN_MS = 10_000                  # R2: the interval at DRAIN_REF_BELOW_DB, and while Windows is unknown
 DRAIN_MAX_MS = 120_000
+DRAIN_REF_BELOW_DB = 16.0              # R2: heard this far under Windows' 100% at gain 0 dB drains every DRAIN_MIN_MS
+DRAIN_HALVES_DB = 6.0                  # R2: 6 dB louder halves the interval, 6 dB quieter doubles it
+DRAIN_FAST_MS = 2_500                  # R2: the loudest drains every 2.5 s, about 1 dB a minute
+DRAIN_SLOW_MS = 20_000                 # R2: the quietest drains every 20 s
 RAISE_WINDOW_MS = 600_000
 SETTLE_MS = 4_000
 RAISE_DB = 0.5               # a net raise of at least this is a like
@@ -1120,12 +1128,21 @@ class Flow:
         if not (self.lead and self.audible):
             return
         self.raise_times = [t for t in self.raise_times if now - t < RAISE_WINDOW_MS]
-        interval = min(DRAIN_MAX_MS, DRAIN_MIN_MS * (1 + len(self.raise_times)))
+        interval = min(DRAIN_MAX_MS, self._drain_every() * (1 + len(self.raise_times)))
         if now - self.last_drain_at < interval:
             return
         self.gain_db = max(GAIN_FLOOR_DB, self.gain_db + DRAIN_DB)
         self.last_drain_at = now
         out.append(Log('drain', {'gain_db': self.gain_db, 'interval_ms': interval}))
+
+    def _drain_every(self) -> int:
+        """R2: the interval of one drain step before raises: short when the music is heard loud, long when quiet."""
+        heard = self.heard_db
+        if heard is None:
+            return DRAIN_MIN_MS
+        below = self._top_db() - heard
+        every = DRAIN_MIN_MS * 2 ** ((below - DRAIN_REF_BELOW_DB) / DRAIN_HALVES_DB)
+        return int(round(min(DRAIN_SLOW_MS, max(DRAIN_FAST_MS, every))))
 
     def _hold_step(self, now, out) -> None:
         """R6: one hold step, at most every HOLD_EVERY_MS (none while a set waits for its read-back)."""

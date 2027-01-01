@@ -334,6 +334,7 @@ class FakePage:
 CONTRACT = {
     "SILENT_PCT": 2.0, "GAIN_FLOOR_DB": -40.0, "GAIN_CEIL_DB": 0.0,
     "DRAIN_DB": 20 * math.log10(0.995), "DRAIN_MIN_MS": 10_000, "DRAIN_MAX_MS": 120_000, "RAISE_WINDOW_MS": 600_000,
+    "DRAIN_REF_BELOW_DB": 16.0, "DRAIN_HALVES_DB": 6.0, "DRAIN_FAST_MS": 2_500, "DRAIN_SLOW_MS": 20_000,
     "SETTLE_MS": 4_000, "RAISE_DB": 0.5, "LOWER_DB": 0.05, "AT_LEVEL_DB": 0.05, "TAP_MIN_DB": 1.0, "TOP_DB": 0.0,
     "HOLD_STEP_PCT": 2.0, "HOLD_EVERY_MS": 75, "HOLD_LEASE_MS": 150,
     "SOUNDING_STALE_MS": 15_000, "EPS_DB": 0.01,
@@ -811,15 +812,20 @@ class Rig:
                                 f"{tap['gain']:.4f}: got {like}")
         elif likes:
             self.fail("R5", f"a tap that raised {raised:.4f} dB in total gave the likes {likes}")
-        self.check_tap_level(tap, part, pre, post)
+        self.check_tap_level(tap, part, pre, post, name)
         if tap["last"] and self.flow.tap_said != ("raised" if liked else "no_room"):
             self.fail("R5", f"a tap whose like is {liked} must say {'raised' if liked else 'no_room'} at last, "
                             f"tap_said is {self.flow.tap_said!r}")
 
-    def check_tap_level(self, tap, part, pre, post):
+    def check_tap_level(self, tap, part, pre, post, name=None):
         """R5 (#354): a tap at the level raises it by the Windows part that landed, to what it made heard: the
-        gesture's level while one is open and made no change after the tap, else the stored level. Nothing else."""
+        gesture's level while one is open and made no change after the tap, else the stored level. Nothing else.
+        A follow() or device() that resolves the tap settles an open hand gesture first (R3, as check_device)."""
         exp = [dict(pre.levels)]
+        if name in ("follow", "device") and pre.gesture is not None:
+            for level in gesture_levels(pre.level, self.g_rec, self.tap_pair(False)):
+                if level is not None:
+                    exp.append({**pre.levels, pre.key: level})
         heard = tap["W"] + part + tap["gain"]
         if tap["over"] and part > EPS:
             # The flow judges by the gesture as it was before this call (a reading may open or extend one after).
@@ -2283,21 +2289,33 @@ class Scenarios(unittest.TestCase):
                     self.assertAlmostEqual(log_db(51.0) + rig.flow.gain_db, level, places=9)
 
     def test_the_drain_interval_grows_with_raises(self):
-        # No raises: one drain step every 10 s. One settled hand raise: every 20 s. Only the drain moves the gain:
-        # Windows sits at -9.0 dB, the level at -19.0 dB.
-        rig = make_rig(quant="g150up", pct=50.0, applied=-10.0, store={"levels": {"A": -19.0}, "lastDrainAt": 0})
+        # Heard 44 dB under Windows' 100%: quiet, so one drain step every 20 s (R2, #583; it stays that slow as the
+        # gain drains). One settled hand raise: every 40 s. Only the drain moves the gain: Windows sits at -9.0 dB,
+        # the level at -19.0 dB.
+        rig = make_rig(quant="g150up", pct=50.0, applied=-35.0, store={"levels": {"A": -19.0}, "lastDrainAt": 0})
         self.assertEqual(rig.ep.db, -9.0)
-        rig.advance(30_100)
-        self.assertAlmostEqual(rig.flow.gain_db, -10.0 + 3 * DRAIN, places=9)
+        rig.advance(60_100)
+        self.assertAlmostEqual(rig.flow.gain_db, -35.0 + 3 * DRAIN, places=9)
         rig.hand(log_pct(-7.5))
         rig.advance(SETTLE + 250)
         self.assertEqual(len(rig.flow.raise_times), 1)
-        self.assertAlmostEqual(rig.flow.level_db, -7.5 - 10.0 + 3 * DRAIN, places=9)
         g = rig.flow.gain_db
-        rig.advance(49_900 - rig.now)
-        self.assertEqual(rig.flow.gain_db, g, "no drain step 10 s after the last one once a raise is counted")
-        rig.advance(50_300 - rig.now)
+        rig.advance(99_900 - rig.now)
+        self.assertEqual(rig.flow.gain_db, g, "no drain step 20 s after the last one once a raise is counted")
+        rig.advance(100_300 - rig.now)
         self.assertAlmostEqual(rig.flow.gain_db, g + DRAIN, places=9)
+
+    def test_a_loud_volume_drains_faster_than_a_quiet_one(self):
+        # R2 (#583): the owner wants a loud volume brought down fast, and the quieter the slower. Over about a minute
+        # without raises: heard 3 dB under Windows' 100% drains every 2.5 s (24 steps, about 1 dB), heard 44 dB under
+        # it every 20 s (3 steps).
+        loud = make_rig(quant="g150up", pct=100.0, applied=-3.0, store={"levels": {"A": -3.0}, "lastDrainAt": 0})
+        quiet = make_rig(quant="g150up", pct=50.0, applied=-35.0, store={"levels": {"A": -19.0}, "lastDrainAt": 0})
+        self.assertEqual((loud.ep.db, quiet.ep.db), (0.0, -9.0))
+        for rig in (loud, quiet):
+            rig.advance(61_000)   # the rig's ticks come every 250 ms, and now and then one later
+        self.assertAlmostEqual(loud.flow.gain_db, -3.0 + 24 * DRAIN, places=9)
+        self.assertAlmostEqual(quiet.flow.gain_db, -35.0 + 3 * DRAIN, places=9)
 
 if __name__ == "__main__":
     unittest.main()

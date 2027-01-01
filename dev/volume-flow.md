@@ -203,8 +203,13 @@ the edge, with the 50% mark at the middle. The requirements of the scale are on 
 
 - A raise is a like from +0.5 dB (`RAISE_DB`); a lowering sets the level from 0.05 dB (`LOWER_DB`); a gesture settles
   4 s after its last change (`SETTLE_MS`).
-- Drain: -0.04 dB (x0.995) a step (`DRAIN_DB`), every 10 s plus 10 s per raise in the last 10 minutes, at most every
-  2 min (M44), only while the music is audible; floor -40 dB (`GAIN_FLOOR_DB`), ceiling 0 dB.
+- Drain: -0.04 dB (x0.995) a step (`DRAIN_DB`), only while the music is audible; floor -40 dB (`GAIN_FLOOR_DB`),
+  ceiling 0 dB. How often follows how loud the music is heard (the owner 2027-01-01, #583: a loud volume comes down
+  fast, and the quieter, the slower): every 10 s when heard 16 dB under Windows' 100% with the gain at 0 dB
+  (`DRAIN_REF_BELOW_DB`), twice as often for every 6 dB louder and half as often for every 6 dB quieter
+  (`DRAIN_HALVES_DB`), between every 2.5 s (`DRAIN_FAST_MS`, about 1 dB a minute, too slow to hear) and every 20 s
+  (`DRAIN_SLOW_MS`); every 10 s while the Windows volume is unknown. Each raise in the last 10 minutes adds that
+  interval again, at most every 2 min (M44).
 - No return: nothing moves Windows but a tap's Windows part and a held key (R4). Until #442 a return brought Windows
   to 50% by 0.5 dB every 2 s and made up each step with the gain.
 - Tap: +1/3 of what is left up to the level (linear), never past it, all the way when that third is under 1 dB

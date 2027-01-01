@@ -106,7 +106,8 @@ def play_on(flow, now, until, sounding=True):
 def older_excess(pct, raises=3):
     """Three hand raises of 0.45 dB while the music sounds, each too small to set the level and each settled: heard
     sits 1.306 dB over the level with no gesture open, and the return may have moved Windows meanwhile (the probes of
-    the seventh review of #282). With one raise, 0.45 dB. Returns the flow and the time."""
+    the seventh review of #282; less what the drain took meanwhile). With one raise, 0.45 dB less the drain. Returns the
+    flow and the time."""
     flow = leading(gain=-6.0, level=db_of(pct) - 6.0, db=db_of(pct), pct=pct)
     now = T0
     for _ in range(raises):
@@ -115,7 +116,10 @@ def older_excess(pct, raises=3):
         perform(flow, flow.reading(db_of(raised), raised, False, now), now)
         now = play_on(flow, now, now + 4_500)
     assert flow.gesture is None and flow.level_db == db_of(pct) - 6.0
-    excess = {1: 0.45, 3: 1.306}[raises]
+    # What the drain took meanwhile (R2): one step at a quiet level, more at a loud one (#583).
+    drained = flow.gain_db + 6.0
+    assert drained <= 0 and abs(drained / F.DRAIN_DB - round(drained / F.DRAIN_DB)) < 1e-6, drained
+    excess = 0.45 * raises + drained
     assert abs(flow.heard_db - flow.level_db - excess) < 1e-3, flow.heard_db - flow.level_db
     return flow, now
 
@@ -163,6 +167,36 @@ class Drain(unittest.TestCase):
         self.assertEqual(flow.last_drain_at, T0 + 10_000)
         self.assertAlmostEqual(F.DRAIN_DB, -0.04354, places=5)
 
+    def test_the_interval_follows_how_loud_the_music_is_heard(self):
+        # R2 (the owner 2027-01-01, #583): a loud volume comes down fast, and the quieter, the slower. 10 s at 16 dB
+        # under Windows' 100% with the gain at 0 dB, halved for each 6 dB louder, doubled for each 6 dB quieter,
+        # between 2.5 s and 20 s.
+        for db, gain, every in ((-10.0, -6.0, 10_000), (-4.0, -6.0, 5_000), (-1.0, -3.0, 2_500), (0.0, 0.0, 2_500),
+                                (-16.0, -6.0, 20_000), (-30.0, -6.0, 20_000), (-10.0, -9.0, 14_142)):
+            with self.subTest(heard=db + gain):
+                flow = leading(gain=gain, level=db + gain, db=db, pct=pct_of(db))
+                self.assertEqual(flow._drain_every(), every)
+                report(flow, T0 + every - 5_000)          # the page still sounds (a report goes stale after 15 s)
+                self.assertEqual(plain(flow.tick(T0 + every - 1)), [])
+                self.assertEqual(plain(flow.tick(T0 + every)), [F.Publish()])
+                self.assertAlmostEqual(flow.gain_db, gain + F.DRAIN_DB, places=12)
+
+    def test_a_loud_volume_drains_about_one_db_a_minute_and_never_in_a_step_you_could_hear(self):
+        flow = leading(gain=0.0, level=0.0, db=0.0, pct=100.0)
+        now = T0
+        while now < T0 + 60_000:
+            now += 250
+            before = flow.gain_db
+            flow.tick(now)
+            report(flow, now)
+            self.assertGreaterEqual(flow.gain_db - before, F.DRAIN_DB - 1e-12, 'one tiny step at a time')
+        self.assertAlmostEqual(flow.gain_db, 24 * F.DRAIN_DB, places=9)   # about -1.04 dB
+
+    def test_while_windows_is_unknown_the_interval_is_ten_seconds(self):
+        flow = leading()
+        flow.windows_db = None
+        self.assertEqual(flow._drain_every(), F.DRAIN_MIN_MS)
+
     def test_each_raise_in_the_last_ten_minutes_adds_ten_seconds(self):
         flow = leading(raises=(T0 - 1_000, T0 - 2_000, T0 - 3_000))
         report(flow, T0 + 30_000)
@@ -190,13 +224,14 @@ class Drain(unittest.TestCase):
         self.assertEqual(flow.raise_times, [T0 - 589_999])
 
     def test_the_floor_is_minus_40_db(self):
-        flow = leading(gain=-39.98, level=-49.98)
-        flow.tick(T0 + 10_000)
-        self.assertEqual(flow.gain_db, -40.0)
+        flow = leading(gain=-39.98, level=-49.98)     # heard -49.98 dB: quiet, so a step every 20 s (#583)
         report(flow, T0 + 15_000)
         flow.tick(T0 + 20_000)
         self.assertEqual(flow.gain_db, -40.0)
-        self.assertEqual(flow.last_drain_at, T0 + 20_000)
+        report(flow, T0 + 35_000)
+        flow.tick(T0 + 40_000)
+        self.assertEqual(flow.gain_db, -40.0)
+        self.assertEqual(flow.last_drain_at, T0 + 40_000)
 
     def test_no_drain_while_silent_muted_below_two_percent_or_unknown(self):
         unknown = leading()
@@ -2520,7 +2555,9 @@ class FlyoutRegressions(unittest.TestCase):
         self.assertEqual(of(F.Like, done), [])
         self.assertEqual(flow.raise_times, [])
         self.assertEqual(flow.level_db, db_of(98))
-        self.assertEqual(flow.level_db, flow.heard_db)
+        # At the system's top the drain steps every 2.5 s (R2, #583): this one tick took one step, under the level.
+        self.assertAlmostEqual(flow.gain_db, F.DRAIN_DB, places=12)
+        self.assertAlmostEqual(flow.heard_db, flow.level_db + F.DRAIN_DB, places=12)
 
     def test_a_long_drag_is_one_like_at_the_moment_it_began(self):
         flow = self.start(30.0, -6.0, db_of(30) - 6.0)
