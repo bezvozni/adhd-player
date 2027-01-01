@@ -662,6 +662,7 @@ function primeList(first,depth){
 // change direction immediately even while the next server ranking is pending.
 const moodTracks=new Map(), moodReactions=[];
 function rememberMood(data){
+  if(data.moodTaken) return;   // a skip is remembered at the press already (#507)
   const track=moodTracks.get(data.queue_id??data.videoId);
   if(!track) return;
   const now=Date.now();
@@ -677,24 +678,36 @@ function rememberMood(data){
     // Durable positive feedback still comes from likes and sustained listening.
     weight=Math.max(-1,Math.min(.55,Math.log2(ms/baseline)*.7-.15));
   }else return;
-  moodReactions.push({track,weight,ms:data.reaction_ms,at:now});
+  const reaction={track,weight,ms:data.reaction_ms,at:now};
+  moodReactions.push(reaction);
   if(moodReactions.length>6) moodReactions.shift();
+  return reaction;
+}
+// How alike two tracks are, -1..1. #507 (the owner, 2027-01-01): the sound leads. The worker sends each option's
+// likeness in sound (CLAP vectors, retention.sound_near) to the session's latest plays and to the other options;
+// the text distance, artist and mood labels fill in where no sound was measured.
+const SOUND_EVIDENCE=4, SOUND_SPREAD=2;   // the sound counts as four labels; centred likeness mostly lies within ±0.5
+function moodLikeness(track,other){
+  let similarity=0, evidence=0;
+  const sound=track.sound_near?.[other.videoId]??other.sound_near?.[track.videoId];
+  if(Number.isFinite(sound)){ similarity+=SOUND_EVIDENCE*Math.max(-1,Math.min(1,SOUND_SPREAD*sound)); evidence+=SOUND_EVIDENCE }
+  const distance=track.distances?.[other.videoId];
+  if(Number.isFinite(distance)){ similarity+=2*(1-2*distance); evidence+=2 }
+  for(const [a,b] of [[track.artists,other.artists],[track.mood??track.bet_mood,other.mood??other.bet_mood],
+                      [track.energy,other.energy],[track.pace,other.pace]]){
+    if(a && b){ similarity+=a===b?1:-.35; evidence++ }
+  }
+  return evidence?similarity/evidence:null;
 }
 function recentMoodScore(track){
   let total=0, scale=0;
   for(let i=moodReactions.length-1;i>=0;i--){
     const r=moodReactions[i], other=r.track;
     if(Date.now()-r.at>20*60*1000) break;
-    let similarity=0, evidence=0;
-    const distance=track.distances?.[other.videoId];
-    if(Number.isFinite(distance)){ similarity+=2*(1-2*distance); evidence+=2 }
-    for(const [a,b] of [[track.artists,other.artists],[track.mood??track.bet_mood,other.mood??other.bet_mood],
-                        [track.energy,other.energy],[track.pace,other.pace]]){
-      if(a && b){ similarity+=a===b?1:-.35; evidence++ }
-    }
-    if(evidence){
+    const likeness=moodLikeness(track,other);
+    if(likeness!==null){
       const recency=.56**(moodReactions.length-1-i);
-      total+=recency*r.weight*similarity/evidence;
+      total+=recency*r.weight*likeness;
       scale+=recency;
     }
   }
@@ -1912,6 +1925,7 @@ function commitAltx(beacon=false){
 function restoreAltx(){
   const g=altxGesture; if(!g) return;
   laterSkips.length=0;   // the skip is taken back, and with it the presses that waited for its track (#479)
+  if(g.mood){ const i=moodReactions.indexOf(g.mood); if(i>=0) moodReactions.splice(i,1) }   // and what it taught (#507)
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
   const s=g.snapshot, going=handoff?.track===s.cur;   // going: the track never stopped sounding (issue #100)
@@ -1985,10 +1999,14 @@ function altx(c={}){
   }
   const oldEvent=eventData('early',true,pressLateMs(c));
   oldEvent.manual_switch=true;
+  // #507: the skip steers at once. The next track on show plays as shown (H1), and the choice of the one after it,
+  // made as the next track takes over just below, already weighs how long this one held the listener.
+  const mood=rememberMood(oldEvent);
+  if(mood) Object.defineProperty(oldEvent,'moodTaken',{value:true});   // not sent: the worker never sees it
   notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
-  altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null};
+  altxGesture={snapshot,oldEvent,mood,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null};
   altxGesture.timer=setTimeout(commitAltx,ALTX_AGAIN_MS);
   keyRecord(c,'skip');
   beginAltxTransition();

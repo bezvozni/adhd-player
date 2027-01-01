@@ -314,6 +314,37 @@ def _unit(blob):
     return vec / norm if norm > 1e-6 else None
 
 
+SOUND_NEAR_DIGITS = 3   # likeness sent to the page, rounded
+
+
+def sound_near(vectors, ids, against, reference):
+    """{videoId: {other: -1..1}}: how alike each of ids sounds to each of `against` (the session's latest plays and
+    the other options), the cosine of the vectors centred on `reference`, the archive's usual sound, as in
+    sound_pull. The page's immediate choice among prepared options uses it (#507): a track that held the listener
+    longer than usual pulls the next pick toward its sound, one left faster pushes it away. Only measured tracks."""
+    if reference is None:
+        return {}
+    used = list(dict.fromkeys(vid for vid in [*ids, *against] if vid in vectors))
+    if len(used) < 2:
+        return {}
+    matrix = np.stack([vectors[vid] for vid in used])
+    if reference.shape != matrix.shape[1:]:
+        return {}
+    centred = matrix - reference
+    norms = np.linalg.norm(centred, axis=1, keepdims=True)
+    centred = np.divide(centred, norms, out=np.zeros_like(centred), where=norms > 1e-6)
+    row = {vid: i for i, vid in enumerate(used)}
+    likeness = centred @ centred.T
+    others = [vid for vid in dict.fromkeys(against) if vid in row]
+    out = {}
+    for vid in ids:
+        if vid in row:
+            near = {o: round(float(likeness[row[vid], row[o]]), SOUND_NEAR_DIGITS) for o in others if o != vid}
+            if near:
+                out[vid] = near
+    return out
+
+
 def sound_pull(session, vectors, ids, reference):
     """{videoId: -1..1} for the candidates with a measured sound: the recency-weighted mean of each recent play's
     score times its likeness to the candidate. Kept plays pull toward their sound, skipped plays push away.

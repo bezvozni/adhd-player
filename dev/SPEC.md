@@ -695,6 +695,18 @@ database starts with two tracks (README "Постоянная очередь"; `
   `clap_session`, `source+clap_session`) found: on 590 plays with measured sound, the sources alone ranked kept
   above skipped with AUC 0.73 (0.56 within a session), sources with the session's sound 0.79 (0.61), with the
   sound learning about half the sources' weight.
+- **Each next track probes by sound (the owner, 2027-01-01, #507).** The listener skims to find a "wave", so each
+  option `/api/next` sends carries `sound_near`: how alike it sounds (the same centred CLAP likeness, -1..1, three
+  decimals) to the session's latest plays, the page's latest 8 plays (`recent`, which reach the worker before their starts
+  do), the current track and the other options (`retention.sound_near`, vectors
+  from memory only; a broken record sends none). On the page, the choice among prepared options (`exploratoryChoice`,
+  `recentMoodScore`) weighs each remembered reaction by the likeness of sound first (counted as four labels, doubled
+  and held to ±1), then the text distance, artist and mood labels. A manual skip weighs by the time heard up to the
+  key press (2.2) against the median of the listener's latest skips (a hold longer than usual pulls toward its
+  sound, a faster skip pushes away), a track heard through or liked counts 1. The skip is remembered at the press,
+  before the next track takes over, so the choice of the track after it already weighs it; a skip taken back forgets
+  it. The track on show next still plays as shown (H1) (`test_player.cjs` `testNextPickProbesBySound`;
+  `test_sound_selection.py`).
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances

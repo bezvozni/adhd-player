@@ -3787,6 +3787,43 @@ async function testGiveUpOnAudioThatNeverStarts(){
   assert.equal(tie.run('exploratoryChoice(cur).videoId'),'b','A better score still wins over a buffered option');
 }
 
+// #507 (the owner, 2027-01-01): each next track probes the listener. A track held longer than his usual skip pulls
+// the choice among prepared options toward its sound, one left faster pushes it away; the sound likeness comes from
+// the worker (sound_near), and it outweighs the labels.
+async function testNextPickProbesBySound(){
+  const page=gestureHarness(); await page.start();
+  const choose=(held,left)=>{
+    page.run(`moodReactions.length=0; previewNext=null; cur=tracks[0]; q=[];
+      for(const id of ['x','y']) moodTracks.set('m-'+id,{queue_id:'m-'+id,videoId:id,title:'T '+id,artists:'Same'});
+      exploration=[{...tracks[1],queue_id:-2,artists:'Same',sound_near:{x:.4,y:-.1}},
+                   {...tracks[2],queue_id:-3,artists:'Same',sound_near:{x:-.1,y:.4}}];
+      for(const [id,ms] of [['${left}',700],['${held}',900],['${left}',800],['${held}',2600]])
+        rememberMood({queue_id:'m-'+id,kind:'early',manual_switch:true,reaction_ms:ms});`);
+    return page.run('exploratoryChoice(cur).videoId');
+  };
+  assert.equal(choose('x','y'),'b','Held longer on x: the option that sounds like x');
+  assert.equal(choose('y','x'),'c','Held longer on y: the option that sounds like y');
+  // The same holds, with the likeness only on the played track's side (it came from an earlier answer).
+  page.run(`moodReactions.length=0; previewNext=null;
+    moodTracks.set('m-x',{queue_id:'m-x',videoId:'x',artists:'Same',sound_near:{b:-.2,c:.5}});
+    exploration=[{...tracks[1],queue_id:-2,artists:'Same'},{...tracks[2],queue_id:-3,artists:'Same'}];
+    rememberMood({queue_id:'m-x',kind:'end'})`);
+  assert.equal(page.run('exploratoryChoice(cur).videoId'),'c','The second option wins only by the likeness the played track carries');
+
+  // The skip steers at once: at the press it is remembered, before the next track takes over and the one after it
+  // is chosen; taken back, it teaches nothing; committed, it is not counted twice.
+  const skip=gestureHarness(); await skip.start();
+  skip.run('moodReactions.length=0'); skip.tick(1500);
+  skip.run('altx()');
+  assert.equal(skip.run('moodReactions.length'),1,'The skip is remembered at the press');
+  assert.equal(skip.run("moodReactions[0].track.videoId"),'a');
+  skip.run('altx()');   // a quick second press takes the skip back
+  assert.equal(skip.run('moodReactions.length'),0,'A skip taken back teaches nothing');
+  skip.tick(1500); skip.run('altx()'); skip.tick(300); await skip.run('eventDelivery');
+  assert.equal(skip.run('moodReactions.length'),1,'A committed skip is counted once');
+  assert.equal(skip.events().filter(e=>e.kind==='early').every(e=>!('moodTaken' in e)),true,'The worker never sees the mark');
+}
+
 // Issue #100: a skip keeps the track playing until the next one sounds. With nothing to switch to, the track goes on
 // and the window says that the next one is not ready; it stops the moment the next track fires 'playing'.
 // A raise likes the track that sounds (#319). While a skip waits for the next track to sound (issue #100), that is the
@@ -4677,6 +4714,7 @@ return vm.runInContext('pendingRefill',context);
   await testStaleYieldAndResume();
   await testAudibleReaction();
   await testSkipIsMeasuredUpToTheKeyPress();
+  await testNextPickProbesBySound();
   await testGuestPlayback();
   await testCommittedFIFO();
   await testDiagnosticsRequests();
