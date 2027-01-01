@@ -308,6 +308,12 @@ handler does, so time before that (the connection, the thread start) shows only 
   Clock fragmentation does not shrink a long listen, and gaps are not padded (README "Complete listening";
   `test_intro.py::clock_fragmentation_*`, `observed_native_clock_split_*`, `overlapping_or_invalid_later_ranges_*`;
   `dev/check_played_ranges.py`).
+- **Up to the key press** (the owner, 2027-01-01: every millisecond matters, #506). A skip from the keys carries the
+  moment the key went down (`at`, ms since the epoch, #445). The listening between that moment and the page acting on
+  the command (seen from about 50 ms to 3 s when the worker was slow) is not the listener's: it leaves `dwell`, the
+  end of `played`, `reaction_ms` and `pos`, and the event says how much in `press_late_ms`. A stamp more than 10 s
+  old or ahead of the clock is a clock that moved, and the skip is measured as it comes (`test_player.cjs`
+  `testSkipIsMeasuredUpToTheKeyPress`).
 - On `pagehide` the page sends a pending skip by beacon only if something was actually heard, then `/api/bye`.
   Closing a paused or blocked page is not a skip, and a skip whose track still plays on (2.1) is not reported a
   second time (`test_player.cjs`).

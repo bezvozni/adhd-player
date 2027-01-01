@@ -1493,12 +1493,34 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
 function listenedSeconds(played=X?.played?.()||[]){
   return X===B.local||played.length?played.reduce((seconds,[start,end])=>seconds+Math.max(0,end-start),0):dwell;
 }
-function eventData(kind,manualSwitch=false){ if(!cur) return null; const pos=X?X.pos():0, dur=X?X.dur():0;
-  const played=X?.played?.()||[];
+// #506 (the owner, 2027-01-01: every millisecond matters): a skip is measured up to the key press, not up to the moment
+// its command reached the page. The last `lateMs` of listening came after the press, so they leave the played ranges,
+// the heard time, the reaction and the position.
+const PRESS_LATE_MAX_MS=10000;   // a press stamp further back is a clock that moved, not a slow relay
+function pressLateMs(c){
+  if(!Number.isFinite(c?.at)) return 0;
+  const late=Date.now()-c.at;
+  return late>0&&late<=PRESS_LATE_MAX_MS?late:0;
+}
+function beforePress(played,lateSeconds){
+  const out=played.map(range=>[...range]);
+  let left=lateSeconds;
+  while(left>0&&out.length){
+    const last=out[out.length-1], length=Math.max(0,last[1]-last[0]);
+    if(length>left){ last[1]=Math.round((last[1]-left)*1000)/1000; left=0 }
+    else{ out.pop(); left-=length }
+  }
+  return out;
+}
+function eventData(kind,manualSwitch=false,lateMs=0){ if(!cur) return null; const late=Math.max(0,lateMs)/1000;
+  const pos=Math.max(0,(X?X.pos():0)-late), dur=X?X.dur():0;
+  const played=beforePress(X?.played?.()||[],late);
   const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds():undefined;
-  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:Math.max(pos,maxPos),dur,
-    reaction_ms:Number.isFinite(reaction)?Math.round(reaction):undefined,
-    dwell:Math.round(listenedSeconds(played)*1000)/1000, halfskip, played, exploratory:cur.exploratory,
+  const listened=X===B.local||played.length?listenedSeconds(played):Math.max(0,dwell-late);
+  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:late?pos:Math.max(pos,maxPos),dur,
+    reaction_ms:Number.isFinite(reaction)?Math.max(0,Math.round(reaction-lateMs)):undefined,
+    dwell:Math.round(listened*1000)/1000, halfskip, played, exploratory:cur.exploratory,
+    ...(lateMs>0?{press_late_ms:Math.round(lateMs)}:{}),
     start_moment:cur.start_fraction>0?cur.start_moment:undefined} }
 let eventDelivery=null;
 function sendEvent(data){
@@ -1875,7 +1897,7 @@ function altx(c={}){
     if(again){ laterSkips.pop(); return keyRecord(c,'restore') }
     laterSkips.push({c,t:now}); return keyRecord(c,'later');
   }
-  const oldEvent=eventData('early',true);
+  const oldEvent=eventData('early',true,pressLateMs(c));
   oldEvent.manual_switch=true;
   notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
