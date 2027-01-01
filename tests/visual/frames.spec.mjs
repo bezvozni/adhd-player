@@ -11,7 +11,9 @@ import { MEDIA } from './support/standin.mjs';
 const SLOWER = 4;          // CPU slowdown: the owner's machine also downloads and fingerprints the archive meanwhile
 const SECONDS = 16;        // from 0:08 to 0:24 of the track: the large screen changes at 0:12 and at 0:24, so a glide is in it
 // The share of frames that may come late, and how many may take over 100 ms (one pause of a shared CI machine is no finding).
-const LIMITS = { dropped: 0.04, longMs: 100, long: 2 };
+// A GitHub runner draws slower than a desk: there the wide window had 28% of its frames late before #491 and 8% after it
+// (locally 20% and under 1%), so the limit stands between the two.
+const LIMITS = { dropped: 0.15, longMs: 100, long: 2 };
 
 // Runs in the page before its scripts: the time of every frame, and the long frames with the scripts that made them.
 function installFrameClock() {

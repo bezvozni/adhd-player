@@ -97,7 +97,7 @@ not a step of the walks yet (issue #138; #79 and #92, which it would have report
 
 The owner, 2027-01-01: the window's motion must be smooth, not jerky (#491). `frames.spec.mjs` plays a track with its
 music video, live video, lyrics and notes, in the wide window and docked, slows the CPU 4× and counts for 16 s, inside
-the page, every frame that came later than its turn of 1/60 s. It fails when more than 4% of the frames came late or
+the page, every frame that came later than its turn of 1/60 s. It fails when more than 15% of the frames came late or
 more than two frames took over 100 ms, and names the scripts of the long frames (Long Animation Frames); it also fails when anything
 in the window carries a CSS `filter` or `backdrop-filter`, which the compositor draws again on every frame. It runs
 alone on its machine (job Frames), one test at a time, because tests beside it would take its frames:
@@ -106,7 +106,8 @@ alone on its machine (job Frames), one test at a time, because tests beside it w
 FRAMES=1 npx playwright test --project=frames --workers=1
 ```
 
-Before #491 the wide window lost 20% of its frames this way (the card's blurred background); after it, under 1%. The
+Before #491 the wide window lost 20% of its frames this way (the card's blurred background); after it, under 1%. A
+GitHub runner draws slower: 28% before, 8% after, hence the limit of 15%. The
 docked window lost none even then: there the claim about filters is what guards it.
 
 ## The window's layout
