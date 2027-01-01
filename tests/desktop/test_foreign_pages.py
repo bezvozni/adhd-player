@@ -168,11 +168,12 @@ class PlayerCallers(LocalApi):
         page_bus.forget.assert_called_once_with("p1")
         poll = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
         self.assertEqual(self.ask("GET", "/api/cmd?pid=p1", poll)[0], 200)
-        page_bus.poll_command.assert_called_once_with("p1")
+        page_bus.poll_command.assert_called_once_with("p1", sounds=False)
         page_bus.sounding.assert_not_called()
         # Issue #108: a page whose music sounds says so in its poll, and a pressed update waits for the end of the track.
         self.assertEqual(self.ask("GET", "/api/cmd?pid=p1&playing=1", poll)[0], 200)
         page_bus.sounding.assert_called_once_with("p1")
+        page_bus.poll_command.assert_called_with("p1", sounds=True)   # and takes the keys from a page that only polled (#521)
         self.assertEqual(page_bus.poll_command.call_count, 2)
         # A new page's first poll went out before its first track sounded: the track's start says so too.
         self.assertEqual(self.ask("POST", "/api/event", self.page(), json.dumps({"kind": "start", "pid": "p2"}))[0], 200)

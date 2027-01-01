@@ -3,7 +3,11 @@
 
 Each open page has an id and long-polls `/api/cmd`. The page that started the last track is the active one;
 commands go only to it, and every other page gets "yield" and pauses itself ("Playing in another window").
-When the active page closes or stops polling, the next page to poll receives the commands.
+When the active page closes or stops polling, the next page to poll receives the commands and the other pages are told
+to yield. A page whose long poll is still open is there, however long ago that poll began: after Windows sleep the
+clock has jumped while the poll waited (#521). A page that took the keys by polling has not started anything, so a page
+whose poll says its music sounds takes them from it, and the pause key reaches what the listener hears (after a worker
+restart the first page to poll may be a paused one).
 The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
 metadata, so the keys thought nothing was playing).
 
@@ -21,6 +25,8 @@ SEEN_FOR = 40   # a page that has not polled for this many seconds is closed
 PLAYED_FOR = 60   # a page whose polls have not said its music sounds for this many seconds is silent (paused, waiting)
 
 _queues, _seen, _active = {}, {}, [None]
+_polls = {}         # page -> how many of its long polls are open now
+_claimed = [False]  # the active page took the keys by polling, not by starting a track (set_active)
 _heard = {}   # page -> when its poll last said its music sounds
 _sounded = [False]   # when a page first said its music sounds to this worker (updates.booting); False until then
 _key = [0.0]         # when the keys last sent a command (updates.quiet)
@@ -33,11 +39,24 @@ def commands_for(pid):
         return _queues.setdefault(pid, queue.Queue())
 
 
+def _present(pid, now):
+    """Page `pid` polled within SEEN_FOR seconds or has a long poll open now. Call with _lock held."""
+    return _polls.get(pid, 0) > 0 or now - _seen.get(pid, 0) < SEEN_FOR
+
+
+def _take(pid, claimed):
+    """Make `pid` the page that receives commands and tell every other page to yield. Call with _lock held."""
+    _active[0], _claimed[0] = pid, claimed
+    for other, commands in _queues.items():
+        if other != pid:
+            commands.put("yield")
+
+
 def alive():
     """{"pages": open pages, "active": the active page or None}."""
     now = time.time()
     with _lock:
-        pages = {p: round(now - t) for p, t in _seen.items() if now - t < SEEN_FOR}
+        pages = {p for p in _seen if _present(p, now)}
     return {"pages": len(pages), "active": _active[0] if _active[0] in pages else None}
 
 
@@ -89,31 +108,38 @@ def open_pages():
 
 
 def set_active(pid):
-    """Make `pid` the page that receives commands; every other page is told to yield."""
+    """Page `pid` started a track: it receives the commands, and every other page is told to yield. Also when it
+    already held the keys by polling: the pages it took them from were never told (#521)."""
     with _lock:
-        if _active[0] == pid:
+        if _active[0] == pid and not _claimed[0]:
             return
-        _active[0] = pid
-        for other, commands in _queues.items():
-            if other != pid:
-                commands.put("yield")
+        _take(pid, False)
 
 
-def poll_command(pid, timeout=25):
-    """The next command for page `pid`, or None after `timeout` seconds. The first page to poll becomes active, and so
-    does the next page to poll once the active one is gone: closed (`forget`) or silent for SEEN_FOR seconds."""
+def poll_command(pid, timeout=25, sounds=False):
+    """The next command for page `pid`, or None after `timeout` seconds. `sounds`: its poll says its music sounds.
+    The first page to poll takes the keys, and so does the next page to poll once the active one is gone: closed
+    (`forget`), or silent for SEEN_FOR seconds with no long poll open. So does a page whose music sounds while the
+    active page holds the keys only by polling. Every other page is then told to yield."""
     with _lock:
         now = _seen[pid] = time.time()
         active = _active[0]
         # A page that started a track before its first poll reached us is not gone: it is still opening.
-        if active is None or (active in _seen and now - _seen[active] >= SEEN_FOR):
-            _active[0] = pid
+        if active is None or (active in _seen and not _present(active, now)) or (
+                sounds and active != pid and _claimed[0]):
+            _take(pid, not sounds)
+        elif sounds and active == pid:
+            _claimed[0] = False
         commands = _queues.setdefault(pid, queue.Queue())
+        _polls[pid] = _polls.get(pid, 0) + 1
     try:
         command = commands.get(timeout=timeout)
     except queue.Empty:
         command = None
     with _lock:
+        _polls[pid] -= 1
+        if not _polls[pid]:
+            del _polls[pid]
         if _queues.get(pid) is not commands:
             return None
         _seen[pid] = time.time()

@@ -82,6 +82,13 @@ Behaviour:
   "Playing in another window" (`player.html` `yieldToActivePage`; `test_recovery.py::page_commands_have_single_active_recipient`).
   When the active page closes or stops polling for 40 s, the next page to poll receives the commands at once, before
   it plays a track (`page_bus.py`; `test_recovery.py::next_polling_page_gets_commands_when_active_page_is_gone`).
+  A page whose long poll is still open counts as there, however long ago it began (Windows sleep moves the clock), and
+  a page that takes the commands by polling tells the others to yield, then again when it starts a track. A page that
+  holds them only by polling loses them to a page whose poll says its music sounds, so after sleep or a worker restart
+  two windows never play at once and the pause key reaches what is heard (#521; in `test_recovery.py`:
+  `keys_after_sleep_stay_with_the_page_whose_poll_is_open_and_a_takeover_yields_the_old_page`,
+  `a_sounding_page_takes_the_keys_from_a_page_that_only_polled`,
+  `a_page_that_polled_its_way_to_the_keys_yields_the_others_when_it_starts_a_track`).
 
 ### HTTP API (player.py)
 
