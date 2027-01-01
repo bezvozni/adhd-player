@@ -199,7 +199,7 @@ def run():
         music.log("worker already running")
         return
     import updates
-    updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
+    updates.watch()   # updates install themselves, following state/update-settings.json (#486)
     preparing = time.monotonic()
     _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
     prepared_s = time.monotonic() - preparing

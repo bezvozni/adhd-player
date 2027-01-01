@@ -14,11 +14,9 @@
 // back to where it was. The first launch opens docked; after that the window reopens where it was left
 // (player\window.txt).
 //
-// Left of the buttons: the update pill (2026-12-08: the title bar shows that an update is
-// available and offers to install it). It reads the worker's /api/update every 10 s: "✓ <commit>" when the player is current, a red
-// "↑ Обновить · N" when main is ahead. A click opens the menu: what is new, update now, check now, and the auto-update
-// settings (web part; worker logic, restarted between tracks; the exe itself), and "Войти через GitHub" when the exe
-// has no token yet (GitHubLogin.cs).
+// The title bar has no update pill (the owner, 2027-01-01, #486): updates install themselves. The tray's «Обновления»
+// (Updates.Fill) shows the versions, what is under way and the «Агрессивные обновления» box; it reads the worker's
+// /api/update every 10 s. The GitHub sign-in the updates need is the tray's own item (GitHubLogin.cs).
 //
 // C# 5 only (the csc.exe that ships with Windows).
 using System;
@@ -317,7 +315,7 @@ namespace AdhdPlayer
         }
     }
 
-    // What the title-bar pill and the tray menu share: the worker's update state, the exe self-update, the update menu.
+    // The tray's update side: the worker's update state, the exe self-update, the «Обновления» menu.
     static class Updates
     {
         public static UpdateFeed Feed;
@@ -325,22 +323,20 @@ namespace AdhdPlayer
         static Control ui;
         static Action quit;
         static System.Threading.Timer exeCheck;
-        static double seenBoundary;           // the worker's last track boundary already seen
-        static string cancelledTag = "";      // the release whose download the listener cancelled: not again by itself
         static long exeCheckedAt;             // the last ask of GitHub Releases, DateTime.UtcNow.Ticks (Interlocked)
         static int exeChecking;               // 1 while one asks (Interlocked): the timer and the feed never ask twice
         static string failedTag = "";         // the release whose last automatic swap failed, and when (UI thread)
         static DateTime failedAt;
         static readonly TimeSpan FailedWait = TimeSpan.FromMinutes(10);
 
-        // The cancelled release is kept across restarts: the autostart at the next login must not download it again.
+        // Left by exes before #486, whose menu could cancel a release: nothing cancels one now, so it is only removed.
         static string CancelledFile { get { return Path.Combine(Path.Combine(Program.Root, "state"), "exe-cancelled.txt"); } }
 
         public static void Start(Control owner, Action quitForUpdate)
         {
             ui = owner;
             quit = quitForUpdate;
-            try { if (File.Exists(CancelledFile)) cancelledTag = File.ReadAllText(CancelledFile).Trim(); }
+            try { if (File.Exists(CancelledFile)) File.Delete(CancelledFile); }
             catch (Exception) { }
             SelfUpdate.ReadStaged();
             Feed = new UpdateFeed(owner);
@@ -376,31 +372,18 @@ namespace AdhdPlayer
                 ThreadPool.QueueUserWorkItem(delegate { CheckExe(); });
         }
 
-        // "Автообновление exe": swap right after a track ends or is skipped (the worker reports that moment), so the
-        // short pause while the window reopens falls between tracks. «Агрессивные обновления» (#444): at once, mid-track
-        // too, whatever auto_exe says. Otherwise (#485) the new exe is downloaded quietly and swapped in when the listener
-        // quits or at the next start, so the music is never cut for it. A release the listener cancelled stays cancelled.
+        // «Агрессивные обновления» (#444): swap at once, mid-track too. Otherwise (#485) the new exe is downloaded quietly
+        // and swapped in when the listener quits or at the next start, so the music is never cut for it. The old
+        // auto_exe setting, a swap at a track change, is no longer asked (#486): that swap reopened the window.
         static void AutoExe()
         {
-            double boundary;
-            double.TryParse(Feed.Text("boundary_at"), NumberStyles.Float, CultureInfo.InvariantCulture, out boundary);
-            bool fresh = boundary > seenBoundary && seenBoundary > 0;
-            if (boundary > 0) seenBoundary = Math.Max(seenBoundary, boundary);
-            bool now = Feed.Setting("aggressive") || (fresh && Feed.Setting("auto_exe"));
+            bool now = Feed.Setting("aggressive");
             // A swap of this release that failed is not tried again by itself for FailedWait (a download that does not
             // match, a locked old exe): an automatic retry every 10 s would download it again and again.
             bool failedLately = SelfUpdate.LatestTag == failedTag && DateTime.UtcNow - failedAt < FailedWait;
-            if (failedLately || !SelfUpdate.Available || SelfUpdate.Busy || SelfUpdate.LatestTag == cancelledTag) return;
+            if (failedLately || !SelfUpdate.Available || SelfUpdate.Busy) return;
             if (now) ApplyExe();
             else if (SelfUpdate.Staged != SelfUpdate.LatestTag) StageExe();
-        }
-
-        // A new exe the listener should hear of: only with «Агрессивные обновления» on, or a release they cancelled. Without
-        // the box it downloads quietly and waits for the next quit or start (#485), also through a failed try's wait.
-        public static bool ExeNews()
-        {
-            return SelfUpdate.Available && SelfUpdate.Staged != SelfUpdate.LatestTag && !(SelfUpdate.Busy && SelfUpdate.Quiet) &&
-                   (Feed != null && Feed.Setting("aggressive") || SelfUpdate.LatestTag == cancelledTag);
         }
 
         // Quietly (#485): download and check the new exe for the next quit or start; the running exe stays as it is.
@@ -437,10 +420,10 @@ namespace AdhdPlayer
             return text;
         }
 
-        public static void ApplyExe()
+        static void ApplyExe()
         {
             Raise();
-            // While it downloads, the pill and the menu show the megabytes: repaint them once a second.
+            // While it downloads, the tray's tooltip shows the megabytes: refresh it once a second.
             var ticks = new System.Threading.Timer(delegate { Later(Raise); }, null, 1000, 1000);
             string tag = SelfUpdate.LatestTag;
             ThreadPool.QueueUserWorkItem(delegate
@@ -457,21 +440,6 @@ namespace AdhdPlayer
             });
         }
 
-        // The menu's cancel item: the download stops and its part file is deleted. Automatic updates leave this
-        // release alone; "Обновить exe сейчас" or a newer release starts again.
-        static void CancelExe()
-        {
-            cancelledTag = SelfUpdate.LatestTag;
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(CancelledFile));
-                File.WriteAllText(CancelledFile, cancelledTag);
-            }
-            catch (Exception) { }
-            SelfUpdate.Cancel();
-            Raise();
-        }
-
         public static void CheckNow()
         {
             Feed.Send("{\"action\":\"check\"}");
@@ -486,72 +454,43 @@ namespace AdhdPlayer
             if (owner != null) form.Show(owner); else form.Show();
         }
 
-        // The update menu: in the pill's drop-down and in the tray's "Обновления".
-        public static void Fill(ToolStripItemCollection items, IWin32Window owner)
+        // The tray's «Обновления» (#486): updates install themselves, so the menu only says which versions run and what is
+        // under way, and holds the one choice, «Агрессивные обновления». The GitHub sign-in the updates need is the tray's
+        // own item, above it.
+        public static void Fill(ToolStripItemCollection items)
         {
-            Action<string, bool> info = delegate(string text, bool bold)
-            {
-                var item = items.Add(text);
-                item.Enabled = false;
-                if (bold) item.Font = new Font(item.Font, FontStyle.Bold);
-            };
-            if (Feed.State == null) { info("Воркер не отвечает", false); return; }
-            string mode = Feed.Text("mode");
-            info("Сейчас: " + (Feed.Text("current") == "" ? "?" : Feed.Text("current")) +
-                 (Feed.Text("latest") != "" ? "   ·   main: " + Feed.Text("latest") : "") +
-                 (mode == "git" ? "   (git)" : mode == "token" ? "   (токен)" : ""), false);
-            int behind = Feed.Number("behind");
-            if (behind > 0)
-            {
-                var now = items.Add("Обновить сейчас (" + behind + ")");
-                now.Font = new Font(now.Font, FontStyle.Bold);
-                now.Click += delegate { Feed.Send("{\"action\":\"apply\"}"); };
-                foreach (var subject in Feed.List("subjects")) info("   • " + (subject.Length > 70 ? subject.Substring(0, 69) + "…" : subject), false);
-                if (Feed.Text("restart") == "True") info("   воркер перезапустится, музыка прервётся на пару секунд", false);
-                if (Feed.Text("waiting") == "True") info("   применится после текущего трека", false);
-            }
-            else info("Обновлений нет", false);
-            if (Feed.Text("error") != "") info(Feed.Text("error"), false);
+            Action<string> info = delegate(string text) { items.Add(text).Enabled = false; };
+            if (Feed.State == null) info("Воркер не отвечает");
             var versions = Feed.Versions();
             if (versions != null)
             {
-                info("Интерфейс: " + VersionText(versions, "page"), false);
-                info("Воркер: " + VersionText(versions, "worker"), false);
+                info("Интерфейс: " + VersionText(versions, "page"));
+                info("Воркер: " + VersionText(versions, "worker"));
             }
-            info("exe: " + SelfUpdate.Current + (SelfUpdate.LatestTag != "" ? "   ·   последний: " + SelfUpdate.LatestTag : ""), false);
-            if (SelfUpdate.Busy && Download.Cancelled) info("Отменяю обновление exe…", false);
-            else if (SelfUpdate.Busy)
+            info("exe: " + SelfUpdate.Current);
+            string busy = Feed.Text("busy");
+            if (busy == "apply" || busy == "restart") info("Ставлю обновление…");
+            else if (Feed.Number("behind") > 0)
+            {
+                // A settings file written before #486 can still hold auto_web or auto_core off, which the menu no longer
+                // turns on: then the update waits for the box, and the line says so instead of promising it.
+                bool itself = Feed.Setting("aggressive") ||
+                              (Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" || Feed.Setting("auto_core")
+                                                                 : Feed.Setting("auto_web"));
+                info(itself ? "Есть обновление: встанет само" : "Есть обновление: встанет с «Агрессивными обновлениями»");
+            }
+            if (SelfUpdate.Busy && !Download.Cancelled)
             {
                 string got = Download.Megabytes();
-                info("Скачиваю exe" + (got != "" ? ": " + got : "…"), false);
-                items.Add("Отменить обновление exe").Click += delegate { CancelExe(); };
+                info("Скачиваю exe" + (got != "" ? ": " + got : "…"));
             }
             else if (SelfUpdate.Available && SelfUpdate.Staged == SelfUpdate.LatestTag)
-                info("Новый exe скачан: встанет при выходе или при следующем запуске", false);
-            else if (SelfUpdate.Available)
-            {
-                var exeNow = items.Add("Обновить exe сейчас (окно откроется заново)");
-                exeNow.Font = new Font(exeNow.Font, FontStyle.Bold);
-                exeNow.Click += delegate { ApplyExe(); };
-            }
-            if (SelfUpdate.Error != "") info(SelfUpdate.Error, false);
-            if (mode == "none" || (mode == "token" && GitHubLogin.SignedIn()))
-            {
-                if (GitHubLogin.SignedIn())
-                    items.Add("GitHub: вход выполнен · Выйти").Click += delegate { GitHubLogin.SignOut(); CheckNow(); };
-                else
-                {
-                    var login = items.Add("Войти через GitHub (для обновлений)");
-                    login.Font = new Font(login.Font, FontStyle.Bold);
-                    login.Click += delegate { SignIn(owner); };
-                }
-            }
-            items.Add("Проверить обновления").Click += delegate { CheckNow(); };
+                info("Новый exe скачан: встанет при выходе или при следующем запуске");
+            if (Feed.Text("error") != "") info(Feed.Text("error"));
+            if (SelfUpdate.Error != "") info(SelfUpdate.Error);
             items.Add(new ToolStripSeparator());
-            AddSetting(items, "Автообновление интерфейса (веб)", "auto_web");
-            AddSetting(items, "Автообновление логики (перезапуск между треками)", "auto_core");
-            AddSetting(items, "Автообновление exe из Releases (между треками)", "auto_exe");
             AddSetting(items, "Агрессивные обновления (сразу, даже посреди трека)", "aggressive");
+            if (Feed.State == null) items[items.Count - 1].Enabled = false;   // its state is unknown, and nobody would hear a click
         }
 
         static void AddSetting(ToolStripItemCollection items, string text, string key)
@@ -578,8 +517,6 @@ namespace AdhdPlayer
         Button hover = Button.None, pressed = Button.None;
         int lastDown;
         string title = "ADHD Player";
-        UpdateFeed feed { get { return Updates.Feed; } }
-        bool pillHover;
 
         public TitleBar(FramedWindow window)
         {
@@ -589,53 +526,6 @@ namespace AdhdPlayer
                      ControlStyles.ResizeRedraw, true);
             Font = new Font("Segoe UI", 9f);
             BackColor = Look.Bar;
-            Updates.Changed += delegate { if (IsHandleCreated) Invalidate(); };
-        }
-
-        // ---- update pill ----
-
-        string PillText()
-        {
-            if (feed == null || feed.State == null) return "";
-            string busy = feed.Text("busy");
-            if (busy == "apply" || busy == "restart") return "Обновляю…";
-            if (SelfUpdate.Busy && !SelfUpdate.Quiet)
-            {
-                if (Download.Cancelled) return "Отменяю обновление exe…";
-                string got = Download.Megabytes();
-                return got == "" ? "Обновляю exe…" : "Обновляю exe · " + got;
-            }
-            int behind = feed.Number("behind");
-            if (behind > 0) return "↑ Обновить · " + behind;
-            if (Updates.ExeNews()) return "↑ Новый exe";
-            if (feed.Text("mode") == "none") return "⚠ Войти в GitHub";
-            if (feed.Text("error") != "") return "⚠ обновления";
-            string current = feed.Text("current");
-            return current == "" ? "✓" : "✓ " + current;
-        }
-
-        bool PillLoud()
-        {
-            return feed != null && feed.State != null && (feed.Number("behind") > 0 || feed.Text("busy") != "" || Updates.ExeNews() ||
-                                                          (SelfUpdate.Busy && !SelfUpdate.Quiet));
-        }
-
-        Rectangle Pill()
-        {
-            string text = PillText();
-            if (text == "") return Rectangle.Empty;
-            int width = TextRenderer.MeasureText(text, Font).Width + 14;
-            return new Rectangle(Width - 4 * ButtonWidth - width - 8, 5, width, Height - 11);
-        }
-
-        void ShowUpdateMenu()
-        {
-            var menu = new ContextMenuStrip();
-            menu.ShowImageMargin = false;
-            menu.ShowCheckMargin = true;
-            Updates.Fill(menu.Items, FindForm());
-            var pill = Pill();
-            menu.Show(this, new Point(Math.Max(0, pill.Right - menu.PreferredSize.Width), Height));
         }
 
         public string Title
@@ -662,15 +552,13 @@ namespace AdhdPlayer
         protected override void OnMouseMove(MouseEventArgs e)
         {
             var now = At(e.Location);
-            bool overPill = Pill().Contains(e.Location);
-            if (now != hover || overPill != pillHover) { hover = now; pillHover = overPill; Invalidate(); }
+            if (now != hover) { hover = now; Invalidate(); }
             base.OnMouseMove(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             hover = Button.None;
-            pillHover = false;
             Invalidate();
             base.OnMouseLeave(e);
         }
@@ -681,7 +569,6 @@ namespace AdhdPlayer
             if (e.Button != MouseButtons.Left) return;
             pressed = At(e.Location);
             if (pressed != Button.None) { Invalidate(); return; }
-            if (Pill().Contains(e.Location)) { ShowUpdateMenu(); return; }
             int now = Environment.TickCount;
             if (now - lastDown <= SystemInformation.DoubleClickTime) { lastDown = 0; window.ToggleMaximize(); return; }
             lastDown = now;
@@ -711,20 +598,10 @@ namespace AdhdPlayer
             using (var line = new Pen(Look.Seam)) g.DrawLine(line, 0, Height - 1, Width, Height - 1);
             // Left: a small red mark and the window title (the track that plays, from the page's title).
             using (var mark = new SolidBrush(Look.Accent)) g.FillRectangle(mark, 10, Height / 2 - 4, 3, 9);
-            var pill = Pill();
-            int titleEnd = pill.IsEmpty ? Width - 4 * ButtonWidth - 8 : pill.Left - 8;
-            var room = new Rectangle(20, 0, Math.Max(0, titleEnd - 20), Height - 1);
+            // No update pill (the owner, 2027-01-01, #486): updates install themselves; the tray shows their versions.
+            var room = new Rectangle(20, 0, Math.Max(0, Width - 4 * ButtonWidth - 8 - 20), Height - 1);
             TextRenderer.DrawText(g, title, Font, room, Look.Text,
                                   TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            if (!pill.IsEmpty)
-            {
-                bool loud = PillLoud();
-                using (var fill = new SolidBrush(loud ? Look.Accent : pillHover ? Look.Hover : Look.Bar))
-                    g.FillRectangle(fill, pill);
-                if (!loud) using (var line = new Pen(Look.Edge)) g.DrawRectangle(line, pill.X, pill.Y, pill.Width - 1, pill.Height - 1);
-                TextRenderer.DrawText(g, PillText(), Font, pill, loud ? Color.White : pillHover ? Look.Text : Look.Dim,
-                                      TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
-            }
             g.SmoothingMode = SmoothingMode.AntiAlias;
             foreach (Button b in new[] { Button.Dock, Button.Minimize, Button.Maximize, Button.Close }) DrawButton(g, b);
         }

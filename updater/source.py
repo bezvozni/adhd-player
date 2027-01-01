@@ -1,6 +1,6 @@
 """Where an update comes from (#330 step 11): GitHub's API for the repository's main branch.
 
-The token is the read-only one the exe's update menu saves (github-token.txt beside the player's folder, or in
+The token is the read-only one the tray's «GitHub (обновления): войти» saves (github-token.txt beside the player's folder, or in
 state/); without one the requests go out anonymously, which a public repository answers. `ADHD_UPDATE_API` points the
 module at a stand-in server for tests, and only at one on 127.0.0.1, so a changed environment can never send the
 player's token or its update elsewhere; a redirect to another host goes without the token. Nothing here writes a file;

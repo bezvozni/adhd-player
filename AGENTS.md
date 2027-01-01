@@ -291,14 +291,17 @@ command is refused, because the repository is public; they write M-numbered card
   failed keeps its back-off. From the first write of an update that needs a restart, the old worker serves the page, its
   blocks, the `app/` files (the video frame included) and their versions as they were before it
   (`updates.page_snapshot`, #455), so neither the open page nor a reload or a new window gets the new interface before
-  the new worker serves it; a page-only update written meanwhile waits for that restart too. `auto_core` and `auto_exe`
-  are off by default; the owner turned all three on (2026-12-31), and the owner's own settings live on the PC.
+  the new worker serves it; a page-only update written meanwhile waits for that restart too. Updates install
+  themselves (the owner, 2027-01-01, #486): `auto_web` and `auto_core` are on by default, the window draws no update
+  pill, and the tray's «Обновления» holds only the versions, what is under way and the «Агрессивные обновления» box, no
+  buttons; the other settings stay in `state/update-settings.json` for whoever edits it. The owner turned all three
+  automatic settings on (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a comment
   included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Without «Агрессивные обновления» a
   running exe downloads and checks it quietly and swaps it in when the listener quits, or at the next start before
   anything opens, so the music is never cut for it (#485, `SelfUpdate.Stage`/`SwapStaged`). With the tray's «Агрессивные
   обновления» on, the exe asks Releases every minute and swaps to a new release at once, mid-track too (#444); a swap
-  that failed waits 10 minutes before it is tried again by itself, and a cancelled release stays cancelled. Hand-made
+  that failed waits 10 minutes before it is tried again by itself. The exe no longer reads `auto_exe` (#486). Hand-made
   `exe-v*` releases use `--latest=false`, and the exe ignores them.
 - So merge only reviewed, green PRs, and merge them in bursts so the player updates rarely. In a burst most Visual
   and Windows exe runs on `main` show "cancelled"; read the run of the last commit.
@@ -470,6 +473,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
   `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
   The timeline is a bar chart of fixed height whose top is always the tallest visible bar (the owner, 2027-01-01, #483).
+  Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not
+  started in the last 3 days (`player._favourite_rows`), because a track heard through is otherwise never offered again.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline

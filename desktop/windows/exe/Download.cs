@@ -12,8 +12,8 @@
 // that fails is deleted. Leftovers are removed at start.
 //
 // The copy is a read loop that counts the bytes (issue #106: a slow update showed only "Обновляю exe…" for minutes,
-// and quitting meanwhile cut the download): the title bar and the update menu show "46 / 116 МБ", and the menu's cancel
-// item or quitting the player stops the loop, which deletes the part file.
+// and quitting meanwhile cut the download): the tray shows "46 / 116 МБ", and quitting the player stops the loop, which
+// deletes the part file.
 //
 // No dependencies on the rest of the shell, so tests/desktop/test_exe_download.py and test_exe_selfupdate_progress.py
 // compile and run it on their own. C# 5 only.
@@ -51,12 +51,12 @@ namespace AdhdPlayer
             Interlocked.Exchange(ref total, Math.Max(size, 0));
         }
 
-        // From the update menu or when the player quits (through SelfUpdate.Cancel, which also aborts the request that
+        // When the player quits (through SelfUpdate.Cancel, which also aborts the request that
         // waits). A download in progress stops at its next chunk and leaves no file; one whose body has all arrived is
         // refused after its check, and SelfUpdate.Apply asks again right before the swap.
         public static void Cancel() { stop = true; }
 
-        // "46 / 116 МБ": for the title bar and the update menu. Empty before the first byte is counted.
+        // "46 / 116 МБ": for the tray's tooltip and «Обновления». Empty before the first byte is counted.
         public static string Megabytes()
         {
             long size = Total, got = Done;
