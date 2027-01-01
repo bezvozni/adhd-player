@@ -255,22 +255,32 @@ def fill_vtypes(con, limit=150):
     return len(res)
 
 
+_reassess_after = [0]   # pool rowid reassess_pool has passed; back to 0 after the last row (#254)
+
+
 def reassess_pool(con, limit=60):
     """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them.
-    Tracks music.verdict already settled without the modules (disliked, ugc, farm) are left out, so they do not
-    hold back the tracks behind them pass after pass."""
+    Tracks music.verdict already settled without the modules (disliked, ugc, farm) are left out, and so are calm and
+    cover tracks, which pool_ready leaves out whatever the modules say. The walk goes on in pool row order from where
+    the last pass stopped, so rows verdict() leaves unsettled (its 'unknown' answers, TikTok sounds with no reference)
+    do not hold back the tracks behind them pass after pass (#254); after the last row it starts again."""
     with music._lock:
-        rows = con.execute("select p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
-                           "on t.videoId=p.videoId where t.modern_score is null "
-                           "and coalesce(t.verdict,'') not in ('ugc','farm','disliked') limit ?", (limit,)).fetchall()
+        rows = con.execute("select p.rowid, p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
+                           "on t.videoId=p.videoId where p.rowid > ? and t.modern_score is null "
+                           "and coalesce(t.verdict,'') not in ('ugc','farm','disliked','calm','cover') "
+                           "order by p.rowid limit ?", (_reassess_after[0], limit)).fetchall()
     count = 0
-    for vid, title, arts, vt, src in rows:
+    for row in rows:
         if not music.preparation_allowed():
-            break
+            return count   # yielded to an open page: the next pass goes on from the last row judged
+        rowid, vid, title, arts, vt, src = row
         t = {"videoId": vid, "title": title, "videoType": vt,
              "artists": [{"name": a.strip()} for a in (arts or "").split(",") if a.strip()]}
         music.verdict(con, t, src or "")
+        _reassess_after[0] = rowid
         count += 1
+    if len(rows) < limit:
+        _reassess_after[0] = 0   # reached the last row; the next pass starts again from the first
     return count
 
 

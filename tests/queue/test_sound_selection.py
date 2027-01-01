@@ -73,6 +73,21 @@ class SoundPullTests(unittest.TestCase):
         self.assertEqual(retention.sound_pull([('kept', 1.0)], vectors, ['kept'], None), {}, 'no usual sound yet')
 
 
+    def test_sound_near_says_how_alike_each_option_sounds_to_the_session_and_the_others(self):
+        # #507: the page's immediate choice weighs these likenesses by how long each track held the listener.
+        vectors = {k: self.unit(v) for k, v in dict(kept=vec(0), skipped=vec(1), likeKept=vec(0, 2),
+                                                     likeSkipped=vec(1, 2)).items()}
+        near = retention.sound_near(vectors, ['likeKept', 'likeSkipped', 'unmeasured'],
+                                    ['kept', 'skipped', 'likeKept', 'likeSkipped', 'unmeasured'], REFERENCE)
+        self.assertEqual(set(near), {'likeKept', 'likeSkipped'}, 'only measured tracks')
+        self.assertGreater(near['likeKept']['kept'], near['likeKept']['skipped'])
+        self.assertGreater(near['likeSkipped']['skipped'], near['likeSkipped']['kept'])
+        self.assertNotIn('likeKept', near['likeKept'], 'not against itself')
+        self.assertIn('likeSkipped', near['likeKept'], 'against the other options too')
+        self.assertTrue(all(-1 <= v <= 1 and round(v, 3) == v for row in near.values() for v in row.values()))
+        self.assertEqual(retention.sound_near(vectors, ['likeKept'], ['kept'], None), {}, 'no usual sound yet')
+
+
 class SoundPickTests(unittest.TestCase):
     def setUp(self):
         cache = ROOT / 'cache'
@@ -119,6 +134,41 @@ class SoundPickTests(unittest.TestCase):
 
     def pick(self, *ids):
         return retention.pick(self.con, self.cands(*ids), len(ids), sampling=False, mode='source_only')
+
+    def test_the_options_carry_their_sound_likeness_to_the_session(self):
+        # #507: each option the page may choose comes with how alike it sounds to the latest plays, so the choice of
+        # the track after the next one can lean toward what held the listener at once, without a new answer.
+        import play_queue
+        for vid in ('likeKept001', 'likeSkip001', 'otherSound1', 'otherSound2'):
+            self.con.execute("insert or replace into local_audio(videoId,state,title,artists,updated) "
+                             "values(?,'ready',?,?,1)", (vid, vid, 'Artist ' + vid))
+        self.con.commit()
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        profile = {'selection_trust': 30, 'selection_depth': 1, 'selection_metrics': {}}
+        with patch.object(play_queue, 'trust_profile', return_value=profile), \
+             patch.object(player.local_audio, 'ready_tracks', side_effect=lambda c, tracks: tracks), \
+             patch.object(player.local_audio, 'prefetch'):
+            options = {t['videoId']: t for t in player.next_tracks(current='curTrack001', view=True, explore=True)['exploration']}
+        self.assertIn('likeKept001', options)
+        self.assertIn('likeSkip001', options)
+        like_kept, like_skip = options['likeKept001']['sound_near'], options['likeSkip001']['sound_near']
+        self.assertGreater(like_kept['keptTrack01'], like_kept['skipTrack01'])
+        self.assertGreater(like_skip['skipTrack01'], like_skip['keptTrack01'])
+        self.assertIn('likeSkip001', like_kept, 'and to the other options')
+
+    def test_options_are_compared_with_the_pages_latest_plays_before_the_worker_records_them(self):
+        # Review of #507: while the listener skims, a skip reaches the plays table after the next ask.
+        options = [{'videoId': 'likeKept001'}, {'videoId': 'likeSkip001'}]
+        player._recent.order = ('otherSound1', 'skipTrack01')
+        self.addCleanup(setattr, player._recent, 'order', ())
+        near = player._sound_near(self.con, options, 'curTrack001')
+        self.assertGreater(near['likeSkip001']['skipTrack01'], near['likeKept001']['skipTrack01'])
+        self.assertIn('otherSound1', near['likeKept001'])
+
+    def test_a_broken_sound_record_gives_options_without_likeness(self):
+        with patch.object(retention, 'sound_known', side_effect=RuntimeError('broken')):
+            self.assertEqual(player._sound_near(self.con, [{'videoId': 'likeKept001'}], 'keptTrack01'), {})
 
     def test_the_usual_sound_is_found_whatever_the_sampling_second(self):
         # The sample starts at random points of the videoId order, seeded by the time. A start past the last id read

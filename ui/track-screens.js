@@ -55,6 +55,7 @@ export function mount(host, saved){
   // What the worker said, per track key (a few, handed to a new version of this file).
   const media=new Map(Object.entries(saved?.media&&typeof saved.media==='object'?saved.media:{}));
   const asked=new Map();            // key -> time of the last ask
+  const ready=new Map();            // video id -> its stills, loaded and read (prepare, #504)
   let asking=-Infinity;             // when the question to the worker that is not answered yet was asked
   let missingUntil=0;               // the worker has no /api/track-media: ask again after this time
   let shown=null;                   // {key, data, screens:{name:{node,...}}, focus, size, changed}
@@ -248,29 +249,73 @@ export function mount(host, saved){
     image.setAttribute('src','https://i.ytimg.com/vi/'+id+'/'+name+'.jpg');
     return image;
   }
+  // #504: the stills of a video are loaded and read once per video, into `ready`, and the next track's while the track
+  // before it plays (refresh), so its screens show their pictures in the same frame as its title. An entry:
+  // {poster: undefined while loading, null when there is none, else {image, shape, bars}; measured: undefined while
+  // loading, else {shape, bars}}. What comes later is handed to the screens on show that carry the video.
+  const READY_MAX=8;
+  const PREPARE_AFTER_S=4;          // the next track's stills wait until the track on show has played this long, so
+                                    // reading them does not fall into the frames of the change that brought it
+  function prepare(id){
+    let entry=ready.get(id);
+    if(entry){ ready.delete(id); ready.set(id,entry); return entry }   // the newest go last
+    entry={poster:undefined,measured:undefined};
+    ready.set(id,entry);
+    while(ready.size>READY_MAX) ready.delete(ready.keys().next().value);
+    findPoster(id,entry); measure(id,entry);
+    return entry;
+  }
+  function deliver(id,entry){
+    for(const screen of Object.values(shown?.screens??{})){
+      if(screen.video?.id!==id) continue;
+      const {poster,measured}=take(screen,entry);
+      if(measured){ fit(screen); reveal(screen) }
+      if(poster||measured) settle();
+    }
+  }
+  // Put what is known of the video's stills into its screen; says what it added.
+  function take(screen,entry){
+    const added={poster:false,measured:false};
+    if(entry.poster!==undefined&&!screen.stilled){
+      screen.stilled=added.poster=true;
+      if(!entry.poster) screen.bare=true;
+      else{
+        let image=entry.poster.image;
+        if(image.isConnected){   // another screen shows it: a copy, which the browser has in its memory
+          image=image.cloneNode();
+          image.onload=()=>{ if(screen.poster===image) settle() };
+        }
+        screen.posterShape=entry.poster.shape; screen.posterBars=entry.poster.bars;
+        image.className='screen-poster'; image.hidden=true;   // until its screen is small enough for it (fit)
+        screen.poster=image; screen.body.insertBefore(image,screen.body.children[0]||null);
+      }
+    }
+    if(entry.measured&&!screen.measured){
+      screen.shape=entry.measured.shape; screen.bars=entry.measured.bars; screen.measured=added.measured=true;
+    }
+    return added;
+  }
   // Three frames from the video itself, and one in the video's own shape (some videos lack it). Its cover picture may have
   // another shape than the video and is measured alone. The video is shown after that.
-  function measure(screen){
+  function measure(id,entry){
     const seen=[];
     let shape=0, waiting=4;
     const answered=()=>{
       if(--waiting) return;
-      screen.shape=shape; screen.bars=commonBars(seen,shape); screen.measured=true;
-      fit(screen); reveal(screen);
+      entry.measured={shape,bars:commonBars(seen,shape)};
+      deliver(id,entry);
     };
-    for(const name of ['hq1','hq2','hq3']) still(name,screen.video.id,image=>{ seen.push(image&&readBars(image)); answered() });
-    still('oar1',screen.video.id,image=>{ if(image?.naturalHeight) shape=image.naturalWidth/image.naturalHeight; answered() });
+    for(const name of ['hq1','hq2','hq3']) still(name,id,image=>{ seen.push(image&&readBars(image)); answered() });
+    still('oar1',id,image=>{ if(image?.naturalHeight) shape=image.naturalWidth/image.naturalHeight; answered() });
   }
   // The sharpest still there is.
-  function findPoster(screen,at=0){
-    if(at>=STILLS.length){ screen.bare=true; return settle() }
-    still(STILLS[at],screen.video.id,image=>{
-      if(!image) return findPoster(screen,at+1);
-      const shape=screen.posterShape=image.naturalWidth/image.naturalHeight||FRAME;
-      screen.posterBars=commonBars([readBars(image)],0,shape<1.5?WIDE:{x:0,y:0});
-      image.className='screen-poster'; image.hidden=true;   // until its screen is small enough for it (fit)
-      screen.poster=image; screen.body.insertBefore(image,screen.body.children[0]||null);
-      settle();
+  function findPoster(id,entry,at=0){
+    if(at>=STILLS.length){ entry.poster=null; return deliver(id,entry) }
+    still(STILLS[at],id,image=>{
+      if(!image) return findPoster(id,entry,at+1);
+      const shape=image.naturalWidth/image.naturalHeight||FRAME;
+      entry.poster={image,shape,bars:commonBars([readBars(image)],0,shape<1.5?WIDE:{x:0,y:0})};
+      deliver(id,entry);
     });
   }
   // Whether the video takes the still's place: it plays, its bars are known, no glide is under way (the measured size
@@ -378,10 +423,10 @@ export function mount(host, saved){
   function fillVideo(screen,part){
     screen.video=part; screen.body.textContent='';
     screen.bars=screen.posterBars=WIDE; screen.posterShape=FRAME; screen.poster=screen.lines=null;
-    findPoster(screen); measure(screen);
     const caption=make('div','screen-caption'); caption.textContent=part.title||'';
     screen.body.appendChild(caption);
     screen.frame=null;
+    take(screen,prepare(part.id));   // a prepared video's stills are there at once
   }
   // The player is made once the screen is big enough to see it, the window is shown, and motion is welcome.
   function placeFrame(screen,rect,from){
@@ -659,10 +704,14 @@ export function mount(host, saved){
   // The page calls this twice a second: the current track first, then the next one, so its media are ready. A track is
   // asked about when it is new, and then every ASK_EVERY while the worker still looks for something. One question at a
   // time: a browser opens six connections to the worker, and a slow worker must not have them all held by questions
-  // while the next track's sound waits.
+  // while the next track's sound waits. The next track's video stills are loaded once its media are known and the track
+  // on show has played PREPARE_AFTER_S (#504); they come from YouTube's picture server, not the worker, so they hold
+  // none of its connections.
   async function refresh(){
-    if(host.quiet||now()-asking<ANSWER_WAIT||now()<missingUntil) return;
-    const track=host.cur(), next=host.next();
+    if(host.quiet) return;
+    const track=host.cur(), next=host.next(), coming=next&&keyOf(next)!==keyOf(track)&&host.position()>=PREPARE_AFTER_S?media.get(keyOf(next)):null;
+    for(const name of ['clip','live']){ const video=videoOf(coming?.[name]); if(video&&!ready.has(video.id)) prepare(video.id) }
+    if(now()-asking<ANSWER_WAIT||now()<missingUntil) return;
     const wanted=track&&due(track)?track:next&&!media.has(keyOf(next))&&due(next)?next:null;
     if(!wanted) return;
     const mine=asking=now();

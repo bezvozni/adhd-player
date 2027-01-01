@@ -28,7 +28,7 @@ One area or one file: `python -B -m unittest discover -s tests/queue -t .` or
 | `updater/` | the update module: its rules (one pinned example per rule, invariant walks written from the plan in #330, and a mutation gate that breaks each rule and expects a test to fail), staging an update ahead against a stand-in GitHub on 127.0.0.1 (`test_stage.py`), writing it into a stand-in folder with its backup, journal, undo and case-only renames (`test_swap.py`), and what a worker start does: recovery in `music.py`'s first lines and the boot swap (`test_boot.py`) ([ADR-0011](../docs/adr/0011-one-owner-of-every-update.md)) | `updater/` |
 | `page/` | the player page `player.html` in node, without a browser | `player.html` |
 | `visual/` | the player window in a real browser: baseline pictures of its states, and what it shows checked against the sound that is measured ([README](visual/README.md)) | `player.html`, `ui/` |
-| `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), this layout, docs that state values of the code | `project_board.py`, `dev/fork_check.py`, `.github/scripts/`, `README.md`, `dev/` |
+| `repo/` | the repository itself: board tooling, fork check, CI checks (ADR, privacy), third-party actions pinned to a commit (`test_action_pins.py`), this layout, docs that state values of the code | `project_board.py`, `dev/fork_check.py`, `.github/scripts/`, `README.md`, `dev/` |
 
 ## Adding a test
 

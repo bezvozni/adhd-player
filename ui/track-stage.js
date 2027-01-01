@@ -5,7 +5,8 @@
 // platform look different. See ui/README.md for what a block is.
 //
 // host.cur() is the track on show (null when none), host.artwork(track) its cover addresses (already checked by the
-// queue view), host.reducedMotion() whether the listener asked for less motion.
+// queue view), host.reducedMotion() whether the listener asked for less motion. The page hands prepare(track) the next
+// track twice a second, so its cover is ready when it comes (#504).
 // FADE_MS: how long a new cover fades in. Every animation is agreed with the owner first (dev/SPEC.md 11.5); the
 // owner agreed to this one on 2026-12-30.
 const FADE_MS=700;
@@ -153,29 +154,50 @@ export function mount(host, saved){
     shown.color=color; shown.source='cover';
   }
   // Each address first with CORS, so the colour can be read; a cover host without CORS refuses that, then the picture
-  // alone; then the next address. The colour changes together with the picture.
-  function loadCover(key,urls,index,cors){
-    const all=urls.join(' '), url=urls[index], current=()=>shown?.key===key&&shown.urls===all;
+  // alone; then the next address. done({picture, color}) with the picture ready to show, or done(null) when no address
+  // gives one; nothing once wanted() says it is no longer needed.
+  function fetchCover(urls,index,cors,wanted,done){
     const image=document.createElement('img');
     image.className='track-ambient-image';
     image.setAttribute('alt',''); image.setAttribute('decoding','async'); image.setAttribute('referrerpolicy','no-referrer');
     if(cors) image.crossOrigin='anonymous';
     image.onload=()=>{
-      if(!current()) return;
+      if(!wanted()) return;
       const read=cors?readCover(image):null, picture=read?.picture??unreadCover(image);
-      picture.dataset.urls=all; if(read?.color) picture.dataset.color=read.color;
-      showImage(picture); shown.cover='shown';
-      takeColor(key,read?.color);
-      setAccent(shown.color); mark();
+      picture.dataset.urls=urls.join(' '); if(read?.color) picture.dataset.color=read.color;
+      done({picture,color:read?.color??null});
     };
     image.onerror=()=>{
-      if(!current()) return;
-      if(cors) return loadCover(key,urls,index,false);
-      if(index+1<urls.length) return loadCover(key,urls,index+1,true);
-      hideImages(); setAccent(shown.color);
-      shown.cover='failed'; mark();   // not asked again until the track or its cover changes
+      if(!wanted()) return;
+      if(cors) return fetchCover(urls,index,false,wanted,done);
+      if(index+1<urls.length) return fetchCover(urls,index+1,true,wanted,done);
+      done(null);
     };
-    image.setAttribute('src',url);
+    image.setAttribute('src',urls[index]);
+  }
+  // The colour changes together with the picture.
+  function showCover(key,cover){
+    if(cover){ showImage(cover.picture); shown.cover='shown'; takeColor(key,cover.color) }
+    else{ hideImages(); shown.cover='failed' }   // not asked again until the track or its cover changes
+    setAccent(shown.color); mark();
+  }
+  function loadCover(key,urls){
+    const all=urls.join(' ');
+    fetchCover(urls,0,true,()=>shown?.key===key&&shown.urls===all,cover=>showCover(key,cover));
+  }
+  // #504: the next track's cover is loaded and read while the track before it plays, so when it comes the background
+  // changes at once, and reading a cover (a long frame) does not fall into the change. key -> {urls, cover, done, shownNow}.
+  const ready=new Map();
+  function prepare(track){
+    const key=trackKey(track), list=track?host.artwork(track)||[]:[], urls=list.join(' ');
+    if(!key||!list.length||shown?.key===key||shown?.urls===urls||ready.get(key)?.urls===urls) return;   // same album: on show already
+    const entry={urls,cover:null,done:false,shownNow:null};   // shownNow(): its track came while it was loading (render)
+    ready.set(key,entry);
+    while(ready.size>3) ready.delete(ready.keys().next().value);
+    fetchCover(list,0,true,()=>ready.get(key)===entry||!!entry.shownNow?.(),cover=>{
+      entry.cover=cover; entry.done=true;
+      if(entry.shownNow?.()) showCover(key,cover);
+    });
   }
   function mark(){
     const ambient=$('track-ambient');
@@ -194,18 +216,22 @@ export function mount(host, saved){
     const top=images().at(-1);
     shown={key,urls,color:known??nameColor(track),source:known?'cover':'name',cover:list.length?'loading':'none'};
     row.dataset.ambient='';
+    const early=ready.get(key);
+    ready.delete(key);
     if(list.length&&top?.dataset.urls===urls){   // an undone skip, or the next track of the same album: it is on show
       shown.cover='shown'; takeColor(key,top.dataset.color);
     }
-    else if(list.length) loadCover(key,list,0,true);
+    else if(list.length&&early?.done&&early.urls===urls) return showCover(key,early.cover);   // prepared (#504)
+    else if(list.length&&early?.urls===urls) early.shownNow=()=>shown?.key===key&&shown.urls===urls;   // still loading: shown when it comes
+    else if(list.length) loadCover(key,list);
     else hideImages();
     if(shown.cover!=='loading'||!top) setAccent(shown.color);   // else the old cover keeps its own colour until then
     mark();
   }
   function dispose(){
     for(const old of images()) old.remove();
-    shown=null;
+    shown=null; ready.clear();
   }
-  return {render, dispose, remounted(){ render() }, state:()=>({covers:Object.fromEntries(covers)}),
+  return {render, prepare, dispose, remounted(){ render() }, state:()=>({covers:Object.fromEntries(covers)}),
     colorFor, nameColor, coverColor, darken, shownColor:()=>shown?.color??null};
 }
