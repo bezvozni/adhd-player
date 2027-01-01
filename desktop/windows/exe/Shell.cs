@@ -490,7 +490,8 @@ namespace AdhdPlayer
                 string got = Download.Megabytes();
                 text += got == "" ? "\nОбновляю exe…" : "\nОбновляю exe · " + got;
             }
-            // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
+            // What the player costs the computer: the worker's, this exe's and the window's processes and what they
+            // started (resource_usage.py; refreshed with the sign-ins, every 30 s).
             if (Accounts.Text("cpu") != "")
                 text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +
                     (Accounts.Text("cpu_peak") != "" ? " (пик " + Accounts.Text("cpu_peak") + "%)" : "") +

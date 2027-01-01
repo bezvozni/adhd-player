@@ -202,4 +202,7 @@ Everything that is not the web page is in the tray icon's right-click menu: show
 Drive: renew or make the login in the browser; YouTube Music: inside the exe's own window, so no Firefox is
 needed, cookies saved to `state/accounts/cookies.json`, or through the music Firefox profile when Firefox exists;
 GitHub for updates); the update menu; start with Windows; open the player folder; quit. Hovering the icon shows the
-track that plays and what needs a sign-in (`Accounts.cs`, worker `/api/accounts`).
+track that plays, what needs a sign-in and what the player costs the computer (`Accounts.cs`, worker
+`/api/accounts`). The exe names itself on that poll (`?exe=<pid>&webview=<exe folder>\player`, #253), so the CPU and
+memory figure counts the exe and its window's WebView2 as well as the worker, also when the worker runs from another
+folder (`--root`, `ADHD_PLAYER_ROOT`).

@@ -14,10 +14,26 @@ import play_queue
 
 INTERVAL = 2
 _latest = None
+# The exe that names itself on its /api/accounts poll (Accounts.cs, #253): its pid with that process's start time, so
+# a pid that Windows gives to another program after the exe quits is not counted, and the folder of its WebView2
+# profiles (<exe folder>/player), which differs from the worker's root when the worker runs from another folder
+# (--root or ADHD_PLAYER_ROOT). None until an exe has named itself: an older exe names nothing.
+_exe = None
 
 
 def _path(value):
     return value.replace("\\", "/").strip('"').casefold()
+
+
+def exe_reported(pid, folder=""):
+    """Remember the exe that polls the worker (pid and folder as strings from the query), so the load counts it."""
+    global _exe
+    try:
+        pid = int(pid)
+        created = psutil.Process(pid).create_time()
+    except (TypeError, ValueError, psutil.Error):
+        return
+    _exe = (pid, created, _path(folder) if folder else None)
 
 
 class Sampler:
@@ -28,7 +44,7 @@ class Sampler:
         self.last_cpu = {}
         self.peaks = deque()
 
-    def _owns_window(self, process, info):
+    def _owns_window(self, process, info, exe_folder=None):
         name = (info["name"] or "").casefold()
         if name not in ("chrome.exe", "firefox.exe", "msedgewebview2.exe"):
             return False
@@ -40,8 +56,9 @@ class Sampler:
             # The exe's window (Shell.cs) and its YouTube sign-in (Accounts.cs) are WebView2 with the profiles
             # <exe folder>/player/webview and webview-signin, which WebView2 extends with a folder (EBWebView).
             # <exe folder>/player is this root unless the exe runs the worker from another folder (--root or
-            # ADHD_PLAYER_ROOT); the window's processes are then not counted.
-            folders = (f"{self.root}/webview", f"{self.root}/webview-signin")
+            # ADHD_PLAYER_ROOT); an exe that names itself (exe_reported) also names that folder.
+            folders = [f"{base}/{profile}" for base in dict.fromkeys((self.root, exe_folder)) if base
+                       for profile in ("webview", "webview-signin")]
             data = [arg.removeprefix("--user-data-dir=") for arg in args if arg.startswith("--user-data-dir=")]
             return any(value == folder or value.startswith(folder + "/") for value in data for folder in folders)
         return (f"--user-data-dir={self.root}/browser/chrome-player" in args
@@ -59,7 +76,14 @@ class Sampler:
                     processes[process.pid] = (process, info)
             except psutil.Error:
                 continue
-        owned = self.root_pids | {pid for pid, (p, info) in processes.items() if self._owns_window(p, info)}
+        exe = _exe
+        exe_pid, exe_folder = None, None
+        if exe is not None:
+            exe_folder = exe[2]
+            if exe[0] in processes and processes[exe[0]][1]["create_time"] == exe[1]:
+                exe_pid = exe[0]   # the exe itself, and with its tree the window's WebView2 and what else it started
+        owned = (self.root_pids | ({exe_pid} if exe_pid is not None else set())
+                 | {pid for pid, (p, info) in processes.items() if self._owns_window(p, info, exe_folder)})
         children = {}
         for pid, (_, info) in processes.items():
             children.setdefault(info["ppid"], []).append(pid)

@@ -13,6 +13,7 @@ sure such a move cannot silently drop or rename what one of them uses.
   EXE_READS        the keys the exe reads from the worker's answers (and EXE_SETTINGS, the update settings); the
                    worker must send each on every successful answer
   EXE_SENDS        the "action" values the exe puts into request bodies, and EXE_BODY_KEYS, the keys of those bodies
+  EXE_QUERY_KEYS   the query keys the exe puts into its requests
   UPDATE_REPLIES   the updates functions whose answer the exe keeps as its update state: each answers with status()
   COMMANDS         the commands the page accepts from GET /api/cmd, COMMAND_SENDERS, who sends them, and COMMAND_KEY,
                    the key that carries a command to the page and from keys.py
@@ -170,6 +171,17 @@ EXE_BODY_KEYS = {
     "POST /api/ffmpeg": {"action"},
     "POST /api/update": {"action", "settings"},
 }
+# The query keys the exe puts into a request, by route; the function that answers the route must read each from its qs
+# parameter (qs.get("key") or qs["key"]). An entry outlives its last sender, as in EXE_CALLS.
+EXE_QUERY_KEYS = {
+    "GET /api/accounts": {"exe", "webview"},   # the exe names itself, so the load counts it and its window (#253)
+}
+# Where the exe sources put a query key, by route: (the file, the pattern of a key). The exe also sends queries to
+# other services (Google, GitHub), so each route reads only its own file.
+EXE_QUERY_READERS = {
+    "GET /api/accounts": (EXE + "Accounts.cs", r'"[?&](\w+)="'),   # "api/accounts" + "?exe=" + ... + "&webview=" + ...
+}
+
 # Where the exe sources send a body: (the pattern of a call whose last group is the body's first literal, and its
 # route, or None when the pattern's first group is the path). A body put together from parts
 # ("{\"settings\":{\"" + key + ...) is read up to its first part.
@@ -1003,10 +1015,12 @@ def body_keys_read(answer):
     return None if function is None else body_keys_of(function)
 
 
-def body_keys_of(function):
-    """The keys a handler (h, body) reads from its second parameter: body.get("key"), body["key"], "key" in body."""
+def body_keys_of(function, body=None):
+    """The keys a handler (h, body) reads from its second parameter, or from the parameter named body:
+    body.get("key"), body["key"], "key" in body."""
     params = [arg.arg for arg in function.args.args]
-    body = params[1] if len(params) > 1 else "body"
+    if body is None:
+        body = params[1] if len(params) > 1 else "body"
     keys = set()
     for node in _own_nodes(function):
         key = None
@@ -1021,6 +1035,41 @@ def body_keys_of(function):
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
             keys.add(key.value)
     return keys
+
+
+def exe_query_keys(codes):
+    """{route: {key}} of the query keys the exe code sends (EXE_QUERY_READERS); codes: {file: csharp_code()}."""
+    return {route: set(re.findall(pattern, codes.get(name, "")))
+            for route, (name, pattern) in EXE_QUERY_READERS.items()}
+
+
+def query_keys_read(answer):
+    """The keys the function that answers a GET route reads from its parameter qs (the parsed query), an empty set
+    when it takes no qs, or None when the function cannot be read."""
+    function = function_node(answer)[1]
+    if function is None:
+        return None
+    return body_keys_of(function, "qs") if "qs" in [arg.arg for arg in function.args.args] else set()
+
+
+def query_problems(found, pinned, read_keys):
+    """found: exe_query_keys(); pinned: EXE_QUERY_KEYS; read_keys: {route: query_keys_read() of its answering
+    function}."""
+    problems = []
+    for route in sorted(set(found) | set(pinned)):
+        for key in sorted(found.get(route, set()) - pinned.get(route, set())):
+            problems.append(f"The exe sends the query key '{key}' to {route}, which EXE_QUERY_KEYS in {THIS} does not "
+                            f"list: add it.")
+        if read_keys.get(route) is None:
+            problems.append(f"Cannot check the query keys the exe sends to {route}: the function that answers it "
+                            f"cannot be read (the other tests here say why).")
+            continue
+        for key in sorted(pinned.get(route, set()) - read_keys[route]):
+            problems.append(f"The function that answers {route} no longer reads '{key}' from its qs parameter, which "
+                            f"the exe sends (EXE_QUERY_KEYS in {THIS}). Installed exes keep sending it until they "
+                            f"update themselves ({SECTION}): read it again. If it still does, body_keys_of() in {THIS} "
+                            f"cannot follow the new code: teach it.")
+    return problems
 
 
 def body_problems(found, pinned, read_keys):
@@ -1597,6 +1646,24 @@ class TestExeOnMadeUpSources(unittest.TestCase):
         self.assertEqual(reads["/api/ping"], {"root"})
         self.assertEqual(reads["/api/update"], {"behind", "mode", "subjects", "settings"})
 
+    def test_the_query_keys_the_exe_sends(self):
+        code = csharp_code('var u = PlayerUrl + "api/accounts" + "?exe=" + id + "&webview=" + folder; // "&old="\n'
+                           'var g = "https://accounts.google.com/x?service=youtube&continue=y";')
+        self.assertEqual(exe_query_keys({EXE + "Accounts.cs": code}), {"GET /api/accounts": {"exe", "webview"}})
+        self.assertEqual(exe_query_keys({EXE + "Shell.cs": code}), {"GET /api/accounts": set()})
+
+    def test_query_problems_name_an_unlisted_key_and_one_the_worker_stopped_reading(self):
+        function = ast.parse('def states(qs=None):\n    return qs.get("exe"), (qs.get("other") or [""])[0]\n').body[0]
+        self.assertEqual(body_keys_of(function, "qs"), {"exe", "other"})
+        problems = query_problems({"GET /a": {"exe", "new"}}, {"GET /a": {"exe", "webview"}},
+                                  {"GET /a": body_keys_of(function, "qs")})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("'new'", problems[0])
+        self.assertIn("'webview'", problems[1])
+        self.assertEqual(query_problems({}, {"GET /a": {"exe"}}, {"GET /a": None})[0][:40],
+                         "Cannot check the query keys the exe send")
+        self.assertEqual(query_problems({"GET /a": {"exe"}}, {"GET /a": {"exe"}}, {"GET /a": {"exe"}}), [])
+
     def test_the_ping_reader_reads_only_the_shell(self):
         self.assertEqual(exe_reads({EXE + "Other.cs": self.code})["/api/ping"], set())
 
@@ -1820,6 +1887,15 @@ class TestWorkerContracts(unittest.TestCase):
                                               f"the way the exe sends a body changed?")
         read_keys = {route: body_keys_read(self.routes.get(route)) for route in EXE_BODY_KEYS}
         problems = body_problems(found, EXE_BODY_KEYS, read_keys)
+        self.assertFalse(problems, "\n".join(problems))
+
+    def test_the_worker_reads_the_query_keys_the_exe_sends(self):
+        found = exe_query_keys(self.exe)
+        for route in EXE_QUERY_KEYS:
+            self.assertTrue(found.get(route), f"EXE_QUERY_READERS in {THIS} finds no query key the exe sends to "
+                                              f"{route}: has the way the exe builds the query changed?")
+        read_keys = {route: query_keys_read(self.routes.get(route)) for route in EXE_QUERY_KEYS}
+        problems = query_problems(found, EXE_QUERY_KEYS, read_keys)
         self.assertFalse(problems, "\n".join(problems))
 
     def test_what_the_exe_posts_to_update_reaches_updates(self):

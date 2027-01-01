@@ -137,8 +137,12 @@ def _read_only_db():
 _accounts_cache = {"at": 0.0, "youtube": None}
 
 
-def account_states():
-    """Sign-ins the tray menu shows: Google Drive (the saved login), YouTube Music (music Firefox profile cookies)."""
+def account_states(qs=None):
+    """Sign-ins the tray menu shows: Google Drive (the saved login), YouTube Music (music Firefox profile cookies).
+    qs: the poll's query; the exe names itself in it (exe: its pid, webview: the folder of its WebView2 profiles), so
+    the load below counts the exe and its window too (#253). An older exe sends no query."""
+    if qs and qs.get("exe"):
+        resource_usage.exe_reported(qs["exe"][0], (qs.get("webview") or [""])[0])
     if drive_audio.AUTH.get("reconnecting"):
         drive = "reconnecting"
     elif drive_audio.AUTH.get("client_required"):
@@ -385,7 +389,7 @@ GET_ROUTES = {
     "/": get_page,
     "/api/ping": get_ping,
     "/api/update": lambda h, qs: h._json(updates.status()),
-    "/api/accounts": lambda h, qs: h._json(account_states()),
+    "/api/accounts": lambda h, qs: h._json(account_states(qs)),
     "/api/ffmpeg": lambda h, qs: h._json(ffmpeg_tool.status()),
     "/api/ui-version": lambda h, qs: h._json({"v": ui_version()}),
     "/api/ui-blocks": lambda h, qs: h._json(ui_blocks()),
