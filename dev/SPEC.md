@@ -514,6 +514,17 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   (`retention.sound_archive`: keyed chunks of 500 on its own read-only connection, again every 6 hours as the
   backfill adds, while `sound_known` brings the walk's new ids sooner; half precision, about 1.3 KB a track in memory); without a session, a measured sound or a readable record the
   asks are the walk's, as before (`test_sound_selection.py`).
+- The listener's whole record steers too (#570, `retention.taste`): a candidate scores by how much closer its 5
+  nearest kept tracks sound than its 5 nearest skipped ones (the latest 1000 of each, by their latest verdict; a track
+  whose volume the listener raised counts as kept, never as skipped; a track is never compared with itself; both sides
+  cut to the same size, newest kept), taken from the median of the candidates' own scores, over `TASTE_SCALE` and
+  clipped to -1..1, once 20 measured kept and 20 skipped tracks exist. The equal sides and the median keep a measured
+  track from being favoured or held back just for being measured. It adds `TASTE_WEIGHT` (0.25) times that to
+  the source score, shows as `bet_components.taste` and `bet_contributions.taste`, and says «похоже на то, что ты
+  дослушивал» or «…пропускал» in `why_pick`; the Drive asks add it to the session's pull in the same proportion, so a
+  skim that keeps nothing still fetches what the listener kept before. While skimming, the session is nearly all
+  skips and taught the picks only what to avoid; on the live plays since the skim began (Dec 31 19:00 UTC, 246 first
+  plays) the top quarter by this score was kept 19% of the time and the bottom one 5% (`test_taste.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy
