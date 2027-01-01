@@ -1901,6 +1901,7 @@ async function testAlgorithmPanel(){
   // Stats: read on a track change, once more after the server cache expires, then every 15 s; a bad reply keeps the old.
   page.run(`var clockNow=1e6; Date.now=()=>clockNow;
     statsReplies=[{health:{state:'struggling',recent:-.4,before:-.3,fast_skips:.7},counts:{pool:540,liked:3,disliked:1},sound:{measured:23104},
+      finish_rate:{session:{done:3,plays:40},day:{done:6,plays:100},week:{done:90,plays:1000}},
       bet_history:[{title:'Old',bet_score:.8,reward:-.9}],
       listening:[{queue_id:'q-held',videoId:'held',title:'Held long',outcome:'early',dwell_s:2.4,length_s:200,reaction_ms:2450,reward:-.5},
         {queue_id:'q-done',videoId:'done',title:'Whole',outcome:'done',dwell_s:200,length_s:200,reward:1},
@@ -1912,6 +1913,9 @@ async function testAlgorithmPanel(){
   assert.equal(statsCalls(),1);
   assert(page.dom.get('algo-summary').textContent.includes('⚠ пропуски пока не улучшают подбор · быстрых пропусков 70%'));
   assert.equal(page.dom.get('algo-summary').dataset.health,'struggling');
+  // #566: the finish rate, the player's main measure, leads the panel.
+  assert(page.dom.get('algo-summary').textContent.startsWith('Дослушано в этой сессии 3 из 40 (8%) · за сутки 6% · за неделю 9% · '),
+    page.dom.get('algo-summary').textContent);
   const recent=text('algo-recent');
   assert(recent.indexOf('Left fast')<recent.indexOf('Held long')&&recent.indexOf('Held long')<recent.indexOf('Whole'),'Newest first, the unrecorded skip on top: '+recent);
   assert.equal((recent.match(/Held long/g)||[]).length,2,'A recorded play is not listed twice (the title attribute and the cell)');

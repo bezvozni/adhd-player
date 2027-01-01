@@ -218,5 +218,27 @@ class SelectionBenchTests(unittest.TestCase):
         self.assertGreater(report["metrics"]["clap_session"]["sess_auc"], 0.80)
 
 
+    def test_the_report_states_the_finish_rate(self):
+        # #566: the player's main measure, in the bench too, so a change to the picks can state it before and after.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "synthetic.sqlite"
+            con = _make_db(db)
+            plays = ([("done", "2026-11-01 10:00:00")] +                                   # older than a week
+                     [("early", "2026-12-01 09:00:00"), ("done", "2026-12-01 09:01:00")] +   # this week
+                     [("early", "2026-12-01 12:00:00"), ("alt_x", "2026-12-01 12:01:00"),
+                      ("done", "2026-12-01 12:02:00"), ("unheard", "2026-12-01 12:03:00")])  # the last session
+            for i, (outcome, at) in enumerate(plays):
+                con.execute("insert into plays(videoId,title,artists,outcome,at,reward) values(?,?,?,?,?,?)",
+                            (f"v{i}", "T", "A", outcome, at, 1.0 if outcome == "done" else -0.5))
+            con.commit()
+            con.close()
+            report = bench.evaluate(bench.load_history(db), warmup=0)
+        self.assertEqual(report["finish_rate"], {
+            "all": {"done": 3, "plays": 6, "percent": 50.0},
+            "last_7_days": {"done": 2, "plays": 5, "percent": 40.0},
+            "last_session": {"done": 1, "plays": 3, "percent": 33.3}})
+        self.assertIn("last session    33.3%  (1 of 3)", bench.format_report(report))
+        self.assertEqual(bench.finish_rate([]), {})
+
 if __name__ == "__main__":
     unittest.main()

@@ -507,6 +507,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   The spares keep that share too (#553), so a skim past the options probes new sound instead of replaying.
   The picks also follow the listener's whole record of kept and skipped sound (#570, `retention.taste`), because a
   skimming session is nearly all skips; a volume raise counts as kept (the owner, 2027-01-01).
+  The player's main job is that the listener hears tracks through (the owner, 2027-01-01, #566): the finish rate
+  (`retention.finish_rate`, first on the algorithm panel; the bench's `finish_rate`) is its measure, and a PR that
+  changes the picks states it before and after in `## How to check it`.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline

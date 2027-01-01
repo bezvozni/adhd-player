@@ -1201,6 +1201,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   which recent play it sounds like, the bet breakdown when there is one, the worker's reason, where it came from);
   how the listener listened (held time against their usual skip, the pull toward or away from its sound, kept count
   beside the chance on show); the sound (coverage, what pulls and pushes, the options in the page's order).
+- The finish rate leads the panel (the owner, 2027-01-01, #566: the player's main job is that tracks are heard
+  through): «Дослушано в этой сессии N из M (x%) · за сутки y% · за неделю z%», from `/api/stats` `finish_rate`
+  (`retention.finish_rate`: of the plays that sounded, ended, skipped or Alt+X'ed, those heard through, outcome
+  `done`; over the session up to a 30-minute pause, the last 24 hours and the last 7 days). `selection/bench.py`
+  reports the same measure over the history, its last 7 days and its last session.
 - A worker older than #538 sends no `listening`: the rated plays (`bet_history`) stand in. Rows that do not fit whole
   are left out (`fitRows`, #384, #423). Tested in `testAlgorithmPanel` (`tests/page/test_player.cjs`).
 

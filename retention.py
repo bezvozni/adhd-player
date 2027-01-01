@@ -188,6 +188,44 @@ def session_plays(con, now=None):
     return out
 
 
+# #566 (the owner, 2027-01-01): the player's main job is that the listener hears tracks through, so the finish rate is
+# its measure: of the tracks that sounded (ended, skipped or Alt+X'ed; an unheard skip and a like are no plays), how
+# many were heard through (outcome 'done': to the end, or 80% of it). Over the listening session (up to a pause of
+# SOUND_GAP_S), the last 24 hours and the last 7 days.
+FINISH_PLAYS = ('done', 'early', 'alt_x')
+FINISH_WINDOW = 20000   # latest plays rows read, by id, so the read never walks the whole table (#83)
+
+
+def finish_rate(con, now=None):
+    """{'session'|'day'|'week': {'done': n, 'plays': n}}; a window without plays has plays 0. A database without
+    the plays table has none."""
+    now = time.time() if now is None else now
+    out = {name: {'done': 0, 'plays': 0} for name in ('session', 'day', 'week')}
+    try:
+        rows = con.execute(
+            "select outcome, at from plays where id > (select coalesce(max(id), 0) from plays) - ? "
+            "and outcome in (select value from json_each(?)) order by id desc",
+            (FINISH_WINDOW, json.dumps(FINISH_PLAYS))).fetchall()
+    except sqlite3.OperationalError:
+        return out
+    cursor, in_session = now, True
+    for outcome, at in rows:
+        when = _played_at(at)
+        if when is None:
+            continue
+        age = now - when
+        if in_session and cursor - when > SOUND_GAP_S:
+            in_session = False
+        cursor = when
+        for name, inside in (('session', in_session), ('day', age <= 86400), ('week', age <= 7 * 86400)):
+            if inside:
+                out[name]['plays'] += 1
+                out[name]['done'] += outcome == 'done'
+        if age > 7 * 86400:
+            break
+    return out
+
+
 def sound_vectors(con, ids):
     """{videoId: unit CLAP vector} of the tracks measured so far; none while the table is missing."""
     if not ids or not con.execute("select 1 from sqlite_master where type='table' and name='audio_features'").fetchone():

@@ -64,6 +64,16 @@ export function mount(host, saved){
     parts.push('доверие '+Math.round(trust)+' из 100');
     return parts.join(' · ');
   }
+  // #566 (the owner, 2027-01-01): the player's main job is that tracks are heard through, so its finish rate leads
+  // the panel: the listening session in full, the last day and week as percentages.
+  function finishText(f){
+    const share=w=>w&&w.plays>0?Math.round(100*w.done/w.plays)+'%':null;
+    const parts=[];
+    if(f?.session?.plays>0) parts.push('Дослушано в этой сессии '+f.session.done+' из '+f.session.plays+' ('+share(f.session)+')');
+    if(share(f?.day)) parts.push((parts.length?'':'Дослушано ')+'за сутки '+share(f.day));
+    if(share(f?.week)) parts.push((parts.length?'':'Дослушано ')+'за неделю '+share(f.week));
+    return parts.join(' · ');
+  }
   function algoHealth(h){
     if(!h?.state) return '';
     if(h.state==='learning') return 'учусь: '+(h.moves??0)+' '+plural(h.moves??0,'оценённое прослушивание','оценённых прослушивания','оценённых прослушиваний');
@@ -132,11 +142,12 @@ export function mount(host, saved){
       sel?.selection_trust,sel?.selection_depth,sel?.selection_metrics,sel?.skip_burst,
       scored.map(({t,score})=>[t.videoId,t.title,t.keep_chance,score===null?null:Math.round(score*100),Object.keys(t.sound_near||{}).length]),
       chosen,seen.map(r=>[r.track?.queue_id??r.track?.videoId,r.weight,r.ms,r.kind]),
-      stats?.listening,stats?.bet_history,stats?.health,stats?.sound,stats?.selection_metrics]);
+      stats?.listening,stats?.bet_history,stats?.health,stats?.sound,stats?.selection_metrics,stats?.finish_rate]);
     if(signature===algoSignature){ fitRows(); return }
     algoSignature=signature;
     const metrics=sel?.selection_metrics??stats?.selection_metrics;
-    const summary=[algoMode(sel,offered.length)];
+    const finished=finishText(stats?.finish_rate);
+    const summary=[...(finished?[finished]:[]),algoMode(sel,offered.length)];
     if(metrics){
       if(Number.isFinite(metrics.catalog_size)) summary.push('в каталоге '+countText(metrics.catalog_size));
       if(Number.isFinite(metrics.listened_percent)) summary.push('слушаешь в среднем '+percentText(metrics.listened_percent)+' трека');
