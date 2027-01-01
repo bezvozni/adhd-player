@@ -138,6 +138,14 @@ class KeyLine(unittest.TestCase):
         self.assertEqual(dict(fields(post({"kind": "key", "cmd": "altx", "did": "skip", "via": "pipe\nx"})[1][0]))["via"],
                          "worker", "an unknown way is the worker's, the only one before #540")
 
+    def test_the_held_skip_key(self):
+        # #544: a hold leaves a line for its start and its end; the skim's steps leave none.
+        for cmd, did in (("skimstart", "skim"), ("skimstart", "pause"), ("skimstop", "stop"), ("skimstop", "twin")):
+            status, lines = post({"kind": "key", "cmd": cmd, "did": did, "at": 1_800_000_000_000,
+                                  "got": 1_800_000_000_200, "page": 1_800_000_000_210, "v": "sc:abc"})
+            self.assertEqual(status, 200)
+            self.assertEqual((dict(fields(lines[0]))["cmd"], dict(fields(lines[0]))["did"]), (cmd, did))
+
     def test_a_press_kept_for_a_track_that_has_not_sounded(self):
         # #479: the page keeps a press while a skip waits for its track, and skips that track once it sounds.
         status, lines = post({"kind": "key", "cmd": "altx", "did": "later", "at": 1_800_000_000_800,
