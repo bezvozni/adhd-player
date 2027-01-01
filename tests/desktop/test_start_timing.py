@@ -292,6 +292,7 @@ class FramesLine(unittest.TestCase):
             status, lines = post({"kind": "frames", "pid": "p1", "cause": "skip", "span_ms": 2004, "frames": 98, "late": 11,
                                   "worst_ms": 121.6, "first_ms": 64, "press_ms": 231, "busy_ms": 410, "script_ms": 150,
                                   "layout_ms": 220, "top": "renderTrackStage:track-stage.js", "size": "400x1040",
+                                  "long": "310+140r2s0b88,-20+70r60s1b20", "loads": "f12+300,i40+51",
                                   "dpr": 150, "shown": True, "v": "sc:abc"})
         self.assertEqual(status, 200)
         self.assertEqual(len(lines), 1)
@@ -300,7 +301,9 @@ class FramesLine(unittest.TestCase):
         self.assertEqual(dict(fields(lines[0])), {"cause": "skip", "span_ms": "2004", "frames": "98", "late": "11", "worst_ms": "122",
                                                   "first_ms": "64", "press_ms": "231", "busy_ms": "410",
                                                   "script_ms": "150", "layout_ms": "220",
-                                                  "top": "renderTrackStage:track-stage.js", "size": "400x1040",
+                                                  "top": "renderTrackStage:track-stage.js",
+                                                  "long": "310+140r2s0b88,-20+70r60s1b20", "loads": "f12+300,i40+51",
+                                                  "size": "400x1040",
                                                   "dpr": "150", "shown": "true", "up_s": "7", "v": "sc:abc"})
 
     def test_a_hidden_window_a_browser_without_long_frames_and_garbage(self):
@@ -316,6 +319,18 @@ class FramesLine(unittest.TestCase):
         values = dict(fields(lines[0]))
         self.assertEqual((values["size"], values["top"], values["late"]), ("-", "a_b_c", "-"))
         self.assertNotIn("\n", lines[0])
+
+    def test_long_frames_and_loads_are_listed_or_left_out(self):
+        # #587: when in the 2 s each long frame came, and what the page loaded meanwhile
+        values = dict(fields(post({"kind": "frames", "cause": "skip", "long": "", "loads": ""})[1][0]))
+        self.assertEqual((values["long"], values["loads"]), ("none", "none"), "looked and found none")
+        values = dict(fields(post({"kind": "frames", "cause": "skip"})[1][0]))
+        self.assertEqual((values["long"], values["loads"]), ("-", "-"), "a browser that cannot tell")
+        for long, loads in (("310+140 r2", "f 1+2"), ("1+2r3s4b5", "x1+2"), (",".join(["1+2r3s4b5"] * 5), "f1+2,"),
+                            (5, ["f1+2"])):
+            values = dict(fields(post({"kind": "frames", "cause": "skip", "long": long, "loads": loads})[1][0]))
+            self.assertEqual(values["loads"], "-", loads)
+            self.assertEqual(values["long"], "1+2r3s4b5" if long == "1+2r3s4b5" else "-", long)
 
 
 class WorkerJoin(unittest.TestCase):

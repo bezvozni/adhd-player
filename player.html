@@ -1628,7 +1628,7 @@ function nameTrack(){
 // longest script by name. A hidden window draws no frames: its record says so. Only a change of the track on show
 // counts (the key flipTrack uses, kept by the window across page swaps): a swap in place or an undo of a skip that
 // never reached the screen draws no new track.
-const CHANGE_WATCH_MS=2000, LATE_FRAME_MS=25;
+const CHANGE_WATCH_MS=2000, LATE_FRAME_MS=25, LONG_FRAME_MS=50, NAMED_LONG=4, NAMED_LOADS=8;
 // A page swapped in place starts with 'other': only a page that has shown no track yet starts with 'first'.
 let changeWatch=null, changeCause=globalThis.adhdWatchedTrack===undefined?'first':'other', changePressAt=null;
 function watchChangeFrames(){
@@ -1639,13 +1639,21 @@ function watchChangeFrames(){
   if(changeWatch) finishChangeFrames();   // a change during the last one's watch ends that watch
   if(!key||GUEST||PREVIEW||!LIVE.alive()||typeof requestAnimationFrame!=='function') return;
   const t0=performance.now();
-  const w={t0,last:t0,frames:0,late:0,worst:0,first:null,press:null,at,cause,v:cur?.videoId||'',loafs:[],observer:null,timer:null};
+  const w={t0,last:t0,frames:0,late:0,worst:0,first:null,press:null,at,cause,v:cur?.videoId||'',loafs:[],observer:null,
+    loads:[],loadObserver:null,timer:null};
   try{
     if(PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')){
       w.observer=new PerformanceObserver(list=>{ for(const e of list.getEntries()) w.loafs.push(e) });
       w.observer.observe({type:'long-animation-frame',buffered:true});
     }
   }catch{ w.observer=null }
+  // What the page loaded meanwhile (#587): the frames and pictures of the new track, to set beside its long frames.
+  try{
+    if(PerformanceObserver.supportedEntryTypes?.includes('resource')){
+      w.loadObserver=new PerformanceObserver(list=>{ for(const e of list.getEntries()) w.loads.push(e) });
+      w.loadObserver.observe({type:'resource'});
+    }
+  }catch{ w.loadObserver=null }
   const frame=()=>{
     if(changeWatch!==w) return;
     const now=performance.now();
@@ -1664,24 +1672,31 @@ function finishChangeFrames(){
   const w=changeWatch; if(!w) return;
   changeWatch=null; clearTimeout(w.timer);
   try{ for(const e of w.observer?.takeRecords?.()||[]) w.loafs.push(e); w.observer?.disconnect() }catch{}
+  try{ for(const e of w.loadObserver?.takeRecords?.()||[]) w.loads.push(e); w.loadObserver?.disconnect() }catch{}
   if(!LIVE.alive()) return;   // replaced meanwhile: this change goes without a record (the new page sees no change)
   // Each Long Animation Frame counts only inside the watch, from the change to its last frame.
   const stop=w.first===null?performance.now():Math.max(w.last,w.t0), inside=(a,b)=>Math.max(0,Math.min(b,stop)-Math.max(a,w.t0));
   let busy=0, script=0, layout=0, top=null;
+  const round=x=>Number.isFinite(x)?Math.round(x):null, long=[];
   for(const e of w.loafs){
     const end=e.startTime+e.duration, render=e.renderStart||end;
     if(end<w.t0||e.startTime>stop) continue;
     busy+=inside(e.startTime,end); layout+=inside(render,end);
+    // #587: when the long frame came after the change, its rendering part, its scripts and its blocking time
+    if(e.duration>=LONG_FRAME_MS&&long.length<NAMED_LONG)
+      long.push(`${round(e.startTime-w.t0)}+${round(e.duration)}r${round(end-render)}s${(e.scripts||[]).length}b${round(e.blockingDuration||0)}`);
     for(const s of e.scripts||[]){
       const ms=inside(s.startTime,s.startTime+s.duration); script+=ms;
       if(ms>0&&(!top||ms>top.ms)) top={s,ms};   // the longest inside the watch, not a script from before the change
     }
   }
   const name=top?`${top.s.sourceFunctionName||top.s.invoker||'?'}:${String(top.s.sourceURL||'').split('/').pop().split('?')[0]}`:null;
-  const round=x=>Number.isFinite(x)?Math.round(x):null;
+  const loads=w.loads.filter(e=>e.startTime>=w.t0&&e.startTime<=stop&&(e.initiatorType==='iframe'||e.initiatorType==='img'))
+    .slice(0,NAMED_LOADS).map(e=>`${e.initiatorType==='iframe'?'f':'i'}${round(e.startTime-w.t0)}+${round(e.duration)}`);
   navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'frames',cause:w.cause,span_ms:round(stop-w.t0),frames:w.frames,late:w.late,
     worst_ms:round(w.worst),first_ms:round(w.first),press_ms:round(w.press),busy_ms:w.observer?round(busy):null,
     script_ms:w.observer?round(script):null,layout_ms:w.observer?round(layout):null,top:name,
+    long:w.observer?long.join(','):null,loads:w.loadObserver?loads.join(','):null,
     size:`${Math.round(globalThis.innerWidth||0)}x${Math.round(globalThis.innerHeight||0)}`,dpr:round((globalThis.devicePixelRatio||1)*100),
     shown:document.visibilityState==='visible',v:w.v}));
 }
