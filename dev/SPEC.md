@@ -491,9 +491,14 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
 - Only measured tracks are offered (#567, the owner, 2027-01-01): an exploration answer's options, kept tracks
   included, leave out every track whose whole-track sound (`audio_features` CLAP vector) the picks do not know yet, so
   the sound-based picks (#507, #528, #570) work on every option. Nothing is deleted: a track is offered once the
-  backfill has measured it. While fewer measured tracks are playable than one answer's reserve and its
+  backfill has measured it. While fewer measured new options are playable than one answer's reserve and its
   `SPARE_OPTIONS`, every track is offered as before, and a broken sound record changes nothing (`_measured_only`,
-  `MEASURED_ONLY`; `test_measured_only.py`).
+  `MEASURED_ONLY`; `test_measured_only.py`). Only new options count: the backfill measures played tracks first, and
+  measured kept tracks alone would leave an answer of replays. While the rule applies, Drive is not asked for
+  unmeasured recordings either (a download does not measure them), and the backfill's "last options first" list
+  holds measured tracks only, so it measures in its base order. Right after a worker start the vectors are still
+  being read into memory, so the first answers may offer every track. Known songs count as measured tracks like any
+  other; they still go after the others (#447).
 - Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again
   (`_blocked`), yet a repeat of a kept track was kept 66% of the time against 44% for a first play. So a third of an
   exploration answer's options, rounded up (`FAVOURITE_SHARE`: 2 of the usual 4), are tracks the listener held through

@@ -39,8 +39,9 @@ class MeasuredOnlyTests(unittest.TestCase):
     def tracks(prefix, count):
         return [{'videoId': f'{prefix}{i:03d}'} for i in range(count)]
 
-    def only(self, options, favourites=(), reserve=4):
-        options, favourites = player._measured_only(self.con, list(options), list(favourites), reserve)
+    def only(self, options, favourites=(), reserve=4, asks=()):
+        options, favourites, self.asks = player._measured_only(self.con, list(options), list(favourites), reserve,
+                                                               list(asks))
         return [t['videoId'] for t in options], [t['videoId'] for t in favourites]
 
     def test_unmeasured_tracks_are_left_out_while_enough_measured_ones_are_playable(self):
@@ -58,11 +59,24 @@ class MeasuredOnlyTests(unittest.TestCase):
         every = [t['videoId'] for t in unmeasured + measured]
         self.assertEqual(self.only(unmeasured + measured), (every, []))
 
-    def test_kept_tracks_count_toward_enough(self):
-        measured, kept = self.tracks('meas', 11), self.tracks('keptM', 1)
+    def test_only_new_options_count_toward_enough(self):
+        # Review of #567: the backfill measures played tracks first, so measured kept tracks alone would pass and
+        # leave an answer of replays, undoing the share of new tracks (#490, #553).
+        measured, kept = self.tracks('meas', player.SPARE_OPTIONS + 4 - 1), self.tracks('keptM', 12)
         self.measure(*(t['videoId'] for t in measured + kept))
         options, favourites = self.only(measured + self.tracks('unms', 3), kept)
-        self.assertEqual((len(options), favourites), (11, ['keptM000']))
+        self.assertEqual((len(options), len(favourites)), (len(measured) + 3, 12), 'nothing left out')
+        options, favourites = self.only(self.tracks('unms', 60), kept)
+        self.assertEqual((len(options), len(favourites)), (60, 12))
+
+    def test_drive_asks_for_unmeasured_recordings_are_dropped_with_them(self):
+        # A download does not measure a track: an unmeasured one would only take a place in the cache.
+        measured = self.tracks('meas', 12)
+        self.measure(*(t['videoId'] for t in measured), 'askMeas1')
+        self.only(measured, asks=['askUnms1', 'askMeas1'])
+        self.assertEqual(self.asks, ['askMeas1'])
+        self.only(measured[:5], asks=['askUnms1', 'askMeas1'])
+        self.assertEqual(self.asks, ['askUnms1', 'askMeas1'], 'too few measured: asks as before')
 
     def test_without_the_sound_table_or_with_a_broken_record_nothing_changes(self):
         every = self.tracks('unms', 30)
