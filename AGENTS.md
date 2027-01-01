@@ -505,6 +505,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not
   started in the last 3 days (`player._favourite_rows`), because a track heard through is otherwise never offered again.
   The spares keep that share too (#553), so a skim past the options probes new sound instead of replaying.
+  The picks also follow the listener's whole record of kept and skipped sound (#570, `retention.taste`), because a
+  skimming session is nearly all skips; a volume raise counts as kept (the owner, 2027-01-01).
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline

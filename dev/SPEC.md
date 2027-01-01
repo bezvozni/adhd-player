@@ -260,6 +260,21 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   ```
   player: video screen= ended= frame= at_s= made_ms= ready_ms= playing_ms= end_ms= lines= up_s= v=
   ```
+- Every change of track leaves a line of how the listener's own window drew it (issue #569; `test_start_timing.py`
+  `FramesLine`, `test_player.cjs` `testChangeOfTrackSendsItsFrames`): `cause` (`skip`, `end`, `first`, `restore` for
+  a skip taken back, `other`); over the 2 s after the new track came on show (`span_ms`, shorter when the next change
+  came first), `frames` drawn and the `late` ones (over 25 ms after the one before), the `worst_ms` gap, `first_ms` to
+  the first frame after the change and `press_ms` from the skip key's press to it, the main thread's time in Long
+  Animation Frames (frames over 50 ms, `busy_ms`) with its `script_ms` (scripts of 5 ms or more) and `layout_ms`
+  (rendering: rAF callbacks, style, layout and paint) and the longest script (`top`), the window's `size` in CSS
+  pixels, its pixel density `dpr` (x100) and whether it was `shown`. Only a change of the track on show counts: a page
+  swapped in place, or an undo of a skip that never reached the screen, sends none. These are main-thread frames:
+  animations the compositor runs alone (the page flip, the queue's slide) can drop frames they do not see. The CI
+  checks measure the test browser; these lines are the owner's window: `grep -h 'player: frames ' worker.log*`.
+
+  ```
+  player: frames cause= span_ms= frames= late= worst_ms= first_ms= press_ms= busy_ms= script_ms= layout_ms= top= size= dpr= shown= up_s= v=
+  ```
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
   unloaded stream (`test_player.cjs`).
@@ -502,6 +517,17 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   (`retention.sound_archive`: keyed chunks of 500 on its own read-only connection, again every 6 hours as the
   backfill adds, while `sound_known` brings the walk's new ids sooner; half precision, about 1.3 KB a track in memory); without a session, a measured sound or a readable record the
   asks are the walk's, as before (`test_sound_selection.py`).
+- The listener's whole record steers too (#570, `retention.taste`): a candidate scores by how much closer its 5
+  nearest kept tracks sound than its 5 nearest skipped ones (the latest 1000 of each, by their latest verdict; a track
+  whose volume the listener raised counts as kept, never as skipped; a track is never compared with itself; both sides
+  cut to the same size, newest kept), taken from the median of the candidates' own scores, over `TASTE_SCALE` and
+  clipped to -1..1, once 20 measured kept and 20 skipped tracks exist. The equal sides and the median keep a measured
+  track from being favoured or held back just for being measured. It adds `TASTE_WEIGHT` (0.25) times that to
+  the source score, shows as `bet_components.taste` and `bet_contributions.taste`, and says «похоже на то, что ты
+  дослушивал» or «…пропускал» in `why_pick`; the Drive asks add it to the session's pull in the same proportion, so a
+  skim that keeps nothing still fetches what the listener kept before. While skimming, the session is nearly all
+  skips and taught the picks only what to avoid; on the live plays since the skim began (Dec 31 19:00 UTC, 246 first
+  plays) the top quarter by this score was kept 19% of the time and the bottom one 5% (`test_taste.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy

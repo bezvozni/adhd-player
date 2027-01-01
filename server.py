@@ -557,10 +557,12 @@ def post_start_timing(h, body):
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
     now, up = time.time(), time.monotonic() - WORKER_STARTED   # WORKER_STARTED is monotonic (#89)
     # A stall of a track that had sounded (issue #371) comes the same way, with kind 'stall'.
-    # A skip key command the page got (issue #445) too, with kind 'key', and a video of the track card (#497), 'video'.
+    # A skip key command the page got (issue #445) too, with kind 'key', and a video of the track card (#497), 'video',
+    # and how the window drew a change of track (#569), 'frames'.
     kind = body.get("kind") if isinstance(body, dict) else None
     line = (start_timing.stall(body, up) if kind == "stall" else start_timing.key(body, up) if kind == "key"
-            else start_timing.video(body, up) if kind == "video" else start_timing.record(body, now, up))
+            else start_timing.video(body, up) if kind == "video" else start_timing.frames(body, up) if kind == "frames"
+            else start_timing.record(body, now, up))
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)

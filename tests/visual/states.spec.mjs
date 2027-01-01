@@ -182,6 +182,12 @@ test.describe('sound', () => {
     // The worker logs the silence before this start too, not only before the first one (issue #287).
     await expect.poll(() => standin.timings.at(-1)?.v, { message: 'the page sent the record of the silence' }).toBe('basalt');
     expect(standin.timings.map((record) => [record.cause, record.ended, record.v])).toEqual([['first', 'playing', 'amber'], ['alt_x', 'playing', 'basalt']]);
+    // How the window drew the change (#569): one frames record 2 s after it, with Long Animation Frames in Chromium.
+    await expect.poll(() => standin.otherRecords.find((r) => r.kind === 'frames' && r.v === 'basalt'),
+      { message: 'the page sent the frames record of the change', timeout: 8000 }).toBeTruthy();
+    const drawn = standin.otherRecords.find((r) => r.kind === 'frames' && r.v === 'basalt');
+    expect([drawn.cause, drawn.shown, drawn.frames > 20, Number.isFinite(drawn.first_ms), Number.isFinite(drawn.busy_ms),
+      /^\d+x\d+$/.test(drawn.size)]).toEqual(['skip', true, true, true, true, true]);
     await player.untilDrawn();
     await player.check('after-a-skip', { hold: 42 });
   });

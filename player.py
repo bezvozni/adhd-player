@@ -274,6 +274,7 @@ COLD_PREFETCH = 6         # other uncached recordings asked per answer while Dri
 SOUND_ARCHIVE_POOL = 5000   # uncached measured recordings whose sound is weighed per answer (#528): about 10 MB of math
 SOUND_ASK_MIN = 0.02        # smaller pulls do not move a recording ahead of the walk's usual asks
 SOUND_USUAL_ASKS = 2        # of the COLD_PREFETCH places, these stay with the walk's usual asks, to keep exploring
+TASTE_PULL = retention.TASTE_WEIGHT / retention.SOUND_WEIGHT   # the Drive asks weigh taste against the session as picks do
 SOUND_ASK_LOOK = 24         # most alike recordings checked for a Drive registration, under the lock, per answer
 
 
@@ -315,15 +316,17 @@ def _sound_first(con, cold, rows, cached, current, exclude=()):
     usual asks (cold) of unknown or neutral sound; the usual asks that sound like what was left quickly go last.
     retention.sound_pull weighs each play of the session by its reward, which grows with every second the listener
     held it, here taken from the session's recency-weighted mean: while the listener skims every play is a skip, and
-    plain rewards would only push away. Vectors come from memory (retention.sound_known, sound_archive); without a
-    session, a measured sound or a readable record the asks are the walk's, as before. exclude: already asked (kept
-    tracks), never asked twice."""
+    plain rewards would only push away. The listener's whole record adds its taste (#570, retention.taste: nearer to
+    what they kept than to what they skipped), so a skim that keeps nothing still fetches what they liked before.
+    Vectors come from memory (retention.sound_known, sound_archive); without a session or a record, a measured sound
+    or a readable record the asks are the walk's, as before. exclude: already asked (kept tracks), never asked twice."""
     try:
         with music._lock:
             session = retention.session_plays(con)
-            if not session:
+            kept, skipped = retention.taste_record(con)
+            if not session and len(kept) < retention.TASTE_MIN_KEPT:
                 return cold
-            heard_vectors, reference = retention.sound_known(con, cold + [vid for vid, _ in session])
+            heard_vectors, reference = retention.sound_known(con, cold + [vid for vid, _ in session] + kept + skipped)
             archive = retention.sound_archive(con)
         vectors = {**archive, **heard_vectors}
         heard = [(vid, reward) for vid, reward in session if vid in vectors]
@@ -338,6 +341,8 @@ def _sound_first(con, cold, rows, cached, current, exclude=()):
             others = random.Random(current).sample(others, SOUND_ARCHIVE_POOL)
         candidates = [vid for vid in cold if vid in vectors] + others
         pull = retention.sound_pull([(vid, reward - mean) for vid, reward in heard], vectors, candidates, reference)
+        liking = retention.taste(kept, skipped, vectors, candidates)   # the whole record's taste (#570)
+        pull = {vid: pull.get(vid, 0.0) + TASTE_PULL * liking.get(vid, 0.0) for vid in set(pull) | set(liking)}
     except Exception as e:
         retention._log_once('sound-cold', "selection: sound unreadable, Drive is asked in the walk's order "
                                           f"({type(e).__name__})")
