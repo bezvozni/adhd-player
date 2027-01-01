@@ -448,9 +448,9 @@ def taste_sets(con, y=None):
         if not AUDIO:  # only Alt+C 👍 tracks stay taste tracks (The owner 2026-10-24); none is listened to now
             likes = {r[0] for r in con.execute("select videoId from liked")}
             dis = set()
-        # a 👍 on Spotify / SoundCloud enters the sound taste under the id of its YouTube twin (tracks.yt_twin: the
-        # exact recording that passed local_audio's identity check), so it meets a fingerprint made of that twin; a
-        # track with no twin has no fingerprint to meet and stays out. Only ids are mapped here: with AUDIO off
+        # a 👍 on Spotify / SoundCloud / TikTok enters the sound taste under the id of its YouTube twin (tracks.yt_twin,
+        # stored by the source's own check or by local_audio; older rows may not be exact), so it meets a fingerprint
+        # made of that twin; a track with no twin has no fingerprint to meet and stays out. Only ids are mapped here: with AUDIO off
         # nothing is listened to (see AUDIO above), and which audio plays is local_audio's rule (dev/SPEC.md 8.1)
         twin = dict(con.execute("select videoId, yt_twin from tracks where videoId like '%:%' and yt_twin is not null"))
         likes = {twin.get(v, v) for v in likes if ":" not in v or v in twin}
