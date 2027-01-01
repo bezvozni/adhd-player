@@ -167,6 +167,7 @@ async function run(media, seed) {
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
       // The commands since the last look, in order (several can come within one look).
       for (const c of window.__cmds.splice(0)) {
+        if (c.undo) { skip = null; continue }
         // The page takes a kept press only once the track it waited for has sounded (its 'playing'), within a few ms
         // and so often between two looks: that moment closes the skip before it, on that track, and the kept skip opens.
         if (c.kept && skip) {
@@ -215,7 +216,13 @@ async function run(media, seed) {
     // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
     const undo = restoreAltx;
     // A skim's release may take back a step that started after it was pressed (#544): no undo of a press.
-    restoreAltx = function () { window.__guard.push({ k: altxGesture?.skim ? 'skim-undo' : 'undo', t: performance.now() }); return undo.apply(this, arguments) };
+    restoreAltx = function () {
+      const skimmed = !!altxGesture?.skim;
+      window.__guard.push({ k: skimmed ? 'skim-undo' : 'undo', t: performance.now() });
+      // The step taken back will never sound: its skip is no longer awaited (the track left plays on, or comes back).
+      if (skimmed) window.__cmds.push({ t: performance.now(), undo: true });
+      return undo.apply(this, arguments);
+    };
     const step = skimStep;
     skimStep = function () { if (skim) window.__guard.push({ k: 'skim-step', t: performance.now() }); return step.apply(this, arguments) };
   });
