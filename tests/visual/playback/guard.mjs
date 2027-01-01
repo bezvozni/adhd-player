@@ -3,7 +3,8 @@
 // worker that is as slow as the owner's busy one: one connection per request (Connection: close, as the worker's
 // HTTP/1.0), /api/next 8-25 s, /api/event 7-13 s, /api/stats 3-5 s, audio sent slowly after a first-byte delay, and
 // Range answers capped at 1 MiB. The audio is synthetic Opus made with ffmpeg. Random skips (the skip key's `altx`, as
-// keys.py sends it), quick bursts of skips (once a run four presses a second apart, #441)
+// keys.py sends it), quick bursts of skips (once a run four presses a second apart, #441), a hold of the skip key
+// that skims (once a run, #544: skimstart, 7 s, skimstop)
 // and natural track ends, for MINUTES minutes per seed. It measures from inside the page, every 50 ms, the time from
 // each skip to the next track sounding, every silence after the first start and every stall of the playing track,
 // and fails when playback breaks:
@@ -12,6 +13,8 @@
 //     sounds;
 //   - the first track sounds more than 3 s after the worker first named it;
 //   - a press ends in no skip, as when one came while a skip still waited for its track (#479);
+//   - a 7 s hold skims fewer than two tracks, or the track changes after its release (each step is a skip, held
+//     to the same limits);
 //   - a press through the exe's key window (#540: keys.py -> the exe -> a web message, no worker) to a held track:
 //     its next track's sound starts over 50 ms after the press;
 //     the new card is on screen over 50 ms after the press for the middle press of the run, or over 250 ms for any;
@@ -164,6 +167,7 @@ async function run(media, seed) {
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
       // The commands since the last look, in order (several can come within one look).
       for (const c of window.__cmds.splice(0)) {
+        if (c.undo) { skip = null; continue }
         // The page takes a kept press only once the track it waited for has sounded (its 'playing'), within a few ms
         // and so often between two looks: that moment closes the skip before it, on that track, and the kept skip opens.
         if (c.kept && skip) {
@@ -196,7 +200,8 @@ async function run(media, seed) {
       // The worker's late copy of a press the exe's window already handed over (#540) is no press of its own.
       if (c?.cmd === 'altx' && Number.isFinite(c.at) && KEY_TWINS.has(c.cmd + ':' + c.at)) return real.apply(this, arguments);
       if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
-      if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
+      // A hold's skimstart skips too (#544): its own skip, or, while a track waits to sound, that track.
+      if (c?.cmd === 'altx' || c?.cmd === 'next' || c?.cmd === 'skimstart') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
       window.__inCommand = true;
       try { return real.apply(this, arguments) } finally { window.__inCommand = false }
     };
@@ -204,18 +209,27 @@ async function run(media, seed) {
     const record = keyRecord;
     // A kept press skips later, outside any command: that skip is timed from when it is taken, as a skip of its own.
     keyRecord = function (c, did) {
-      window.__guard.push({ k: 'key', did, t: performance.now() });
+      if (!c?.skimStep) window.__guard.push({ k: 'key', did, t: performance.now() });   // a skim's step is no press (#544)
       if (did === 'skip' && !window.__inCommand) window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1, kept: true });
       return record.apply(this, arguments);
     };
     // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
     const undo = restoreAltx;
-    restoreAltx = function () { window.__guard.push({ k: 'undo', t: performance.now() }); return undo.apply(this, arguments) };
+    // A skim's release may take back a step that started after it was pressed (#544): no undo of a press.
+    restoreAltx = function () {
+      const skimmed = !!altxGesture?.skim;
+      window.__guard.push({ k: skimmed ? 'skim-undo' : 'undo', t: performance.now() });
+      // The step taken back will never sound: its skip is no longer awaited (the track left plays on, or comes back).
+      if (skimmed) window.__cmds.push({ t: performance.now(), undo: true });
+      return undo.apply(this, arguments);
+    };
+    const step = skimStep;
+    skimStep = function () { if (skim) window.__guard.push({ k: 'skim-step', t: performance.now() }); return step.apply(this, arguments) };
   });
   await page.evaluate(() => { const b = document.getElementById('startbtn'); if (b && !b.hidden) b.click() });
 
   const end = Date.now() + MINUTES * 60000, burstAt = Date.now() + 60000;
-  let presses = 0, burst = false;
+  let presses = 0, burst = false, hold = null;
   while (Date.now() < end) {
     await sleep(rand() < 0.15 ? between(500, 1500) : between(2000, 25000));
     // Once a run, four presses a second apart, as a listener leafing through: they used every option of the worker's
@@ -224,6 +238,17 @@ async function run(media, seed) {
     if (!burst && Date.now() > burstAt) {
       burst = true; await sleep(2000);
       for (let i = 0; i < 4; i++) { const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(1000) }
+      // Then the skip key held 7 s with the window open: keys.py sends skimstart 600 ms after the press (#545), and
+      // the page skims (#544). After the release the track that sounds stays.
+      await sleep(3000);
+      const held = Date.now() - 600;
+      await standin.press('skimstart', { at: held, got: Date.now() });
+      await sleep(6400);
+      await standin.press('skimstop', { at: Date.now(), got: Date.now() });
+      await sleep(300);
+      const kept = await page.evaluate(() => cur?.videoId);
+      await sleep(3000);
+      hold = { kept: (await page.evaluate(() => cur?.videoId)) === kept };
       continue;
     }
     if (rand() >= 0.7) continue;
@@ -302,6 +327,12 @@ async function run(media, seed) {
   else if (firstNamed !== null && origin + first.t - firstNamed > LIMITS.firstAfterNamedMs)
     failures.push(`the first track sounded ${Math.round(origin + first.t - firstNamed)} ms after the worker named it`);
   for (const e of of('undo')) failures.push('a skip was undone, although no two presses came within 200 ms');
+  // The hold (#544): its steps are skips measured above; here only that it skimmed, and stayed after the release.
+  if (!hold) failures.push('the run never held the skip key');
+  else {
+    if (of('skim-step').length < 2) failures.push(`a 7 s hold of the skip key skimmed ${of('skim-step').length} tracks`);
+    if (!hold.kept) failures.push('the track changed after the hold of the skip key was released');
+  }
   // A press kept while a skip waits for its track (did 'later') skips once that track sounds, with a 'skip' line of its
   // own; one that comes before any track is named ('empty') has nothing to skip. Any other press was lost (#479).
   const did = (d) => of('key').filter((e) => e.did === d).length;
@@ -324,7 +355,7 @@ async function run(media, seed) {
   // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
   const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
   const q = (p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null;
-  return { presses, ends: ends.map((r) => r.silence_ms), skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
+  return { presses, skimmed: of('skim-step').length, ends: ends.map((r) => r.silence_ms), skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
     beforeFirstSound: skips.filter((s) => s.early).length,
     window: measured.map((w) => `${w.shownMs}/${w.soundMs}`).join(' '),
     skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures,

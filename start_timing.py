@@ -56,9 +56,12 @@ VIDEO_LINE = ("screen", "ended", "frame", "at_s", "made_ms", "ready_ms", "playin
 # 'paused' (ignored: the emergency pause) or 'empty' (ignored: no track). 'waiting' (ignored while a skip waited) comes
 # only from a page before #479. 'twin' (ignored: the exe's key window had already handed the page this press, #540):
 # its to_worker_ms is how long the worker kept a press the page no longer waited for.
+# The held skip key (#544) leaves lines with cmd 'skimstart' and 'skimstop': 'skim' (the window shows: it skims, each
+# step a skip with no line of its own), 'pause' (the window hidden or the music paused: it paused or resumed), 'stop'
+# (every skimstop but a twin), 'empty' or 'twin'; a hold already over when its start came leaves 'skip'.
 # via: how the page got it, 'window' (the exe's key window, no worker) or 'worker' (the long poll); press_ms: from the
 # key press to the page (at, page), whichever way it came.
-KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty", "twin")
+KEY_DID = ("skip", "restore", "later", "waiting", "paused", "empty", "twin", "skim", "pause", "stop")
 KEY_VIA = ("window", "worker")
 KEY_LINE = ("cmd", "did", "via", "press_ms", "to_worker_ms", "to_page_ms", "gap_ms", "up_s", "v")
 

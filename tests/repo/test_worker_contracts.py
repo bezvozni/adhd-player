@@ -192,6 +192,9 @@ SEND_READERS = [
 # have no sender in the player today; tests send four of them, and the page keeps them until an issue removes them.
 COMMANDS = {
     "altx": "keys.py: a tap on the skip key; a second tap within 200 ms restores the previous track (the page)",
+    "skimstart": "keys.py through page_bus (#545): the skip key held 600 ms; the page skims while its window shows, "
+                 "else pauses or resumes (#544)",
+    "skimstop": "keys.py through page_bus (#545): the end of that press; the page stays on the track that sounds",
     "volup": "keys.py: a tap on the volume key, which the volume owner takes (OWNER_COMMANDS); the page raises when "
              "no owner runs, and when the owner hands the tap on while the page leads (volume/owner.py)",
     "pausetoggle": "keys.py: the skip key held 600 ms, for a worker older than #545; the worker (page_bus.send_held) "
@@ -212,7 +215,7 @@ COMMAND_SENDERS = {
 }
 # The held skip key's commands (#545), page_bus.HELD. server.post_cmd hands them to page_bus.send_held, which passes
 # them only to a page whose poll says it can skim (#544) and sends any other page pausetoggle in place of skimstart,
-# so a page need not accept them. A page that says skim= must: COMMANDS lists them once player.html does.
+# so a page need not accept them. A page that says skim= must: COMMANDS lists them (player.html, #544).
 HELD_COMMANDS = {
     "skimstart": "the skip key held 600 ms: skim through tracks while the window shows, else pause or resume",
     "skimstop": "the end of that press: stay on the track that sounds",

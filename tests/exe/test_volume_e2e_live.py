@@ -398,15 +398,19 @@ class VolumeRules(unittest.TestCase):
     @start(windows=50)
     def test_e_a_windows_raise_while_paused_does_not_come_back_louder(self):
         level, heard = self.level(), self.heard()
-        pausing, _ = self.hold("RCTRL", 0.9)             # a held skip key pauses (SKIP_HOLD_MS is 600; the page cannot skim yet, #545)
-        self.assertTrue(live.wait_until(lambda: not self.page.playing().get("audio"), 3), "the hold did not pause. "
+        # The pause the held skip key made before #544; the key now skims while the page shows, so the pause comes
+        # as the same command through the worker (POST /api/cmd, as keys.py posts it).
+        pausing = e2e.clock()
+        live.api("/api/cmd", {"cmd": "pausetoggle"})
+        self.assertTrue(live.wait_until(lambda: not self.page.playing().get("audio"), 3), "the pause did not pause. "
                         + self.why())
         self.by_hand(*e2e.ramp(50, 80))
         self.wait(SETTLE_S)
-        resuming, _ = self.hold("RCTRL", 0.9)
+        resuming = e2e.clock()
+        live.api("/api/cmd", {"cmd": "pausetoggle"})
         resumed = live.wait_until(lambda: self.page.playing().get("audio"), 5)
         self.silences.append((pausing, e2e.clock()))    # nothing is meant to sound here
-        self.assertTrue(resumed, "the hold did not resume. " + self.why())
+        self.assertTrue(resumed, "the resume did not resume. " + self.why())
         self.wait(3)
         ceiling = max(heard, level)
         segments = self.ear.segments(resuming)
