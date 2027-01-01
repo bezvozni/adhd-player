@@ -220,9 +220,14 @@ def sound_reference(con, now=None):
     seen = {}
     for _ in range(SOUND_REFERENCE_READS):
         start = rng.choice(_ID_CHARS) + rng.choice(_ID_CHARS)
-        for vid, blob in con.execute(
-                "select videoId, clap_whole from audio_features where videoId >= ? and recipe=? "
-                "and clap_whole is not null order by videoId limit 50", (start, SOUND_RECIPE)):
+        rows = con.execute(
+            "select videoId, clap_whole from audio_features where videoId >= ? and recipe=? "
+            "and clap_whole is not null order by videoId limit 50", (start, SOUND_RECIPE)).fetchall()
+        if len(rows) < 50:   # past the last id the window goes on from the first, so no start point reads nothing
+            rows += con.execute(
+                "select videoId, clap_whole from audio_features where videoId < ? and recipe=? "
+                "and clap_whole is not null order by videoId limit ?", (start, SOUND_RECIPE, 50 - len(rows))).fetchall()
+        for vid, blob in rows:
             seen[vid] = blob
     vectors = [v for v in (_unit(blob) for blob in seen.values()) if v is not None]
     mean = np.mean(np.stack(vectors), axis=0) if len(vectors) >= SOUND_REFERENCE_MIN else None

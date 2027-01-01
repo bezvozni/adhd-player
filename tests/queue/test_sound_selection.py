@@ -120,6 +120,14 @@ class SoundPickTests(unittest.TestCase):
     def pick(self, *ids):
         return retention.pick(self.con, self.cands(*ids), len(ids), sampling=False, mode='source_only')
 
+    def test_the_usual_sound_is_found_whatever_the_sampling_second(self):
+        # The sample starts at random points of the videoId order, seeded by the time. A start past the last id read
+        # nothing, so with a small archive about one second in seven found too few vectors and the picks had no
+        # sound (seen in CI); the window now goes on from the first id.
+        for second in range(200):
+            retention._sound_reference_memo.clear()
+            self.assertIsNotNone(retention.sound_reference(self.con, now=1800000000 + second), second)
+
     def test_the_session_sound_orders_tracks_the_sources_cannot_tell_apart(self):
         self.play('skipTrack01', -1.0, minutes_ago=4)
         self.play('keptTrack01', 1.0, minutes_ago=1)
