@@ -409,16 +409,31 @@ export function mount(host){
   // (the owner, 2027-01-01, #501), so bars compare with the session's best track, not only with each other. A pause of
   // STAKE_SESSION_GAP_MS without playback ends the session, as in the worker (retention.SOUND_GAP_S). A track without
   // a chance (an older worker, too few plays) brings back the bet for the whole chart, with a record of its own.
-  const STAKE_SESSION_GAP_MS=30*60*1000;
+  // The record lives in localStorage (where the page has it), so a new page version, a reload or a worker restart in
+  // the middle of listening keeps it; view.stakeRecord holds it while the page runs.
+  const STAKE_SESSION_GAP_MS=30*60*1000, STAKE_RECORD_STORE='adhd.stakeRecord', STAKE_RECORD_SAVE_MS=60*1000;
+  function loadStakeRecord(){
+    try{
+      const s=JSON.parse(globalThis.localStorage?.getItem(STAKE_RECORD_STORE)||'null');
+      const value=v=>Number.isFinite(v)?v:null;
+      return s&&typeof s==='object'&&Number.isFinite(s.at)?{keep:value(s.keep),bet:value(s.bet),at:s.at,track:null,played:null,saved:s.at}:null;
+    }catch(e){ return null }
+  }
+  function saveStakeRecord(kept){
+    try{ globalThis.localStorage?.setItem(STAKE_RECORD_STORE,JSON.stringify({keep:kept.keep,bet:kept.bet,at:kept.at})); kept.saved=kept.at }catch(e){}
+  }
+  // kind null only keeps the session alive (the list layout draws no chart).
   function stakeRecord(kind,stakes,current,played){
-    const now=Date.now(), record=view.stakeRecord;
-    if(!record||now-record.at>STAKE_SESSION_GAP_MS) view.stakeRecord={keep:null,bet:null,at:now,track:null,played:null};
-    const kept=view.stakeRecord;
+    const now=Date.now();
+    if(!view.stakeRecord) view.stakeRecord=loadStakeRecord();
+    let kept=view.stakeRecord, changed=false;
+    if(!kept||now-kept.at>STAKE_SESSION_GAP_MS){ kept=view.stakeRecord={keep:null,bet:null,at:now,track:null,played:null,saved:null}; changed=true }
     // The session goes on while a track plays: the clock moves or another track is current. A paused page does not
     // keep the record alive.
-    if(current&&(kept.track!==current.key||kept.played!==played)){ kept.at=now; kept.track=current.key; kept.played=played }
-    for(const stake of stakes) if(kept[kind]===null||stake>kept[kind]) kept[kind]=stake;
-    return kept[kind];
+    if(current&&(kept.track!==current||kept.played!==played)){ kept.at=now; kept.track=current; kept.played=played }
+    if(kind) for(const stake of stakes) if(kept[kind]===null||stake>kept[kind]){ kept[kind]=stake; changed=true }
+    if((kept.keep!==null||kept.bet!==null)&&(changed||kept.saved===null||kept.at-kept.saved>=STAKE_RECORD_SAVE_MS)) saveStakeRecord(kept);
+    return kind?kept[kind]:null;
   }
   const keepPercent=track=>Number.isFinite(track?.keep_chance)?Math.round(Math.max(0,Math.min(1,track.keep_chance))*100):null;
   const barText=track=>{const chance=keepPercent(track);return chance===null?stakeText(track.bet_score):chance+'%'};
@@ -432,7 +447,11 @@ export function mount(host){
     }
   }
   function updateChartProgress(){
-    if(!view.chartTimeline) return;
+    if(!view.chartTimeline){
+      const track=host.cur();
+      if(track) stakeRecord(null,[],'q:'+String(queueKey(track)),host.X()?.pos()||0);
+      return;
+    }
     const {left,right,baseline,scale,items}=view.chartTimeline;
     if(items[0]?.phase==='current'&&(!host.cur()||items[0].key!=='q:'+String(queueKey(host.cur())))) return;
     const played=chartPosition(items[0]);
@@ -460,7 +479,7 @@ export function mount(host){
     const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
     for(const item of items) item.stake=percent?item.keep:item.bet;
     const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-    const record=stakeRecord(percent?'keep':'bet',stakes,current,played);
+    const record=stakeRecord(percent?'keep':'bet',stakes,current?.key,played);
     const high=stakes.length?record:null, low=high===null?null:0;
     drawStakeAxis(left,right,baseline,low,high,percent);
     let lastLabel=Infinity;

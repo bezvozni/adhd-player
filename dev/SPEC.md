@@ -954,13 +954,14 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   began, so a bar compares with the session's best track (the owner, 2027-01-01, #501, refining #483's tallest bar on
   screen). A track the zoom pushed off the left edge or the finished current track never sets the record, but one
   set earlier stays. A pause of 30 minutes without playback ends the session, as in the worker
-  (`retention.SOUND_GAP_S`); a reload of the page starts a new one. Bar height = the chance that the listener keeps the track (`keep_chance`:
+  (`retention.SOUND_GAP_S`); the list layout's playback keeps it going too. The record is kept in localStorage, so a
+  new page version, a reload or a worker restart within the session keeps it. Bar height = the chance that the listener keeps the track (`keep_chance`:
   heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
   (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
   track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
   the same scale, with a record of its own; at the start of a session one or equal bars reach the top
   (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`, `testTimelineTopIsTheSessionRecord`,
-  `testBetGraphRescalesOnQueueGrowth`).
+  `testTimelineRecordOutlivesThePage`, `testBetGraphRescalesOnQueueGrowth`).
 - Track colours from a fixed palette of 8 muted colours, unique among visible tracks.
 
 ### 11.3 Playlist

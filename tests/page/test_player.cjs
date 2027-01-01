@@ -717,7 +717,7 @@ function volumeHarness(query='',{store=null,windows={volume:50,db:-12.04},oldWor
     return Promise.resolve(reply([]));
   };
   const localStorage={getItem:k=>storage.has(k)?storage.get(k):null, removeItem:k=>storage.delete(k),
-    setItem:(k,v)=>{ storage.set(k,String(v)); w.writes.push(JSON.parse(String(v))) }};
+    setItem:(k,v)=>{ storage.set(k,String(v)); if(k===VOLUME_KEY) w.writes.push(JSON.parse(String(v))) }};   // writes: the volume store's
   const page=gestureHarness(query,null,native?{fetch,localStorage,ADHD_NATIVE_VOLUME:true}:{fetch,localStorage});
   page.run('volumeApi=(path,body)=>savedApi(path,body)');   // the volume requests go to the stand-in above
   return Object.assign(page,{w,
@@ -2592,8 +2592,9 @@ async function testTimelineTopIsTheSessionRecord(){
   assert.equal(heights()[1],baseline);
   graph.run("clockNow+=60e3; position=13; q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
   assert.equal(top(),'80%');
-  // A paused page keeps nothing alive: after 30 minutes without playback a new session starts from the bars shown.
-  graph.run("clockNow+=31*60e3; render()");
+  // A paused page keeps nothing alive: the page still ticks every minute, but the clock stands, so after 30 minutes
+  // without playback a new session starts from the bars shown.
+  for(let minute=0;minute<31;minute++) graph.run('clockNow+=60e3; render()');
   assert.equal(top(),'35%','A new session starts from the tracks on screen');
   assert.equal(heights()[0],baseline);
   // Playback that goes on keeps the session, however long it lasts.
@@ -2602,6 +2603,37 @@ async function testTimelineTopIsTheSessionRecord(){
   graph.run("q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
   assert.equal(top(),'60%','Forty minutes of playback are one session');
   assert.equal(graph.run('chartTimeline.baseline'),baseline,'The chart keeps its height');
+}
+
+// #501: the session's record outlives the page: a new page version, a reload or a worker restart in the middle of
+// listening (a new page reads it from localStorage), unless the pause was longer than the session's gap.
+async function testTimelineRecordOutlivesThePage(){
+  const storage=new Map();
+  const localStorage={getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
+  const open=async clock=>{
+    const page=gestureHarness('',null,{localStorage}); await page.start();
+    page.run(`var clockNow=${clock}; Date.now=()=>clockNow; var position=10; X.pos=()=>position;
+      selection={selection_trust:70,selection_depth:3,selection_metrics:{}};`);
+    return page;
+  };
+  // The pages start on the real clock, so the test's clock runs just after it.
+  const base=Date.now()+60e3;
+  const top=page=>page.dom.get('bet-max').textContent;
+  const first=await open(base);
+  first.run("cur.keep_chance=.75; q=[{...tracks[1],bet_score:.6,keep_chance:.3}]; render()");
+  assert.equal(top(first),'75%');
+  const second=await open(base+5*60e3);
+  second.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
+  assert.equal(top(second),'75%','A new page five minutes later keeps the session record');
+  const later=await open(base+45*60e3);
+  later.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
+  assert.equal(top(later),'30%','After a longer pause a new page starts a new session');
+  // In the list layout (a tall, narrow window) playback still keeps the session alive.
+  const listed=await open(base+200*60e3);
+  listed.run("cur.keep_chance=.7; q=[{...tracks[1],bet_score:.6,keep_chance:.3}]; render(); chartTimeline=null");
+  for(let minute=0;minute<40;minute++) listed.run(`clockNow+=60e3; position=20+${minute}; updateChartProgress()`);
+  listed.run("cur.keep_chance=.3; render()");
+  assert.equal(top(listed),'70%','Listening in the list layout is still the same session');
 }
 
 async function testBetGraphRescalesOnQueueGrowth(){
@@ -4507,6 +4539,7 @@ return vm.runInContext('pendingRefill',context);
   await testDurationTimelineAndNaturalHandoff();
   await testBarsShowTheChanceToKeepATrack();
   await testTimelineTopIsTheSessionRecord();
+  await testTimelineRecordOutlivesThePage();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
