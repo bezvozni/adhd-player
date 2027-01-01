@@ -236,6 +236,15 @@ class SoundPickTests(unittest.TestCase):
         self.assertEqual(asked[:4], [vid for vid in asked if vid.startswith('alike')][:4])
         self.assertEqual(asked[4:], ['freshTrack1', 'freshTrack2'], 'so Drive keeps bringing new sounds too')
 
+    def test_a_lone_skip_fetches_what_sounds_least_like_it(self):
+        self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
+                         ('unlikeSkip1', retention.SOUND_RECIPE, blob(vec(0, 2, 3, 4, 5, 6, 7))))
+        self.on_drive('unlikeSkip1')
+        self.play('skipTrack01', -0.8, 1)
+        asked = self.sound_first(['freshTrack1'], ['likeSkip001', 'unlikeSkip1'])
+        self.assertEqual(asked[0], 'unlikeSkip1', 'one skip already steers')
+        self.assertNotIn('likeSkip001', asked)
+
     def test_kept_tracks_keep_pulling_when_the_session_goes_well(self):
         # Review of #528: centred on their mean, two kept plays pulled nothing at all.
         self.play('otherSound2', 1.0, 3)

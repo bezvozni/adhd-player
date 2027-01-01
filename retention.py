@@ -312,14 +312,14 @@ SOUND_ARCHIVE_S = 6 * 3600   # the whole measured archive is read into memory ag
                              # the walk's new ids reach memory sooner through sound_known). A pass read 23k vectors
                              # at about 4 ms each over a network mount of the owner's database, 2027-01-01
 SOUND_ARCHIVE_CHUNK = 500    # vectors per read of that scan, in videoId order, so no read holds the database long
-SOUND_ARCHIVE_PAUSE_S = 0.05  # rest between two reads of the scan: the worker's own reads come first
+SOUND_ARCHIVE_PAUSE_S = 0.05  # least rest between two reads of the scan, which also rests as long as each read took
 
 
 def sound_archive(con, now=None):
     """{videoId: vector} of every measured track known in memory (#528): the Drive asks choose from the whole archive
     by sound, not only from the few recordings a walk happens to name. A background thread reads all of audio_features
     once and again after SOUND_ARCHIVE_S (6 hours), in keyed chunks on a read-only connection of its own, into the
-    same memory as sound_known (half precision: about 1 KB a track). The caller gets a copy of what is known so far; a database in
+    same memory as sound_known (half precision: about 1.3 KB a track). The caller gets a copy of what is known so far; a database in
     memory, or SOUND_ASYNC off, is read at once."""
     path = _database(con)
     if not path or not SOUND_ASYNC:
@@ -360,6 +360,7 @@ def _sound_scan(path):
         con.execute('pragma query_only = 1')
         after = ''
         while True:
+            began = time.monotonic()
             rows = con.execute("select videoId, clap_whole from audio_features where videoId > ? and recipe=? "
                                "and clap_whole is not null order by videoId limit ?",
                                (after, SOUND_RECIPE, SOUND_ARCHIVE_CHUNK)).fetchall()
@@ -372,7 +373,7 @@ def _sound_scan(path):
                 known['vectors'].update(found)
                 for vid in found:
                     known['absent'].pop(vid, None)
-            time.sleep(SOUND_ARCHIVE_PAUSE_S)
+            time.sleep(max(SOUND_ARCHIVE_PAUSE_S, time.monotonic() - began))   # half the disk at most
     except Exception as e:
         _log_once('sound-archive', f"selection: sound archive unreadable, Drive asks go without it ({type(e).__name__})")
     finally:

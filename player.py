@@ -342,7 +342,7 @@ def _sound_first(con, cold, rows, cached, current, exclude=()):
         return cold
     toward = [vid for vid in sorted(candidates, key=lambda vid: -pull.get(vid, 0.0))
               if pull.get(vid, 0.0) > SOUND_ASK_MIN and vid not in exclude
-              and (vid in usual or not music.title_rules_fail(*titles.get(vid, ('', ''))))][:SOUND_ASK_LOOK]
+              and (vid in usual or not music.title_rules_fail(titles.get(vid, ('', ''))[0], titles.get(vid, ('', ''))[1] or ''))][:SOUND_ASK_LOOK]
     try:   # one that can never download would else hold a lead place for the whole session (review of #528)
         toward = _fetchable(con, toward, COLD_PREFETCH)
     except Exception as e:
