@@ -64,12 +64,17 @@ class World:
 
     def host(self):
         return helper.Host(old_gone=self.old_gone, take_lock=self.take_lock, packages=self.packages,
-                           start=self.start, ping=self.ping, stop=self.stop, log=self.lines.append)
+                           start=self.start, ping=self.ping, stop=self.stop, log=self.lines.append,
+                           locked=lambda: self.held())
 
     def old_gone(self):
         # U10: the old worker exits only once the helper beats, so the heartbeat and the mark are there by now.
         self.events.append(("old_gone", boot.heartbeat_age(self.root) is not None and (self.root / boot.LOCK).is_dir()))
         return self.old_goes
+
+    def held(self):
+        """Someone else holds the worker lock: a stand-in for desktop.is_locked."""
+        return self.locked or not self.lock_free
 
     def take_lock(self):
         self.events.append(("lock", self.lock_free))
@@ -460,12 +465,24 @@ class Transaction(Folder):
         self.assertEqual(waits, ["none"])   # the helper completed it while it held the lock
         self.assert_old()
 
-    def successor(self, world, sha=SHA):
-        """Another worker of this folder answers once the first child has ended (ensure-worker found one running,
-        or the child restarted itself)."""
-        ping = world.ping
-        other = {"ok": True, "root": str(self.root), "pid": 5000, "loaded_sha": sha[:7]}
-        world.ping = lambda: other if world.children and world.children[0].poll() == 0 else ping()
+    def successor(self, world, sha=SHA, answers_after=0, root=None):
+        """Another worker answers `answers_after` seconds after the first child has ended (ensure-worker found one
+        running, or the child restarted itself); until then it holds the worker lock, preparing its database."""
+        ping, held = world.ping, world.held
+        other = {"ok": True, "root": str(root or self.root), "pid": 5000, "loaded_sha": sha[:7]}
+
+        def ended_for():
+            child = world.children[0] if world.children else None
+            return None if child is None or child.poll() != 0 else self.clock() - child.born - child.exit_at
+        world.ping = lambda: other if (ended_for() or -1) >= answers_after else ping()
+        world.held = lambda: ended_for() is not None or held()
+
+    def test_a_worker_that_holds_the_lock_but_answers_minutes_later_is_left_running(self):
+        world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}])
+        self.successor(world, answers_after=300)
+        self.assertEqual(self.run_helper(world)["result"], "other")
+        self.assertEqual(len(world.children), 1)
+        self.assert_new()
 
     def test_another_worker_of_this_folder_is_left_running(self):
         world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}])
@@ -473,21 +490,48 @@ class Transaction(Folder):
         self.assertEqual(self.run_helper(world)["result"], "other")
         self.assert_new()
 
+    def test_a_restart_that_takes_the_lock_a_few_seconds_later_is_left_running(self):
+        # The child restarted itself: its helper installs packages, then starts a worker that takes the lock.
+        world = World(self, starts=[{"answer_at": 2, "exit_at": 5, "code": 0}])
+        child_ended = lambda: world.children and world.children[0].poll() == 0
+        world.held = lambda: bool(child_ended()) and self.clock() - world.children[0].born >= 5 + 10
+        self.assertEqual(self.run_helper(world)["result"], "other")
+        self.assert_new()
+
     def test_a_worker_that_ended_without_an_error_and_left_nobody_is_rolled_back(self):
         # ensure-worker ended at once (a false "another worker runs", or a bug of the new commit): silence otherwise.
         world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}, {"answer_at": 1}])
         result = self.run_helper(world)
+        self.assertGreaterEqual(world.children[1].born - world.children[0].born, 1 + helper.OTHER_WAIT)
         self.assertEqual((result["result"], result["reason"], result["started"]), ("rolled_back", "ended", True))
         self.assertIsNone(helper.read_quarantine(self.root))   # no crash was seen
         self.assertEqual(world.events[-1][2], OLD[:7])
         self.assert_old()
 
     def test_a_worker_of_another_folder_is_no_answer(self):
-        world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}])
-        self.successor(world)
-        world_ping = world.ping
-        world.ping = lambda: dict(world_ping() or {}, root=str(self.root.parent)) if world_ping() else None
-        self.assertEqual(self.run_helper(world)["reason"], "ended")
+        world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}, {"answer_at": 1}])
+        stranger = {"ok": True, "root": str(self.root.parent), "pid": 5000, "loaded_sha": SHA[:7]}
+        ping = world.ping
+        world.ping = lambda: ping() or stranger
+        result = self.run_helper(world)
+        self.assertEqual((result["reason"], result["started"]), ("ended", True))
+        self.assertEqual(len(world.children), 2)
+
+    def test_a_stranger_on_the_port_does_not_stop_a_start_when_the_lock_stays_held(self):
+        world = World(self, lock_free=False, starts=[{"answer_at": None}])
+        world.ping = lambda: {"ok": True, "root": str(self.root.parent), "pid": 5000, "loaded_sha": OLD[:7]}
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], len(world.children)), ("not_written", 1))
+        self.assertFalse(result["started"])   # the stranger's answer is not this folder's worker coming up
+
+    def test_a_stranger_on_the_port_does_not_stop_the_start_after_a_rollback(self):
+        world = World(self, starts=[{"answer_at": None, "exit_at": 2}])
+        stranger = {"ok": True, "root": str(self.root.parent), "pid": 5000, "loaded_sha": OLD[:7]}
+        real, calls = world.take_lock, []
+        world.take_lock = lambda: calls.append(1) or (real() if len(calls) == 1 else None)
+        world.ping = lambda: stranger
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], len(world.children)), ("restore_failed", 2))
 
     def test_a_worker_that_answered_and_ended_itself_is_not_watched_on(self):
         world = World(self, starts=[{"answer_at": 2, "exit_at": 5, "code": 0}])

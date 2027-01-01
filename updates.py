@@ -1151,6 +1151,11 @@ def _take_lock(root, log):
     return release
 
 
+def _lock_held(root):
+    import desktop
+    return desktop.is_locked(str(root / "cache" / "worker.lock"))
+
+
 def _spawn_worker(root, log):
     flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
     try:
@@ -1181,7 +1186,8 @@ def _restart_staged(pid, stage, root, log):
     from updater import helper   # a failed import raises before the old worker is told to go, so it stays (U10)
     host = helper.Host(old_gone=lambda: _wait_old(pid, root, log), take_lock=lambda: _take_lock(root, log),
                        packages=lambda: sync_packages(root=root, log=log), start=lambda: _spawn_worker(root, log),
-                       ping=_ping, stop=lambda child: _stop_worker(child, log), log=log)
+                       ping=_ping, stop=lambda child: _stop_worker(child, log), log=log,
+                       locked=lambda: _lock_held(root))
     log(f"restart: waiting for worker {pid or '(none named)'} to write {stage}")
     try:
         return helper.run(root, pid, stage, host)

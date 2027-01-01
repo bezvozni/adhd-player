@@ -49,6 +49,7 @@ class Host:
 
     old_gone()          True once the old worker's process has ended and its lock is free (or the wait is over)
     take_lock()         the worker lock, held: returns a release callable, or None while a worker holds it
+    locked()            someone holds the worker lock now (a look that takes nothing; True when it cannot tell)
     packages()          the packages step, as the helper ran it before this transaction
     start()             starts music.py ensure-worker; returns the child (pid, poll()) or None when it did not start
     ping()              the worker's /api/ping answer, or None
@@ -56,8 +57,8 @@ class Host:
     log(line)           cache/update/helper.log
     """
 
-    def __init__(self, old_gone, take_lock, packages, start, ping, stop, log):
-        self.old_gone, self.take_lock, self.packages = old_gone, take_lock, packages
+    def __init__(self, old_gone, take_lock, packages, start, ping, stop, log, locked):
+        self.old_gone, self.take_lock, self.packages, self.locked = old_gone, take_lock, packages, locked
         self.start, self.ping, self.stop, self.log = start, ping, stop, log
 
 
@@ -152,8 +153,10 @@ def _start(host):
 
 def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
     """rules.health until a verdict: ("healthy", ""), ("rollback", reason), or ("other", "") when the child ended
-    without an error and a worker of this folder answers within OTHER_WAIT: it found another worker running, or it
-    ended itself (its own restart). Ended without an error and nobody answers: ("rollback", "ended"). err_at:
+    without an error and, within OTHER_WAIT, a worker of this folder answers or anyone holds the worker lock: it found
+    another worker running (which may prepare its database for minutes before it answers), or it ended itself and its
+    restart is under way. The lock is only looked at, never taken, or that worker would end too. Ended without an error,
+    with the lock free and nobody answering for all of OTHER_WAIT: ("rollback", "ended"). err_at:
     cache/worker.err's size before the start. Measured on the monotonic clock, so a clock step judges nothing."""
     began, answered = monotonic(), None
     while True:
@@ -165,7 +168,7 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
         if code == 0:
             end = monotonic() + OTHER_WAIT
             while True:
-                if _here(host.ping(), root):
+                if _here(host.ping(), root) or _locked(host):
                     return "other", ""
                 if monotonic() >= end:
                     return "rollback", "ended"   # no crash seen: no quarantine (rules.quarantines)
@@ -175,6 +178,13 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
         if verdict in ("healthy", "rollback"):
             return verdict, reason
         sleep(LOOK_EVERY)
+
+
+def _locked(host):
+    try:
+        return bool(host.locked())
+    except OSError:
+        return True
 
 
 def _start_and_wait(root, host, monotonic, sleep, wait=rules.HEALTH_GIVE_UP):
