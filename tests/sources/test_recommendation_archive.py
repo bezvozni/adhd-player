@@ -683,6 +683,21 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertIn('recommendation_audio_pending', plan)
         self.assertNotIn('TEMP B-TREE', plan)
 
+    def audio_indexes(self, con):
+        return {row[0] for row in con.execute(
+            "select name from sqlite_master where type='index' and tbl_name='recommendation_audio' "
+            "and name not like 'sqlite_autoindex_%'")}
+
+    def test_archive_queue_keeps_only_the_pending_index(self):
+        # Issue #255: no query reads recommendation_audio in (priority, updated) order outside the partial pending
+        # index, so the old full index recommendation_audio_order only cost every write. It is not created again,
+        # and a database from before keeps it no longer.
+        self.assertEqual(self.audio_indexes(self.con), {'recommendation_audio_pending'})
+        self.con.execute('create index recommendation_audio_order on recommendation_audio(priority, updated)')
+        self.con.commit()
+        archive.ensure(self.con)
+        self.assertEqual(self.audio_indexes(self.con), {'recommendation_audio_pending'})
+
     def collect_noting_open_writes(self, api):
         """One collect with a music._lock that notes, at each release, whether the collector left a write open."""
         open_at_release, real, con = [], threading.Lock(), self.con
