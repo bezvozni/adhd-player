@@ -16,6 +16,7 @@ never delays a track becoming ready: when the models are missing or the queue is
 simply left without features. `python audio_features.py backfill` measures archived recordings: decoding and the
 CLAP input features run in a few low-priority CPU processes, the models in the main process (#476).
 """
+import hashlib
 import json
 import os
 import queue
@@ -28,7 +29,10 @@ from pathlib import Path
 import numpy as np
 
 import ffmpeg_tool
+import moments
 import music
+import player_paths
+import snippets
 import voice_audio
 
 RECIPE = 'panns-cnn14+clap-htsat-unfused:v1'
@@ -43,6 +47,7 @@ WANTED_REFRESH_S = 120   # how often the backfill asks again which tracks the pl
 WANTED_PLAYS = 200       # the latest plays the backfill measures first
 WANTED_LOOKUPS = 500     # at most this many tracks archived since the start are looked up per refresh
 COLUMNS = ('panns_whole', 'panns_first30', 'panns_emb', 'clap_whole', 'clap_first30')
+SNIPPET_RECIPE = snippets.recipe(moments.VERSION)   # what the backfill's snippets are made by (#543)
 
 _jobs = queue.Queue(maxsize=QUEUE_LIMIT)
 _thread = None
@@ -280,8 +285,45 @@ def _prep_init():
     _prep['processor'] = ClapProcessor.from_pretrained(CLAP_MODEL, local_files_only=True)
 
 
-def _prep_one(data, panns):
-    return prepare(data, _prep['processor'], panns)
+def _prep_one(data, panns, snip=False):
+    return prepare(data, _prep['processor'], panns), (_snippet_or_none(data) if snip else None)
+
+
+def _prep_here(data, panns, snip=False):
+    """_prep_one in this process (processes=0): the loaded processor, prepare() looked up at call time."""
+    return prepare(data, _models['processor'], panns), (_snippet_or_none(data) if snip else None)
+
+
+def _snip_one(data):
+    """A CPU process of the snippets-only pass: no models, only the snippet."""
+    lower_priority()
+    return None, _snippet_or_none(data)
+
+
+def snippet(data, ffmpeg=None):
+    """(blob, parts) of one recording (#543): its moments (moments.find) cut by snippets.cut; (None, []) when it is
+    under LENGTH_S. parts carry each moment's score and sources, so a later finder can be compared with this one."""
+    ffmpeg = ffmpeg or ffmpeg_tool.ffmpeg()
+    samples = moments.decode(data, ffmpeg)
+    if len(samples) < moments.RATE * moments.LENGTH_S:
+        return None, []
+    found = moments.find(samples)
+    names = ['head' if m['kind'] == 'head' else f'moment{i}' for i, m in enumerate(found)]
+    blob, parts = snippets.cut(data, list(zip(names, (m['start_s'] for m in found))), ffmpeg,
+                               len(samples) / moments.RATE)
+    by_name = dict(zip(names, found))
+    for part in parts:
+        part.update(score=by_name[part['kind']]['score'], sources=by_name[part['kind']]['sources'])
+    return blob, parts
+
+
+def _snippet_or_none(data):
+    """A snippet, or None when it cannot be made: a snippet is optional, the features are not."""
+    try:
+        blob, parts = snippet(data)
+        return (blob, parts) if blob else None
+    except Exception:   # ffmpeg failed or the audio is odd: no snippet for this one, the run goes on
+        return None
 
 
 def lower_priority():
@@ -292,6 +334,19 @@ def lower_priority():
         return True
     except Exception:
         return False
+
+
+def _cached_copy(drive_audio, r):
+    """The disk cache's copy of a drive_audio row (videoId, name, file_id, size, sha256) if it is exactly that
+    recording, else None. Read without touching the file: the cache's own order of use stays the player's."""
+    try:
+        path = drive_audio._disk_path(r[4], r[1])
+        if path.stat().st_size != r[3]:
+            return None
+        data = path.read_bytes()
+    except (OSError, ValueError):
+        return None
+    return data if len(data) == r[3] and hashlib.sha256(data).hexdigest() == r[4] else None
 
 
 def _write_progress(path, values):
@@ -307,7 +362,15 @@ def _write_progress(path, values):
 
 
 
-def _order_sql(con, complete=''):
+def _features_done(complete=''):
+    """The condition (one parameter: the recipe) that a recording `d` is measured already."""
+    return f"exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})"
+
+
+SNIPPET_DONE = "exists (select 1 from snip.snippet s where s.videoId=d.videoId and s.recipe=?)"
+
+
+def _order_sql(con, complete='', done=None):
     """The backfill's start-up order: tracks the listener played (the selection compares the next track with them),
     then the pool the selection picks from, then the rest of the archive, newest first. Each `in (select ...)` is
     read once: plays has no videoId index, and a per-recording exists() scanned it for every recording, minutes
@@ -315,7 +378,7 @@ def _order_sql(con, complete=''):
     first = [f'd.videoId in (select videoId from {t}) desc' for t in ('plays', 'pool') if
              con.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone()]
     return f"""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
-        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})
+        where not {done or _features_done(complete)}
         order by {', '.join(first + ['d.verified_at desc'])}"""
 
 
@@ -337,7 +400,7 @@ def wanted_now(con):
     return ids
 
 
-def _ordered(con, rows, wanted, refresh_s, complete, report):
+def _ordered(con, rows, wanted, refresh_s, complete, report, done=None, param=RECIPE):
     """The backfill's recordings in order; every refresh_s seconds the tracks wanted(con) names go first, among
     them ones archived after the start. A wanted() that fails leaves the order as it was.
 
@@ -357,9 +420,8 @@ def _ordered(con, rows, wanted, refresh_s, complete, report):
                 new = [v for v in ids if v not in by_id and v not in looked_up][:WANTED_LOOKUPS]
                 if new:
                     found = {r[0]: r for r in con.execute(f"""select d.videoId, d.name, d.file_id, d.size,
-                        d.sha256, exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?
-                        {complete}) from drive_audio d where d.videoId in (select value from json_each(?))""",
-                        (RECIPE, json.dumps(new)))}
+                        d.sha256, {done or _features_done(complete)} from drive_audio d
+                        where d.videoId in (select value from json_each(?))""", (param, json.dumps(new)))}
                     looked_up.update(found)   # archived: measured already, or queued below; never asked again
                     by_id.update((v, r[:5]) for v, r in found.items() if not r[5])
                 # wanted() gives its whole list, most needed first, each time: it replaces the one still waiting
@@ -382,7 +444,7 @@ def _ordered(con, rows, wanted, refresh_s, complete, report):
 
 
 def backfill(limit=None, workers=4, processes=None, require_panns=True, progress=None, wanted=None,
-             refresh_s=None):
+             refresh_s=None, snippets_too=False, snippets_only=False, snippets_path=None):
     """Measure the Drive archive's recordings that have no features yet.
 
     Downloads run on `workers` threads; decoding and the CLAP input features on `processes` low-priority CPU
@@ -392,6 +454,11 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
     The order is read once at the start, so every `refresh_s` seconds the backfill also asks `wanted(con)` (default
     wanted_now) which tracks the player needs now, such as a track just played or just offered, and measures those
     next: the listener should not wait hours for the track they are hearing (the owner, 2027-01-01, #476).
+
+    snippets_too: each recording downloaded for its features also gets its snippet (#543), from the same bytes, when
+    it has none of SNIPPET_RECIPE yet. snippets_only: no models; the recordings without a snippet, a copy in the disk
+    cache read instead of Drive, for the ones measured before snippets existed. Snippets go to their own store
+    (snippets.py, snippets_path or player_paths.SNIPPETS).
     """
     import drive_audio
     from collections import deque
@@ -401,42 +468,62 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
         music.log('audio features: backfill runs at normal priority (psutil missing or refused)')
     if processes is None:
         processes = max(1, min(6, (os.cpu_count() or 2) // 3))
-    if not _load_models(require_panns):
+    if not snippets_only and not _load_models(require_panns):
         print('disabled:', _state['disabled'])
         return
-    panns = _models['panns'] is not None
+    panns = not snippets_only and _models['panns'] is not None
+    snip_con = snippets.connect(snippets_path) if snippets_too or snippets_only else None
     con = music.db()
     ensure(con)
     # A row stored without PANNs (--clap-only-ok) is measured again once the PANNs checkpoint is there.
     complete = 'and f.panns_whole is not null' if panns else ''
+    done_sql, param = (SNIPPET_DONE, SNIPPET_RECIPE) if snippets_only else (None, RECIPE)
+    if snippets_only:
+        con.execute('attach database ? as snip', (str(snippets_path or player_paths.SNIPPETS),))
+    have = snippets.have(snip_con, SNIPPET_RECIPE) if snippets_too and not snippets_only else set()
     # Tracks the listener played come first (the selection compares the next track with them), then the pool the
     # selection picks from, then the rest of the archive, newest first.
-    rows = con.execute(_order_sql(con, complete), (RECIPE,)).fetchall()
+    rows = con.execute(_order_sql(con, complete, done_sql), (param,)).fetchall()
     if limit:
         rows = rows[:limit]
     started, done, failed, skipped, in_a_row = time.time(), 0, 0, 0, 0
     report = dict(total=len(rows), done=0, failed=0, skipped=0, panns=panns, processes=processes, workers=workers,
-                  started=started)
+                  started=started, snippets=0)
     if processes:
         # One math thread per CPU process: several processes each starting a thread per core ran 8x slower on the
         # PC. The children read these when they import numpy, so they are set before the pool starts them.
         for name in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
             os.environ[name] = '1'
-        prep = ProcessPoolExecutor(processes, initializer=_prep_init)
-        run = lambda data: prep.submit(_prep_one, data, panns)
+        if snippets_only:
+            prep = ProcessPoolExecutor(processes)
+            run = lambda vid, data: prep.submit(_snip_one, data)
+        else:
+            prep = ProcessPoolExecutor(processes, initializer=_prep_init)
+            run = lambda vid, data: prep.submit(_prep_one, data, panns, snippets_too and vid not in have)
     else:
         prep = ThreadPoolExecutor(1)
-        run = lambda data: prep.submit(prepare, data, _models['processor'], panns)
+        if snippets_only:
+            run = lambda vid, data: prep.submit(lambda: (None, _snippet_or_none(data)))
+        else:
+            run = lambda vid, data: prep.submit(_prep_here, data, panns, snippets_too and vid not in have)
+
+    def read(r):
+        """The recording's bytes: for snippets alone, the disk cache's copy when it has one (checked), else Drive."""
+        if snippets_only:
+            data = _cached_copy(drive_audio, r)
+            if data is not None:
+                return data
+        return drive_audio.remote_bytes(r[1], r[2], r[3], r[4])
 
     def fetch(r):  # a download thread: read the recording, then hand it to the CPU processes
         try:
-            return r[0], run(drive_audio.remote_bytes(r[1], r[2], r[3], r[4]))
+            return r[0], run(r[0], read(r))
         except Exception as e:  # the read failed, or the CPU processes are gone (counted in the loop below)
             return r[0], e
 
     wanted = wanted_now if wanted is None else wanted
     refresh_s = WANTED_REFRESH_S if refresh_s is None else refresh_s
-    todo = _ordered(con, rows, wanted, refresh_s, complete, report)
+    todo = _ordered(con, rows, wanted, refresh_s, complete, report, done_sql, param)
     downloads = ThreadPoolExecutor(workers)
     ahead = deque(downloads.submit(fetch, r) for r in islice(todo, workers * 2 + processes))
     try:
@@ -448,8 +535,16 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
             try:
                 if isinstance(prepared, Exception):
                     raise prepared
-                prepared = prepared.result()
-                if prepared is None:  # under a second of audio: nothing to measure
+                prepared, snip = prepared.result()
+                if snip_con is not None and snip is not None:
+                    snippets.store(snip_con, vid, SNIPPET_RECIPE, *snip)
+                    report['snippets'] += 1
+                if snippets_only:
+                    if snip is None:   # too short, or ffmpeg could not cut it
+                        skipped += 1
+                    else:
+                        done += 1
+                elif prepared is None:  # under a second of audio: nothing to measure
                     skipped += 1
                 else:
                     store(con, vid, embed(prepared, BACKFILL_CLAP_BATCH))
@@ -478,6 +573,8 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
         downloads.shutdown(wait=True, cancel_futures=True)
         prep.shutdown(wait=True, cancel_futures=True)
         con.close()
+        if snip_con is not None:
+            snip_con.close()
     report.update(done=done, failed=failed, skipped=skipped, finished=time.time())
     _write_progress(progress, report)
     print(f'done: {done} of {len(rows)}, {failed} failed, in {(time.time() - started) / 60:.1f} min', flush=True)
@@ -492,12 +589,16 @@ def main(argv=None):
     parser.add_argument('--processes', type=int, help='CPU processes for decoding and CLAP inputs')
     parser.add_argument('--clap-only-ok', action='store_true', help='without the PANNs checkpoint, store CLAP alone')
     parser.add_argument('--progress', help='JSON file the backfill keeps its progress in')
+    parser.add_argument('--snippets', action='store_true',
+                        help='also cut each downloaded recording\'s snippet (its start and signature moments, #543)')
+    parser.add_argument('--snippets-only', action='store_true',
+                        help='no models: cut the snippets of the recordings that have none (disk cache, else Drive)')
     args = parser.parse_args(argv)
     if args.command != 'backfill':
         print(__doc__)
         return
     backfill(args.limit, workers=args.workers, processes=args.processes, require_panns=not args.clap_only_ok,
-             progress=args.progress)
+             progress=args.progress, snippets_too=args.snippets, snippets_only=args.snippets_only)
 
 
 if __name__ == '__main__':
