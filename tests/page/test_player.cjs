@@ -2549,8 +2549,8 @@ async function testTrustScaleAndImmediatePreparedResponse(){
 async function testUncommittedExplorationAndMillisecondListening(){
   const view=gestureHarness(); await view.run('play()'); await settle();
   view.run(`
-    var options=[{...tracks[1],queue_id:-1,exploratory:true,bet_score:.9,distances:{a:.12}},
-      {...tracks[2],queue_id:-2,exploratory:true,bet_score:.1,distances:{a:.95}}];
+    var options=[{...tracks[1],queue_id:-1,exploratory:true,bet_score:.5,distances:{a:.12}},
+      {...tracks[2],queue_id:-2,exploratory:true,bet_score:.48,distances:{a:.95}}];
     api=async (url,body)=>{calls.push({url,body});return url.startsWith('/api/next')?
       {tracks:[],exploration:options.map(t=>({...t})),single_next:true,selection_trust:20,selection_depth:1,selection_metrics:{}}:{}};
   `);
@@ -2564,7 +2564,7 @@ async function testUncommittedExplorationAndMillisecondListening(){
   assert.equal(view.run('visibleQueue()[0].queue_id'),-2,'The announced reserve track keeps its visual identity on refresh');
   assert.equal(view.run("B.local.files.has('b')&&B.local.files.has('c')"),true);
   view.run('calls=[]; var originalAudio=X.audio; altx()');
-  assert.equal(view.run('cur.videoId'),'c','Immediate choice maximizes difference, independent of the higher bet');
+  assert.equal(view.run('cur.videoId'),'c','Among close bets the immediate choice maximizes difference');
   assert.equal(view.run('calls.length'),0);
   view.run('altx()');
   assert.equal(view.run('X.audio===originalAudio'),true);
@@ -4416,6 +4416,18 @@ async function testGiveUpOnAudioThatNeverStarts(){
   assert.equal(tie.run('exploratoryChoice(cur).videoId'),'c','A buffered option wins a tie');
   tie.run(`previewNext=null; exploration[0].session_mood={score:.5}`);
   assert.equal(tie.run('exploratoryChoice(cur).videoId'),'b','A better score still wins over a buffered option');
+
+  // #593: the bet weighs in. While trust was low the choice looked only at the difference, so a far weak option beat
+  // a near strong one; the top half by bet was kept two to three times as often.
+  const stake=page();
+  stake.run(`cur=tracks[0]; q=[]; selection={skip_burst:3};
+    exploration=[{...tracks[1],queue_id:-2,bet_score:.9,distances:{a:.12}},{...tracks[2],queue_id:-3,bet_score:.1,distances:{a:.95}}];
+    primeQueue()`);
+  assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'b','A much stronger option wins over a far weak one');
+  stake.run('exploration[0].bet_score=.55; exploration[1].bet_score=.5');
+  assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'c','Among close bets the farther option still wins');
+  stake.run('delete exploration[0].bet_score; exploration[1].bet_score=.5');
+  assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'c','An option without a bet counts as the usual one');
 }
 
 // #507 (the owner, 2027-01-01): each next track probes the listener. A track held longer than his usual skip pulls
