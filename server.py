@@ -401,7 +401,6 @@ GET_ROUTES = {
     "/api/volume": get_volume,
     "/api/volume-wait": get_volume_wait,
     "/api/volume/state": get_volume_state,
-    "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
     "/api/cmd": get_cmd,
     "/api/alive": lambda h, qs: h._json(page_bus.alive()),
 }
@@ -584,7 +583,6 @@ POST_ROUTES = {
     "/api/event": post_event,
     "/api/rate": in_background(player.on_rate),
     "/api/cmd": post_cmd,
-    "/api/feedback": in_background(player.on_feedback),
     "/api/volume": post_volume,
     "/api/volume/page": post_volume_page,
     "/api/startup": post_startup,

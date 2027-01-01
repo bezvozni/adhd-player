@@ -46,9 +46,9 @@ PRIVATE = frozenset({
 LOCAL = frozenset({'search_cache', 'q', 'q_pl', 'fq', 'st_q', 'feed_state', 'source_stats', 'unplayable',
                    'drive_audio', 'audio_storage', 'audio_retention'})
 # No current code creates these; older databases may still hold them, so they keep their scope.
-LEGACY = frozenset({'motif_skip', 'volume_burst'})
+LEGACY = frozenset({'motif_skip', 'volume_burst', 'feedback'})
 
-# Personal judgements stored next to musical facts (e.g. a dev-mode tag sets tracks.verdict/reason).
+# Personal judgements stored next to musical facts (e.g. a dev-mode tag set tracks.verdict/reason before #524).
 PERSONAL_COLUMNS = {'tracks': {'verdict', 'reason', 'checked_at'}}
 # Observations of the listener's own account (their library, likes, follows) are private provenance.
 ACCOUNT_SOURCE_MARKS = ('me/', 'library', 'liked', 'saved', 'follow', 'account', 'history')

@@ -400,7 +400,6 @@ export class StandIn {
     if (path === '/api/track') return this.json(route, {});
     if (path === '/api/downloads') return this.json(route, { downloading: 0, download_progress: [] });
     if (path === '/api/resources') return this.json(route, { cpu_percent: 3, cpu_peak: 9, ram_mib: 412, manual_switches_per_minute: 0 });
-    if (path === '/api/feedback') return this.json(route, request.method() === 'POST' ? {} : []);
     if (['/api/startup', '/api/rate', '/api/volume-event', '/api/bye', '/api/guest-active'].includes(path)) return this.json(route, {});
     this.unknown.push(request.method() + ' ' + path);
     return route.fulfill({ status: 404, body: '' });
