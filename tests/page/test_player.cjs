@@ -1914,7 +1914,7 @@ async function testAlgorithmPanel(){
   assert(page.dom.get('algo-summary').textContent.includes('⚠ пропуски пока не улучшают подбор · быстрых пропусков 70%'));
   assert.equal(page.dom.get('algo-summary').dataset.health,'struggling');
   // #566: the finish rate, the player's main measure, leads the panel.
-  assert(page.dom.get('algo-summary').textContent.startsWith('Дослушано в этой сессии 3 из 40 (8%) · за сутки 6% · за неделю 9% · '),
+  assert(page.dom.get('algo-summary').textContent.startsWith('Дослушано в этой сессии 3 из 40 (8%) · за сутки 6% · за неделю 9% · ⚠ пропуски'),
     page.dom.get('algo-summary').textContent);
   const recent=text('algo-recent');
   assert(recent.indexOf('Left fast')<recent.indexOf('Held long')&&recent.indexOf('Held long')<recent.indexOf('Whole'),'Newest first, the unrecorded skip on top: '+recent);

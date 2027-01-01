@@ -205,8 +205,10 @@ def finish_rate(con, now=None):
     try:
         rows = con.execute(
             "select outcome, at from plays where id > (select coalesce(max(id), 0) from plays) - ? "
-            f"and outcome in ({','.join('?' * len(FINISH_PLAYS))}) order by id desc",
-            (FINISH_WINDOW, *FINISH_PLAYS)).fetchall()
+            f"and outcome in ({','.join('?' * len(FINISH_PLAYS))}) and at >= ? order by id desc",
+            (FINISH_WINDOW, *FINISH_PLAYS, time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(now - 7 * 86400)))).fetchall()
+        # plays.at is datetime('now') text, which sorts as time: the week is cut in the read, so only its rows are
+        # parsed here (review of #591: parsing the whole window took 0.27 s every 5 s while the panel is open)
     except sqlite3.OperationalError:
         return out
     cursor, in_session = now, True
@@ -218,7 +220,7 @@ def finish_rate(con, now=None):
         if in_session and cursor - when > SOUND_GAP_S:
             in_session = False
         cursor = when
-        for name, inside in (('session', in_session), ('day', age <= 86400), ('week', age <= 7 * 86400)):
+        for name, inside in (('session', in_session), ('day', age <= 86400), ('week', True)):
             if inside:
                 out[name]['plays'] += 1
                 out[name]['done'] += outcome == 'done'

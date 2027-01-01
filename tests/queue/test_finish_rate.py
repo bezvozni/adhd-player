@@ -47,6 +47,17 @@ class FinishRateTests(unittest.TestCase):
         rate = self.rate()
         self.assertEqual((rate['day']['plays'], rate['week']['plays']), (0, 1))
 
+    def test_only_the_weeks_rows_are_parsed(self):
+        # Review of #591: the panel collects every 5 s; parsing every row of the window took 0.27 s each time.
+        for n in range(1000):
+            self.play('early', 8 * 86400 + n)
+        for n in range(10):
+            self.play('done', 100 + n)
+        real, calls = retention._played_at, []
+        with unittest.mock.patch.object(retention, '_played_at', side_effect=lambda t: calls.append(t) or real(t)):
+            self.assertEqual(self.rate()['week'], {'done': 10, 'plays': 10})
+        self.assertLessEqual(len(calls), 10)
+
     def test_the_bench_counts_the_same_plays(self):
         from selection import bench
         self.assertEqual(bench.FINISH_PLAYS, retention.FINISH_PLAYS)
