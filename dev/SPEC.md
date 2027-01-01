@@ -684,7 +684,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   sound learning about half the sources' weight.
 - **Each next track probes by sound (the owner, 2027-01-01, #507).** The listener skims to find a "wave", so each
   option `/api/next` sends carries `sound_near`: how alike it sounds (the same centred CLAP likeness, -1..1, three
-  decimals) to the session's latest plays, the current track and the other options (`retention.sound_near`, vectors
+  decimals) to the session's latest plays, the page's latest 8 plays (`recent`, which reach the worker before their starts
+  do), the current track and the other options (`retention.sound_near`, vectors
   from memory only; a broken record sends none). On the page, the choice among prepared options (`exploratoryChoice`,
   `recentMoodScore`) weighs each remembered reaction by the likeness of sound first (counted as four labels, doubled
   and held to ±1), then the text distance, artist and mood labels. A manual skip weighs by the time heard up to the

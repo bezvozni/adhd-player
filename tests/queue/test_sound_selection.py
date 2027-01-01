@@ -157,6 +157,15 @@ class SoundPickTests(unittest.TestCase):
         self.assertGreater(like_skip['skipTrack01'], like_skip['keptTrack01'])
         self.assertIn('likeSkip001', like_kept, 'and to the other options')
 
+    def test_options_are_compared_with_the_pages_latest_plays_before_the_worker_records_them(self):
+        # Review of #507: while the listener skims, a skip reaches the plays table after the next ask.
+        options = [{'videoId': 'likeKept001'}, {'videoId': 'likeSkip001'}]
+        player._recent.order = ('otherSound1', 'skipTrack01')
+        self.addCleanup(setattr, player._recent, 'order', ())
+        near = player._sound_near(self.con, options, 'curTrack001')
+        self.assertGreater(near['likeSkip001']['skipTrack01'], near['likeKept001']['skipTrack01'])
+        self.assertIn('otherSound1', near['likeKept001'])
+
     def test_a_broken_sound_record_gives_options_without_likeness(self):
         with patch.object(retention, 'sound_known', side_effect=RuntimeError('broken')):
             self.assertEqual(player._sound_near(self.con, [{'videoId': 'likeKept001'}], 'keptTrack01'), {})

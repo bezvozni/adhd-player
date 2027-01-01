@@ -454,15 +454,20 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                 for spare, group in ((False, chosen), (True, spares)) for t in group]
 
 
+SOUND_NEAR_RECENT = 8   # the page's latest plays that options are compared with, beside the worker's session
+
+
 def _sound_near(con, options, current):
     """{videoId: {other: likeness}} of the options against the session's latest plays, the current track and each
     other (retention.sound_near, #507). Vectors come from memory (retention.sound_known: no read of audio_features
     here); a broken sound record gives none, and the page then chooses as before."""
     try:
         ids = [t['videoId'] for t in options]
+        # The page's latest plays too: while the listener skims, a skip reaches the plays table after the next ask.
+        played = list(getattr(_recent, 'order', ()))[-SOUND_NEAR_RECENT:]
         with music._lock:
             session = [vid for vid, _ in retention.session_plays(con)]
-            against = list(dict.fromkeys([*session, *([current] if current else []), *ids]))
+            against = list(dict.fromkeys([*session, *reversed(played), *([current] if current else []), *ids]))
             vectors, reference = retention.sound_known(con, against)
         return retention.sound_near(vectors, ids, against, reference)
     except Exception as e:
@@ -631,6 +636,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
     steps = _timing.steps = _timing.running = {}
     began = time.monotonic()
     _recent.ids = frozenset(list(recent)[:RECENT_MAX])
+    _recent.order = tuple(list(recent)[:RECENT_MAX])   # the page's order: oldest first, the latest play last
     try:
         answer = _next_tracks(n, current, view, explore, settled)
         steps['options'] = (len(answer.get('tracks', ())) + len(answer.get('exploration', ()))
@@ -640,7 +646,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
         if (waited := getattr(music.lock_waits, 'seconds', None)) is not None:
             steps['music lock'] = waited
         music.lock_waits.seconds = _timing.running = None
-        _recent.ids = frozenset()
+        _recent.ids, _recent.order = frozenset(), ()
         steps.update(total=time.monotonic() - began, drive=drive_audio.auth_state())
 
 

@@ -3716,10 +3716,10 @@ async function testNextPickProbesBySound(){
   assert.equal(choose('y','x'),'c','Held longer on y: the option that sounds like y');
   // The same holds, with the likeness only on the played track's side (it came from an earlier answer).
   page.run(`moodReactions.length=0; previewNext=null;
-    moodTracks.set('m-x',{queue_id:'m-x',videoId:'x',artists:'Same',sound_near:{b:.5,c:-.2}});
+    moodTracks.set('m-x',{queue_id:'m-x',videoId:'x',artists:'Same',sound_near:{b:-.2,c:.5}});
     exploration=[{...tracks[1],queue_id:-2,artists:'Same'},{...tracks[2],queue_id:-3,artists:'Same'}];
     rememberMood({queue_id:'m-x',kind:'end'})`);
-  assert.equal(page.run('exploratoryChoice(cur).videoId'),'b');
+  assert.equal(page.run('exploratoryChoice(cur).videoId'),'c','The second option wins only by the likeness the played track carries');
 
   // The skip steers at once: at the press it is remembered, before the next track takes over and the one after it
   // is chosen; taken back, it teaches nothing; committed, it is not counted twice.
