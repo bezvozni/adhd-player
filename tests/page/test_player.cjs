@@ -4433,6 +4433,9 @@ async function testGiveUpOnAudioThatNeverStarts(){
   assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'c','A near strong option wins');
   stake.run('exploration[1].vocal_last=true');
   assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'b','A song\'s high bet does not pull it ahead');
+  stake.run(`selection={}; exploration[1].vocal_last=false; exploration[0].bet_score=.1; exploration[1].bet_score=.9;
+    exploration[0].session_mood={score:.01}`);
+  assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'b','With the queue visible the mood alone chooses');
 }
 
 // #507 (the owner, 2027-01-01): each next track probes the listener. A track held longer than his usual skip pulls

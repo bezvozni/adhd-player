@@ -723,7 +723,7 @@ function exploratoryChoice(anchor){
   const key=anchor?queueKey(anchor):null;
   const existing=previewNext?.anchor===key&&choices.find(t=>t.videoId===previewNext.videoId);
   const explore=!queueVisible()||selection?.skip_burst;
-  // The worker's bet weighs in (#593): the top half by bet was kept two to three times as often, and while trust was
+  // While probing, the worker's bet weighs in (#593): the top half by bet was kept two to three times as often, and while trust was
   // low the choice looked only at the difference, so the probing happened among weak options as often as strong ones.
   // An option without a bet counts as the others' mean; a song (vocal_last, #447) as the lowest, so a high bet never
   // pulls a sung option ahead of an unsung one.
@@ -734,7 +734,7 @@ function exploratoryChoice(anchor){
   if(!choice) for(const t of choices){
     const local=recentMoodScore(t), server=t.session_mood?.score;
     const mood=Number.isFinite(server)?server+.4*local:local;
-    const stake=CHOICE_BET_WEIGHT*(betOf(t)-usualBet);
+    const stake=explore?CHOICE_BET_WEIGHT*(betOf(t)-usualBet):0;
     const score=mood+stake+(explore?(t.distances?.[anchor?.videoId]??.5):0);
     // A tie goes to an option whose audio is buffered (issue #98): which options are offered stays the worker's choice.
     if(score>highest||score===highest&&bufferedFile(t)&&!bufferedFile(choice)){ highest=score; choice=t }
