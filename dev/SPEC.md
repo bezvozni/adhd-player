@@ -229,15 +229,17 @@ handler does, so time before that (the connection, the thread start) shows only 
 - Each video of the track card (the music video, the live performance; #266) leaves a line, sent the same way with
   `kind: 'video'`, when it is first shown in place of its still or when its frame goes before that (issue #497;
   `tests/desktop/test_start_timing.py` `VideoLine`, `tests/visual` states "each video tells the worker how long it took
-  to be shown" and "a video the track left before it was shown says so"). `ended`: `shown`, `left` (the track or the
-  screen went first), `failed` (YouTube cannot play it here) or `poor` (never sharp enough for a screen); `at_s`:
-  where in the song the card's screens were built; `made_ms`: from then to the frame; `ready_ms`, `playing_ms`,
-  `shown_ms`: from the frame to YouTube's player ready, the video playing, the video shown; `lines`: its stream's
-  quality then (a video is shown only once it is sharp enough for its screen, #408). The late videos:
-  `grep -h 'player: video ' worker.log*`.
+  to be shown" and "a video the track left before it was shown says so"). `ended`: `shown`, `left` (the track, the
+  screen or a new version of the block went first), `failed` (YouTube cannot play it here) or `poor` (found too poor
+  for a screen while this frame lived); `frame`: 1 for the screen's first frame, more for one made again after its
+  screen lost its place; `at_s`: where in the song this screen was built; `made_ms`: from then to the frame;
+  `ready_ms`, `playing_ms`: from the frame to YouTube's player ready and the video playing; `end_ms`: from the frame to
+  its end (shown, or gone); `lines`: its stream's quality then (a video is shown only once it is sharp enough for its
+  screen, #408). The times include a hidden window or a paused song, when the video waits. A page that is replaced or
+  closed leaves no line for its videos not shown yet. The late videos: `grep -h 'player: video ' worker.log*`.
 
   ```
-  player: video screen= ended= at_s= made_ms= ready_ms= playing_ms= shown_ms= lines= up_s= v=
+  player: video screen= ended= frame= at_s= made_ms= ready_ms= playing_ms= end_ms= lines= up_s= v=
   ```
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an

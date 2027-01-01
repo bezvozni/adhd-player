@@ -348,19 +348,21 @@ export function mount(host, saved){
     else if(event.data.video==='error'){ screen.failed=true; dropFrame(screen); settle() }
   }
   function dropFrame(screen){
-    if(screen.frame) record(screen,screen.failed?'failed':screen.poor?'poor':'left');
+    if(screen.frame) record(screen);
     screen.frame?.remove(); screen.frame=screen.sent=screen.plays=screen.lines=null; screen.moving=false; delete screen.node.dataset.playing;
   }
-  // One line in the worker's log per frame (#497): when it was made after the screens were built, how long YouTube took
-  // to be ready and to play, and when the video took its still's place, or how it went before that.
-  function record(screen,ended){
+  // One line in the worker's log per frame (#497): which frame of its screen it is, when it was made after the screen
+  // was built, how long YouTube took to be ready and to play, and when the video took its still's place (ended 'shown')
+  // or the frame went before that: 'failed' (YouTube cannot play it), 'poor' (found too poor while this frame lived),
+  // or 'left' (the track, the screen or the block's version went).
+  function record(screen,ended=screen.failed?'failed':screen.poor&&!screen.times?.poorBefore?'poor':'left'){
     const times=screen.times;
-    if(!times||times.sent) return;
-    times.sent=true;
+    if(!times||times.logged) return;
+    times.logged=true;
     const after=at=>Number.isFinite(at)?Math.round(at-times.made):null;
-    try{ host.record?.({kind:'video',v:screen.track,screen:screen.name,ended,at_s:Math.round(screen.builtAt??0),
+    try{ host.record?.({kind:'video',v:screen.track,screen:screen.name,ended,frame:times.frame,at_s:Math.round(screen.builtAt??0),
       made_ms:Math.round(times.made-(screen.built??times.made)),ready_ms:after(times.ready),playing_ms:after(times.playing),
-      shown_ms:ended==='shown'?after(now()):null,lines:screen.lines??null}) }catch{}
+      end_ms:after(now()),lines:screen.lines??null}) }catch{}
   }
 
   // ---- building the screens ----
@@ -392,7 +394,8 @@ export function mount(host, saved){
         frame.setAttribute('title',LABEL[screen.name]+': '+(screen.video.title||'video'));
         frame.setAttribute('allow','autoplay; encrypted-media');
         frame.setAttribute('tabindex','-1');
-        screen.frame=frame; screen.sent=null; screen.times={made:now(),ready:null,playing:null,sent:false};
+        screen.frame=frame; screen.sent=null;
+        screen.times={frame:(screen.times?.frame??0)+1,made:now(),ready:null,playing:null,logged:false,poorBefore:!!screen.poor};
         screen.body.insertBefore(frame,screen.body.children[screen.poster?1:0]||null);
       }
     }
@@ -518,7 +521,7 @@ export function mount(host, saved){
   }
   function clear(){
     const stage=$('track-screens');
-    for(const screen of Object.values(shown?.screens||{})){ if(screen.frame) record(screen,'left'); screen.node.remove() }
+    for(const screen of Object.values(shown?.screens||{})){ if(screen.frame) record(screen); screen.node.remove() }
     stage.textContent='';
     delete $('track-current').dataset.screens;
     shown=null;

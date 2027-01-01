@@ -258,7 +258,8 @@ test.describe('media screens', () => {
       expect(r.at_s, 'where in the song the screens were built').toBeLessThanOrEqual(42);
       expect(r.ready_ms).toBeGreaterThanOrEqual(0);
       expect(r.playing_ms).toBeGreaterThanOrEqual(r.ready_ms);
-      expect(r.shown_ms).toBeGreaterThanOrEqual(r.playing_ms);
+      expect(r.end_ms, 'shown after it played').toBeGreaterThanOrEqual(r.playing_ms);
+      expect(r.frame).toBe(1);
       expect(r.lines).toBeGreaterThanOrEqual(360);
     }
     // Shown once is one line: later glides and sharper streams add none.
@@ -276,6 +277,7 @@ test.describe('media screens', () => {
     await standin.press('altx');
     await expect.poll(() => standin.otherRecords.filter((r) => r.kind === 'video').map((r) => r.screen + ' ' + r.ended).sort(),
       { message: 'a line per video that went' }).toEqual(['clip left', 'live left']);
+    for (const r of standin.otherRecords.filter((r) => r.kind === 'video')) expect(r.end_ms, 'how long it had').toBeGreaterThanOrEqual(0);
   });
 
   test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {
