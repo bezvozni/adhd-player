@@ -110,6 +110,13 @@ Before #491 the wide window lost 20% of its frames this way (the card's blurred 
 GitHub runner draws slower: 28% before, 8% after, hence the limit of 15%. The
 docked window lost none even then: there the claim about filters is what guards it.
 
+A second test in the same file judges track changes (#504): three skips, each after the next track has played eight
+seconds, with its video stills sent 0.4 s late as YouTube's can be. From the first frame that shows the new track, its
+clip and live screens must show a picture (their still or the playing video); the page loads the next track's stills
+and cover while the track before it plays. Before #504 both screens stayed empty for about 0.4 s. The frames of the
+2 s after each skip have a looser limit (40% late, one frame over 200 ms), because laying out the new card and making
+its video frames still costs frames: 13% docked and 23% wide locally, before #504 as after it.
+
 ## The window's layout
 
 The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty space,

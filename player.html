@@ -996,7 +996,13 @@ else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=()=>checkBlocks(true);   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
 function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track-screens','render') }
-function refreshTrackScreens(){ return callBlock('track-screens','refresh') }
+// #504: the next track's pictures are loaded once the track on show has played a few seconds, so reading them does not
+// fall into the frames of the change that brought it.
+const PREPARE_AFTER_S=4;
+function refreshTrackScreens(){
+  if((shownTrack()&&shownPlayback()?.pos())>=PREPARE_AFTER_S) callBlock('track-stage','prepare',shownQueue()[0]??null);
+  return callBlock('track-screens','refresh');
+}
 function tickTrackScreens(){ callBlock('track-screens','tick') }
 addEventListener('message',event=>callBlock('track-screens','heard',event));   // what the /video frames report
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshTrackScreens(); setInterval(refreshTrackScreens,500); setInterval(tickTrackScreens,150) } });
