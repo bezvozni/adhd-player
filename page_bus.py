@@ -3,8 +3,8 @@
 
 Each open page has an id and long-polls `/api/cmd`. The page that started the last track is the active one;
 commands go only to it, and every other page gets "yield" and pauses itself ("Playing in another window").
-When the active page closes or stops polling, the next page to poll receives the commands and the other pages are told
-to yield. A page whose long poll is still open is there, however long ago that poll began: after Windows sleep the
+When the active page closes (`forget`), the most recently seen page still there receives the commands at once; when
+it stops polling, the next page to poll receives them and the other pages are told to yield. A page whose long poll is still open is there, however long ago that poll began: after Windows sleep the
 clock has jumped while the poll waited (#521). A page that took the keys by polling has not started anything, so a page
 whose poll says its music sounds takes them from it, and the pause key reaches what the listener hears (after a worker
 restart the first page to poll may be a paused one).
@@ -119,7 +119,7 @@ def set_active(pid):
 def poll_command(pid, timeout=25, sounds=False):
     """The next command for page `pid`, or None after `timeout` seconds. `sounds`: its poll says its music sounds.
     The first page to poll takes the keys, and so does the next page to poll once the active one is gone: closed
-    (`forget`), or silent for SEEN_FOR seconds with no long poll open. So does a page whose music sounds while the
+    (`forget`) with no other page there to take them at once, or silent for SEEN_FOR seconds with no long poll open. So does a page whose music sounds while the
     active page holds the keys only by polling. Every other page is then told to yield."""
     with _lock:
         now = _seen[pid] = time.time()
@@ -161,11 +161,17 @@ def send(command, extra=None):
 
 
 def forget(pid):
-    """The page closed: drop it at once, so the next window opens without waiting for a timeout and the next page to
-    poll receives the commands."""
+    """The page closed: drop it at once, so the next window opens without waiting for a timeout. When it held the keys,
+    they move at once to the most recently seen page that is still there, so a key pressed right after the close
+    reaches that window instead of waiting for its next poll (#250). Only the keys move: that page is not told to
+    play, nobody is told to yield (the others already were), and it holds the keys as if it had polled its way to them,
+    so a page whose poll says its music sounds still takes them."""
     with _lock:
         _seen.pop(pid, None)
         _queues.pop(pid, None)
         _heard.pop(pid, None)
         if _active[0] == pid:
-            _active[0] = None
+            now = time.time()
+            there = [p for p in _seen if _present(p, now)]
+            _active[0] = max(there, key=_seen.get) if there else None
+            _claimed[0] = bool(there)
