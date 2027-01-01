@@ -138,6 +138,9 @@ connection's open write transaction does not make it wait (#86, `test_play_queue
 handler does, so time before that (the connection, the thread start) shows only on the client's side
 (`test_slow_answers.py`, `test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of
 `worker.log`, so during a stall these lines fill it: each path the page polls can add one every 10 s.
+`worker.log` moves to `worker.log.1` past 10 MB, one older file kept; a move Windows refuses is tried again
+at the next line, and the panel reads on into `worker.log.1` just after a move (#252, `test_worklog.py`,
+`test_stats_refresh.py`).
 
 ---
 
