@@ -935,7 +935,10 @@ const BLOCK_HOSTS={
     cur:()=>shownTrack(), selection:()=>selection,
     // #538: what the page's own choice of the next option reads: the options, the latest skips and holds with the pull
     // each gives (rememberMood), the score it ranks an option by (recentMoodScore) and the option it chose.
-    options:()=>exploration||[], reactions:()=>moodReactions, moodScore:t=>recentMoodScore(t), nextChoice:()=>previewNext?.videoId??null}),
+    // Only options it can still choose: not played, not the track on show (exploratoryChoice leaves those out too).
+    options:()=>(exploration||[]).filter(t=>!picked.has(queueKey(t))&&t.videoId!==shownTrack()?.videoId),
+    reactions:()=>moodReactions, moodScore:t=>recentMoodScore(t),
+    nextChoice:()=>{ const shown=shownTrack(); return previewNext&&shown&&previewNext.anchor===queueKey(shown)?previewNext.videoId:null }}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>shownPlayback(), selection:()=>selection,
     choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
     queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),

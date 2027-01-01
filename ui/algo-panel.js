@@ -20,7 +20,7 @@ const SOURCE_KINDS={search:'поиск',playlist:'плейлист',playlists:'�
 // on a worker that has been running, gets the usual background collection beside its first /api/next.
 const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
 const FIT_SLACK_PX=4, SHARE_ROWS=3, MAX_SHARE_ROUNDS=40;
-const LISTENED_ROWS=15, OPTION_ROWS=12, SOUND_LINES=2, PULL_LINES=3;
+const LISTENED_ROWS=15, OPTION_ROWS=12, SOUND_LINES=2, PULL_LINES=3, RECORD_LAG_MS=30000;
 
 // 640 мс, 2,4 с, 38 с, 1:20: below a second every millisecond shows (#506).
 export function heldText(ms){
@@ -43,7 +43,7 @@ const median=list=>{ const s=[...list].sort((a,b)=>a-b); return s.length?s.lengt
 
 export function mount(host, saved){
   const {$, esc, attr, stakeText, betContributions, platformName, queueKey, guest:GUEST, preview:PREVIEW}=host;
-  let algoStats=saved?.stats??null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
+  let algoStats=saved?.stats??null, statsAskedAt=saved?.askedAt??0, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
   const algoPoints=v=>{ const n=v*50; return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(1) };
   // A page older than this block hands over no options or reactions (the block can load a moment before the page
   // code is replaced): the panel then draws without them.
@@ -55,7 +55,8 @@ export function mount(host, saved){
   function algoMode(sel, offered){
     const trust=sel?.selection_trust;
     if(!Number.isFinite(trust)) return 'Жду первого подбора';
-    const parts=[trust>50?'Уверенный подбор · на '+(sel.selection_depth??1)+' вперёд':'Ищу новое среди скачанных'];
+    const depth=sel.selection_depth??1;
+    const parts=[trust>50?'Уверенный подбор · на '+depth+' '+plural(depth,'трек','трека','треков')+' вперёд':'Ищу новое среди скачанных'];
     if(offered) parts.push('наготове '+offered+' '+plural(offered,'вариант','варианта','вариантов'));
     if(sel.skip_burst) parts.push('быстрые пропуски: ищу шире');
     parts.push('доверие '+Math.round(trust)+' из 100');
@@ -87,12 +88,18 @@ export function mount(host, saved){
     const record=Array.isArray(stats?.listening)?stats.listening:
       (stats?.bet_history||[]).slice().reverse().map(t=>({...t,outcome:null}));
     const byKey=new Map();
-    for(const r of seen) byKey.set(r.track?.queue_id??r.track?.videoId,r);
+    for(const r of seen){ const key=r.track?.queue_id??r.track?.videoId; if(!byKey.has(key)) byKey.set(key,r) }   // the newest
     const recorded=new Set(record.map(t=>t.queue_id??t.videoId));
+    // A reaction the record lacks is new only while the record is short or the reaction came after the read began
+    // (less RECORD_LAG_MS, the time an event can take on a busy worker): else it is older than the record's 15 plays,
+    // pushed out by unheard skips, which leave no reaction on the page (review of #538).
+    const full=record.length>=LISTENED_ROWS;
+    const unrecorded=r=>r.track&&!recorded.has(r.track.queue_id??r.track.videoId)&&
+      (!full||!Number.isFinite(r.at)||r.at>statsAskedAt-RECORD_LAG_MS);
     const heldMs=(t,r)=>Number.isFinite(r?.ms)&&r.ms>0?r.ms:Number.isFinite(t?.reaction_ms)&&t.reaction_ms>0?t.reaction_ms:
       Number.isFinite(t?.dwell_s)?t.dwell_s*1000:null;
     const rows=[];
-    for(const r of seen) if(r.track&&!recorded.has(r.track.queue_id??r.track.videoId))
+    for(const r of seen) if(unrecorded(r))
       rows.push({fresh:true,title:r.track.title,videoId:r.track.videoId,kept:r.kind==='end',liked:r.kind==='like',skip:['early','alt_x'].includes(r.kind),
         ms:heldMs(null,r),pull:r.weight,reaction:r});
     for(const t of record){
@@ -138,14 +145,14 @@ export function mount(host, saved){
     const usual=median(skipMs(rows.filter(r=>!r.fresh)))??median(skipMs(rows));
 
     let now='<h2>Почему этот трек</h2>';
-    if(!track) now+='<p class="algo-line">Жду трек.</p>';
+    if(!track) now+='<p class="algo-line">Жду трек</p>';
     else{
       const name=[track.artists,track.title].filter(Boolean).join(' — ')||'Трек';
       now+='<p class="algo-line" title="'+attr(name)+'"><strong>'+esc(name)+'</strong></p>';
       const keep=keepPercent(track);
       now+='<p class="algo-line">'+(keep!==null?'Шанс дослушать '+keep+'%':Number.isFinite(track.bet_score)?
         'Ставка '+esc(stakeText(track.bet_score))+' из 100':'Пробный трек, без ставки')+'</p>';
-      if(track.favourite) now+='<p class="algo-line">Ты его уже дослушивал раньше</p>';
+      if(track.favourite) now+='<p class="algo-line">Уже был дослушан раньше</p>';
       if(track.vocal_last) now+='<p class="algo-line">С вокалом: стоит после всех без вокала</p>';
       // Which recent plays it sounds like, strongest pull first: the reason the page's choice leaned to it.
       const near=track.sound_near||{};
@@ -153,7 +160,7 @@ export function mount(host, saved){
         .map(r=>({r,likeness:near[r.track.videoId]})).sort((a,b)=>Math.abs(b.r.weight*b.likeness)-Math.abs(a.r.weight*a.likeness))
         .slice(0,SOUND_LINES);
       for(const {r,likeness} of alike){
-        const how=r.kind==='end'?'дослушанный':r.kind==='like'?'с лайком':r.weight>0?'который ты держал '+live(heldText(r.ms)):'пропущенный за '+live(heldText(r.ms));
+        const how=r.kind==='end'?'дослушанный':r.kind==='like'?'с лайком':r.weight>0?'который звучал '+live(heldText(r.ms)):'пропущенный за '+live(heldText(r.ms));
         const line=esc((likeness>=0?'Звучит как ':'Звучит иначе, чем ')+quote(r.track)+', ')+how;
         now+='<p class="algo-line '+(r.weight*likeness>0?'algo-hit':'algo-miss')+'">'+line+'</p>';
       }
@@ -175,15 +182,16 @@ export function mount(host, saved){
     }
     $('algo-current').innerHTML=now;
 
-    // How the listener listened. Held: audible time up to the skip key; green when longer than their usual skip.
-    let heard='<h2>Как ты слушал</h2>';
+    // How the latest tracks were heard: audible time up to the skip key; green when longer than the usual skip.
+    let heard='<h2>Последние прослушивания</h2>';
     if(rows.length){
-      const kept=rows.filter(r=>r.kept).length;
-      heard+='<p class="algo-line">'+(usual!==null?'Обычно пропускаешь через '+heldText(usual)+' · ':'')+
-        'дослушал '+kept+' из '+rows.length+'</p>';
+      // A worker older than #538 sends no outcomes: no kept count then.
+      const kept=rows.filter(r=>r.kept).length, known=Array.isArray(stats?.listening);
+      const said=[usual!==null?'Обычно пропускаешь через '+heldText(usual):'',known?'дослушано '+kept+' из '+rows.length:''].filter(Boolean);
+      if(said.length) heard+='<p class="algo-line">'+said.join(' · ')+'</p>';
       const chances=[track,...offered].map(keepPercent).filter(v=>v!==null);
       if(chances.length) heard+='<p class="algo-line">Шанс дослушать сейчас в среднем '+Math.round(chances.reduce((a,b)=>a+b,0)/chances.length)+'%</p>';
-      heard+='<table class="algo-table"><tr class="algo-head"><td></td><td class="algo-wide" title="Сколько звучал до пропуска">Держал</td>'+
+      heard+='<table class="algo-table"><tr class="algo-head"><td></td><td class="algo-wide" title="Сколько звучал до пропуска">Звучал</td>'+
         '<td title="Куда тянет подбор к его звучанию: ▲ к нему, ▼ от него">Тяга</td></tr>'+rows.map(r=>{
           const held=r.kept?'целиком':r.unheard?'не звучал':heldText(r.ms), at=r.fresh?' data-live':'';
           const heldClass=r.kept||r.liked||(usual!==null&&Number.isFinite(r.ms)&&r.ms>usual)?'algo-hit':
@@ -191,13 +199,13 @@ export function mount(host, saved){
           const pull=Number.isFinite(r.pull)?'<td'+cls(r.pull>0?'algo-hit':r.pull<0?'algo-miss':'')+at+'>'+pullText(r.pull)+'</td>':'<td>·</td>';
           return '<tr><td title="'+attr(r.title||r.videoId||'')+'">'+esc(r.title||r.videoId||'Трек')+'</td><td'+cls(heldClass)+at+'>'+held+'</td>'+pull+'</tr>';
         }).join('')+'</table>';
-    }else heard+='<p class="algo-line">'+(stats?'Ещё ничего не прослушано.':'Загружаю…')+'</p>';
+    }else heard+='<p class="algo-line">'+(stats?'Ещё ничего не прослушано':'Загружаю…')+'</p>';
     $('algo-recent').innerHTML=heard;
 
     // The sound side: how much of the archive the picks can hear, whose sound pulls, and how the options rank by it.
     let sound='<h2>Звучание</h2>';
     const measured=stats?.sound?.measured;
-    if(Number.isFinite(measured)) sound+='<p class="algo-line">Подбор знает звучание '+countText(measured)+' '+plural(measured,'трека','треков','треков')+'</p>';
+    if(Number.isFinite(measured)) sound+='<p class="algo-line">Подбор знает звучание '+countText(measured)+' '+(measured>=10000?'треков':plural(measured,'трека','треков','треков'))+'</p>';
     if(offered.length) sound+='<p class="algo-line">Звучание известно у '+offered.filter(t=>Object.keys(t.sound_near||{}).length).length+' из '+
       offered.length+' '+plural(offered.length,'варианта','вариантов','вариантов')+'</p>';
     const pulls=seen.filter(r=>r.track&&Number.isFinite(r.weight)&&r.weight!==0).reverse();
@@ -209,7 +217,7 @@ export function mount(host, saved){
       const line=(r.weight>0?'Тянет к ':'Уводит от ')+quote(r.track)+(soundKnown(r.track,track?[track,...offered]:offered)?'':' (звук не измерен)')+' · '+held;
       sound+='<p class="algo-line '+(r.weight>0?'algo-hit':'algo-miss')+'">'+live(esc(line))+'</p>';
     }
-    if(!lines.length) sound+='<p class="algo-line algo-dim">В этой сессии ещё нечему тянуть</p>';
+    if(!lines.length) sound+='<p class="algo-line algo-dim">В этой сессии ещё нет пропусков и дослушанных</p>';
     const ranked=scored.sort((a,b)=>(b.score??-Infinity)-(a.score??-Infinity)).slice(0,OPTION_ROWS);
     if(ranked.length) sound+='<table class="algo-table" aria-label="Варианты наготове, по тяге звучания"><tr class="algo-head"><td>Дальше</td>'+
       '<td title="Шанс дослушать">Шанс</td><td title="Насколько похож на удержанное и не похож на пропущенное">Тяга</td></tr>'+ranked.map(({t,score})=>{
@@ -284,8 +292,8 @@ export function mount(host, saved){
     algoRecheckAt=again;
     algoStatsPending=true;
     try{
-      const data=await host.api(changed&&cur?'/api/stats?fresh=1':'/api/stats');
-      if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; render() }
+      const asked=host.now(), data=await host.api(changed&&cur?'/api/stats?fresh=1':'/api/stats');
+      if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; statsAskedAt=asked; render() }
     }catch{
       // Keep the last numbers until the next read.
     }finally{
@@ -301,5 +309,5 @@ export function mount(host, saved){
     remounted(){ resized?.observe($('algo-panel')) },   // also when the page brings this version back after a newer one failed
     recheckSoon(ms=0){ algoRecheckAt=host.now()+ms },                 // a like asks for a fresh read
     reset(){ algoStats=null; algoSignature=null; fitKey=null },
-    state:()=>({stats:algoStats, recheckAt:algoRecheckAt})};
+    state:()=>({stats:algoStats, askedAt:statsAskedAt, recheckAt:algoRecheckAt})};
 }
