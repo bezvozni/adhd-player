@@ -467,7 +467,9 @@ def ensure(con):
     if 'priority' not in columns:
         con.execute('alter table recommendation_audio add column priority integer not null default 3')
         _backfill_priority(con)
-    con.execute('create index if not exists recommendation_audio_order on recommendation_audio(priority, updated)')
+    # No query reads recommendation_audio in (priority, updated) order outside the pending index below (#255), so
+    # the old full index only slowed every write; databases made before 2027-01 lose it here.
+    con.execute('drop index if exists recommendation_audio_order')
     # archive_one's candidate query reads only rows not yet archived, in this order. Without this partial
     # index every idle poll steps over the whole archive, which only grows, while holding music._lock.
     con.execute("create index if not exists recommendation_audio_pending on recommendation_audio"
