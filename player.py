@@ -36,6 +36,7 @@ import intro
 import volume_events
 import player_paths
 import snippets
+from rules import vocal
 
 
 def played_segments(played):
@@ -280,7 +281,8 @@ SOUND_ASK_LOOK = 24         # most alike recordings checked for a Drive registra
 
 def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
     """(videoId, title, artists) of tracks the listener kept, least recently played first. The caller holds
-    music._lock. A database without the tables yet has none."""
+    music._lock on the shared connection, or reads on a read-only connection of its own (#580). A database without
+    the tables yet has none."""
     try:
         rows = con.execute("""
             select p.videoId, max(a.title), max(a.artists), max(p.at) as last
@@ -639,9 +641,14 @@ def _kept_fill(con, exclude, count, cloud_primary):
     not rejected, audio present, as the remembered options are checked."""
     if count <= 0:
         return []
-    rows = [r for r in _favourite_rows(con, exclude, limit=count * 4) if r[0] not in _recent_ids()]
+    rows = [r for r in _favourite_rows(con, exclude, limit=FAVOURITE_POOL * 2) if r[0] not in _recent_ids()]
     if not rows:
         return []
+    try:   # known songs go last, as a kept song takes no kept slot in a selection (#447)
+        scores = vocal.known(con, [vid for vid, _, _ in rows])
+        rows.sort(key=lambda r: vocal.sung(scores.get(r[0])))
+    except (sqlite3.Error, TypeError, ValueError):
+        pass
     keyed = json.dumps([vid for vid, _, _ in rows])
     files = {vid: (p, url) for vid, p, url in con.execute(
         "select videoId,path,source_url from local_audio where state='ready' and videoId in (select value from json_each(?))",
@@ -712,8 +719,11 @@ def _remembered_options():
             planned, options, spares = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
                                         for part in (planned, options, spares))
             left = {t['videoId'] for t in planned + options + spares}
-            kept = (_kept_fill(con, left | unavailable | rejected, REMEMBERED_FILL - len(left), cloud_primary)
-                    if len(left) < REMEMBERED_MIN else [])
+            try:   # a failing fill costs the fill only, not what is left of the remembered answer
+                kept = (_kept_fill(con, left | unavailable | rejected, REMEMBERED_FILL - len(left), cloud_primary)
+                        if len(left) < REMEMBERED_MIN else [])
+            except (sqlite3.Error, TypeError, AttributeError, KeyError, ValueError):
+                kept = []
     except (sqlite3.Error, TypeError, AttributeError, KeyError, ValueError):
         return None   # a damaged file: the selection runs, and its answer replaces the file
     # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered

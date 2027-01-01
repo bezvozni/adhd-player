@@ -1,6 +1,7 @@
 """A page's first ask for tracks answers at once from the options the worker offered last (#396): in single-track
 mode nothing is committed, and a full selection on a worker that had just started took 13-99 s of silence."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -261,6 +262,65 @@ class FirstAskRememberedTests(unittest.TestCase):
         with patch.object(player, '_started', {(music.DB, started)}):
             answer = self.first_ask()
         self.assertEqual(ids(answer) + [t['videoId'] for t in answer['spare']], [fine])
+
+    def use_up(self):
+        for vid in self.offered():
+            self.con.execute("insert into served(videoId,at) values(?,datetime('now'))", (vid,))
+        self.con.commit()
+
+    def on_drive(self, *ids):
+        player.drive_audio.table(self.con)
+        for vid in ids:
+            self.con.execute('insert or replace into drive_audio values(?,?,?,?,?,?,?)',
+                             (vid, 'file' + vid.replace(':', ''), vid + '.webm', 4_000_000, 'ab' * 32, 200.0, 1.0))
+        self.con.commit()
+
+    def filled(self):
+        answer = self.first_ask()
+        return [t['videoId'] for t in answer['tracks'] + answer['exploration'] + answer['spare']], answer
+
+    def test_a_kept_drive_recording_is_added_only_once_it_is_held(self):
+        # H1: a shown track plays. A Drive recording not in memory or on disk is never added.
+        self.use_up()
+        cold, held = self.keep(20), self.keep(21)
+        self.on_drive(cold, held)
+        available = lambda facts: facts['file_id'] == 'file' + held.replace(':', '')
+        with patch.object(player.drive_audio, 'available', side_effect=available):
+            got, answer = self.filled()
+        self.assertEqual(got, [held])
+        self.assertEqual(answer['exploration'][0]['audio_storage'], 'google_drive')
+
+    def test_while_drive_is_the_only_store_a_kept_local_file_is_not_added(self):
+        self.use_up()
+        self.keep(20)
+        self.con.execute('create table if not exists audio_storage(id integer primary key check(id=1), backend text not null)')
+        self.con.execute("insert or replace into audio_storage values(1,'drive')")
+        self.con.commit()
+        with patch.object(player, '_exploration_options', return_value=[]) as selection:
+            player.next_tracks(view=True, explore=True)
+        selection.assert_called_once()   # nothing playable is left, so the selection runs
+
+    def test_a_kept_song_disliked_under_another_id_is_not_added(self):
+        self.use_up()
+        liked, disliked = self.keep(20), self.keep(21)
+        self.con.execute("insert into disliked(videoId,title,artists) values('another-upload','21','Fixture')")
+        self.con.commit()
+        music._dis_cache['at'] = 0.0
+        self.assertEqual(self.filled()[0], [liked])
+
+    def test_a_known_sung_kept_track_comes_last(self):
+        self.use_up()
+        sung, plain = self.keep(20, days_ago=9), self.keep(21, days_ago=5)
+        with patch.object(player.vocal, 'known', return_value={sung: 1.0}):
+            self.assertEqual(self.filled()[0], [plain, sung])
+
+    def test_a_failing_fill_keeps_what_is_left_of_the_remembered_answer(self):
+        offered = self.offered()
+        for vid in offered[1:]:
+            self.con.execute("insert into served(videoId,at) values(?,datetime('now'))", (vid,))
+        self.con.commit()
+        with patch.object(player, '_favourite_rows', side_effect=sqlite3.OperationalError('locked')):
+            self.assertEqual(self.filled()[0], offered[:1])
 
     def test_a_remembered_answer_with_enough_left_gets_no_kept_tracks(self):
         offered = self.offered()
