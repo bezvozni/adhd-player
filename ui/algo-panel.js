@@ -96,9 +96,13 @@ export function mount(host, saved){
     // oldest play: then unheard skips (which leave no reaction on the page) pushed it out (review of #538). The page
     // sends its events in order, so a play recorded after a reaction was made came from a key pressed before it.
     // plays.at is the worker's UTC second, on the same computer as the page's clock.
+    // Also settled: one older than a reaction whose play is recorded, since its event went out before that one's
+    // (recorded and pushed out, or lost when the worker restarted).
     const full=record.length>=LISTENED_ROWS, oldest=full?recordedAt(record.at(-1)):NaN;
-    const unrecorded=r=>r.track&&!recorded.has(r.track.queue_id??r.track.videoId)&&
-      (!Number.isFinite(oldest)||!Number.isFinite(r.at)||r.at>=oldest);
+    const keyOf=r=>r.track?.queue_id??r.track?.videoId;
+    const settledUntil=Math.max(-Infinity,...seen.filter(r=>recorded.has(keyOf(r))&&Number.isFinite(r.at)).map(r=>r.at));
+    const unrecorded=r=>r.track&&!recorded.has(keyOf(r))&&(!Number.isFinite(r.at)||r.at>settledUntil&&
+      (!Number.isFinite(oldest)||r.at>=oldest));
     const heldMs=(t,r)=>Number.isFinite(r?.ms)&&r.ms>0?r.ms:Number.isFinite(t?.reaction_ms)&&t.reaction_ms>0?t.reaction_ms:
       Number.isFinite(t?.dwell_s)?t.dwell_s*1000:null;
     const rows=[];
@@ -161,7 +165,7 @@ export function mount(host, saved){
       // Which recent plays it sounds like, strongest pull first: the reason the page's choice leaned to it.
       const near=track.sound_near||{};
       const named=new Set();   // each recent track once, its newest reaction
-      const alike=seen.filter(r=>r.track&&r.track.videoId!==track.videoId&&Number.isFinite(near[r.track.videoId])&&Number.isFinite(r.weight)&&
+      const alike=[...seen].reverse().filter(r=>r.track&&r.track.videoId!==track.videoId&&Number.isFinite(near[r.track.videoId])&&Number.isFinite(r.weight)&&
           !named.has(r.track.videoId)&&named.add(r.track.videoId))
         .map(r=>({r,likeness:near[r.track.videoId]})).sort((a,b)=>Math.abs(b.r.weight*b.likeness)-Math.abs(a.r.weight*a.likeness))
         .slice(0,SOUND_LINES);

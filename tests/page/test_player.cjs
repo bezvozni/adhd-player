@@ -1857,8 +1857,8 @@ async function testAlgorithmPanel(){
       {queue_id:'q-played',videoId:'o3',title:'Played already',keep_chance:.9},{videoId:'sp:now',title:'On show',keep_chance:.9}];
     picked.add('q-played');
     moodReactions.length=0;
-    moodReactions.push({track:{queue_id:'q-left',videoId:'left',title:'Left fast'},weight:-.6,ms:420,at:Date.now(),kind:'early'},
-                       {track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:.4,ms:2450,at:Date.now(),kind:'early'});
+    moodReactions.push({track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:.4,ms:2450,at:Date.now()-1,kind:'early'},
+                       {track:{queue_id:'q-left',videoId:'left',title:'Left fast'},weight:-.6,ms:420,at:Date.now(),kind:'early'});
     previewNext={anchor:'q-now',videoId:'o1'};
     selection={selection_trust:62,selection_depth:3,single_next:true,exploration:[{},{}],skip_burst:0,
       selection_metrics:{catalog_size:59101,listened_percent:58.3,bet_accuracy_percent:71.2,bet_count:42}};
@@ -1888,7 +1888,7 @@ async function testAlgorithmPanel(){
   assert(sound.includes('Звучание известно у 1 из 2 вариантов'),sound);
   assert(sound.includes('<span data-live>Тянет к «Held long» · 2,4 с</span>')&&!sound.includes('звук не измерен'),'Both sounds are known: the track on show carries its likeness to the skipped one: '+sound);
   assert(sound.includes('<span data-live>Уводит от «Left fast» · 420 мс</span>'),sound);
-  assert(sound.indexOf('Held long')<sound.indexOf('Left fast'),'Newest first');
+  assert(sound.indexOf('Left fast')<sound.indexOf('Held long'),'Newest first');
   assert(sound.indexOf('▸ Near')>0&&sound.indexOf('▸ Near')<sound.indexOf('Far'),'Options ranked by the page\'s own score, its choice marked: '+sound);
   assert(sound.includes('30%'),'Each option\'s chance');
   assert(!sound.includes('Played already')&&!sound.includes('On show'),'Only options the page can still choose: '+sound);
@@ -1956,14 +1956,36 @@ async function testAlgorithmPanel(){
   // recorded yet, however old the stats snapshot or slow the worker (review of #538). plays.at is UTC.
   page.run(`var base=Date.parse('2027-01-01T12:00:00Z'); moodReactions.length=0;
     moodReactions.push({track:{queue_id:'q-old-r',videoId:'oldr',title:'Pushed out'},weight:-.5,ms:300,at:base-60000,kind:'early'},
-                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:-.5,ms:300,at:base+1500,kind:'early'},
-                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:1,at:base+1000,kind:'like'});
+                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:1,at:base+1000,kind:'like'},
+                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:-.5,ms:300,at:base+1500,kind:'early'});
     blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{sources:[],
       listening:Array.from({length:15},(_,i)=>({queue_id:'u'+i,videoId:'u'+i,title:'Unheard '+i,outcome:'unheard',dwell_s:0,reward:null,
         at:'2027-01-01 12:00:'+String(14-i).padStart(2,'0')}))}});
     blocks['algo-panel'].render()`);
   assert(!text('algo-recent').includes('Pushed out'),text('algo-recent'));
   assert.equal((text('algo-recent').match(/>Just skipped</g)||[]).length,1,'A reaction after the oldest recorded play is still new, one row per track: '+text('algo-recent'));
+  assert(/Just skipped<\/td><td[^>]*>300 мс/.test(text('algo-recent')),'The row is the newest reaction, the skip: '+text('algo-recent'));
+  // One older than a reaction whose play is recorded is settled too: its event went out first (recorded and pushed
+  // out, or lost when the worker restarted).
+  page.run(`moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-lost',videoId:'lost',title:'Lost event'},weight:-.5,ms:300,at:base-3000,kind:'early'},
+                       {track:{queue_id:'u1',videoId:'u1',title:'Unheard 1'},weight:-.5,ms:200,at:base-2000,kind:'early'});
+    blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{sources:[],
+      listening:[{queue_id:'u1',videoId:'u1',title:'Unheard 1',outcome:'early',dwell_s:.2,reaction_ms:200,reward:-.8,at:'2027-01-01 11:59:58'}]}});
+    blocks['algo-panel'].render()`);
+  assert(!text('algo-recent').includes('Lost event'),text('algo-recent'));
+  // «Звучит как» names a recent track once, by its newest reaction: a like, then a skip of the same track.
+  page.run(`moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:1,at:base,kind:'like'},
+                       {track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:-.6,ms:420,at:base+5000,kind:'early'});
+    cur={...cur,videoId:'sp:now',sound_near:{held:.4}}; blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  assert.equal((text('algo-current').match(/Звучит как «Held long»/g)||[]).length,1,text('algo-current'));
+  assert(text('algo-current').includes('«Held long», пропущенный за'),text('algo-current'));
+  // An option whose file failed to load is not one the page can choose.
+  page.run(`exploration=[{videoId:'bad',title:'Broken file'},{videoId:'ok',title:'Good file'}];
+    B.local.files.set('bad',{preloadFailed:true}); blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  assert(!text('algo-sound').includes('Broken file')&&text('algo-sound').includes('Good file'),text('algo-sound'));
+  page.run(`B.local.files.delete('bad')`);
   // Titles are the platforms' text: escaped wherever they go.
   page.run(`moodReactions.length=0; exploration=[{videoId:'x1',title:'<img src=x onerror=alert(1)>"'}];
     cur={...cur,title:'<b>"bold"</b>',why_pick:'<i>why</i>',sources:[{platform:'youtube',kind:'radio',title:'<s>src</s>'}]};
