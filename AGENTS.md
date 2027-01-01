@@ -472,7 +472,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   pick never asks the network, and a broken vocal record never stops it.
   The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
   `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
-  The timeline is a bar chart of fixed height whose top is always the tallest visible bar (the owner, 2027-01-01, #483).
+  The timeline is a bar chart of fixed height whose top is the highest chance shown in this listening session
+  (the owner, 2027-01-01, #501; it refines #483's tallest visible bar).
   Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not
   started in the last 3 days (`player._favourite_rows`), because a track heard through is otherwise never offered again.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection

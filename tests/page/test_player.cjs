@@ -2507,8 +2507,9 @@ async function testDurationTimelineAndNaturalHandoff(){
   assert.equal(time.dom.get('track-current-reasons').textContent,'This session ↑');
   assert.equal(time.dom.get('track-current').hidden,true,'Nothing stays pinned after the bar exits');
   assert.equal(time.dom.get('track-current').style.width,'0px');
-  assert.equal(time.dom.get('bet-max').textContent,'60','The scale omits a bar after it leaves the chart');
-  assert.equal(time.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))"),time.run('chartTimeline.baseline'));
+  // #501: the finished track's bar leaves the chart, but its bet stays the session's record at the top.
+  assert.equal(time.dom.get('bet-max').textContent,'90','The session record stays the top after its bar leaves the chart');
+  assert(Math.abs(time.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))/chartTimeline.baseline")-60/90)<1e-9);
   const atEnd=time.run("band('b','x')");
   const atEndWidth=time.run("band('b','width')");
   const nextColor=time.run("chartNodes.get('q:q-b').row.style.borderLeftColor");
@@ -2556,15 +2557,51 @@ async function testBarsShowTheChanceToKeepATrack(){
   graph.run('appendQueue([...q,{...tracks[2],bet_score:.6}]); render()');
   assert.deepEqual(labels(),['90','0']);
   assert.equal(bars.children[2].children[1].textContent,'80');
-  // Only bars on screen count: a higher chance pushed off the left edge by the zoom leaves the top to the tallest
-  // bar still shown.
+  // The top is the session's record (#501): a higher chance once on screen stays the top after the zoom pushes it
+  // off the left edge, and the bars on screen keep their heights against it.
   graph.run(`cur.keep_chance=.4; q=[{...tracks[1],bet_score:.8,keep_chance:.3},{...tracks[2],bet_score:.9,keep_chance:.95}]; render()`);
   assert.deepEqual(labels(),['95%','0']);
   graph.run('for(let i=0;i<4;i++) zoomTimeline(1)');
   assert.equal(bars.children[2].getAttribute('visibility'),'hidden','The zoom pushes the third track off the left edge');
   assert.equal(bars.children[1].getAttribute('visibility'),'visible');
-  assert.deepEqual(labels(),['40%','0']);
-  assert.equal(heights()[0],baseline,'The tallest bar on screen reaches the top');
+  assert.deepEqual(labels(),['95%','0']);
+  assert(Math.abs(heights()[0]/baseline-40/95)<1e-9,'The bar on screen is drawn against the record');
+  assert.equal(graph.run('chartTimeline.baseline'),baseline,'The chart keeps its height');
+}
+
+// #501 (the owner, 2027-01-01): the top of the scale is the record chance of the listening session. It stays when
+// better tracks have gone, rises with a better one, and a pause of 30 minutes without playback starts a new session.
+async function testTimelineTopIsTheSessionRecord(){
+  const graph=gestureHarness(); await graph.start();
+  graph.run(`var clockNow=1e12; Date.now=()=>clockNow; var position=10; X.pos=()=>position;
+    selection={selection_trust:70,selection_depth:3,selection_metrics:{}};
+    cur.bet_score=.7; cur.keep_chance=.7; q=[{...tracks[1],bet_score:.6,keep_chance:.35}]; render();`);
+  const bars=graph.dom.get('bet-bars');
+  const heights=()=>bars.children.map(group=>Number(group.children[0].getAttribute('height')));
+  const top=()=>graph.dom.get('bet-max').textContent;
+  const baseline=graph.run('chartTimeline.baseline');
+  assert.equal(top(),'70%');
+  // The 70% track has gone: the 35% one is the tallest on screen, yet is drawn at half height under the record.
+  graph.run("clockNow+=60e3; position=11; cur={...tracks[1],bet_score:.6,keep_chance:.35}; q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
+  assert.equal(top(),'70%','The record stays the top after its track has gone');
+  assert(Math.abs(heights()[0]/baseline-.5)<1e-9,'A 35% bar is half the height of a 70% record');
+  assert(Math.abs(heights()[1]/baseline-20/70)<1e-9);
+  // A better track raises the record.
+  graph.run("clockNow+=60e3; position=12; q=[{...tracks[2],bet_score:.9,keep_chance:.8}]; render()");
+  assert.equal(top(),'80%');
+  assert.equal(heights()[1],baseline);
+  graph.run("clockNow+=60e3; position=13; q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
+  assert.equal(top(),'80%');
+  // A paused page keeps nothing alive: after 30 minutes without playback a new session starts from the bars shown.
+  graph.run("clockNow+=31*60e3; render()");
+  assert.equal(top(),'35%','A new session starts from the tracks on screen');
+  assert.equal(heights()[0],baseline);
+  // Playback that goes on keeps the session, however long it lasts.
+  graph.run("q=[{...tracks[2],bet_score:.9,keep_chance:.6}]; render()");
+  for(let minute=0;minute<40;minute++) graph.run(`clockNow+=60e3; position=20+${minute}; render()`);
+  graph.run("q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
+  assert.equal(top(),'60%','Forty minutes of playback are one session');
+  assert.equal(graph.run('chartTimeline.baseline'),baseline,'The chart keeps its height');
 }
 
 async function testBetGraphRescalesOnQueueGrowth(){
@@ -3019,8 +3056,10 @@ async function testBetGraphWithAnEmptyQueue(){
   assert.equal(empty.dom.get('bet-bars').children.length,1);
   assert.equal(empty.dom.get('track-list').children.length,1);
   assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
+  // #501: in the same session the record (30) stays the top, so a bet of 0 is the 2 px floor, not a full bar.
   empty.run('cur.bet_score=-1; fit()');
-  assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
+  assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),2);
+  assert.equal(empty.dom.get('bet-max').textContent,'30');
   assert.equal(empty.run("chartNodes.get('q:q-a').value.textContent"),'0');
   empty.run('cur.bet_score=-.4; fit()');
   assert.equal(empty.run("chartNodes.get('q:q-a').value.textContent"),'30');
@@ -4467,6 +4506,7 @@ return vm.runInContext('pendingRefill',context);
   await testUncommittedExplorationAndMillisecondListening();
   await testDurationTimelineAndNaturalHandoff();
   await testBarsShowTheChanceToKeepATrack();
+  await testTimelineTopIsTheSessionRecord();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();

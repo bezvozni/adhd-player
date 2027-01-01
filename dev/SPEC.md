@@ -949,13 +949,17 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   at full width and its column shrinks as it plays; the next takes the freed room. What does not fit is hidden,
   never scrolled. Ctrl+wheel zooms (steps 1, 1.5, 2, 3, 4, 6, 8); a plain wheel does not change the zoom; zoom is
   unavailable with one waiting track (`test_player.cjs`; `dev/check_timeline.py`).
-- The timeline is a bar chart with a fixed pixel height: each track is a bar, and the top of the chart is always the
-  tallest bar on screen (not a track the zoom pushed off the left edge, not the finished current track), the bottom 0
-  (the owner, restated 2027-01-01, #483). Bar height = the chance that the listener keeps the track (`keep_chance`:
+- The timeline is a bar chart with a fixed pixel height: each track is a bar, the bottom is 0, and the top of the
+  chart is the record of the listening session: the highest chance any track has shown on screen since the session
+  began, so a bar compares with the session's best track (the owner, 2027-01-01, #501, refining #483's tallest bar on
+  screen). A track the zoom pushed off the left edge or the finished current track never sets the record, but one
+  set earlier stays. A pause of 30 minutes without playback ends the session, as in the worker
+  (`retention.SOUND_GAP_S`); a reload of the page starts a new one. Bar height = the chance that the listener keeps the track (`keep_chance`:
   heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
   (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
   track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
-  the same scale; one or equal bars reach the top (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`,
+  the same scale, with a record of its own; at the start of a session one or equal bars reach the top
+  (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`, `testTimelineTopIsTheSessionRecord`,
   `testBetGraphRescalesOnQueueGrowth`).
 - Track colours from a fixed palette of 8 muted colours, unique among visible tracks.
 
