@@ -166,6 +166,54 @@ class SoundPickTests(unittest.TestCase):
         self.assertGreater(near['likeSkip001']['skipTrack01'], near['likeKept001']['skipTrack01'])
         self.assertIn('otherSound1', near['likeKept001'])
 
+    def drive_asks(self):
+        """The recordings asked from Drive by one answer while Drive is the only store and almost nothing is cached."""
+        import play_queue
+        ready = ['likeKept001', 'likeSkip001', 'otherSound1', *(f'freshTrack{i}' for i in range(10)), 'cachedTrak1']
+        for vid in ready:
+            self.con.execute("insert or replace into local_audio(videoId,state,title,artists,updated) "
+                             "values(?,'ready',?,?,1)", (vid, vid, 'Artist ' + vid))
+        self.con.commit()
+        profile = {'selection_trust': 30, 'selection_depth': 1, 'selection_metrics': {}}
+        real = player.local_audio.availability
+        with patch.object(play_queue, 'trust_profile', return_value=profile), \
+             patch.object(player.local_audio, 'ready_tracks', side_effect=lambda c, tracks: tracks), \
+             patch.object(player.local_audio, 'availability',
+                          side_effect=lambda con: {**real(con), 'cloud_primary': True, 'cloud': {'cachedTrak1'}}), \
+             patch.object(player.local_audio, 'prefetch') as prefetch:
+            player.next_tracks(current='curTrack001', view=True, explore=True)
+        return [vid for call in prefetch.call_args_list for vid in call.args[1]]
+
+    def test_drive_is_asked_first_for_what_sounds_like_the_held_tracks(self):
+        # #528: while Drive is the only store only cached recordings are offered, so the session's sound reached the
+        # options only if the walk happened to fetch alike tracks. Now the sound decides what is fetched.
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        asked = self.drive_asks()
+        self.assertEqual(asked[0], 'likeKept001', 'the track that sounds like the held one is fetched first')
+        if 'likeSkip001' in asked:   # only when the walk asks it anyway: then behind every unknown sound
+            self.assertEqual(asked[-1], 'likeSkip001')
+
+    def test_the_order_of_drive_asks(self):
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        self.assertEqual(player._sound_first(self.con, ['likeSkip001', 'freshTrack1'], ['likeKept001', 'freshTrack2']),
+                         ['likeKept001', 'freshTrack1', 'likeSkip001'],
+                         'alike to the held track from behind the walk first, the usual asks next, alike to the skip last')
+
+    def test_a_longer_hold_pulls_drive_toward_its_sound(self):
+        # Every second counts: two skips, the one held longer (a higher reward) decides what is fetched first.
+        self.play('keptTrack01', -0.7, 3)   # left after a few seconds
+        self.play('skipTrack01', -0.2, 1)   # held longer, still skipped
+        self.assertEqual(self.drive_asks()[0], 'likeSkip001')
+
+    def test_without_a_session_drive_is_asked_in_the_walks_order(self):
+        without = self.drive_asks()
+        with patch.object(retention, 'sound_known', side_effect=RuntimeError('broken')):
+            self.play('keptTrack01', 1.0, 1)
+            broken = self.drive_asks()
+        self.assertEqual(broken, without, 'an unreadable sound record changes nothing')
+
     def test_a_broken_sound_record_gives_options_without_likeness(self):
         with patch.object(retention, 'sound_known', side_effect=RuntimeError('broken')):
             self.assertEqual(player._sound_near(self.con, [{'videoId': 'likeKept001'}], 'keptTrack01'), {})

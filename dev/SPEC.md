@@ -436,7 +436,12 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   queue holds 8 and drops the rest; before #518 the walk's hundred cold recordings came first, and only 16 of 411
   kept tracks were in the disk cache. Being first, kept tracks take the first place that frees up in each answer
   (`test_kept_tracks_return.py`; `test_next_availability.py`). Known vocals do not change which kept tracks are
-  fetched.
+  fetched. The `COLD_PREFETCH` places go by the session's sound (#528): among the walk's first `SOUND_COLD_POOL`
+  (200) cold recordings, those that sound like what held the listener come first, most alike first, then the walk's
+  usual asks (the first two cold ones of each chunk) of unknown or neutral sound in the walk's order, then the usual
+  asks that sound like what was left quickly. Each play weighs by its reward taken from the session's mean, so while every play is a skip
+  the one held longer still pulls (`retention.sound_pull`, vectors from memory; without a session or a readable
+  record the walk's order stays) (`test_sound_selection.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy
