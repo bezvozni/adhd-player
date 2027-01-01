@@ -464,7 +464,12 @@ def post_bye(h, body):
 
 
 def post_event(h, body):
-    if body.get("kind") == "start" and body.get("pid"):
+    # Every event the page sends names its kind; without one player.on_event would fail half way or write a junk
+    # row into plays, so it gets a 400 and nothing is written (issue #248).
+    kind = body.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        return h._send(400, '{"error":"kind must be a non-empty string"}')
+    if kind == "start" and body.get("pid"):
         page_bus.set_active(body["pid"])
         page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.
@@ -564,6 +569,10 @@ def in_background(target):
     """A POST handler that answers at once and does the work in a thread."""
     return lambda h, body: threading.Thread(target=target, args=(body,), daemon=True).start()
 
+
+# The largest POST body the worker reads. Every client sends a few kilobytes at most (an event's played segments are
+# the longest); a bigger Content-Length gets a 413 without its body being read (issue #248).
+MAX_POST_BYTES = 1 << 20
 
 POST_ROUTES = {
     "/api/guest-active": post_guest_active,
@@ -740,6 +749,9 @@ class Handler(BaseHTTPRequestHandler):
                 length = -1
             if length < 0:   # rfile.read(-1) would wait for the client to close the connection
                 return self._send(400, '{"error":"invalid Content-Length"}')
+            if length > MAX_POST_BYTES:   # answered before reading: rfile.read(n) would allocate or wait for n bytes
+                self.close_connection = True   # the unread body must not be parsed as the next request
+                return self._send(413, '{"error":"body too large"}')
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
             except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep
