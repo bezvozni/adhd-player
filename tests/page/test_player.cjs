@@ -3540,14 +3540,17 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   assert.equal(lateStart.cur(),'b','A hold whose release came before its first step still skips once');
   assert.equal(lateStart.events().filter(e=>e.kind==='early').length,1);
 
-  // The track left stops while the next still waits to sound: the hold steps past no unheard track.
+  // A hold while a track on show still loads, nothing sounding: its own skip passes it at once, as a tap would, and
+  // the skim then waits for the next track to sound.
   const waiting=await harness();
   waiting.run("var realPlay=Audio.prototype.play; Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");
   waiting.run(`command({cmd:'altx',at:${waiting.at()},got:${waiting.at()}})`); waiting.tick(300);
-  waiting.run(`command({cmd:'skimstart',at:${waiting.at()-600},got:${waiting.at()}})`);
   waiting.run('leftStopped()');
+  assert.ok(!waiting.run('handoff')&&!waiting.run('started'),'b is on show, silent, still loading');
+  waiting.run(`command({cmd:'skimstart',at:${waiting.at()-600},got:${waiting.at()}})`);
+  assert.equal(waiting.cur(),'c','The hold skips the loading track at once');
   waiting.tick(4000);
-  assert.equal(waiting.cur(),'b','No step past a track that has not sounded');
+  assert.equal(waiting.cur(),'c','No later step past a track that has not sounded');
   waiting.run('Audio.prototype.play=realPlay');
 
   // A tap pressed after the release, then the hold's late start: two skips, never a skip and an undo.

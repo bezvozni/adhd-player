@@ -388,9 +388,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   each track can be recognised in a glance; letting go stays on the track that sounds. The keys send `skimstart`
   (`at`: the key-down) once the key is held 600 ms, and `skimstop` (`at`: the key-up) as the press ends (section 10,
   #545). Every poll says `skim=shown` or `skim=hidden` (`document.visibilityState`).
-- `skimstart` with the window shown skips at once (the press's own skip; while a track still waits to sound, that
-  wait is the press's own), then steps on each time the track on show has sounded 1.5 s (`SKIM_DWELL_MS`, counted
-  from the moment it last began to sound, a resume included, so a track slow to sound is never passed unheard). Each step is an ordinary skip
+- `skimstart` with the window shown skips at once, as a tap would (the press's own skip; while a skip still waits
+  for its track to sound, the track left playing on, that skip is the press's own), then steps on each time the track
+  on show has started and sounded 1.5 s (`SKIM_DWELL_MS`, counted from the moment it last began to sound, a resume
+  included, so a later step never passes a track slow to sound unheard). Each step is an ordinary skip
   (2.3): it keeps the hand-off (2.1) and the wind (#505), commits its `early` event with the heard time, and leaves no
   key line of its own.
 - `skimstop` ends the skim. Each later step stays open until its track sounds, at least 1 s (`SKIM_UNDO_MS`) and at

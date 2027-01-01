@@ -2032,8 +2032,8 @@ function altx(c={}){
    skimstart ends the hold before it began: one skip. A tap after the hold ends the skim at once. A skim ends by
    itself after SKIM_MAX_MS, short, because each step teaches the picks a skip; so does a pause or a window that gives
    way. A step starts only once the track before it has sounded SKIM_DWELL_MS since it last began to sound, so a track
-   slow to sound is never passed over unheard; a hold that starts while a track still waits to sound takes that wait as
-   its own skip and steps only after the dwell. Each later step keeps its skip open until its track sounds, at least
+   slow to sound is never passed over unheard by a later step; a hold that starts while a skip still waits for its
+   track (the track left playing on) takes that skip as its own and steps only after the dwell. Each later step keeps its skip open until its track sounds, at least
    SKIM_UNDO_MS and at most SKIM_WAIT_MS: a release pressed before that step, or while the listener still heard the
    track left, takes it back (the listener stays on the track they let go on, where it was). The hold's first step is
    the press's own skip, which a release never takes back. */
@@ -2053,10 +2053,11 @@ function skimStart(c){
   if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); return skimStep() }
   keyRecord(c,'skim');
   skim={at,began:performance.now(),stepAt:performance.now(),timer:null};
-  // The press's own skip, unless a track still waits to sound: then that wait is the press's skip (2.1), and the
-  // skim steps on once the track has sounded the dwell.
+  // The press's own skip, at once, as a tap would (a track still loading is skipped too). During a hand-off the skip
+  // that waits for its track, the track left still playing, is the press's skip (2.1), and the skim steps on once
+  // that track has sounded the dwell.
   skim.timer=setTimeout(skimTick,SKIM_TICK_MS);   // first: a step that throws must not leave the skim without its end
-  if(!handoff&&started) skimStep(true);
+  if(!handoff) skimStep(true);
 }
 // own: the hold's first step, the skip the press itself makes; a release never takes it back.
 function skimStep(own=false){
