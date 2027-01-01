@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1784,11 +1785,55 @@ class Sending(unittest.TestCase):
 
     def test_the_keys_send_through_post_by_default(self):
         self.assertIs(K.Sender().deliver, K.post)
+        self.assertIsNone(K.Sender().window)
 
     def test_the_keys_send_through_a_sender(self):
-        """run() is Windows only: its keys send through a Sender, so a slow worker never holds up a key."""
+        """run() is Windows only: its keys send through a Sender, so a slow worker never holds up a key, and the skip
+        goes to the exe's key window first (#540)."""
         run = Path(K.__file__).read_text(encoding="utf-8").split("\ndef run(", 1)[1]
-        self.assertIn("keys = Keys(keys_file.load(), send=Sender(),", run)
+        self.assertIn("keys = Keys(keys_file.load(), send=Sender(window=tell_window),", run)
+
+    def test_a_skip_goes_to_the_window_first_and_to_the_worker_too(self):
+        """#540: the exe's key window hands the skip to the page before the worker, which may be busy for seconds,
+        even sees it; the worker still gets every command, and only the skip goes through the window."""
+        order, answers = [], []
+        done = threading.Event()
+
+        def window(body):
+            order.append(("window", body))
+            return True
+
+        def deliver(body):
+            order.append(("worker", body))
+            return {"ok": True}
+
+        send = K.Sender(deliver, window=window)
+        send({"cmd": "altx", "at": 5}, reply=lambda *a: (answers.append(a), done.set()))
+        self.assertTrue(done.wait(5))
+        self.assertEqual(order, [("window", {"cmd": "altx", "at": 5}), ("worker", {"cmd": "altx", "at": 5})])
+        self.assertEqual(answers, [({"ok": True}, True)], "the reply hears that the window had it")
+        order.clear(); answers.clear(); done.clear()
+        send({"cmd": "volup"}, reply=lambda *a: (answers.append(a), done.set()))
+        self.assertTrue(done.wait(5))
+        self.assertEqual(order, [("worker", {"cmd": "volup"})], "the volume tap is the worker's volume module's alone")
+        self.assertEqual(answers, [({"ok": True},)])
+
+    def test_no_window_or_a_failing_one_leaves_the_skip_to_the_worker(self):
+        for window in (lambda body: False, lambda body: 1 / 0):
+            answers, done = [], threading.Event()
+            send = K.Sender(lambda body: K.REFUSED, window=window)
+            with patch.object(K, "log"):
+                send({"cmd": "altx", "at": 5}, reply=lambda *a: (answers.append(a), done.set()))
+                self.assertTrue(done.wait(5))
+            self.assertEqual(answers, [(K.REFUSED,)], "the worker's answer as it came, REFUSED still itself")
+
+    def test_the_log_line_says_when_the_window_had_the_skip_too(self):
+        r = Rig()
+        r.k._reply("altx")({"ok": True}, True)
+        r.k._reply("altx")(K.REFUSED)
+        r.run(30)
+        self.assertEqual([line for line in r.lines if line.startswith("tap skip: ")],
+                         ["tap skip: ok, 0 ms, also handed to the exe window", "tap skip: no worker, 0 ms"])
 
 
 class Post(unittest.TestCase):

@@ -267,7 +267,7 @@ class Keys:
         self.latest, self.last_down = None, {}  # the key whose key_down came last; key -> when its last one came
         # (key, down_at, "tap" / None, by the repeat rule): the latest key, just forgotten (see _resume)
         self.lost = None
-        self.replies = collections.deque()      # (what, outcome, ms) from the sending threads, taken on the next tick
+        self.replies = collections.deque()      # (what, outcome, ms, window) from the sending threads, taken on the next tick
         self.clock = clock or (lambda: time.monotonic() * 1000)
         self.wall = wall or (lambda: time.time() * 1000)   # ms since the epoch, for the skip command's `at` (#448)
         self.said_until = 0                     # when the label with the answer to a tap goes
@@ -399,8 +399,8 @@ class Keys:
         the label with the answer to a tap, a volume key held too long for a tap, hold-to-pause and the reassign
         countdown."""
         while self.replies:
-            what, outcome, ms = self.replies.popleft()
-            self._answered(what, outcome, now, ms)
+            what, outcome, ms, window = self.replies.popleft()
+            self._answered(what, outcome, now, ms, window)
         self._check_held(now)
         self._check_repeats(now)
         self._check_unheard()
@@ -456,11 +456,12 @@ class Keys:
     def _reply(self, what):
         """The reply for send(): the outcome goes to the next tick with how long the answer took."""
         sent = self.clock()
-        return lambda outcome: self.replies.append((what, outcome, round(self.clock() - sent)))
+        return lambda outcome, window=False: self.replies.append((what, outcome, round(self.clock() - sent), window))
 
-    def _answered(self, what, outcome, now, ms=0):
+    def _answered(self, what, outcome, now, ms=0, window=False):
         if what in TAPS:
-            self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms")
+            # window: the exe's key window handed the command to its page before it went to the worker (#540)
+            self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms{', also handed to the exe window' if window else ''}")
             if what == "volup":
                 self._say(outcome, now)
             elif what == "skimstart":
@@ -717,6 +718,46 @@ def post(body, url=PLAYER, timeout=ANSWER_S):
     return answer if isinstance(answer, dict) else {}
 
 
+# The exe's message-only window that takes the skip key's command straight to the player page (issue #540): a web
+# message needs no Python, so a busy worker never holds a skip back. desktop/windows/exe/KeyCommands.cs has the same
+# title and tag.
+KEY_WINDOW = "ADHD Player key commands"
+KEY_WINDOW_TAG = 0x41445850            # COPYDATASTRUCT.dwData, "ADXP": any other WM_COPYDATA is not ours
+KEY_WINDOW_MS = 200                    # SendMessageTimeout: an exe whose window does not answer in time is passed by
+THROUGH_WINDOW = ("altx",)             # the commands the window takes; the worker still gets each one too
+
+
+def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_exe_key_commands.py runs it there)
+    """Hand a command to the exe's key window. True when the exe passed it on to its player page; False when there is
+    no such window (no exe, or one older than #540), it did not answer in time, or it had no player page to give it
+    to. It never raises: the worker's copy still goes out whatever happens here."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class COPYDATASTRUCT(ctypes.Structure):
+            _fields_ = [("dwData", ctypes.c_size_t), ("cbData", wintypes.DWORD), ("lpData", ctypes.c_void_p)]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FindWindowExW.restype = wintypes.HWND
+        user32.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+        user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+        user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
+                                               wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+        window = user32.FindWindowExW(wintypes.HWND(-3), None, None, KEY_WINDOW)     # HWND_MESSAGE: message-only
+        if not window:
+            return False
+        data = json.dumps(body).encode("utf-16-le")
+        buffer = ctypes.create_string_buffer(data, len(data))
+        copy = COPYDATASTRUCT(KEY_WINDOW_TAG, len(data), ctypes.cast(buffer, ctypes.c_void_p))
+        result = ctypes.c_size_t(0)
+        sent = user32.SendMessageTimeoutW(window, 0x004A, 0, ctypes.byref(copy), 0x0002,      # WM_COPYDATA, SMTO_ABORTIFHUNG
+                                          KEY_WINDOW_MS, ctypes.byref(result))
+        return bool(sent and result.value == 1)
+    except Exception:       # never at the cost of the press: the worker's copy follows
+        return False
+
+
 IN_ORDER = ("skimstart", "skimstop")   # the held skip key's commands: one after the other, never overtaking (#545)
 
 
@@ -729,10 +770,15 @@ class Sender:
     answered: on threads of their own a skimstop could overtake its skimstart in a busy worker, and the page would
     start a skim that nothing stops (review of #545). A skimstart with no answer in ANSWER_S (post() gives up) lets
     its skimstop go, which may then still overtake it in the worker: the page ends a skim no skimstop ends by itself,
-    and can order the two by their `at`. A tap is not held back by them either."""
+    and can order the two by their `at`. A tap is not held back by them either.
 
-    def __init__(self, deliver=None):
+    A skip goes to the exe's key window first (`window`, tell_window, #540), which hands it to the player page at once,
+    and then to the worker as before: the page takes whichever copy comes first and drops the other by its press time.
+    reply then gets a second argument, True, for the keys.log line."""
+
+    def __init__(self, deliver=None, window=None):
         self.deliver = deliver or post
+        self.window = window
         self.ordered = queue.Queue()
         self.orderly = None                 # the thread that sends IN_ORDER, started with the first of them
 
@@ -750,13 +796,19 @@ class Sender:
             self._send(*self.ordered.get())
 
     def _send(self, body, reply):
+        told = False
+        if self.window and body.get("cmd") in THROUGH_WINDOW:
+            try:
+                told = bool(self.window(body))
+            except Exception as error:      # pragma: no cover - tell_window catches what it can raise
+                log(f"handing {body.get('cmd')} to the window failed: {type(error).__name__}: {error}")
         try:
             outcome = self.deliver(body)
         except Exception as error:      # pragma: no cover - post() catches what a request can raise
             log(f"sending {body.get('cmd')} failed: {type(error).__name__}: {error}")
             return
         if reply:
-            reply(outcome)
+            reply(outcome, told) if told else reply(outcome)
 
 
 _log_lock = threading.Lock()
@@ -973,7 +1025,7 @@ def run():  # pragma: no cover - Windows only
             kernel32.CloseHandle(handle)
 
     keys_file = KeysFile(settings_path())
-    keys = Keys(keys_file.load(), send=Sender(),
+    keys = Keys(keys_file.load(), send=Sender(window=tell_window),
                 show=show, hide=hide, save=keys_file.save, held=held, log=log, clock=lambda: time.monotonic() * 1000,
                 peek=lambda: signal("Local\\ADHDPlayerPeek"), unpeek=lambda: signal("Local\\ADHDPlayerUnpeek"))
     log(f"keys started: volume {keys.vol:#04x}, skip {keys.skip:#04x}, code {code[:8]}")
