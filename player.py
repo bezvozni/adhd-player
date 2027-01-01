@@ -34,6 +34,8 @@ import feedback
 import catalog
 import intro
 import volume_events
+import player_paths
+import snippets
 
 
 def played_segments(played):
@@ -531,6 +533,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
     near = _sound_near(con, chosen + spares, current)
+    moments = _moments(chosen + spares)
     by_id = {t['videoId']: t for t in chosen + spares}
     with music._lock:
         artwork = catalog.artwork_urls(con, by_id)
@@ -540,11 +543,31 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                      start_fraction=_start_fraction(t, plan['rapid_skipping']),
                      excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
                      **({'sound_near': near[t['videoId']]} if t['videoId'] in near else {}),
+                     **({'moments': moments[t['videoId']]} if t['videoId'] in moments else {}),
                      **({'spare': True} if spare else {}))
                 for spare, group in ((False, chosen), (True, spares)) for t in group]
 
 
 SOUND_NEAR_RECENT = 8   # the page's latest plays that options are compared with, beside the worker's session
+
+
+MOMENTS_WAIT_S = 0.2   # a locked snippet store is skipped, never waited for: /api/next answers a skip
+
+
+def _moments(options):
+    """{videoId: [s, ...]} of the options' signature moments from the snippet store (#543), which the skip wind lands
+    on (#556). Read-only on its own file; a missing or broken store gives none, and the wind jumps evenly as before."""
+    try:
+        if not os.path.exists(player_paths.SNIPPETS):
+            return {}
+        con = snippets.connect(readonly=True, timeout=MOMENTS_WAIT_S)
+        try:
+            return snippets.moments(con, [t['videoId'] for t in options])
+        finally:
+            con.close()
+    except Exception as e:
+        retention._log_once('moments', f"selection: moments unreadable, the wind jumps evenly ({type(e).__name__})")
+        return {}
 
 
 def _sound_near(con, options, current):

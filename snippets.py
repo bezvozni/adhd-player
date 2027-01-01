@@ -12,6 +12,7 @@ audio_features.py); readers open it read-only. This module keeps bytes; it finds
 nothing (drive_audio does).
 """
 import json
+import math
 import sqlite3
 import subprocess
 import tempfile
@@ -79,9 +80,10 @@ def preflight(ffmpeg):
         return f'{type(e).__name__}: {detail.decode("utf-8", "replace").strip()[:200]}'.strip(': ')
 
 
-def connect(path=None, readonly=False):
+def connect(path=None, readonly=False, timeout=5):
     if readonly:
-        return sqlite3.connect(Path(path or player_paths.SNIPPETS).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+        return sqlite3.connect(Path(path or player_paths.SNIPPETS).resolve().as_uri() + '?mode=ro', uri=True,
+                               timeout=timeout)
     con = sqlite3.connect(path or player_paths.SNIPPETS, timeout=30)
     con.execute('pragma journal_mode=wal')
     ensure(con)
@@ -112,6 +114,27 @@ def get(con, video_id, made_by=None):
         sql, args = sql + ' and recipe=?', args + [made_by]
     row = con.execute(sql, args).fetchone()
     return (bytes(row[0]), json.loads(row[1])) if row else None
+
+
+def moments(con, video_ids):
+    """{videoId: [start of each signature moment, s]} of the recordings that have a snippet, the head left out, in
+    order (#556: the skip wind lands on them). Reads only the parts, never the audio."""
+    ids = list(dict.fromkeys(video_ids))
+    found = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        rows = con.execute(f"select videoId, parts from snippet where videoId in ({','.join('?' * len(chunk))})", chunk)
+        for vid, parts in rows:
+            try:   # one broken row costs only its own moments
+                times = sorted(round(float(p['at_s']), 2) for p in json.loads(parts)
+                               if isinstance(p, dict) and str(p.get('kind', '')).startswith('moment')
+                               and isinstance(p.get('at_s'), (int, float)) and not isinstance(p['at_s'], bool)
+                               and math.isfinite(p['at_s']))   # a NaN would break the JSON answer on the page
+            except (TypeError, ValueError, ArithmeticError):
+                continue
+            if times:
+                found[vid] = times
+    return found
 
 
 def have(con, made_by):

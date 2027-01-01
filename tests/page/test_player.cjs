@@ -4748,6 +4748,12 @@ async function testTracksPlayFromMemory(){
   assert.equal(we.run('nextComing(null)'),1,'A held next track has come');
   we.run('var nearEnd={held:true,duration:100,currentTime:88}; windJump(nearEnd); var farOff={held:true,duration:100,currentTime:10}; windJump(farOff)');
   assert.deepEqual(JSON.parse(we.run('JSON.stringify([nearEnd.currentTime,farOff.currentTime])')),[88,32.5],'A jump never lands in its last seconds');
+  // #556: it lands on the track's signature moments ahead, then jumps evenly once none is left.
+  we.run(`var song={moments:[12.5,61,96]}, m1={held:true,duration:100,currentTime:10}; windJump(m1,song);
+    var m2={held:true,duration:100,currentTime:12}; windJump(m2,song); var m3={held:true,duration:100,currentTime:62}; windJump(m3,song);
+    var m4={held:true,duration:100,currentTime:10}; windJump(m4,{moments:'x'})`);
+  assert.deepEqual(JSON.parse(we.run('JSON.stringify([m1.currentTime,m2.currentTime,m3.currentTime,m4.currentTime])')),[12.5,61,71.5,32.5],
+    'The next moment ahead; one less than 1 s ahead is passed; none left, or no moments: the even jump; never in the last seconds');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){

@@ -1740,10 +1740,12 @@ function handOff(kind){
   return play();
 }
 // While a skip waits for the next track, the listener hears what the skip leaves behind in winds, like a tape being
-// wound forward (the owner's wish, #503). At once a wind of WIND_MS: the speed of the track left rises and falls back,
-// its pitch with it, at WIND_DIP of the gain. A held track left then jumps ahead, a quarter of what is left of it or
-// WIND_JUMP_S, whichever is more, and plays WIND_PLAY_MS at its own speed, so the listener hears what is still to come
-// in it; then the next wind. The winds tell how the next track is coming: a wind peaks at WIND_RATE_LOW while nothing
+// wound forward (the owner's wish, #503). At once a wind of WIND_MS: the speed of the track left rises and falls
+// back, its pitch with it, at WIND_DIP of the gain. A held track left then jumps ahead and plays WIND_PLAY_MS at its
+// own speed, so the listener hears what is still to come in it; then the next wind. It jumps to the next of its
+// signature moments (the option's `moments`, the passages that tell which track it is: a chorus, a hook, #556), and
+// once none is left ahead, a quarter of what is left or WIND_JUMP_S, whichever is more. The winds tell how the next
+// track is coming: a wind peaks at WIND_RATE_LOW while nothing
 // of it has come and at WIND_RATE once it is ready (nextComing). The skip waits for nothing: the next track starts as
 // before and the track left stops the moment it sounds (switchOver); a held next track takes 0.3-0.5 s to sound in the
 // window (#452), so an ordinary skip is heard as one short wind. It never winds or jumps within WIND_KEEP_S of its
@@ -1765,10 +1767,15 @@ function windShape(ms,a,coming){
   return {rate:1+(peak-1)*k,fade:1-(1-WIND_DIP)*k};
 }
 // A held file seeks at once; a streamed one would ask the network, which the next track needs: it only winds.
-function windJump(a){
+// track: the track left, whose moments it lands on; a moment less than WIND_AHEAD_S ahead is passed (already heard).
+const WIND_AHEAD_S=1;
+function windJump(a,track){
   if(!a.held||!Number.isFinite(a.duration)) return;
-  const to=a.currentTime+Math.max(WIND_JUMP_S,(a.duration-a.currentTime)/4);
-  if(to<a.duration-WIND_KEEP_S-WIND_PLAY_MS/1000) a.currentTime=to;
+  const pos=a.currentTime, last=a.duration-WIND_KEEP_S-WIND_PLAY_MS/1000;
+  const moments=Array.isArray(track?.moments)?track.moments:[];
+  const moment=moments.find(t=>Number.isFinite(t)&&t>=pos+WIND_AHEAD_S&&t<last);
+  const to=moment??pos+Math.max(WIND_JUMP_S,(a.duration-pos)/4);
+  if(to<last) a.currentTime=to;
 }
 function windUp(a){
   unwind();
@@ -1782,7 +1789,7 @@ function windStep(){
   if(!LIVE.alive()||handoff?.audio!==a||a.paused) return unwind();
   try{
     const now=performance.now();
-    if(w.phase==='wind'&&now-w.at>=WIND_MS){ w.phase='play'; w.at=now; windJump(a) }
+    if(w.phase==='wind'&&now-w.at>=WIND_MS){ w.phase='play'; w.at=now; windJump(a,handoff?.track) }
     else if(w.phase==='play'&&now-w.at>=WIND_PLAY_MS){ w.phase='wind'; w.at=now }
     const {rate,fade}=w.phase==='wind'?windShape(now-w.at,a,nextComing(a)):{rate:1,fade:1};
     if(!(Math.abs((a.playbackRate||1)-rate)<0.01)) a.playbackRate=rate;
