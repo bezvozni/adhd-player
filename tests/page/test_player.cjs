@@ -3978,6 +3978,59 @@ async function testChangeOfTrackSendsItsFrames(){
   assert.equal(seen[0].cause,'end'); assert.equal(seen[0].frames,0); assert.equal(seen[0].first_ms,null);
   assert.equal(seen[0].span_ms,3000,'It says how long it watched for nothing');
 }
+async function testChangeFramesNameLongFramesAndLoads(){
+  // #587: each long frame of the 2 s after a change, when it came and what took it, and the frames and pictures the
+  // page started loading meanwhile.
+  const frames=[], seen=[], observers=[];
+  class Observer{
+    constructor(fn){ this.fn=fn; this.held=[]; observers.push(this) }
+    observe(options){ this.type=options.type }
+    takeRecords(){ return this.held.splice(0) }
+    disconnect(){ this.off=true }
+  }
+  Observer.supportedEntryTypes=['long-animation-frame','resource'];
+  const made=[];
+  class Mutations{
+    constructor(fn){ this.fn=fn; this.held=[]; made.push(this) }
+    observe(){}
+    takeRecords(){ return this.held.splice(0) }
+    disconnect(){ this.off=true }
+  }
+  const p=gestureHarness('',null,{requestAnimationFrame:fn=>frames.push(fn),PerformanceObserver:Observer,MutationObserver:Mutations,
+    navigator:{sendBeacon(url,body){ const b=JSON.parse(body); if(b.kind==='frames') seen.push(b); return true }}});
+  const draw=(ms,count)=>{ for(let i=0;i<count;i++){ p.tick(ms); const due=frames.splice(0); due.forEach(fn=>fn()) } };
+  await p.start();
+  draw(16,200); seen.length=0;
+  p.run('command({cmd:\'altx\',at:Date.now(),got:Date.now()})');
+  const t0=p.run('performance.now()');
+  const watching=type=>observers.filter(o=>o.type===type&&!o.off).at(-1);
+  draw(16,20);   // 320 ms after the change: a video frame and a picture go into the page
+  const element=(tagName,src,inner=[])=>({nodeType:1,tagName,src,querySelectorAll:()=>inner});
+  made.at(-1).fn([{addedNodes:[{nodeType:3},element('DIV','',[element('IFRAME','http://localhost/video?v=x')])]}]);
+  draw(16,5);    // 400 ms: a picture whose load has not ended when the watch does
+  made.at(-1).fn([{addedNodes:[element('IMG','https://i.ytimg.com/vi/x/hq1.jpg')]}]);
+  watching('long-animation-frame').held.push(
+    {startTime:t0-400,duration:60,renderStart:t0-350,scripts:[],blockingDuration:10},           // before the change
+    {startTime:t0+310,duration:140.4,renderStart:t0+448,scripts:[],blockingDuration:88},        // no script, no rendering
+    {startTime:t0-20,duration:70,renderStart:t0-10,scripts:[],blockingDuration:20},             // began before, ended inside
+    {startTime:t0+700,duration:30,renderStart:t0+720,scripts:[],blockingDuration:0},            // under 50 ms
+    {startTime:t0+900,duration:70,renderStart:t0+910,scripts:[{startTime:t0+900,duration:8}],blockingDuration:20});
+  watching('resource').held.push(
+    {startTime:t0+330,duration:300,responseEnd:t0+900,initiatorType:'iframe',name:'http://localhost/video?v=x'},
+    {startTime:t0+40,duration:51,initiatorType:'img',name:'https://i.ytimg.com/vi/y/hq2.jpg'},   // loaded outside the page
+    {startTime:t0+50,duration:9,initiatorType:'fetch'},{startTime:t0-50,duration:9,initiatorType:'img'});
+  draw(16,120);
+  assert.equal(seen.length,1);
+  assert.equal(seen[0].long,'310+140r2s0b88,-20+70r60s0b20,900+70r60s1b20','Long frames of the watch: when, how long, rendering, scripts, blocking');
+  assert.equal(seen[0].loads,'i40+51,f320+580,i400',
+    'When each frame or picture went into the page, or began loading outside it, and until its load ended inside the watch');
+  assert.ok(observers.every(o=>o.off)&&made.every(o=>o.off),'The observers stop with the watch');
+
+  seen.length=0;
+  p.run('command({cmd:\'altx\',at:Date.now()+1000,got:Date.now()})');
+  draw(16,140);
+  assert.deepEqual([seen[0].long,seen[0].loads],['',''],'Looked and found none');
+}
 async function testStallAfterStartIsRecorded(){
   const p=gestureHarness();
   p.run(`var stalls=[], beacon=navigator.sendBeacon;
@@ -5339,6 +5392,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipKeyJudgedByPressTimes();
   await testSkipThroughTheExeWindow();
   await testChangeOfTrackSendsItsFrames();
+  await testChangeFramesNameLongFramesAndLoads();
   await testSkimWhileTheSkipKeyIsHeld();
   await testSkipOnKeyDown();
   await testQuickSkipUsesTheAnswerOnItsWay();
