@@ -54,7 +54,7 @@ These rules come from the owner and override convenience in any rewrite:
 | HTTP server | `127.0.0.1:8791`, JSON API plus the page and `/api/audio` with byte Range. | `player.py` |
 | Volume owner | One thread of the worker, started before the HTTP server: the only reader and writer of the Windows volume while the worker runs. It runs the volume rules and leads the active page's gain (section 9, ADR-0009). | `volume/owner.py`, `volume/flow.py` |
 | Page | `player.html`, one self-contained file with no framework. It owns playback and the layout, plays the gain the volume owner gives, and reports every real event to the worker. | `player.html` |
-| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands through `/api/cmd`: the worker hands the volume commands to the volume owner whenever it runs (it handles a hold of keys older than #443 itself and sends a tap to the page while it follows), and the rest to the page. | `keys.py`, `desktop/windows/__init__.py` |
+| Keys | `desktop/windows/hotkeys/keys.py`, a separate `pythonw` process started and kept alive by the worker. It sends commands through `/api/cmd`: the worker hands the volume commands to the volume owner whenever it runs (it handles a hold of keys older than #443 itself and sends a tap to the page while it follows), and the rest to the page. A skip goes first to the exe's key window (`KeyCommands.cs`, `WM_COPYDATA`), which hands it to the page as a web message with no worker in between (#540); the page drops the worker's copy of the same press by its press time. | `keys.py`, `desktop/windows/__init__.py`, `KeyCommands.cs` |
 | Window | Windows exe shell (C# WinForms + WebView2) with its own title bar and tray. Alternatives kept: Chrome `--app` PWA window and an Electron shell. | `desktop/windows/exe/*.cs`, `app/`, `desktop/main.js` |
 | Desktop adapter | The only code that knows the OS. Everything else calls `desktop.*`. | `desktop/__init__.py`, `desktop/windows/`, `desktop/portable.py` |
 
@@ -227,12 +227,15 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   `restore`, `later` (kept while a skip still waits for its next track; once that track sounds the press skips it
   and leaves a second line, `skip`, with its own press time, so its `gap_ms` can be below 0; #479), or why it was
   ignored (`paused`; `empty`; `waiting` only from a page before #479, which dropped such a press);
+  `twin` (ignored: the other copy of this press had already come, #540; from the worker, its `to_worker_ms` is how
+  long the worker kept it); `via`: `window` (the exe's key window, no worker) or `worker`; `press_ms`: from the press to the
+  page, whichever way it came;
   `to_worker_ms`: from the press to the worker, `-` from an older keys.py; `to_page_ms`: from the worker to the page;
   `gap_ms`: from the press before. With keys.log (`tap skip`, and lines for presses that end without a tap) it shows
   where a press the listener says did nothing was lost.
 
   ```
-  player: key cmd= did= to_worker_ms= to_page_ms= gap_ms= up_s= v=
+  player: key cmd= did= via= press_ms= to_worker_ms= to_page_ms= gap_ms= up_s= v=
   ```
 
   `ended`: `playing` (it played on) or `left` (a skip, a pause, its end or a failure came first); `at_ms`: where in the
@@ -356,6 +359,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   A command the worker stamped without `at` (an older keys.py) never restores; a later press commits the gesture and
   is a skip of its own, ignored while a skip still waits for its next track to sound
   (`test_player.cjs` `testSkipKeyJudgedByPressTimes`).
+- Inside the exe a press also comes straight from the keys as a web message (#540, `KeyCommands.cs`), taken while the
+  page's music sounds, hands over or a skip gesture is open; a press within 200 ms of one the window left to the worker
+  goes to the worker too, so both taps of a gesture come the same way. The copy of a press that comes second, by its
+  `cmd` and `at`, is dropped (`test_player.cjs` `testSkipThroughTheExeWindow`).
 - Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
   `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records
   no skip, sends no preview start to platforms and adds nothing to the queue. The restored track is marked
@@ -1026,7 +1033,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (`retention.SOUND_GAP_S`); the list layout's playback keeps it going too. The record is kept in localStorage, so a
   new page version, a reload or a worker restart within the session keeps it. Bar height = the chance that the listener keeps the track (`keep_chance`:
   heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
-  (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
+  (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned: the slope from the
+  latest 300 plays alike, the level from the latest ones, each weighing half as much as the play 15 plays newer
+  (`KEEP_HALF_LIFE`, #537), so a skim that keeps almost nothing shows single digits within a few dozen plays instead of
+  the share of the day before (`test_keep_chance.py`). In `source_only` a track whose bet rests on few observations
+  (plays counted per source, pool and artist: `source_n`) shows nearly even odds: 50% with none, halfway to the fitted
+  chance at `KEEP_EVIDENCE` (20) (the owner, 2027-01-01, #537: much uncertainty means 50/50). When a visible
   track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
   the same scale, with a record of its own; at the start of a session one or equal bars reach the top
   (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`, `testTimelineTopIsTheSessionRecord`,

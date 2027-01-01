@@ -196,7 +196,7 @@ def main():
                     f"/resource:{winforms},AdhdPlayer.Microsoft.Web.WebView2.WinForms.dll",
                     str(HERE / "Shell.cs"), str(HERE / "Frame.cs"), str(HERE / "SelfUpdate.cs"), str(HERE / "Download.cs"), str(HERE / "Migrate.cs"),
                     str(HERE / "GitHubLogin.cs"), str(HERE / "Accounts.cs"), str(HERE / "WorkerStart.cs"),
-                    str(HERE / "VolumeStrip.cs")], check=True)
+                    str(HERE / "VolumeStrip.cs"), str(HERE / "KeyCommands.cs")], check=True)
     print(f"{out}: {out.stat().st_size / 2**20:.1f} MB (payload {packed.stat().st_size / 2**20:.1f} MB, "
           f"id {ident.read_text()}), built in {time.time() - started:.0f} s")
     return out
