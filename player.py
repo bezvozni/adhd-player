@@ -12,7 +12,7 @@ The HTTP server is server.py, commands from the keys to the page go through page
 records live in volume_events.py.
 The server runs as a thread of the worker (music.py worker), so it is always up.
 """
-import json, os, random, secrets, sqlite3, threading, time
+import json, math, os, random, secrets, sqlite3, threading, time
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from itertools import islice, zip_longest
@@ -257,6 +257,49 @@ def _top_source_candidates(con, blocked, limit=48, per_source=4):
     return out
 
 
+# #490 (2027-01-01): tracks the listener kept come back. _blocked() leaves out every track ever heard through, so
+# from mid-December almost nothing the listener liked played again, while over the whole history a repeat of a kept
+# track was kept 66% of the time and a first play 44% (about 30% since the archive-only picks). A third of the
+# options, rounded up, are such tracks: held through or liked (mean reward at least FAVOURITE_MEAN), audio ready, not
+# disliked or unplayable, and not started in the last 3 days (the `served` arm of _blocked), least recently played
+# first. They go through the same playable walk as the other options, so a shown track still plays (H1).
+FAVOURITE_SHARE = 1 / 3
+FAVOURITE_MEAN = 0.5
+FAVOURITE_WINDOW = 5000   # only the latest plays rows, by id, so the read never walks the whole table (#83)
+FAVOURITE_POOL = 24       # favourites walked per answer, least recently played first
+
+
+def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
+    """(videoId, title, artists) of tracks the listener kept, least recently played first. The caller holds
+    music._lock. A database without the tables yet has none."""
+    try:
+        rows = con.execute("""
+            select p.videoId, max(a.title), max(a.artists), max(p.at) as last
+            from plays p join local_audio a on a.videoId = p.videoId
+            where p.id > (select coalesce(max(id), 0) from plays) - ? and p.reward is not null and a.state = 'ready'
+              and not exists (select 1 from disliked d where d.videoId = p.videoId)
+              and not exists (select 1 from unplayable u where u.videoId = p.videoId)
+              and not exists (select 1 from served s where s.videoId = p.videoId and s.at > datetime('now','-3 day'))
+            group by p.videoId
+            having max(p.reward) >= 1 and avg(p.reward) >= ?
+            order by last, p.videoId
+        """, (FAVOURITE_WINDOW, FAVOURITE_MEAN)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    out = []
+    for vid, title, artists, _ in rows:
+        if vid in exclude or music.title_rules_fail(title, artists or ''):
+            continue
+        out.append((vid, title, artists))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _favourite_count(reserve):
+    return math.ceil(reserve * FAVOURITE_SHARE) if reserve > 0 else 0
+
+
 def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
     """Keep scored order while avoiding duplicate real sources or primary artists in one batch. Tracks marked
     vocal_last (#447: the listener skips songs) fill only what the others leave, so the page never chooses among
@@ -318,6 +361,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
             order by a.updated desc''').fetchall()
         anchor = con.execute('select title,artists from tracks where videoId=? union all '
                              'select title,artists from local_audio where videoId=? limit 1', (current, current)).fetchone()
+        favourite_rows = _favourite_rows(con, parked | {current} | set(_recent_ids()))
     top_ids = {r[0] for r in top_rows}
     rows = [row for row in rows if row[0] not in blocked and row[0] not in top_ids]
     reserve = plan['discovery_reserve']
@@ -343,12 +387,20 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
             break
     if picked:
         options = local_audio.ready_tracks(con, picked)
+    favourites = [dict(videoId=vid, title=title, artists=artists, source='', platform=catalog.player_identity(vid)[0])
+                  for vid, title, artists in favourite_rows if vid not in {t['videoId'] for t in options}]
+    if cached is not None:
+        cold.extend([t['videoId'] for t in favourites if t['videoId'] not in cached][:2])
+        favourites = [t for t in favourites if t['videoId'] in cached]
+    favourites = local_audio.ready_tracks(con, favourites) if favourites else []
     if cold:
         local_audio.prefetch(con, cold)
     with music._lock:
         # The pool's sources of the options kept and of the current track only, not of every track walked (#292)
-        origins = _pool_sources(con, [t['videoId'] for t in options] + [current])
-        real_src = _real_sources(con, [t['videoId'] for t in options])
+        origins = _pool_sources(con, [t['videoId'] for t in options + favourites] + [current])
+        real_src = _real_sources(con, [t['videoId'] for t in options + favourites])
+    for t in favourites:
+        t['source'] = origins.get(t['videoId']) or ''
     for t in options:
         t['source'] = origins.get(t['videoId']) or ''
     cluster_by_id = {
@@ -359,9 +411,20 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     if len(options) < reserve:
         options.extend(local_audio.library_tracks(con, n=reserve - len(options),
                                                   exclude=parked | {current} | {t['videoId'] for t in options}))
-    bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
-                          trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'], mode=mode)
-    chosen = _diverse_pick(bets, reserve, cluster_by_id, reserve_explore=(mode == 'source_only'))
+    favourite_ids = {t['videoId'] for t in favourites}
+    bets = retention.pick(con, [dict(t) for t in options + favourites], len(options) + len(favourites),
+                          lock=music._lock, sampling=False, trust=profile['selection_trust']/100,
+                          probe_moments=plan['rapid_skipping'], mode=mode)
+    for t in bets:
+        if t['videoId'] in favourite_ids:
+            t['favourite'] = True
+            t['why_pick'] = 'заходил раньше · ' + (t.get('why_pick') or '')
+    loved = [t for t in bets if t.get('favourite')]
+    fresh = _diverse_pick([t for t in bets if not t.get('favourite')],
+                          reserve - min(_favourite_count(reserve), len(loved)), cluster_by_id,
+                          reserve_explore=(mode == 'source_only'))
+    kept = _diverse_pick(loved, reserve - len(fresh), {})   # and they fill what new options leave
+    chosen = [t for pair in zip_longest(fresh, kept) for t in pair if t is not None]
     # Spares (#441): the next best options after the chosen ones, marked `spare`. The page takes one only once every
     # option of this answer has played, so a third or fourth quick skip sounds at once instead of waiting for a busy
     # worker's next answer; while options are left, the page chooses among the same ones as before.
