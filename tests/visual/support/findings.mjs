@@ -87,6 +87,8 @@ function told(f, run) {
     lines.push('Repeat it: `cd tests/visual && ' + (drawn ? drawn + ' ' : '') + 'npx playwright test layout -g "' + first.size + '"`', '',
       'The `visual-report` artifact of the run has the picture and the measures (`layout.json`). A fix makes the window use its room better at these sizes; it must not trade the claim for another one.', '');
   } else if (f.kind === 'walk') lines.push(`**The walk** (seed ${f.seed}), wrong after ${f.after}:`, '', ...first.steps, '', 'Repeat it: `cd tests/visual && ' + first.repeat + '`', '');
+  else if (first.window === 'frames') lines.push('Repeat it, alone on the machine: `cd tests/visual && FRAMES=1 npx playwright test -g "' + first.test.replace(/"/g, '\\"') + '" --project=frames --workers=1`', '',
+    'The `visual-report` artifact of the run has `frames.json`: the late frames and the scripts of the long ones (#491).', '');
   else lines.push('Repeat it: `cd tests/visual && npx playwright test -g "' + first.test.replace(/"/g, '\\"') + '" --project=' + first.window + '`', '');
   if (f.kind === 'picture') lines.push('The expected, actual and difference pictures are in the `visual-report` artifact of the run. If the new look is right, record the baseline again (tests/visual/README.md).', '');
   return lines.join('\n');

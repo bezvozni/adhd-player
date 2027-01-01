@@ -1,21 +1,25 @@
 # -*- coding: utf-8 -*-
-"""Track sources, each kept separate (2026-10-24: recommendations, user playlists and the rest stay
-separate; the point is to use everything YouTube Music offers).
+"""Track sources, each kept separate (2026-10-24: recommendations, user playlists and the rest stay separate).
 
-Every source module has `NAME` and `step(con) -> dict`: one bounded portion of work. Candidates found by a source go
-through the same rules (music.verdict: Alt+X / year 2022+ / lyrics / singer / cover / official release / farm / listen)
-and land in the pool tagged "<source>: …" in pool.source. Per-source results are counted in table `source_stats`
-(found / passed / ready / liked / skipped), so the worker can give more turns to sources that work for the owner.
+Every source job has `NAME` and `step(con) -> dict`: one bounded portion of work. Candidates found by a source go
+through the same rules (music.verdict; TikTok sounds through tiktok.judge) and land in the pool tagged
+"<source>: …" in pool.source. Per-source steps are counted in table `source_stats` (steps / found / passed), and
+`choose` reads the listener's likes, plays and skips per platform and kind from source_graph, so the worker gives
+more turns to sources that work for the listener.
 
-  recommendations  — his YT Music home page: mixes, Discover / New Release / Supermix, shelves for him
-  user_playlists   — own search over community playlists (queries evolve, samples, harvest, related, authors)
-  seeds            — radio + related artists' new releases from his 5 references and Alt+C 👍 tracks
-  library          — artists of his likes and own playlists -> their and related artists' releases from 2022 on
-  new_releases     — YT Music "New releases" / new albums & singles (explore)
-  spotify_search   — Spotify search, Spotify's own year filter; facts in platforms/spotify.py (25.10)
-  soundcloud_search — SoundCloud search, 2–10 min tracks; facts in platforms/soundcloud.py (25.10)
-  search_tracks    — tracks straight from YT Music search, queries evolve from what he listens to and what passes
-  public_youtube   — M09: YT Music charts / moods / new releases with NO sign-in (fresh install, guest seeding)
+Jobs that get turns (`ALL`, dev/SPEC.md 7.2); only jobs of active platforms run (platform_scope.py, SPEC 7.1):
+  spotify_search           — Spotify search with Spotify's own year filter (platform_search.py)
+  soundcloud_search        — SoundCloud search, 2–10 min tracks (platform_search.py)
+  feeds.JOBS               — bounded provider feeds (feeds.py):
+      soundcloud_related, soundcloud_playlists
+      spotify_recommendations, spotify_saved, spotify_top_tracks, spotify_recently_played, spotify_playlists,
+      spotify_public_playlists, spotify_artist_catalog
+      youtube_home, youtube_radio
+  tiktok_foryou            — TikTok For You library sounds (tiktok.py); TikTok is opt-in
+  youtube_public           — M09: public YouTube Music charts, moods and releases with no sign-in (public_youtube.py)
+
+The older YouTube Music modules (`YOUTUBE`: recommendations, user_playlists, seeds, library, new_releases,
+search_tracks) are kept importable but get no turns (since 25.10; whether they stay is the owner's call, #171).
 
 All YouTube Music search calls of every module go through ytsearch.py (one search module).
 """

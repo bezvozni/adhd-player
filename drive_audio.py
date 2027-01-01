@@ -611,6 +611,14 @@ def prefetch(facts):
             _worker.start()
 
 
+def fetchable(facts):
+    """A prefetch of this recording could succeed now: it fits a RAM buffer and is not barred after a failure."""
+    if not 0 < (facts.get('size') or 0) <= min(MAX_TRACK_BYTES, RAM.budget):
+        return False
+    with _prefetch_lock:
+        return _failed_until.get(facts['file_id'], 0) <= time.monotonic()
+
+
 def available(facts):
     """Playable without waiting for Drive: in RAM or in the disk cache."""
     return RAM.contains(facts) or on_disk(facts)

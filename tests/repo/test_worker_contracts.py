@@ -2,7 +2,7 @@
 plan, #14).
 
 The worker (server.py) answers HTTP on 127.0.0.1:8791. The programs that call it do not change together with it: an
-installed exe keeps its copy of the shell until it updates itself (auto_exe is off by default, AGENTS.md section 4),
+installed exe keeps its copy of the shell until it updates itself (AGENTS.md section 4),
 keys.py and the open page pick up a worker change only after it is applied, and the Windows build smoke test calls the
 worker in CI. Stages 2 to 7 of the plan move each route's handler out of server.py into its module; this test makes
 sure such a move cannot silently drop or rename what one of them uses.
@@ -13,6 +13,7 @@ sure such a move cannot silently drop or rename what one of them uses.
   EXE_READS        the keys the exe reads from the worker's answers (and EXE_SETTINGS, the update settings); the
                    worker must send each on every successful answer
   EXE_SENDS        the "action" values the exe puts into request bodies, and EXE_BODY_KEYS, the keys of those bodies
+  EXE_QUERY_KEYS   the query keys the exe puts into its requests
   UPDATE_REPLIES   the updates functions whose answer the exe keeps as its update state: each answers with status()
   COMMANDS         the commands the page accepts from GET /api/cmd, COMMAND_SENDERS, who sends them, and COMMAND_KEY,
                    the key that carries a command to the page and from keys.py
@@ -87,8 +88,6 @@ ROUTES = {
     "POST /api/guest-active": "server.post_guest_active",
     "POST /api/event": "server.post_event",
     "POST /api/rate": "player.on_rate",
-    "GET /api/feedback": "player.recent_feedback",
-    "POST /api/feedback": "player.on_feedback",
     "POST /api/startup": "server.post_startup",
     "POST /api/start-timing": "server.post_start_timing",
     # the open windows and their commands
@@ -114,14 +113,15 @@ ROUTES = {
 
 # The requests the exe sends, as {"METHOD path": where and why}. The test reads which paths the exe sources name; the
 # method of each is written down here. An entry stays when the exe in this repository stops using it: exes already
-# installed keep calling it until they update themselves (auto_exe is off by default). Delete one only once the
+# installed keep calling it until they update themselves. Delete one only once the
 # owner says no installed exe needs it.
 EXE_CALLS = {
     "GET /": "the window opens the page (Shell.cs, PlayerUrl)",
     "GET /api/ping": "is a worker up on 8791, and is it this folder's: root and pid (Shell.cs; WorkerStart.cs)",
     "GET /api/accounts": "the tray: sign-ins, ffmpeg, the computer's load (Accounts.cs, every 30 s and on opening)",
-    "GET /api/update": "the title-bar pill and the update menu (Frame.cs UpdateFeed, every 10 s)",
-    "POST /api/update": "check now, apply now, the three auto-update settings (Frame.cs UpdateFeed.Send)",
+    "GET /api/update": "the tray's update menu and tooltip (Frame.cs UpdateFeed, every 10 s; the title-bar pill before #486)",
+    "POST /api/update": "check after a GitHub sign-in, the aggressive setting (Frame.cs UpdateFeed.Send; exes before #486 "
+                        "also apply now and the three auto-update settings)",
     "POST /api/drive-login": "the tray's Google Drive sign-in (Shell.cs)",
     "POST /api/youtube-login": "the tray's YouTube Music sign-in through Firefox (Shell.cs)",
     "POST /api/ffmpeg": "the tray's ffmpeg choice (Shell.cs)",
@@ -135,12 +135,12 @@ EXE_READS = {
     "/api/accounts": {"drive", "youtube", "firefox", "ffmpeg", "ffmpeg_version", "ffmpeg_source", "cpu", "cpu_peak",
                       "ram_mib"},
     "/api/update": {"mode", "current", "latest", "behind", "subjects", "restart", "waiting", "error", "busy",
-                    "boundary_at", "settings"},
+                    "boundary_at", "settings", "versions"},
     "/api/volume/state": {"token", "windowsPct", "windowsDb", "gainDb", "levelDb", "muted"},
 }
 # The keys of "settings" in the /api/update answer that the exe shows as menu checks and sends back in
 # POST /api/update {"settings": {...}}; the worker keeps only the keys it knows (updates.save_settings).
-EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe"}
+EXE_SETTINGS = {"auto_web", "auto_core", "auto_exe", "aggressive"}
 
 # Where the exe sources read each answer: (one file or None for every exe file, the pattern of a key read). Any
 # method of Accounts or of the update feed called with one string literal counts as a read, except the ones that send
@@ -169,6 +169,17 @@ EXE_BODY_KEYS = {
     "POST /api/ffmpeg": {"action"},
     "POST /api/update": {"action", "settings"},
 }
+# The query keys the exe puts into a request, by route; the function that answers the route must read each from its qs
+# parameter (qs.get("key") or qs["key"]). An entry outlives its last sender, as in EXE_CALLS.
+EXE_QUERY_KEYS = {
+    "GET /api/accounts": {"exe", "webview"},   # the exe names itself, so the load counts it and its window (#253)
+}
+# Where the exe sources put a query key, by route: (the file, the pattern of a key). The exe also sends queries to
+# other services (Google, GitHub), so each route reads only its own file.
+EXE_QUERY_READERS = {
+    "GET /api/accounts": (EXE + "Accounts.cs", r'"[?&](\w+)="'),   # "api/accounts" + "?exe=" + ... + "&webview=" + ...
+}
+
 # Where the exe sources send a body: (the pattern of a call whose last group is the body's first literal, and its
 # route, or None when the pattern's first group is the path). A body put together from parts
 # ("{\"settings\":{\"" + key + ...) is read up to its first part.
@@ -194,7 +205,7 @@ COMMANDS = {
 # The production files that send page commands, and which. keys.py posts {"cmd": ...} to /api/cmd, which the worker
 # hands to the active page (server.post_cmd); page_bus puts "yield" into the other pages' queues itself.
 COMMAND_SENDERS = {
-    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup", "voldown", "volcancel"},
+    "desktop/windows/hotkeys/keys.py": {"altx", "pausetoggle", "volup"},
     "page_bus.py": {"yield"},
     "volume/owner.py": {"volup"},
 }
@@ -203,11 +214,12 @@ COMMAND_KEY = "cmd"
 
 # The volume key's commands. server.post_cmd hands each command in volume/owner.py's COMMANDS to the worker's volume
 # owner while one runs; the rest go to the page. Only volup is also the page's (COMMANDS): with no owner (an older
-# worker) the page raises, and the keys lower Windows themselves for a hold (dev/SPEC.md section 10).
+# worker) the page raises (dev/SPEC.md section 10). Since #443 the keys send no voldown or volcancel; the owner still
+# takes them, from a keys.py of an older install that still lowers on a hold.
 OWNER_COMMANDS = {
     "volup": "a tap of the volume key: louder",
-    "voldown": "a hold of the volume key, about every 90 ms: quieter",
-    "volcancel": "the end of a hold",
+    "voldown": "a hold of the volume key, about every 90 ms: quieter (an older keys.py only, #443)",
+    "volcancel": "the end of a hold (an older keys.py only, #443)",
 }
 OWNER_MODULE = "volume.owner"
 # The keys of the POST /api/cmd answer that keys.py reads, found by KEYS_READER: the worker or its volume owner must
@@ -220,7 +232,7 @@ KEYS_READS = {
     "error": "what went wrong: no page open (409), a bad command (400), a busy owner (503)",
     "volume": '"owner": the volume owner answered, so a hold is the owner\'s to lower',
     "said": "what the owner did with a volume command; the keys' corner label comes from it",
-    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel",
+    "steps": "how many of a hold's sets moved Windows, in the answer to volcancel (read by an older keys.py, #443)",
 }
 KEYS_READER = r'\b(?:outcome|cancelled|answer)\s*(?:\.\s*get\(\s*|\[\s*)["\'](\w+)["\']'
 KEYS = "desktop/windows/hotkeys/keys.py"
@@ -1001,10 +1013,12 @@ def body_keys_read(answer):
     return None if function is None else body_keys_of(function)
 
 
-def body_keys_of(function):
-    """The keys a handler (h, body) reads from its second parameter: body.get("key"), body["key"], "key" in body."""
+def body_keys_of(function, body=None):
+    """The keys a handler (h, body) reads from its second parameter, or from the parameter named body:
+    body.get("key"), body["key"], "key" in body."""
     params = [arg.arg for arg in function.args.args]
-    body = params[1] if len(params) > 1 else "body"
+    if body is None:
+        body = params[1] if len(params) > 1 else "body"
     keys = set()
     for node in _own_nodes(function):
         key = None
@@ -1019,6 +1033,41 @@ def body_keys_of(function):
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
             keys.add(key.value)
     return keys
+
+
+def exe_query_keys(codes):
+    """{route: {key}} of the query keys the exe code sends (EXE_QUERY_READERS); codes: {file: csharp_code()}."""
+    return {route: set(re.findall(pattern, codes.get(name, "")))
+            for route, (name, pattern) in EXE_QUERY_READERS.items()}
+
+
+def query_keys_read(answer):
+    """The keys the function that answers a GET route reads from its parameter qs (the parsed query), an empty set
+    when it takes no qs, or None when the function cannot be read."""
+    function = function_node(answer)[1]
+    if function is None:
+        return None
+    return body_keys_of(function, "qs") if "qs" in [arg.arg for arg in function.args.args] else set()
+
+
+def query_problems(found, pinned, read_keys):
+    """found: exe_query_keys(); pinned: EXE_QUERY_KEYS; read_keys: {route: query_keys_read() of its answering
+    function}."""
+    problems = []
+    for route in sorted(set(found) | set(pinned)):
+        for key in sorted(found.get(route, set()) - pinned.get(route, set())):
+            problems.append(f"The exe sends the query key '{key}' to {route}, which EXE_QUERY_KEYS in {THIS} does not "
+                            f"list: add it.")
+        if read_keys.get(route) is None:
+            problems.append(f"Cannot check the query keys the exe sends to {route}: the function that answers it "
+                            f"cannot be read (the other tests here say why).")
+            continue
+        for key in sorted(pinned.get(route, set()) - read_keys[route]):
+            problems.append(f"The function that answers {route} no longer reads '{key}' from its qs parameter, which "
+                            f"the exe sends (EXE_QUERY_KEYS in {THIS}). Installed exes keep sending it until they "
+                            f"update themselves ({SECTION}): read it again. If it still does, body_keys_of() in {THIS} "
+                            f"cannot follow the new code: teach it.")
+    return problems
 
 
 def body_problems(found, pinned, read_keys):
@@ -1595,6 +1644,24 @@ class TestExeOnMadeUpSources(unittest.TestCase):
         self.assertEqual(reads["/api/ping"], {"root"})
         self.assertEqual(reads["/api/update"], {"behind", "mode", "subjects", "settings"})
 
+    def test_the_query_keys_the_exe_sends(self):
+        code = csharp_code('var u = PlayerUrl + "api/accounts" + "?exe=" + id + "&webview=" + folder; // "&old="\n'
+                           'var g = "https://accounts.google.com/x?service=youtube&continue=y";')
+        self.assertEqual(exe_query_keys({EXE + "Accounts.cs": code}), {"GET /api/accounts": {"exe", "webview"}})
+        self.assertEqual(exe_query_keys({EXE + "Shell.cs": code}), {"GET /api/accounts": set()})
+
+    def test_query_problems_name_an_unlisted_key_and_one_the_worker_stopped_reading(self):
+        function = ast.parse('def states(qs=None):\n    return qs.get("exe"), (qs.get("other") or [""])[0]\n').body[0]
+        self.assertEqual(body_keys_of(function, "qs"), {"exe", "other"})
+        problems = query_problems({"GET /a": {"exe", "new"}}, {"GET /a": {"exe", "webview"}},
+                                  {"GET /a": body_keys_of(function, "qs")})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("'new'", problems[0])
+        self.assertIn("'webview'", problems[1])
+        self.assertEqual(query_problems({}, {"GET /a": {"exe"}}, {"GET /a": None})[0][:40],
+                         "Cannot check the query keys the exe send")
+        self.assertEqual(query_problems({"GET /a": {"exe"}}, {"GET /a": {"exe"}}, {"GET /a": {"exe"}}), [])
+
     def test_the_ping_reader_reads_only_the_shell(self):
         self.assertEqual(exe_reads({EXE + "Other.cs": self.code})["/api/ping"], set())
 
@@ -1818,6 +1885,15 @@ class TestWorkerContracts(unittest.TestCase):
                                               f"the way the exe sends a body changed?")
         read_keys = {route: body_keys_read(self.routes.get(route)) for route in EXE_BODY_KEYS}
         problems = body_problems(found, EXE_BODY_KEYS, read_keys)
+        self.assertFalse(problems, "\n".join(problems))
+
+    def test_the_worker_reads_the_query_keys_the_exe_sends(self):
+        found = exe_query_keys(self.exe)
+        for route in EXE_QUERY_KEYS:
+            self.assertTrue(found.get(route), f"EXE_QUERY_READERS in {THIS} finds no query key the exe sends to "
+                                              f"{route}: has the way the exe builds the query changed?")
+        read_keys = {route: query_keys_read(self.routes.get(route)) for route in EXE_QUERY_KEYS}
+        problems = query_problems(found, EXE_QUERY_KEYS, read_keys)
         self.assertFalse(problems, "\n".join(problems))
 
     def test_what_the_exe_posts_to_update_reaches_updates(self):

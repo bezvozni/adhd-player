@@ -18,7 +18,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]                                  # the player checkout
 TOOLS = Path(os.environ.get("MUSIC_TOOLS") or ROOT.parents[1] / "tools")  # shared tools; the .exe sets MUSIC_TOOLS
 KEYS_SCRIPT = HERE / "hotkeys" / "keys.py"
-KEYS_CODE = (KEYS_SCRIPT, HERE / "volume.py")             # the code the keys process runs (keys.py imports volume.py)
+KEYS_CODE = (KEYS_SCRIPT, HERE / "volume.py")             # the code the keys stamp (keys.py loaded volume.py
+                                                          # until #443)
 KEYS_STAMP = ROOT / "cache" / "keys-code.json"          # the keys write here which code they started with (#339)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)

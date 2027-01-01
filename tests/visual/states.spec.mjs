@@ -186,6 +186,53 @@ test.describe('sound', () => {
     await player.check('after-a-skip', { hold: 42 });
   });
 
+  // #520: at a skip the card does not jump to the new track's height; it slides there in 0.3 s, transform only.
+  for (const reduced of [false, true]) {
+    test(reduced ? 'with reduced motion the card takes its new height at once' : 'at a skip the card slides to its new height', async ({ player, standin, page }) => {
+      if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await player.open();
+      await player.untilHeard('amber');
+      await player.untilDrawn();
+      test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist keeps the card in place');
+      await page.evaluate(() => {
+        const card = document.getElementById('track-current'), seen = window.__glide = [];
+        const tick = () => { seen.push({ key: card.dataset.key, top: parseFloat(card.style.top), shift: new DOMMatrix(getComputedStyle(card).transform).f }); requestAnimationFrame(tick) };
+        requestAnimationFrame(tick);
+      });
+      await expect.poll(() => page.evaluate(() => window.__glide.length), { message: 'frames are watched' }).toBeGreaterThan(0);
+      const before = await page.evaluate(() => window.__glide.at(-1));
+      await standin.press('altx');
+      await player.untilHeard('basalt');
+      await page.waitForTimeout(600);
+      const after = (await page.evaluate(() => window.__glide)).filter((frame) => frame.key !== before.key);
+      expect(Math.abs(after[0].top - before.top), 'the new track\'s card stands at another height').toBeGreaterThan(30);
+      if (reduced) expect(after.map((frame) => frame.shift).filter((shift) => shift !== 0), 'no frame is moved').toEqual([]);
+      else {
+        const moved = after[0].top - before.top;
+        expect(-after[0].shift / moved, 'the first frame of the new track shows its card near the old height').toBeGreaterThan(0.5);
+        expect(after.at(-1).shift, 'the card has arrived').toBe(0);
+      }
+    });
+  }
+
+  // #517: the next track's bar starts at 0 px after each track change and widens as the track plays; its chip under
+  // the timeline keeps one height all along, so nothing under the chart moves.
+  test('the next track\'s chip under the timeline keeps its height as its bar widens', async ({ player, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist has no timeline');
+    const bar = () => page.evaluate(() => Number(document.querySelector('.bet-bar:not([data-phase="current"]) .bet-column')?.getAttribute('width') ?? -1));
+    const chip = page.locator('#track-list > .track-row:not(#track-current)').first();
+    await page.evaluate(() => window.__ear.jump(0));   // back to the start, where the next track's bar is a sliver
+    await expect.poll(async () => { const width = await bar(); return width > 0 && width < 16 && await chip.isVisible() },
+      { message: 'the next track\'s bar is a sliver at the start, with its chip shown' }).toBe(true);
+    const before = (await chip.boundingBox()).height;   // the first chip is the next track's: the bars' order
+    await expect.poll(bar, { message: 'the next track\'s bar widened', timeout: 15_000 }).toBeGreaterThan(24);
+    expect(await bar(), 'the bar is still too narrow for a card inside the chart').toBeLessThan(126);
+    expect((await chip.boundingBox()).height, 'the chip kept its height').toBe(before);
+  });
+
   test('a track ends and the next one starts by itself', async ({ player, page }) => {
     await player.open();
     await player.untilHeard('amber');
@@ -248,6 +295,38 @@ test.describe('media screens', () => {
     for (const video of videos) expect(await video.evaluate(() => commands), 'the video is muted').toContain('mute');
   };
 
+  // #497: the worker log gets one line per video: how long it took to be shown in the window, or how it went.
+  test('each video tells the worker how long it took to be shown', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'clip', 42);
+    const videos = () => standin.otherRecords.filter((r) => r.kind === 'video');
+    await expect.poll(() => videos().map((r) => r.screen + ' ' + r.ended).sort(), { message: 'a line per video' }).toEqual(['clip shown', 'live shown']);
+    for (const r of videos()) {
+      expect(r.v).toBe('amber');
+      expect(r.at_s, 'where in the song the screens were built').toBeLessThanOrEqual(42);
+      expect(r.ready_ms).toBeGreaterThanOrEqual(0);
+      expect(r.playing_ms).toBeGreaterThanOrEqual(r.ready_ms);
+      expect(r.end_ms, 'shown after it played').toBeGreaterThanOrEqual(r.playing_ms);
+      expect(r.frame).toBe(1);
+      expect(r.lines).toBeGreaterThanOrEqual(360);
+    }
+    // Shown once is one line: later glides and sharper streams add none.
+    await page.waitForTimeout(1500);
+    expect(videos()).toHaveLength(2);
+  });
+  test('a video the track left before it was shown says so', async ({ player, standin, page }, info) => {
+    const late = { slow: 8000 };   // its stills come late, and a video waits up to 5 s for its measurement before it is shown
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, ...late }, live: { ...MEDIA.live, ...late } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(42));
+    await expect(page.locator('.track-screen .screen-frame')).toHaveCount(2);
+    expect(await page.locator('.track-screen[data-playing]').count(), 'not shown yet').toBe(0);
+    await standin.press('altx');
+    await expect.poll(() => standin.otherRecords.filter((r) => r.kind === 'video').map((r) => r.screen + ' ' + r.ended).sort(),
+      { message: 'a line per video that went' }).toEqual(['clip left', 'live left']);
+    for (const r of standin.otherRecords.filter((r) => r.kind === 'video')) expect(r.end_ms, 'how long it had').toBeGreaterThanOrEqual(0);
+  });
+
   test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'lyrics', 4);
     await player.check('media-lyrics', { hold: 4 });
@@ -272,7 +351,7 @@ test.describe('media screens', () => {
       const media = { ...MEDIA, clip: { ...MEDIA.clip, ...video }, live: { ...MEDIA.live, ...video } };
       await show({ player, standin, page }, info, 'live', 83, media);
       await page.addStyleTag({ content: `.screen-label,.screen-caption{visibility:hidden!important}.track-screen{outline:0!important;border-radius:0!important}
-        .screen-body{opacity:1!important}.screen-poster{filter:none!important}` });
+        .screen-body{opacity:1!important}` });
       const blackEdges = async (what) => {
         const found = [];
         for (const name of ['clip', 'live']) {
@@ -516,14 +595,18 @@ test.describe('a dense display', () => {
 });
 
 // The card's background is the track's own cover (#264): its grey text (#aaa) stays readable on the brightest covers,
-// wherever in the card it stands.
-for (const fill of ['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots']) {
-  test('the card text is readable over a cover of ' + fill, async ({ player, standin, page }) => {
+// wherever in the card it stands. A cover whose host refuses CORS cannot be read, and is darkened by a filter drawn into
+// its copy (#491): both are a canvas drawn once, with no CSS filter.
+for (const [fill, readable] of [...['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots'].map((fill) => [fill, true]),
+  ['#ffffff', false], ['spots', false]]) {
+  test('the card text is readable over a cover of ' + fill + (readable ? '' : ' that cannot be read'), async ({ player, standin, page }) => {
     standin.coverFill = fill;
+    if (!readable) { standin.coversReadable = false; player.expectError(/Failed to load resource.* 404/) }
     await player.open();
     await player.untilHeard('amber');
     await expect(page.locator('#track-ambient')).toHaveAttribute('data-cover', 'shown');
     await expect(page.locator('.track-ambient-image')).toHaveCSS('opacity', '0.9');
+    expect(await page.locator('.track-ambient-image').evaluate((el) => [el.tagName, getComputedStyle(el).filter]), 'a copy drawn once').toEqual(['CANVAS', 'none']);
     await page.addStyleTag({ content: '#track-current .track-info{visibility:hidden}' });
     const picture = (await page.locator('#track-current').screenshot({ animations: 'disabled' })).toString('base64');
     const { brightest, contrast } = await page.evaluate(async (data) => {

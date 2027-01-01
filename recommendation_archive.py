@@ -21,6 +21,7 @@ except ImportError:
 
 import player_paths
 import catalog
+import audio_features
 import audio_staging
 import drive_audio
 import ffmpeg_tool
@@ -791,6 +792,11 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
             con.execute("update recommendation_audio set state='archived',error=null,request_id=null,updated=? where videoId=?",
                         (time.time(), vid))
             con.commit()
+        # #174: the selection compares the sound of the tracks; queued while the bytes are in memory, never blocks,
+        # and does nothing where the models are missing. The archive fills at most half the analysis queue, so the
+        # files being prepared for the live queue still get in (the rest is left to `audio_features.py backfill`).
+        if audio_features._jobs.qsize() < audio_features.QUEUE_LIMIT // 2:
+            audio_features.submit(vid, data)
         if controller is not None:
             controller.note_success()
         return dict(videoId=vid, bytes=cloud['size'], sha256=cloud['sha256'])

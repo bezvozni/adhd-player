@@ -2,9 +2,9 @@
 
 What happened on 2026-12-14: an update of the exe downloaded slowly for minutes. The title bar said only "Обновляю exe…",
 the menu had no way to stop it, and quitting the player in the middle left a partial file behind (issue #68 deals with
-that file). Now the download is a read loop in Download.cs that counts the bytes: the pill reads "46 / 116 МБ", the
-update menu has a cancel item, and quitting the player cancels the download too. A cancelled or stalled download
-leaves no file.
+that file). Now the download is a read loop in Download.cs that counts the bytes ("46 / 116 МБ" in the tray), and
+quitting the player cancels the download. A cancelled or stalled download leaves no file. Since #486 there is no pill
+and no cancel item: updates install themselves.
 
 Download.cs has no dependencies on the rest of the shell, so on Windows it is compiled here with the .NET Framework
 csc.exe and a small harness that downloads over real HTTP from a local server: slow, or silent after 1 MiB. The source
@@ -36,7 +36,7 @@ DIGEST = "sha256:" + hashlib.sha256(BODY).hexdigest()
 #       <root>, as SelfUpdate.Apply does it. Every 20 ms it prints "progress <done> <total> <megabytes>".
 #   get.exe again <url> <root> <size> <digest>
 #       In one process: an update cancelled after its first 64 KiB, then a new one from <url>, as a listener who
-#       cancels and then clicks "Обновить exe сейчас". Prints "after cancel ..." and "new update ..." before the second.
+#       cancels and then starts a new update. Prints "after cancel ..." and "new update ..." before the second.
 #   get.exe endcancel <body file> <root> <size>
 #       The bytes of <body file> arrive as the body, and the cancel comes in the read that finds its end: the moment
 #       when only the check and the swap are left.
@@ -232,41 +232,206 @@ class ShellSource(unittest.TestCase):
             self.assertIn("if (Download.Cancelled) throw", apply[set_at:apply.index(f"{request}.GetResponse()")])
         cancel = method(self.update, "public static void Cancel(")
         self.assertLess(cancel.index("Download.Cancel();"), cancel.index("request.Abort();"))
-        self.assertIn("finally { pending = null; Busy = false; }", apply)
+        self.assertIn("finally { pending = null; Busy = false; Interlocked.Exchange(ref claim, 0); }", apply)
+        # One download at a time, also when the menu's button and a quiet download start together (#485): they share
+        # the part file.
+        self.assertIn("if (!Available || Interlocked.CompareExchange(ref claim, 1, 0) != 0) return false;", apply)
         self.assertIn('Download.Cancelled ? "обновление exe отменено"', apply)
 
-    def test_the_pill_shows_the_megabytes_while_the_exe_downloads(self):
-        pill = method(self.frame, "string PillText(")
-        busy = pill[pill.index("if (SelfUpdate.Busy)"):]
-        busy = busy[:busy.index("}")]
-        self.assertLess(busy.index('if (Download.Cancelled) return "Отменяю обновление exe…";'), busy.index("Download.Megabytes()"))
-        # Repainted once a second while it runs, and the timer ends with the update.
-        apply = method(self.frame, "public static void ApplyExe(")
+    def test_the_title_bar_has_no_update_pill(self):
+        """#486: updates install themselves and live only in the tray, so the window's title bar draws no update pill and
+        opens no update menu."""
+        bar = self.frame[self.frame.index("class TitleBar"):]
+        for gone in ("Pill", "ShowUpdateMenu", "Updates.", "SelfUpdate."):
+            self.assertNotIn(gone, bar)
+        # With «Агрессивные обновления» a swap downloads while it plays: the tray's tooltip shows the megabytes, refreshed
+        # once a second while it runs, and the timer ends with the update. A quiet download shows nothing.
+        apply = method(self.frame, "static void ApplyExe(")
         self.assertIn("new System.Threading.Timer(delegate { Later(Raise); }, null, 1000, 1000)", apply)
         self.assertIn("finally { ticks.Dispose(); }", apply)
+        tip = method(self.shell, "void UpdateTrayText(")
+        shown = tip.index("if (SelfUpdate.Busy && !SelfUpdate.Quiet)")
+        self.assertIn("Download.Megabytes()", tip[shown:shown + 200])
 
-    def test_the_menu_shows_the_megabytes_and_cancels(self):
+    def test_the_menu_holds_only_the_versions_and_the_aggressive_box(self):
+        """#486: nothing in the tray's «Обновления» is a button: no check, update, exe update or cancel, and of the
+        settings only «Агрессивные обновления». What runs and what is under way stays, as lines that do nothing."""
         fill = method(self.frame, "public static void Fill(")
-        cancelling = fill.index('if (SelfUpdate.Busy && Download.Cancelled) info("Отменяю обновление exe…", false);')
-        busy = fill.index("else if (SelfUpdate.Busy)")
-        offer = fill.index("else if (SelfUpdate.Available)")
-        self.assertLess(cancelling, busy)   # a cancel that was taken shows so, and offers no second cancel
-        self.assertLess(busy, offer)        # while it downloads, no second "Обновить exe сейчас"
-        self.assertIn("Download.Megabytes()", fill[busy:offer])
-        self.assertIn('items.Add("Отменить обновление exe").Click += delegate { CancelExe(); };', fill[busy:offer])
-        self.assertIn("SelfUpdate.Cancel();", method(self.frame, "static void CancelExe("))
+        self.assertNotIn(".Click", fill)
+        self.assertEqual(fill.count("AddSetting("), 1)
+        for gone in ("Обновить", "Отменить", "Проверить", "CheckNow", "ApplyExe", "SignIn", '"auto_web");', '"auto_core");', "auto_exe"):
+            self.assertNotIn(gone, fill)
+        self.assertIn("items.Add(text).Enabled = false;", fill)
+        self.assertIn('info("exe: " + SelfUpdate.Current);', fill)
+        busy = fill.index("if (SelfUpdate.Busy && !Download.Cancelled)")
+        self.assertIn("Download.Megabytes()", fill[busy:busy + 200])
+        # The tray's entry carries no news of an update, and its GitHub sign-in is the only one.
+        self.assertIn('new ToolStripMenuItem("Обновления");', self.shell)
+        self.assertIn("Updates.Fill(updates.DropDownItems);", self.shell)
+        self.assertNotIn("GitHub", fill)
+        self.assertNotIn("CancelExe", self.frame)
+        self.assertNotIn("ExeNews", self.frame + self.shell)
+        # A settings file from before #486 can hold auto_web or auto_core off, which nothing in the menu turns on: the
+        # pending update then says it waits for the box instead of promising to install itself.
+        pending = fill[fill.index('else if (Feed.Number("behind") > 0)'):]
+        pending = pending[:pending.index("}")]
+        self.assertIn('(Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" || Feed.Setting("auto_core") '
+                      ': Feed.Setting("auto_web"))', " ".join(pending.split()))
+        self.assertIn('Feed.Setting("aggressive") ||', pending)
+        self.assertIn("«Агрессивными обновлениями»", pending)
+        # With no worker the box is shown but cannot be clicked.
+        self.assertIn("if (Feed.State == null) items[items.Count - 1].Enabled = false;", fill[fill.index("AddSetting("):])
 
-    def test_a_cancelled_release_is_not_downloaded_again_by_itself(self):
-        cancel = method(self.frame, "static void CancelExe(")
-        self.assertLess(cancel.index("cancelledTag = SelfUpdate.LatestTag;"), cancel.index("File.WriteAllText(CancelledFile, cancelledTag);"))
+    def test_no_update_button_anywhere_in_the_exe(self):
+        """#486: nothing the listener clicks starts, checks or cancels an update: not in the tray, not in the window.
+        Only the automatic path swaps the exe, and a check follows a GitHub sign-in or sign-out."""
+        sources = {p.name: code(p.read_text(encoding="utf-8")) for p in EXE.glob("*.cs")}
+        callers = [name for name, text in sources.items() if "ApplyExe(" in text]
+        self.assertEqual(callers, ["Frame.cs"])
+        self.assertEqual(sources["Frame.cs"].count("ApplyExe("), 2)   # its definition and AutoExe
+        self.assertIn("static void ApplyExe(", sources["Frame.cs"])
+        self.assertNotIn("public static void ApplyExe(", sources["Frame.cs"])
+        # The calls a button would make, each only where the automatic path or the sign-in makes it.
+        every = "".join(sources.values())
+        for call, where in (("SelfUpdate.Apply(", "static void ApplyExe("), ("SelfUpdate.Stage(", "static void StageExe("),
+                            ('\\"action\\":\\"check\\"', "public static void CheckNow(")):
+            self.assertEqual(every.count(call), 1, call)
+            self.assertIn(call, method(self.frame, where))
+        self.assertIn("if (now) ApplyExe();", method(self.frame, "static void AutoExe("))
+        for name, text in sources.items():
+            self.assertNotIn('\\"action\\":\\"apply\\"', text, name)
+            if name != "Shell.cs":
+                self.assertNotIn("SelfUpdate.Cancel();", text, name)
+        # Cancel only when the player quits.
+        self.assertEqual(sources["Shell.cs"].count("SelfUpdate.Cancel();"), 1)
+        self.assertIn("SelfUpdate.Cancel();", method(self.shell, "void Quit("))
+        for text in (sources["Frame.cs"], sources["Shell.cs"]):
+            for m in re.finditer(r"CheckNow\(\)", text):
+                around = text[max(0, m.start() - 120):m.end()]
+                self.assertTrue("GitHubLogin.SignOut();" in around or "new GitHubLoginForm(" in around
+                                or "public static void CheckNow(" in around, around)
+
+    def test_only_the_aggressive_box_decides_when_the_exe_swaps(self):
+        """#486: the old auto_exe switch (a swap at a track change, which reopened the window) and a cancelled release
+        no longer hold an exe back: without the box it downloads quietly for the next quit or start (#485)."""
         auto = method(self.frame, "static void AutoExe(")
-        condition = auto[auto.index("if (fresh"):auto.index("ApplyExe();", auto.index("if (fresh"))]
+        condition = code(auto[auto.index("bool now ="):auto.index("ApplyExe();", auto.index("bool now ="))])
         self.assertEqual(" ".join(condition.split()),
-                         'if (fresh && Feed.Setting("auto_exe") && SelfUpdate.Available && !SelfUpdate.Busy && '
-                         "SelfUpdate.LatestTag != cancelledTag)")
-        # Also after a restart (the autostart at the next login): Start reads the tag back.
-        self.assertIn("cancelledTag = File.ReadAllText(CancelledFile).Trim();", method(self.frame, "public static void Start("))
+                         'bool now = Feed.Setting("aggressive"); '
+                         "bool failedLately = SelfUpdate.LatestTag == failedTag && DateTime.UtcNow - failedAt < FailedWait; "
+                         "if (failedLately || !SelfUpdate.Available || SelfUpdate.Busy) return; if (now)")
+        self.assertNotIn("auto_exe", code(self.frame))
+        self.assertNotIn("cancelledTag", self.frame)
+        # An older exe's cancel file would mean nothing now: Start removes it.
+        self.assertIn("if (File.Exists(CancelledFile)) File.Delete(CancelledFile);", method(self.frame, "public static void Start("))
         self.assertIn('"exe-cancelled.txt"', self.frame)
+
+    def test_without_aggressive_updates_the_exe_is_downloaded_quietly_and_swapped_at_quit_or_start(self):
+        """#485: with the box off the listener never thinks about the exe: a new release is downloaded and checked while
+        the player runs, and takes the exe's place when the listener quits or, after a shutdown, at the next start
+        before anything opens. The music is never cut for it."""
+        auto = method(self.frame, "static void AutoExe(")
+        self.assertIn("if (now) ApplyExe();", auto)
+        self.assertIn("else if (SelfUpdate.Staged != SelfUpdate.LatestTag) StageExe();", auto)   # once per release
+        stage = method(self.frame, "static void StageExe(")
+        self.assertIn("SelfUpdate.Stage();", stage)
+        self.assertNotIn("Apply(", stage)
+        self.assertLess(stage.index("Later(delegate"), stage.index("failedTag = tag;"))   # a failure waits too
+        # Stage is Apply without a quit: the same checked download, kept instead of swapped, with nothing in between.
+        self.assertIn("public static bool Stage() { return Apply(null); }", self.update)
+        apply = method(self.update, "public static bool Apply(")
+        keep = apply.index("if (quit == null) return Keep(part);")
+        self.assertLess(apply.rindex("if (Download.Cancelled) throw", 0, keep), keep)
+        self.assertLess(keep, apply.index("File.Move(exe, old)"))
+        self.assertLess(apply.index("replaced = true;"), apply.index("quit();"))
+        kept = method(self.update, "static bool Keep(")
+        self.assertLess(kept.index("File.Move(part, staged);"), kept.index("File.WriteAllText(StagedNote"))
+        self.assertIn("Staged = LatestTag;", kept)
+        self.assertNotIn(".exe", method(self.update, "static string StagedPath"))   # not under an exe name
+        # The swap checks the file again against its note and takes only a newer release.
+        swap = method(self.update, "public static bool SwapStaged(")
+        self.assertIn("if (Busy || replaced) return false;", swap)
+        check = swap.index("Download.Mismatch(staged, size, lines[2].Trim()) != null")
+        self.assertIn("tag == Current", swap[:check])
+        self.assertIn("published.ToUniversalTime() <= Built()", swap[:check])
+        self.assertLess(check, swap.index("File.Move(exe, old);"))
+        self.assertNotIn("File.Move(", swap[:check])
+        self.assertLess(swap.index("catch { File.Move(old, exe); throw; }"), swap.index("if (restart)"))
+        self.assertIn("File.Move(exe, staged);", swap[swap.index("if (restart)"):])   # a new exe that does not start
+        self.assertLess(swap.index("replaced = true;"), swap.index("File.Delete(note);"))
+        # When the listener quits: after a download in progress was stopped, before the window and tray go.
+        quit = method(self.shell, "void Quit(")
+        self.assertLess(quit.index("SelfUpdate.Cancel();"), quit.index("SelfUpdate.SwapStaged(false);"))
+        self.assertLess(quit.index("SelfUpdate.SwapStaged(false);"), quit.index("Context.ExitThread();"))
+        # At start, in the instance that owns the mutex, before anything is unpacked or opened; not for CI's runs.
+        main = method(self.shell, "static int Main(")
+        start = main.index("SelfUpdate.SwapStaged(true)")
+        self.assertLess(main.index('if (!owner && !Has(args, "--extract-only"))'), start)
+        self.assertLess(start, main.index('Unpack.IfNeeded(Path.Combine(Home, "player"));'))
+        for ci in ("--extract-only", "--prepare", "--no-window"):
+            self.assertIn(f'!Has(args, "{ci}")', main[main.rindex("if (", 0, start):start])
+        self.assertIn("return 0;", main[start:start + 60])
+        fill = method(self.frame, "public static void Fill(")
+        staged = fill.index("SelfUpdate.Staged == SelfUpdate.LatestTag")
+        self.assertIn('info("Новый exe скачан: встанет при выходе или при следующем запуске");', fill[staged:])
+        self.assertIn("SelfUpdate.ReadStaged();", method(self.frame, "public static void Start("))   # not downloaded twice
+
+    def test_a_quiet_exe_update_keeps_the_tray_quiet(self):
+        """#485, #486: a quiet download and a staged release are not news: the tray's tooltip says nothing of them."""
+        apply = method(self.update, "public static bool Apply(")
+        self.assertLess(apply.index("Quiet = quit == null;"), apply.index("Busy = true;"))
+        tip = method(self.shell, "void UpdateTrayText(")
+        self.assertNotIn("Есть обновление", tip)
+        self.assertNotIn("behind", tip)
+        self.assertNotIn("SelfUpdate.Available", self.shell)
+        self.assertEqual(tip.count("SelfUpdate.Busy"), 1)
+        self.assertIn("SelfUpdate.Busy && !SelfUpdate.Quiet", tip)
+
+    def test_the_new_exe_gets_this_start_s_arguments(self):
+        """#485: after a swap at start the autostart's --background keeps the window closed and --root its folder; after
+        a swap from the running window the new one opens it."""
+        main = method(self.shell, "static int Main(")
+        self.assertLess(main.index("SelfUpdate.Forward = SelfUpdate.Quoted(args);"), main.index("SelfUpdate.SwapStaged(true)"))
+        swap = method(self.update, "public static bool SwapStaged(")
+        self.assertIn('new ProcessStartInfo(exe, "--replace" + Forward)', swap)
+        apply = method(self.update, "public static bool Apply(")
+        self.assertIn('string again = Forward.Replace(" \\"--background\\"", "");', apply)
+        self.assertIn('new ProcessStartInfo(exe, "--replace" + again)', apply)
+        quoted = method(self.update, "public static string Quoted(")
+        self.assertIn('if (arg == "--replace") continue;', quoted)
+
+    def test_aggressive_updates_ask_releases_every_minute_and_show_in_the_menu(self):
+        """#444: the tray checkbox, the versions above the settings, and Releases asked once a minute while it is on."""
+        fill = method(self.frame, "public static void Fill(")
+        self.assertIn('AddSetting(items, "Агрессивные обновления (сразу, даже посреди трека)", "aggressive");', fill)
+        self.assertLess(fill.index('info("Интерфейс: " + VersionText(versions, "page"));'),
+                        fill.index('info("Воркер: " + VersionText(versions, "worker"));'))
+        self.assertLess(fill.index("VersionText(versions"), fill.index("AddSetting("))
+        often = method(self.frame, "static void CheckExeOften(")
+        self.assertIn('Feed.Setting("aggressive")', often)
+        self.assertIn("TimeSpan.FromSeconds(60)", often)
+        self.assertIn("CheckExeOften();", method(self.frame, "public static void Start("))
+        check = method(self.frame, "static void CheckExe(")
+        self.assertLess(check.index("SelfUpdate.Check();"), check.index("AutoExe();"))   # a release found swaps at once
+        # One ask at a time, and none while a download runs (it is checked against the answer's size and digest).
+        self.assertIn("if (SelfUpdate.Busy || Interlocked.CompareExchange(ref exeChecking, 1, 0) != 0) return;", check)
+        self.assertIn("Interlocked.Exchange(ref exeChecking, 0);", check)
+
+    def test_a_failed_automatic_swap_waits_before_it_is_tried_again(self):
+        """#444: with aggressive updates a failed swap (a download that does not match, a locked old exe) is not
+        downloaded again every 10 s, and a cancel (quitting mid-download) is no failure."""
+        self.assertIn("static readonly TimeSpan FailedWait = TimeSpan.FromMinutes(10);", self.frame)
+        apply = method(self.frame, "static void ApplyExe(")
+        self.assertIn("string tag = SelfUpdate.LatestTag;", apply)
+        self.assertIn('bool failed = !ok && !Download.Cancelled && SelfUpdate.Error != "";', apply)
+        self.assertIn("if (failed) { failedTag = tag; failedAt = DateTime.UtcNow; }", apply)
+        self.assertLess(apply.index("Later(delegate"), apply.index("failedTag = tag;"))   # written on the UI thread
+        self.assertNotIn("failedLately", apply)
+        self.assertNotIn("failedLately", method(self.frame, "public static void Fill("))
+        self.assertIn("!SelfUpdate.Busy", method(self.frame, "static void CheckExeOften("))
+        self.assertIn("if (SelfUpdate.Busy) { Raise(); return; }", method(self.frame, "public static void CheckNow("))
+        self.assertIn("at < 253402300799", method(self.frame, "static string VersionText("))
+        self.assertIn('State.TryGetValue("versions", out v)', method(self.frame, "public Dictionary<string, object> Versions("))
 
     def test_quitting_cancels_the_download_and_waits_a_moment(self):
         quit = method(self.shell, "void Quit(")

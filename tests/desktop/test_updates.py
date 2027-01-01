@@ -1,4 +1,4 @@
-"""Updates from main shown in the exe's title bar: git checkout mode, token mode, settings, auto-apply rules, the
+"""Updates from main (the exe's tray menu shows them): git checkout mode, token mode, settings, auto-apply rules, the
 button while music plays, zipball writing."""
 import io, json, os, shutil, subprocess, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
@@ -202,7 +202,7 @@ class GitUpdates(unittest.TestCase):
         self.assertEqual((self.root / "music.py").read_text(), "v1")
         updates.track_boundary(self.root)   # auto_core is off: a track end changes nothing
         self.assertEqual((self.root / "music.py").read_text(), "v1")
-        updates.apply(self.root)            # the title bar's button
+        updates.apply(self.root)            # the button of exes before #486
         self.assertEqual((self.root / "music.py").read_text(), "v2")
 
     def test_auto_core_waits_past_a_track_boundary_and_applies_at_the_start(self):
@@ -235,8 +235,8 @@ class GitUpdates(unittest.TestCase):
         (self.dev / "desktop/windows/exe/Frame.cs").write_text("v2")
         sh(self.dev, "add", "."); sh(self.dev, "commit", "-q", "-m", "exe menu"); sh(self.dev, "push", "-q", "origin", "main")
         self.push("player.html", "v2", "new look")
+        updates.save_settings({"auto_core": False})   # the page applies although no worker update may
         s = updates.check(self.root)
-        self.assertFalse(updates.settings()["auto_core"])
         self.assertEqual((s["behind"], s["restart"], s["busy"]), (0, False, ""))
         self.assertEqual((self.root / "player.html").read_text(), "v2")
 
@@ -271,7 +271,7 @@ class GitUpdates(unittest.TestCase):
         self.push("player.html", "v2", "new look")
         self.assertEqual(updates.check(self.root)["behind"], 1)
         self.assertEqual((self.root / "player.html").read_text(), "v1")
-        self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": False, "auto_exe": False, "aggressive": False})
+        self.assertEqual(updates.status()["settings"], {"auto_web": False, "auto_core": True, "auto_exe": False, "aggressive": False})
 
     def test_a_busy_update_still_answers_with_the_settings(self):
         # The exe keeps the POST reply as its update state: without "settings" its menu shows every box unchecked.
@@ -477,7 +477,7 @@ class TokenUpdates(unittest.TestCase):
         self.assertEqual(self.read("music.py"), "A")   # auto_core is off: the worker commit waits for the button
 
     def test_an_apply_before_the_first_check_checks_first(self):
-        # After a worker restart the exe's menu still shows the old worker's "Обновить сейчас" for a few seconds.
+        # After a worker restart an exe before #486 still shows the old worker's "Обновить сейчас" for a few seconds.
         self.push(B, "faster start", {"music.py": "B"})
         self.offline = True
         s = updates.apply(self.root)
@@ -566,12 +566,12 @@ class PressWhileMusicPlays(TokenHarness):
     first would serve the new page from the old worker for the rest of the track (#109)."""
 
     def test_a_press_while_a_page_plays_waits_for_the_end_of_the_track(self):
-        self.assertFalse(updates.settings()["auto_core"])   # the default: the button is the only way in
+        updates.save_settings({"auto_core": False})   # set off in the settings file: the press is the only way in
         self.playing()
-        s = updates.apply(self.root)            # "Обновить сейчас" in the update menu
+        s = updates.apply(self.root)            # "Обновить сейчас" in the menu of exes before #486
         self.assertEqual(self.done, [], "nothing is downloaded, written or restarted in the middle of a track")
         self.assertFalse(self.written())
-        # The update menu reads "применится после текущего трека" while waiting is true.
+        # The menu of exes before #486 reads "применится после текущего трека" while waiting is true.
         self.assertEqual((s["waiting"], s["behind"], s["busy"]), (True, 1, ""))
         self.now += 50
         self.playing()                          # the track goes on

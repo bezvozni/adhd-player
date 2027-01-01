@@ -20,7 +20,7 @@ from volume import owner as volume_owner
 
 STATE_FIELDS = {'volume', 'token', 'lead', 'leadPid', 'lastLeadPid', 'gainDb', 'levelDb', 'levels', 'raiseTimes',
                 'lastDrainAt', 'windowsDb', 'windowsPct', 'muted', 'deviceId', 'sounding', 'audible', 'routed',
-                'gesture', 'pending', 'system', 'now'}
+                'gesture', 'system', 'now'}
 
 
 def page_report(**changes):

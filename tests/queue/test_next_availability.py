@@ -314,7 +314,12 @@ class Library(unittest.TestCase):
         new, new_prefetch = self.request(False, label + '-new.sqlite', **kwargs)
         self.assertEqual([t['videoId'] for t in new['exploration']], [t['videoId'] for t in old['exploration']])
         self.assert_same_offer(new, old)
-        self.assertEqual(new_prefetch, old_prefetch)
+        # #518: the same recordings asked from Drive in the same order, but only the first COLD_PREFETCH of them:
+        # the queue holds 8, and kept tracks (none here) are asked first.
+        # A committed track's own request (not the walk's) may come after them.
+        self.assertEqual(new_prefetch[:player.COLD_PREFETCH], old_prefetch[:player.COLD_PREFETCH])
+        self.assertLessEqual(set(new_prefetch), set(old_prefetch))
+        self.old_prefetch = old_prefetch
         return new, new_prefetch
 
 
@@ -328,13 +333,15 @@ class SamePlayableTracks(Library):
                 self.assertEqual(len(view['spare']), player.SPARE_OPTIONS, 'a burst of skips has spares (#441)')
                 self.assertTrue(all(t.get('spare') for t in view['spare']))
                 self.assertTrue(all(t['audio_storage'] == 'google_drive' for t in view['exploration'] + view['spare']))
-                self.assertGreater(len(prefetch), 2)     # several chunks were walked, two requests for each
+                self.assertGreater(len(self.old_prefetch), 2)     # several chunks were walked, two requests for each
+                self.assertEqual(len(prefetch), min(len(self.old_prefetch), player.COLD_PREFETCH))
 
     def test_sparse_drive_library_is_walked_to_the_end_the_same_way(self):
         self.drive_library(2000)                 # 2% cached: fewer than one pool, every chunk is visited
         view, prefetch = self.assert_same_request('sparse', current='v0000000033', view=True, explore=True)
         self.assertEqual(len(view['exploration']), view['discovery_reserve'])
-        self.assertGreater(len(prefetch), 30)
+        self.assertGreater(len(self.old_prefetch), 30)
+        self.assertEqual(len(prefetch), player.COLD_PREFETCH, 'of the many cold recordings walked, a few are asked (#518)')
 
     def test_drive_library_with_a_committed_queue_and_a_trusted_selection(self):
         self.drive_library(1500, every=10)

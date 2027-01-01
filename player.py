@@ -6,13 +6,13 @@ end / skip / unplayable), so listening data is exact.
   next_tracks()   what the page plays next: the committed queue plus the ready reserve (GET /api/next)
   on_event()      a start, end, skip or failure the page reports (POST /api/event)
   on_rate()       a like or dislike (POST /api/rate; a DISLIKE after 70% heard stays local, M49)
-  track_info(), stats(), on_feedback(), recent_feedback()   details and diagnostics for the page
+  track_info(), stats()   details and diagnostics for the page
 
 The HTTP server is server.py, commands from the keys to the page go through page_bus.py, and Windows volume
 records live in volume_events.py.
 The server runs as a thread of the worker (music.py worker), so it is always up.
 """
-import json, os, random, secrets, sqlite3, threading, time
+import json, math, os, random, secrets, sqlite3, threading, time
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from itertools import islice, zip_longest
@@ -257,15 +257,74 @@ def _top_source_candidates(con, blocked, limit=48, per_source=4):
     return out
 
 
-def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
+# #490 (2027-01-01): tracks the listener kept come back. _blocked() leaves out every track ever heard through, so
+# from mid-December almost nothing the listener liked played again, while over the whole history a repeat of a kept
+# track was kept 66% of the time and a first play 44% (about 30% since the archive-only picks). A third of the
+# options, rounded up, are such tracks: held through or liked (mean reward at least FAVOURITE_MEAN), audio ready, not
+# disliked or unplayable, and not started in the last 3 days (the `served` arm of _blocked), least recently played
+# first. They go through the same playable walk as the other options, so a shown track still plays (H1).
+FAVOURITE_SHARE = 1 / 3
+FAVOURITE_MEAN = 0.5
+FAVOURITE_WINDOW = 5000   # only the latest plays rows, by id, so the read never walks the whole table (#83)
+FAVOURITE_POOL = 24       # favourites walked per answer, least recently played first
+FAVOURITE_PREFETCH = 2    # uncached kept tracks asked from Drive per answer, before any other recording (#518)
+COLD_PREFETCH = 6         # other uncached recordings asked per answer while Drive is the only store (queue of 8)
+
+
+def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
+    """(videoId, title, artists) of tracks the listener kept, least recently played first. The caller holds
+    music._lock. A database without the tables yet has none."""
+    try:
+        rows = con.execute("""
+            select p.videoId, max(a.title), max(a.artists), max(p.at) as last
+            from plays p join local_audio a on a.videoId = p.videoId
+            where p.id > (select coalesce(max(id), 0) from plays) - ? and p.reward is not null and a.state = 'ready'
+              and not exists (select 1 from disliked d where d.videoId = p.videoId)
+              and not exists (select 1 from unplayable u where u.videoId = p.videoId)
+              and not exists (select 1 from served s where s.videoId = p.videoId and s.at > datetime('now','-3 day'))
+              and not exists (select 1 from plays h where h.videoId = p.videoId and h.outcome = 'unheard'
+                              and h.at > datetime('now','-30 minutes'))
+            group by p.videoId
+            having max(p.reward) >= 1 and avg(p.reward) >= ?
+            order by last, p.videoId
+        """, (FAVOURITE_WINDOW, FAVOURITE_MEAN)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    out = []
+    for vid, title, artists, _ in rows:
+        if vid in exclude or music.title_rules_fail(title, artists or ''):
+            continue
+        out.append((vid, title, artists))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _fetchable_favourites(con, ids):
+    """The first FAVOURITE_PREFETCH of these uncached kept tracks that a prefetch can fetch: registered on Drive, small
+    enough for a RAM buffer, not barred after a failure. One that never downloads (a long mix, a missing
+    registration) would else hold its place at the head of the least recently played forever (review of #518)."""
+    with music._lock:
+        held = drive_audio.recordings(con, ids)
+    return [vid for vid in ids if vid in held and drive_audio.fetchable(held[vid])][:FAVOURITE_PREFETCH]
+
+
+def _favourite_count(reserve):
+    return math.ceil(reserve * FAVOURITE_SHARE) if reserve > 0 else 0
+
+
+def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False, explore_slot=None):
     """Keep scored order while avoiding duplicate real sources or primary artists in one batch. Tracks marked
     vocal_last (#447: the listener skips songs) fill only what the others leave, so the page never chooses among
     songs while another option exists."""
     songs = [t for t in scored if t.get('vocal_last')]
     scored = [t for t in scored if not t.get('vocal_last')]
+    # One slot goes to an untried source (M69). A caller that fills part of the answer elsewhere (#490) says whether
+    # the whole answer is large enough for it; by default a pick of four or more is.
+    explore = reserve_explore and limit >= 1 and (limit >= 4 if explore_slot is None else explore_slot)
     picked, rest = [], []
     seen_sources, seen_artists = set(), set()
-    exploit_limit = limit - 1 if (reserve_explore and limit >= 4) else limit
+    exploit_limit = limit - 1 if explore else limit
     for track in scored:
         src = cluster_by_id.get(track['videoId']) or ''
         artist = diversity._a0(track)
@@ -280,7 +339,7 @@ def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
                 seen_artists.add(artist)
         else:
             rest.append(track)
-    if reserve_explore and limit >= 4 and len(picked) < limit:
+    if explore and len(picked) < limit:
         picked_ids = {t['videoId'] for t in picked}
         untried = next((t for t in scored if t['videoId'] not in picked_ids
                         and (t.get('bet_components') or {}).get('source_n', 0) == 0
@@ -318,6 +377,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
             order by a.updated desc''').fetchall()
         anchor = con.execute('select title,artists from tracks where videoId=? union all '
                              'select title,artists from local_audio where videoId=? limit 1', (current, current)).fetchone()
+        favourite_rows = _favourite_rows(con, parked | {current} | set(_recent_ids()))
     top_ids = {r[0] for r in top_rows}
     rows = [row for row in rows if row[0] not in blocked and row[0] not in top_ids]
     reserve = plan['discovery_reserve']
@@ -343,12 +403,24 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
             break
     if picked:
         options = local_audio.ready_tracks(con, picked)
+    favourites = [dict(videoId=vid, title=title, artists=artists, source='', platform=catalog.player_identity(vid)[0])
+                  for vid, title, artists in favourite_rows if vid not in {t['videoId'] for t in options}]
+    if cached is not None:
+        # Kept tracks are asked first (#518): the walk above can name a hundred cold recordings while the prefetch
+        # queue holds 8 and drops the rest, so kept ones asked after them seldom became playable. Being first, they
+        # take the first place that frees up in each answer; the others are held to COLD_PREFETCH.
+        cold = _fetchable_favourites(con, [t['videoId'] for t in favourites if t['videoId'] not in cached]) \
+            + cold[:COLD_PREFETCH]
+        favourites = [t for t in favourites if t['videoId'] in cached]
+    favourites = local_audio.ready_tracks(con, favourites) if favourites else []
     if cold:
         local_audio.prefetch(con, cold)
     with music._lock:
         # The pool's sources of the options kept and of the current track only, not of every track walked (#292)
-        origins = _pool_sources(con, [t['videoId'] for t in options] + [current])
-        real_src = _real_sources(con, [t['videoId'] for t in options])
+        origins = _pool_sources(con, [t['videoId'] for t in options + favourites] + [current])
+        real_src = _real_sources(con, [t['videoId'] for t in options + favourites])
+    for t in favourites:
+        t['source'] = origins.get(t['videoId']) or ''
     for t in options:
         t['source'] = origins.get(t['videoId']) or ''
     cluster_by_id = {
@@ -359,9 +431,21 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     if len(options) < reserve:
         options.extend(local_audio.library_tracks(con, n=reserve - len(options),
                                                   exclude=parked | {current} | {t['videoId'] for t in options}))
-    bets = retention.pick(con, [dict(t) for t in options], len(options), lock=music._lock, sampling=False,
-                          trust=profile['selection_trust']/100, probe_moments=plan['rapid_skipping'], mode=mode)
-    chosen = _diverse_pick(bets, reserve, cluster_by_id, reserve_explore=(mode == 'source_only'))
+    favourite_ids = {t['videoId'] for t in favourites}
+    bets = retention.pick(con, [dict(t) for t in options + favourites], len(options) + len(favourites),
+                          lock=music._lock, sampling=False, trust=profile['selection_trust']/100,
+                          probe_moments=plan['rapid_skipping'], mode=mode)
+    for t in bets:
+        if t['videoId'] in favourite_ids:
+            t['favourite'] = True
+            t['why_pick'] = 'заходил раньше · ' + (t.get('why_pick') or '')
+    loved = [t for t in bets if t.get('favourite')]
+    # A sung kept track takes no kept slot: songs fill only what the others leave (#447).
+    fresh = _diverse_pick([t for t in bets if not t.get('favourite')],
+                          reserve - min(_favourite_count(reserve), sum(not t.get('vocal_last') for t in loved)),
+                          cluster_by_id, reserve_explore=(mode == 'source_only'), explore_slot=reserve >= 4)
+    kept = _diverse_pick(loved, reserve - len(fresh), {})   # and they fill what new options leave
+    chosen = [t for pair in zip_longest(fresh, kept) for t in pair if t is not None]
     # Spares (#441): the next best options after the chosen ones, marked `spare`. The page takes one only once every
     # option of this answer has played, so a third or fourth quick skip sounds at once instead of waiting for a busy
     # worker's next answer; while options are left, the page chooses among the same ones as before.
@@ -371,6 +455,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=origins.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
+    near = _sound_near(con, chosen + spares, current)
     by_id = {t['videoId']: t for t in chosen + spares}
     with music._lock:
         artwork = catalog.artwork_urls(con, by_id)
@@ -379,8 +464,30 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                      distances={} if spare else distances[t['videoId']], sources=source_graph.sources_for(con, t['videoId']),
                      start_fraction=_start_fraction(t, plan['rapid_skipping']),
                      excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
+                     **({'sound_near': near[t['videoId']]} if t['videoId'] in near else {}),
                      **({'spare': True} if spare else {}))
                 for spare, group in ((False, chosen), (True, spares)) for t in group]
+
+
+SOUND_NEAR_RECENT = 8   # the page's latest plays that options are compared with, beside the worker's session
+
+
+def _sound_near(con, options, current):
+    """{videoId: {other: likeness}} of the options against the session's latest plays, the current track and each
+    other (retention.sound_near, #507). Vectors come from memory (retention.sound_known: no read of audio_features
+    here); a broken sound record gives none, and the page then chooses as before."""
+    try:
+        ids = [t['videoId'] for t in options]
+        # The page's latest plays too: while the listener skims, a skip reaches the plays table after the next ask.
+        played = list(getattr(_recent, 'order', ()))[-SOUND_NEAR_RECENT:]
+        with music._lock:
+            session = [vid for vid, _ in retention.session_plays(con)]
+            against = list(dict.fromkeys([*session, *reversed(played), *([current] if current else []), *ids]))
+            vectors, reference = retention.sound_known(con, against)
+        return retention.sound_near(vectors, ids, against, reference)
+    except Exception as e:
+        retention._log_once('sound-near', f"selection: sound likeness unreadable, the page chooses without it ({type(e).__name__})")
+        return {}
 
 
 def _eligible_committed(con, committed, current, unavailable):
@@ -544,6 +651,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
     steps = _timing.steps = _timing.running = {}
     began = time.monotonic()
     _recent.ids = frozenset(list(recent)[:RECENT_MAX])
+    _recent.order = tuple(list(recent)[:RECENT_MAX])   # the page's order: oldest first, the latest play last
     try:
         answer = _next_tracks(n, current, view, explore, settled)
         steps['options'] = (len(answer.get('tracks', ())) + len(answer.get('exploration', ()))
@@ -553,7 +661,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
         if (waited := getattr(music.lock_waits, 'seconds', None)) is not None:
             steps['music lock'] = waited
         music.lock_waits.seconds = _timing.running = None
-        _recent.ids = frozenset()
+        _recent.ids, _recent.order = frozenset(), ()
         steps.update(total=time.monotonic() - began, drive=drive_audio.auth_state())
 
 
@@ -891,17 +999,27 @@ def _refresh_stats(database):
 def _log_tail(path, count=25):
     """The last count lines of a log, read from its last _LOG_TAIL_BYTES only; [] when there is no log.
 
-    worker.log only grows (nothing rotates it), and a collection runs every few seconds while a panel is open: a whole
+    A collection runs every few seconds while a panel is open, and worker.log grows up to worklog.MAX_BYTES: a whole
     read would cost more time and memory as the log grows (issue #185). A window that starts inside the log starts
-    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character."""
+    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character.
+    Just after the log moved to worker.log.1 (#252) it holds fewer lines than count: the rest come from the end of .1."""
+    lines, whole = _log_window(path)
+    if whole and len(lines) < count:
+        lines = _log_window(os.fspath(path) + ".1")[0] + lines
+    return lines[-count:]
+
+
+def _log_window(path):
+    """(lines, whole) of a log's last _LOG_TAIL_BYTES, whole when that window is the whole file; ([], True) when there
+    is no such file."""
     try:
         with open(path, "rb") as log_file:
             start = max(0, log_file.seek(0, os.SEEK_END) - _LOG_TAIL_BYTES)
             log_file.seek(start)
             lines = log_file.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return []
-    return (lines[1:] if start else lines)[-count:]
+        return [], True
+    return (lines[1:] if start else lines), not start
 
 
 def _collect_stats():
@@ -943,43 +1061,6 @@ def _collect_stats():
                 "health": retention.health(con, music._lock)}
     finally:
         con.close()
-
-INBOX = music.os.path.join(music.HERE, "dev", "INBOX.md")
-TAG_EFFECT = {"vocal": "vocal", "old": "old", "cover": "cover"}   # tags that are hard verdicts for the track
-
-
-def on_feedback(e):
-    """Dev-mode feedback: quick tags on the current track and free text for the developer (Claude). Kept in table
-    feedback and appended to dev/INBOX.md, which Claude reads at the start of the next session."""
-    con = music.db()
-    with music._lock:
-        con.execute("create table if not exists feedback(id integer primary key autoincrement, videoId text, title text, "
-                    "artists text, tags text, text text, at text)")
-        con.execute("insert into feedback(videoId,title,artists,tags,text,at) values(?,?,?,?,?,datetime('now'))",
-                    (e.get("videoId"), e.get("title"), e.get("artists"), ",".join(e.get("tags") or []), e.get("text") or ""))
-        for tag in e.get("tags") or []:
-            if tag in TAG_EFFECT and e.get("videoId"):
-                con.execute("update tracks set verdict=?, reason=? where videoId=?",
-                            (TAG_EFFECT[tag], f"Ars in dev mode: {tag}", e["videoId"]))
-        con.commit()
-    if "fire" in (e.get("tags") or []):
-        on_rate(dict(e, rating="LIKE"))
-    with open(INBOX, "a", encoding="utf-8") as f:
-        head = f"- {time.strftime('%Y-%m-%d %H:%M')} · {e.get('artists') or ''} — {e.get('title') or ''}"
-        tags = ", ".join(e.get("tags") or []) or "—"
-        f.write("\n" + head + " · tags: " + tags + "\n")
-        if e.get("text"):
-            f.write("  > " + (e["text"] or "").replace("\n", "\n  > ") + "\n")
-    music.log(f"player: feedback {e.get('tags')} {str(e.get('text'))[:80]}")
-
-
-def recent_feedback():
-    con = music.db()
-    with music._lock:
-        if not con.execute("select 1 from sqlite_master where name='feedback'").fetchone():
-            return []
-        return [dict(zip(["at", "title", "tags", "text"], r)) for r in con.execute(
-            "select at, title, tags, text from feedback order by id desc limit 15")]
 
 
 def on_rate(e):

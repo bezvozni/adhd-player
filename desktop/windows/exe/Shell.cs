@@ -68,6 +68,11 @@ namespace AdhdPlayer
                 showSignal.Set();   // a second launch only brings the running window forward
                 return 0;
             }
+            // A new exe downloaded quietly while the player ran and not swapped in at the last quit (a shutdown) takes this
+            // exe's place now, before anything opens (#485): the new one starts and waits for this one to exit.
+            SelfUpdate.Forward = SelfUpdate.Quoted(args);
+            if (!Has(args, "--extract-only") && !Has(args, "--prepare") && !Has(args, "--no-window") && SelfUpdate.SwapStaged(true))
+                return 0;
             try
             {
                 Unpack.IfNeeded(Path.Combine(Home, "player"));
@@ -437,10 +442,10 @@ namespace AdhdPlayer
             }
             menu.Items.Add(new ToolStripSeparator());
 
-            var updates = new ToolStripMenuItem(Updates.Feed.Number("behind") > 0 || SelfUpdate.Available ? "Обновления · есть новое" : "Обновления");
+            var updates = new ToolStripMenuItem("Обновления");   // updates install themselves: no "есть новое" (#486)
             var sub = updates.DropDown as ToolStripDropDownMenu;
             if (sub != null) { sub.ShowCheckMargin = true; sub.ShowImageMargin = false; }
-            Updates.Fill(updates.DropDownItems, null);
+            Updates.Fill(updates.DropDownItems);
             menu.Items.Add(updates);
 
             var autostart = new ToolStripMenuItem("Запускать вместе с Windows");
@@ -479,8 +484,14 @@ namespace AdhdPlayer
             if (Accounts.Text("youtube") == "False") text += "\nYouTube Music: нужен вход";
             if (Accounts.Text("ffmpeg") == "question" || Accounts.Text("ffmpeg") == "missing") text += "\nffmpeg: нужен ответ";
             if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
-            else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || SelfUpdate.Available)) text += "\nЕсть обновление";
-            // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
+            // Only an update the listener chose to see (#486): «Агрессивные обновления» swaps the exe while it plays.
+            if (SelfUpdate.Busy && !SelfUpdate.Quiet)
+            {
+                string got = Download.Megabytes();
+                text += got == "" ? "\nОбновляю exe…" : "\nОбновляю exe · " + got;
+            }
+            // What the player costs the computer: the worker's, this exe's and the window's processes and what they
+            // started (resource_usage.py; refreshed with the sign-ins, every 30 s).
             if (Accounts.Text("cpu") != "")
                 text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +
                     (Accounts.Text("cpu_peak") != "" ? " (пик " + Accounts.Text("cpu_peak") + "%)" : "") +
@@ -690,6 +701,9 @@ namespace AdhdPlayer
                 SelfUpdate.Cancel();
                 for (int waited = 0; waited < 30 && SelfUpdate.Busy; waited++) Thread.Sleep(100);
             }
+            // A new exe downloaded quietly takes this one's place now, so the next start is the new one (#485). After a
+            // swap by the menu or by aggressive updates (which quits through here) there is nothing left to swap.
+            SelfUpdate.SwapStaged(false);
             tray.Visible = false;
             if (window != null) window.Close();
             Context.ExitThread();

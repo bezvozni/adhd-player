@@ -93,6 +93,30 @@ an issue, and the walk becomes a state in `states.spec.mjs`, so that the fix is 
 (`like-while-waiting` and `paused-nothing-queued` started as walks). The step "the page is replaced in place" is
 not a step of the walks yet (issue #138; #79 and #92, which it would have reported, are fixed).
 
+## Smooth frames
+
+The owner, 2027-01-01: the window's motion must be smooth, not jerky (#491). `frames.spec.mjs` plays a track with its
+music video, live video, lyrics and notes, in the wide window and docked, slows the CPU 4× and counts for 16 s, inside
+the page, every frame that came later than its turn of 1/60 s. It fails when more than 15% of the frames came late or
+more than two frames took over 100 ms, and names the scripts of the long frames (Long Animation Frames); it also fails when anything
+in the window carries a CSS `filter` or `backdrop-filter`, which the compositor draws again on every frame. It runs
+alone on its machine (job Frames), one test at a time, because tests beside it would take its frames:
+
+```
+FRAMES=1 npx playwright test --project=frames --workers=1
+```
+
+Before #491 the wide window lost 20% of its frames this way (the card's blurred background); after it, under 1%. A
+GitHub runner draws slower: 28% before, 8% after, hence the limit of 15%. The
+docked window lost none even then: there the claim about filters is what guards it.
+
+A second test in the same file judges track changes (#504): three skips, each after the next track has played eight
+seconds, with its video stills sent 0.4 s late as YouTube's can be. From the first frame that shows the new track, its
+clip and live screens must show a picture (their still or the playing video); the page loads the next track's stills
+and cover while the track before it plays. Before #504 both screens stayed empty for about 0.4 s. The frames of the
+2 s after each skip have a looser limit (40% late, one frame over 200 ms), because laying out the new card and making
+its video frames still costs frames: 13% docked and 23% wide locally, before #504 as after it.
+
 ## The window's layout
 
 The owner, 2026-12-31: the window should keep getting better at using its room at every size, with less empty space,
@@ -171,10 +195,16 @@ skip over 2.5 s, a skip that never sounds, a first track more than 3 s after the
 press carries the key's press time, as keys.py sends it, and sometimes two presses 0.8 s apart reach the page
 together and in the wrong order, as when the worker was slow; they are two skips, never a skip and an undo (#445).
 Once a run, a minute in, four presses come a second apart: before the worker's spares (#441) they used every option
-of its last answer and a skip waited for the worker's next one, 6-20 s. A skip is timed
-from its first press (more presses before it sounds join it), and it has sounded only when the page's current track
-advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. Each run
-prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
+of its last answer and a skip waited for the worker's next one, 6-20 s. Every press after a track is named must end
+in a skip: a press that comes while a skip still waits for its track is kept and skips that track once it sounds
+(#479), and that skip is timed from when it is taken; before that the page dropped such a press, and the guard
+failed with a 10 s skip when the next press came. A skip is
+timed from its first press, also when two reach the page within one 50 ms look (more presses before it sounds join
+it), and it has sounded only when the page's current track
+advances and is not the track left; a silence, stall or skip still open when the run ends fails as well. At the end
+of the random presses it skips to a short track and lets it play out, so every run measures a change of track at a
+natural end with the silence check, and it fails when no track ended by itself (#452; `ends` lists their recorded
+silences in ms). Each run prints every skip (`each`: ms, `h` for a file held at the press, `xN` for a burst of N presses). Run it with
 `node playback/guard.mjs [minutes] [seed ...]` (needs ffmpeg); CI runs `node playback/guard.mjs 3 11 4` in
 `playback.yml`. On the page before #381, where a skip waited for the next file to arrive whole, it failed with a
 51 s skip.

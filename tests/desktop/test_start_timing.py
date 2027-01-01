@@ -121,6 +121,13 @@ class KeyLine(unittest.TestCase):
         self.assertEqual(dict(fields(lines[0])), {"cmd": "altx", "did": "restore", "to_worker_ms": "2625",
                                                   "to_page_ms": "15", "gap_ms": "812", "up_s": "9", "v": "sc:abc"})
 
+    def test_a_press_kept_for_a_track_that_has_not_sounded(self):
+        # #479: the page keeps a press while a skip waits for its track, and skips that track once it sounds.
+        status, lines = post({"kind": "key", "cmd": "altx", "did": "later", "at": 1_800_000_000_800,
+                              "got": 1_800_000_000_900, "page": 1_800_000_000_910, "gap_ms": 800, "v": "sc:abc"})
+        self.assertEqual(status, 200)
+        self.assertEqual(dict(fields(lines[0]))["did"], "later")
+
     def test_an_older_keys_py_without_a_press_time_and_garbage(self):
         status, lines = post({"kind": "key", "cmd": "altx", "did": "skip", "at": None, "got": 5_000, "page": 5_040})
         self.assertEqual(status, 200)
@@ -212,6 +219,35 @@ class StallLine(unittest.TestCase):
         status, lines = post({"silence_ms": 100, "cause": "end", "ended": "playing", "stall_ms": 5})
         self.assertEqual(status, 200)
         self.assertTrue(lines[0].startswith("player: start "))
+
+
+class VideoLine(unittest.TestCase):
+    """Issue #497: each video of the track card leaves one 'player: video' line: how long it took to be shown in the
+    window, or how it went before that."""
+
+    def test_one_line_per_video_with_the_fixed_tokens_in_order(self):
+        with patch.object(server, "WORKER_STARTED", time.monotonic() - 5):
+            status, lines = post({"kind": "video", "pid": "p1", "v": "sc:abc", "screen": "clip", "ended": "shown",
+                                  "frame": 1, "at_s": 2, "made_ms": 40.2, "ready_ms": 1400, "playing_ms": 2600,
+                                  "end_ms": 9100, "lines": 720})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("player: video "))
+        self.assertEqual([key for key, _ in fields(lines[0])], list(start_timing.VIDEO_LINE))
+        self.assertEqual(dict(fields(lines[0])), {"screen": "clip", "ended": "shown", "frame": "1", "at_s": "2",
+                                                  "made_ms": "40", "ready_ms": "1400", "playing_ms": "2600", "end_ms": "9100",
+                                                  "lines": "720", "up_s": "5", "v": "sc:abc"})
+
+    def test_a_video_that_never_showed_and_garbage(self):
+        status, lines = post({"kind": "video", "screen": "live", "ended": "left", "made_ms": 10, "ready_ms": None, "end_ms": 2100})
+        self.assertEqual(status, 200)
+        values = dict(fields(lines[0]))
+        self.assertEqual((values["ended"], values["ready_ms"], values["end_ms"]), ("left", "-", "2100"),
+                         "a video left before it was shown says how long it had")
+        self.assertEqual(post({"kind": "video", "screen": "lyrics", "ended": "shown"})[0], 400, "only the two videos")
+        self.assertEqual(post({"kind": "video", "screen": "clip", "ended": "forever"})[0], 400)
+        status, lines = post({"kind": "video", "screen": "clip", "ended": "poor", "v": "a b\nplayer: start x"})
+        self.assertNotIn("\n", lines[0])
 
 
 class WorkerJoin(unittest.TestCase):

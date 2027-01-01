@@ -287,18 +287,22 @@ command is refused, because the repository is public; they write M-numbered card
   Once any pending commit needs a restart (any other file, an unknown kind included), nothing applies by itself, later
   page commits included, unless `auto_core` is on; it then applies everything at the player's start or after a quiet
   minute, never at a track change (#368). With the tray's «Агрессивные обновления» on (`aggressive`, #444, rule U25),
-  main is checked every minute and every page and worker update applies at once, a worker restart mid-track included
-  (the exe's own swap waits for its shell to read the setting, #444); a restart that failed keeps its back-off. From the
-  first write of an update that needs a restart, the old worker serves the page, its blocks, the `app/` files (the video
-  frame included) and their versions as they were before it (`updates.page_snapshot`, #455), so neither the open page
-  nor a reload or a new window gets the new interface before the new worker serves it; a page-only update written
-  meanwhile waits for that restart too. `auto_core` and `auto_exe` are off by default; the owner turned all three on
-  (2026-12-31), and the owner's own settings live on the PC.
-- A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a
-  comment included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Running exes swap to it
-  only from the tray's manual exe update until the exe batch of #330: the automatic swap waited for track boundaries,
-  which the worker no longer reports (#368). Hand-made `exe-v*` releases use `--latest=false`, and the exe
-  ignores them.
+  main is checked every minute and every update applies at once, a worker restart mid-track included; a restart that
+  failed keeps its back-off. From the first write of an update that needs a restart, the old worker serves the page, its
+  blocks, the `app/` files (the video frame included) and their versions as they were before it
+  (`updates.page_snapshot`, #455), so neither the open page nor a reload or a new window gets the new interface before
+  the new worker serves it; a page-only update written meanwhile waits for that restart too. Updates install
+  themselves (the owner, 2027-01-01, #486): `auto_web` and `auto_core` are on by default, the window draws no update
+  pill, and the tray's «Обновления» holds only the versions, what is under way and the «Агрессивные обновления» box, no
+  buttons; the other settings stay in `state/update-settings.json` for whoever edits it. The owner turned all three
+  automatic settings on (2026-12-31), and the owner's own settings live on the PC.
+- A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a comment
+  included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Without «Агрессивные обновления» a
+  running exe downloads and checks it quietly and swaps it in when the listener quits, or at the next start before
+  anything opens, so the music is never cut for it (#485, `SelfUpdate.Stage`/`SwapStaged`). With the tray's «Агрессивные
+  обновления» on, the exe asks Releases every minute and swaps to a new release at once, mid-track too (#444); a swap
+  that failed waits 10 minutes before it is tried again by itself. The exe no longer reads `auto_exe` (#486). Hand-made
+  `exe-v*` releases use `--latest=false`, and the exe ignores them.
 - So merge only reviewed, green PRs, and merge them in bursts so the player updates rarely. In a burst most Visual
   and Windows exe runs on `main` show "cancelled"; read the run of the last commit.
 
@@ -340,7 +344,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 |---|---|---|
 | Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
 | Playback guard (#434: start, skips and stalls in real Chromium against a worker as slow as the live one) | `playback.yml` | every PR, push to `main`, manual |
-| States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
+| States, part 1-4 of 4, Frames (#491), Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
@@ -398,7 +402,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   choice) stay until an issue removes them. Layout and design stay in code, not in config, and agents make the design
   choices themselves, except animations, which need the owner's agreement first. Never edit the
   `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the music.
-  No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
+  No scrolling anywhere, no CSS gradients, box-shadows or filters (the page tests enforce it; a filter is redrawn on every
+  frame, #491), no in-page volume slider
   (dev/SPEC.md H6, 11.1-11.5). The current-track card drops its lines as the track plays, by design (2026-12-08;
   `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
@@ -408,21 +413,22 @@ Read the listed files before you change an area. A rule with a date is the owner
   judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
-  level (2026-12-04). Windows returns to `WINDOWS_HOME` = 50%. The worker's owner thread (`volume/owner.py`) is the
-  only writer of the Windows volume: the keys only send it commands, and lower Windows themselves only for a hold
-  that no owner takes (an older worker, no worker, or an owner without the Windows volume); the page applies the gain
-  it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer or a copy of
-  the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not into the
-  page or `keys.py`.
+  level (2026-12-04); the one audible effect is the skip's wind, which only lowers the track left (2027-01-01, #503,
+  dev/SPEC.md 2.1). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the Windows
+  volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise that
+  needs Windows and, for keys older than #443, a held key's step. The worker's owner thread (`volume/owner.py`) is the
+  only writer of the Windows volume: the keys only send it commands and never set Windows themselves (#443); the page
+  applies the gain it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer
+  or a copy of the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not
+  into the page or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl is volume (tap louder, hold quieter after 500 ms, 2026-12-30), right Ctrl skips (a quick second tap restores
-  the previous track). The volume key only sends commands to the worker (`volup`; `voldown {hold, n}` about every
-  90 ms, and `volcancel {hold}`) and never presses the Windows volume keys, so Windows shows no flyout (#278); its
-  corner label says what the worker answered (agents choose the wording, 2026-12-30). Only when the answer lacks
-  `"volume": "owner"` (an older worker, or a volume owner without the Windows volume) or nothing listens does a hold
-  lower Windows itself, never after a mere timeout. Another key, a mouse button or the wheel while the volume key is
-  down, or a key or a mouse button already held as it goes down, cancels the tap and stops a hold; what the hold
-  lowered stays. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
+  Ctrl is volume and only adds (a tap is louder; a press of 500 ms or longer does nothing, and the listener lowers
+  with the Windows volume, 2026-12-31, #443), right Ctrl skips (a quick second tap restores the previous track). The
+  volume key only sends `volup` to the worker and never presses the Windows volume keys or sets the Windows volume, so
+  Windows shows no flyout (#278); its corner label says what the worker answered (agents choose the wording,
+  2026-12-30). The worker still answers `voldown` and `volcancel` from keys older than #443. Another key, a mouse
+  button or the wheel while the volume key is down, or a key or a mouse button already held as it goes down, cancels
+  the tap. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
   (dev/SPEC.md section 10). A key whose release never came is forgotten (#261), a handed one also when it stops
   repeating. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name
   "Alt+X" lives on in the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
@@ -462,8 +468,15 @@ Read the listed files before you change an area. A rule with a date is the owner
   stored evidence (`rules/vocal.known`) after all the others and marks it `vocal_last`, which keeps it out of the
   queue's high/low alternation (`play_queue.stake_key`); an artist the listener holds well keeps their sung tracks.
   Nothing is dropped, so a song still plays when nothing else is ready, and it is no score penalty, which the low
-  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`). A
+  turn of the alternation would admit. The worker stores the evidence in the background (`worker.label_vocals`:
+  recent plays, then the downloaded copies, then the whole playable archive a chunk at a time, #474). A
   pick never asks the network, and a broken vocal record never stops it.
+  The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
+  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
+  The timeline is a bar chart of fixed height whose top is the highest chance shown in this listening session
+  (the owner, 2027-01-01, #501; it refines #483's tallest visible bar).
+  Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not
+  started in the last 3 days (`player._favourite_rows`), because a track heard through is otherwise never offered again.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
@@ -514,10 +527,10 @@ goes to GitHub.
 - **The live player's data** (`auth/`, `browser/`, `cache/`, `state/`, `library/`, `dev/INBOX.md`, runtime folders)
   never goes into git (`.gitignore`, `dev/fork_check.py`). On the PC, never discard another session's uncommitted or
   untracked work, and never delete the git-ignored runtime of a checkout (no `git clean -x`).
-- **`dev/INBOX.md`** is written by the running player into its own folder (`player.py` `on_feedback`, `retention.py`
-  `health`): a time, an artist and title, tags and the listener's words on each line. It is listening history: never
-  quote it, its track names or its times on GitHub; restate a wish from it in your own words on its issue. A cloud
-  agent cannot see it.
+- **`dev/INBOX.md`** is written by the running player into its own folder: `retention.py` `health` appends a dated
+  note when skips stop improving the picks, and older lines from the retired `on_feedback` (#524) hold a time, an
+  artist and title, tags and the listener's words. It is listening history: never quote it, its track names or its times on GitHub; restate a wish from it in your own words
+  on its issue. A cloud agent cannot see it.
 - **The owner's PC workspace** may hold private instructions in `<project>/private/adhd-player.AGENTS.md` (the carousel
   block), the older `PROJECT-CONTEXT.md` and `HISTORY.md`, and the bot. A cloud agent cannot see them. Where they
   disagree with this file or an issue, ask the owner.

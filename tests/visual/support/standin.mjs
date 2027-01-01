@@ -151,11 +151,12 @@ export class StandIn {
     this.largeCovers = true;           // whether the covers' 1280x720 files exist
     this.coverSize = null;             // [width, height] of the covers the worker names, instead of 480x360
     this.coverFill = null;             // one colour for every cover instead of the synthetic pictures; 'spots': white on black
+    this.coversReadable = true;        // false: a cover asked for with CORS is refused (404), as by a host that does not allow it
     this.windows = { level: 50 };      // the system volume, or null when the worker cannot read it
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
     // protocol 2, adopts the gain the page plays and its stored level, and publishes them. At an in-place swap it
     // keeps leading from the leaving until the newer generation's hello (1 s at most), and then keeps its own level
-    // and the higher of the gain it published and the one the hello plays. No drain and no return to 50%, so the
+    // and the higher of the gain it published and the one the hello plays. No drain, so the
     // pictures stay still. `old`: a worker from before the owner (its state and report routes are 404).
     this.owner = { old: false, follows: false, lead: false, leadPid: null, lastLeadPid: null, gen: null, gainDb: null,
       levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set(), waiting: null, kept: null };
@@ -196,7 +197,7 @@ export class StandIn {
     this.publish();
     return this;
   }
-  // The volume owner publishes another gain (its drain, a tap, a return step); `lead(false)`: it follows the page
+  // The volume owner publishes another gain (its drain or a tap); `lead(false)`: it follows the page
   // whatever the page reports, as it follows a page it does not lead (another window plays, or an older page).
   setGain(db) { this.owner.gainDb = db; this.publish(); return this }
   lead(on) { this.owner.follows = !on; this.owner.lead = on && this.owner.leadPid != null; this.publish(); return this }
@@ -318,6 +319,7 @@ export class StandIn {
         return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, ...stillOf(video, name) });
       }
       const track = this.catalog.find((t) => path.includes('/' + t.videoId + '/'));
+      if (track && !this.coversReadable && request.headers().origin) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
       if (track && !this.largeCovers && path.endsWith('/maxresdefault.jpg')) return route.fulfill({ status: 404, contentType: 'image/svg+xml', body: picture(120, 90, '', '#666') });
       return track ? route.fulfill({ contentType: 'image/svg+xml', body: this.coverSize && !path.endsWith('/maxresdefault.jpg') ? picture(...this.coverSize, '', '#4a6') : cover(track, this.coverFill, path.endsWith('/maxresdefault.jpg')) }) : route.fulfill({ status: 404, body: '' });
     }
@@ -398,7 +400,6 @@ export class StandIn {
     if (path === '/api/track') return this.json(route, {});
     if (path === '/api/downloads') return this.json(route, { downloading: 0, download_progress: [] });
     if (path === '/api/resources') return this.json(route, { cpu_percent: 3, cpu_peak: 9, ram_mib: 412, manual_switches_per_minute: 0 });
-    if (path === '/api/feedback') return this.json(route, request.method() === 'POST' ? {} : []);
     if (['/api/startup', '/api/rate', '/api/volume-event', '/api/bye', '/api/guest-active'].includes(path)) return this.json(route, {});
     this.unknown.push(request.method() + ' ' + path);
     return route.fulfill({ status: 404, body: '' });

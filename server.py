@@ -137,8 +137,12 @@ def _read_only_db():
 _accounts_cache = {"at": 0.0, "youtube": None}
 
 
-def account_states():
-    """Sign-ins the tray menu shows: Google Drive (the saved login), YouTube Music (music Firefox profile cookies)."""
+def account_states(qs=None):
+    """Sign-ins the tray menu shows: Google Drive (the saved login), YouTube Music (music Firefox profile cookies).
+    qs: the poll's query; the exe names itself in it (exe: its pid, webview: the folder of its WebView2 profiles), so
+    the load below counts the exe and its window too (#253). An older exe sends no query."""
+    if qs and qs.get("exe"):
+        resource_usage.exe_reported(qs["exe"][0], (qs.get("webview") or [""])[0])
     if drive_audio.AUTH.get("reconnecting"):
         drive = "reconnecting"
     elif drive_audio.AUTH.get("client_required"):
@@ -353,11 +357,13 @@ def get_track_media(h, qs):
 
 def get_cmd(h, qs):
     """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
-    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108)."""
+    that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108), and the
+    page takes the keys from a page that holds them only by polling (#521)."""
     pid = (qs.get("pid") or ["?"])[0]
-    if (qs.get("playing") or [""])[0] == "1":
+    sounds = (qs.get("playing") or [""])[0] == "1"
+    if sounds:
         page_bus.sounding(pid)
-    command = page_bus.poll_command(pid)
+    command = page_bus.poll_command(pid, sounds=sounds)
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
     return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})
 
@@ -385,7 +391,7 @@ GET_ROUTES = {
     "/": get_page,
     "/api/ping": get_ping,
     "/api/update": lambda h, qs: h._json(updates.status()),
-    "/api/accounts": lambda h, qs: h._json(account_states()),
+    "/api/accounts": lambda h, qs: h._json(account_states(qs)),
     "/api/ffmpeg": lambda h, qs: h._json(ffmpeg_tool.status()),
     "/api/ui-version": lambda h, qs: h._json({"v": ui_version()}),
     "/api/ui-blocks": lambda h, qs: h._json(ui_blocks()),
@@ -401,7 +407,6 @@ GET_ROUTES = {
     "/api/volume": get_volume,
     "/api/volume-wait": get_volume_wait,
     "/api/volume/state": get_volume_state,
-    "/api/feedback": lambda h, qs: h._json(player.recent_feedback()),
     "/api/cmd": get_cmd,
     "/api/alive": lambda h, qs: h._json(page_bus.alive()),
 }
@@ -464,7 +469,12 @@ def post_bye(h, body):
 
 
 def post_event(h, body):
-    if body.get("kind") == "start" and body.get("pid"):
+    # Every event the page sends names its kind; without one player.on_event would fail half way or write a junk
+    # row into plays, so it gets a 400 and nothing is written (issue #248).
+    kind = body.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        return h._send(400, '{"error":"kind must be a non-empty string"}')
+    if kind == "start" and body.get("pid"):
         page_bus.set_active(body["pid"])
         page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.
@@ -535,10 +545,10 @@ def post_start_timing(h, body):
     It opens no database and takes no music._lock, so a busy worker never holds the beacon up."""
     now, up = time.time(), time.monotonic() - WORKER_STARTED   # WORKER_STARTED is monotonic (#89)
     # A stall of a track that had sounded (issue #371) comes the same way, with kind 'stall'.
-    # A skip key command the page got (issue #445) too, with kind 'key'.
+    # A skip key command the page got (issue #445) too, with kind 'key', and a video of the track card (#497), 'video'.
     kind = body.get("kind") if isinstance(body, dict) else None
     line = (start_timing.stall(body, up) if kind == "stall" else start_timing.key(body, up) if kind == "key"
-            else start_timing.record(body, now, up))
+            else start_timing.video(body, up) if kind == "video" else start_timing.record(body, now, up))
     if line is None:
         return h._send(400, '{"error":"not a start record"}')
     music.log(line)
@@ -565,6 +575,10 @@ def in_background(target):
     return lambda h, body: threading.Thread(target=target, args=(body,), daemon=True).start()
 
 
+# The largest POST body the worker reads. Every client sends a few kilobytes at most (an event's played segments are
+# the longest); a bigger Content-Length gets a 413 without its body being read (issue #248).
+MAX_POST_BYTES = 1 << 20
+
 POST_ROUTES = {
     "/api/guest-active": post_guest_active,
     "/api/update": post_update,
@@ -575,7 +589,6 @@ POST_ROUTES = {
     "/api/event": post_event,
     "/api/rate": in_background(player.on_rate),
     "/api/cmd": post_cmd,
-    "/api/feedback": in_background(player.on_feedback),
     "/api/volume": post_volume,
     "/api/volume/page": post_volume_page,
     "/api/startup": post_startup,
@@ -740,6 +753,9 @@ class Handler(BaseHTTPRequestHandler):
                 length = -1
             if length < 0:   # rfile.read(-1) would wait for the client to close the connection
                 return self._send(400, '{"error":"invalid Content-Length"}')
+            if length > MAX_POST_BYTES:   # answered before reading: rfile.read(n) would allocate or wait for n bytes
+                self.close_connection = True   # the unread body must not be parsed as the next request
+                return self._send(413, '{"error":"body too large"}')
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
             except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested too deep

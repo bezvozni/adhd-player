@@ -141,16 +141,16 @@
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
 /* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
    of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
-   colour from the track's name. Only plain colours and a blur filter. */
+   colour from the track's name. Only plain colours, and a blur drawn into the picture once (#491). */
 #track-current[data-ambient]{background:#090909;contain:paint}   /* paint containment: the card holds its background also where it is not positioned (the playlist) */
 #track-current[data-ambient]>.track-ambient{display:block}
 .track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
   background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
-/* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
-   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
-   shown as a small copy that the block has darkened itself. */
+/* The picture's size follows the window, not the card, which grows and shrinks as the track plays. It is a small copy of
+   the cover that the block has blurred and darkened once (#491): no CSS filter here, which the compositor would apply
+   again on every frame. */
 .track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
-  transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
+  transform:translate(-50%,-50%);will-change:transform,opacity;opacity:.9}
 .track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
 #track-current>.track-info{position:relative}
 /* #266 (the owner 2026-12-29): four screens in the corners of the card's media room, one large at a time, moving by
@@ -169,7 +169,6 @@
 .screen-poster{position:absolute;max-inline-size:none}
 .screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
 .track-screen[data-playing] .screen-frame{opacity:1}
-.track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
 .screen-caption{position:absolute;inset:auto 0 0;padding:3px 8px;background:#090909b3;font-size:10px;color:#ccc;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .track-screen[data-focus="false"] .screen-caption{display:none}
@@ -456,6 +455,7 @@ let q=[], cur=null, maxPos=0, picked=new Set();
 let trackWait=null;   // set while play() waits for the worker to name a track; see beginTrackWait()
 let trackLeft=false;  // a pause or another window took that wait over: cur is the track the listener left; see takeOverTrackWait()
 let handoff=null;     // a skip whose next track has not sounded: {track,audio,kind} of the track left, still heard; handOff()
+const laterSkips=[], LATER_SKIP_MS=30000;   // skip presses kept for a track that has not sounded yet (#479)
 const PREVIEW=location.search.includes('preview');  // layout check: no playback, no hotkey commands
 const GUEST=new URL(location.search,'http://localhost/').searchParams.has('guest');
 // The owner 2026-12-08: the lab and diagnostics are not part of the player window; open the page with ?dev to see them.
@@ -662,6 +662,7 @@ function primeList(first,depth){
 // change direction immediately even while the next server ranking is pending.
 const moodTracks=new Map(), moodReactions=[];
 function rememberMood(data){
+  if(data.moodTaken) return;   // a skip is remembered at the press already (#507)
   const track=moodTracks.get(data.queue_id??data.videoId);
   if(!track) return;
   const now=Date.now();
@@ -677,24 +678,36 @@ function rememberMood(data){
     // Durable positive feedback still comes from likes and sustained listening.
     weight=Math.max(-1,Math.min(.55,Math.log2(ms/baseline)*.7-.15));
   }else return;
-  moodReactions.push({track,weight,ms:data.reaction_ms,at:now});
+  const reaction={track,weight,ms:data.reaction_ms,at:now};
+  moodReactions.push(reaction);
   if(moodReactions.length>6) moodReactions.shift();
+  return reaction;
+}
+// How alike two tracks are, -1..1. #507 (the owner, 2027-01-01): the sound leads. The worker sends each option's
+// likeness in sound (CLAP vectors, retention.sound_near) to the session's latest plays and to the other options;
+// the text distance, artist and mood labels fill in where no sound was measured.
+const SOUND_EVIDENCE=4, SOUND_SPREAD=2;   // the sound counts as four labels; centred likeness mostly lies within ±0.5
+function moodLikeness(track,other){
+  let similarity=0, evidence=0;
+  const sound=track.sound_near?.[other.videoId]??other.sound_near?.[track.videoId];
+  if(Number.isFinite(sound)){ similarity+=SOUND_EVIDENCE*Math.max(-1,Math.min(1,SOUND_SPREAD*sound)); evidence+=SOUND_EVIDENCE }
+  const distance=track.distances?.[other.videoId];
+  if(Number.isFinite(distance)){ similarity+=2*(1-2*distance); evidence+=2 }
+  for(const [a,b] of [[track.artists,other.artists],[track.mood??track.bet_mood,other.mood??other.bet_mood],
+                      [track.energy,other.energy],[track.pace,other.pace]]){
+    if(a && b){ similarity+=a===b?1:-.35; evidence++ }
+  }
+  return evidence?similarity/evidence:null;
 }
 function recentMoodScore(track){
   let total=0, scale=0;
   for(let i=moodReactions.length-1;i>=0;i--){
     const r=moodReactions[i], other=r.track;
     if(Date.now()-r.at>20*60*1000) break;
-    let similarity=0, evidence=0;
-    const distance=track.distances?.[other.videoId];
-    if(Number.isFinite(distance)){ similarity+=2*(1-2*distance); evidence+=2 }
-    for(const [a,b] of [[track.artists,other.artists],[track.mood??track.bet_mood,other.mood??other.bet_mood],
-                        [track.energy,other.energy],[track.pace,other.pace]]){
-      if(a && b){ similarity+=a===b?1:-.35; evidence++ }
-    }
-    if(evidence){
+    const likeness=moodLikeness(track,other);
+    if(likeness!==null){
       const recency=.56**(moodReactions.length-1-i);
-      total+=recency*r.weight*similarity/evidence;
+      total+=recency*r.weight*likeness;
       scale+=recency;
     }
   }
@@ -931,6 +944,8 @@ const BLOCK_HOSTS={
   // During a skip's hand-off (#100) the track on show is the one left: its position, and the named track next.
   'track-screens':()=>({$, quiet:GUEST||PREVIEW, cur:()=>shownTrack(), next:()=>shownQueue()[0]??null, api:(path,body)=>backgroundApi(path,body,mediaOfShown(path)), now:()=>Date.now(),
     position:()=>{ const shown=shownTrack()&&shownPlayback(); return shown?shown.pos():0 }, playing:()=>$('player-shell').dataset.playing==='true',
+    // #497: one worker log line per video of the card, as the stall records go (start_timing.py).
+    record:data=>{ if(!GUEST&&!PREVIEW&&LIVE.alive()) navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,...data})) },
     reducedMotion:()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches}),
 };
 const blocks={}, blockVersions={};
@@ -994,7 +1009,13 @@ else{ checkBlocks(); if(!PREVIEW) setInterval(checkBlocks,2000) }
 if(globalThis.playerLive) playerLive.reloadBlocks=()=>checkBlocks(true);   // the dev server pushes a change instead of waiting for the next check
 function renderAlgoPanel(){ callBlock('algo-panel','render') }
 function renderTrackStage(){ callBlock('track-stage','render'); callBlock('track-screens','render') }
-function refreshTrackScreens(){ return callBlock('track-screens','refresh') }
+// #504: the next track's pictures are loaded once the track on show has played a few seconds, so reading them does not
+// fall into the frames of the change that brought it.
+const PREPARE_AFTER_S=4;
+function refreshTrackScreens(){
+  if(blocks['track-stage']?.prepare&&(shownTrack()&&shownPlayback()?.pos())>=PREPARE_AFTER_S) callBlock('track-stage','prepare',shownQueue()[0]??null);
+  return callBlock('track-screens','refresh');
+}
 function tickTrackScreens(){ callBlock('track-screens','tick') }
 addEventListener('message',event=>callBlock('track-screens','heard',event));   // what the /video frames report
 whenLoaded(()=>{ if(!GUEST&&!PREVIEW){ refreshTrackScreens(); setInterval(refreshTrackScreens,500); setInterval(tickTrackScreens,150) } });
@@ -1090,6 +1111,7 @@ function resumePlayback(){
 function begun(){
   if(emergencyPaused){ X?.pause(); return }
   if(handoff) switchOver();
+  if(laterSkips.length) setTimeout(takeLaterSkip,0);
   clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Waiting for audio…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
@@ -1102,6 +1124,15 @@ function begun(){
 }
 let started_=false, firstSoundLogged=false;
 function ended(){ if(emergencyPaused) return; updateChartProgress(); nextTrack('end') }
+// The track is about to end and the next one starts now, to sound as it ends (#452): it is reported as heard to its end.
+// Its clock counts the tail as heard: the track plays it on through the hand-off, but for at most the lead, which
+// the worker would otherwise take for a track left before its end (local_audio.finish keeps full listens).
+function endEarly(){
+  const a=X.audio, dur=X.dur(); maxPos=Math.max(maxPos,dur);
+  if(audibleTime?.audio===a&&audibleTime.observed){   // also through a stall at that moment: the track was not left
+    audibleTime.checkpoint(); if(dur>a.currentTime) audibleTime.covered.push([a.currentTime,dur]) }
+  updateChartProgress(); nextTrack('end',false,true);
+}
 function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
 /* ---- the silence before each track start (issue #287) ----
    One record per silence. It opens when the listener leaves a track (or the page opens), after a skip only when the
@@ -1189,8 +1220,9 @@ function stallEnded(a,videoId,ended){
 
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
+const PRESS_LATE_MAX_MS=10000;   // a press stamp further back is a clock that moved, not a slow relay
 class AudibleTime {
-  constructor(audio){ this.audio=audio; this.total=0; this.since=null; this.running=false; this.observed=false; this.covered=[] }
+  constructor(audio){ this.audio=audio; this.total=0; this.since=null; this.running=false; this.observed=false; this.covered=[]; this.spans=[] }
   resume(){
     const a=this.audio;
     if(!this.running||a.paused||a.seeking||a.muted||a.volume===0||this.since!==null) return;
@@ -1207,8 +1239,8 @@ class AudibleTime {
       Math.min(Math.max(0,now-this.since)*this.rate/1000,Math.max(0,this.audio.currentTime-this.position));
     return seconds>0?[this.position,this.position+seconds]:null;
   }
-  played(){
-    const ranges=this.covered.map(range=>[...range]), current=this.segment();
+  played(now=performance.now()){
+    const ranges=this.covered.map(range=>[...range]), current=this.segment(now);
     if(current) ranges.push(current);
     ranges.sort((a,b)=>a[0]-b[0]);
     const merged=[];
@@ -1224,12 +1256,28 @@ class AudibleTime {
     if(!seeking){
       const now=performance.now(), range=this.segment(now), last=this.covered.at(-1);
       this.total=this.milliseconds(now);
+      // When each stretch was heard, on the page's clock, so a skip can leave out what sounded after its key press.
+      // Kept as long as a press stamp can be late (PRESS_LATE_MAX_MS), however often timeupdate checkpoints.
+      if(range){ this.spans.push({from:this.since,to:now,seconds:range[1]-range[0],rate:this.rate}); while(this.spans.length&&(this.spans[0].to<now-PRESS_LATE_MAX_MS-1000||this.spans.length>400)) this.spans.shift() }
       if(range){
         if(last&&range[0]>=last[0]&&range[0]<=last[1]) last[1]=Math.max(last[1],range[1]);
         else this.covered.push(range);
       }
     }
     this.since=null;
+  }
+  // What sounded after `from` (performance.now() time): {seconds} of the track and {milliseconds} of listening (#506).
+  // A stall, pause or mute after that moment sounded nothing, so it leaves nothing out.
+  heardSince(from,now=performance.now()){
+    const current=this.segment(now);
+    const spans=current?[...this.spans,{from:this.since,to:now,seconds:current[1]-current[0],rate:this.rate}]:this.spans;
+    let seconds=0, milliseconds=0;
+    for(const span of spans){
+      if(span.to<=from||span.seconds<=0) continue;
+      const part=span.seconds*Math.min(1,(span.to-Math.max(span.from,from))/Math.max(1e-9,span.to-span.from));
+      seconds+=part; milliseconds+=part*1000/span.rate;
+    }
+    return {seconds,milliseconds};
   }
   checkpoint(){
     if(this.since===null||this.audio.seeking) return;
@@ -1253,6 +1301,17 @@ const WARM_BEFORE_END_S=3;   // the next track's file wakes this long before the
 // The level it wakes at: -80 dB, unheard. Not muted, nor 0: Chromium can give a muted player no audio output
 // (SuspendMutedAudio), and the output may be what has to wake.
 const WARM_VOLUME=1e-4;
+// A held file still takes this window a while from play() to 'playing': 0.3-0.5 s on the live player, every time
+// (#452). The page measures it at each start of a held file (startLatencies, the last START_SAMPLES) and starts the
+// next track that long before the current one ends (endLeadMs, at most END_LEAD_MAX_MS), as a hand-off (#100): the
+// track ending plays on until the next one sounds, so the end has no silence and loses at most that much of its tail.
+const START_SAMPLES=5, END_LEAD_MARGIN_MS=50, END_LEAD_MAX_MS=1000;
+const startLatencies=[];
+function endLeadMs(){
+  if(!startLatencies.length) return 0;
+  const sorted=[...startLatencies].sort((a,b)=>a-b);
+  return Math.min(END_LEAD_MAX_MS,sorted[Math.floor(sorted.length/2)]+END_LEAD_MARGIN_MS);
+}
 const HOLD=typeof fetch==='function'&&typeof AbortController==='function'&&typeof URL.createObjectURL==='function';
 const HOLD_MAX=96*1024*1024, HOLD_BUDGET=512*1024*1024;   // one file, and all held files together
 const STREAM_ALONE_MS=3000;   // how long a track that streams and has not sounded has the network to itself (#453)
@@ -1341,7 +1400,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
       const left=()=>handoff?.audio===a;
       const active=()=>X===this&&this.audio===a&&a.playGeneration===this.generation&&cur?.videoId===t.videoId&&!left();
       a.addEventListener('loadedmetadata',()=>{ if(this.audio===a) this.applyStart(); if(this.files.get(t.videoId)===a) showQueue() });
-      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport(); this.warmNext(a) } else if(left()) updateTransport() });
+      a.addEventListener('timeupdate',()=>{ if(active()){ audibleTime.checkpoint(); updateTransport(); this.warmNext(a); this.leadNext(a) } else if(left()) updateTransport() });
       a.addEventListener('seeking',()=>{ if(active()){ if(a.seeking) audibleTime.stop(true); updateTransport() } });
       a.addEventListener('seeked',()=>{ if(active()) audibleTime.resume(); volumeAudio(a,t.videoId,'seeked') });
       a.addEventListener('waiting',()=>{ if(active()){ audibleTime.stop(); audibleTime.running=false; stallBegan(a) } volumeAudio(a,t.videoId,'waiting') });
@@ -1353,7 +1412,11 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
         if(emergencyPaused){ a.pause(); return }
         volumeAudio(a,t.videoId,'playing');
         stallEnded(a,t.videoId,left()?'left':'playing');   // skipped while it stood: the listener left it
-        if(active()){ this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now(); this.pump() }
+        if(active()){
+          const l=this.loading; this.loading=null;
+          if(l?.audio===a){ startLatencies.push(Math.round(performance.now()-l.at)); if(startLatencies.length>START_SAMPLES) startLatencies.shift() }
+          this.applyStart(); audibleTime.running=true; audibleTime.resume(); begun(); a.soundedAt??=performance.now(); this.pump()
+        }
       });
       a.addEventListener('pause',()=>{
         stallEnded(a,t.videoId,'left');
@@ -1378,6 +1441,26 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     n.play()?.catch?.(()=>this.cool(n));
     setTimeout(()=>this.cool(n),2000);   // a file that never sounds is not left waking
   },
+  // The next track starts endLeadMs() before the current one ends (#452), if its file is held: a stream would only
+  // begin loading then. Once per track; the timer gives up if the track changed, paused or a skip came first.
+  leadNext(a){
+    const lead=endLeadMs(); if(!lead||a.endLead||handoff||altxGesture||emergencyPaused||!started||!Number.isFinite(a.duration)) return;
+    const left=(a.duration-a.currentTime)*1000/(a.playbackRate||1);
+    if(!(left<lead+1000)||!this.heldNext(a)) return;
+    // Whatever stops the timer clears it, so that the track can set it again (after an undo, a resume, a refill).
+    a.endLead=setTimeout(()=>{
+      a.endLead=null;
+      if(X!==this||this.audio!==a||a.paused||a.ended||handoff||altxGesture||emergencyPaused||!started||!LIVE.alive()) return;
+      // The track moved back meanwhile (a start moment, a restore): wait for its end again.
+      if((a.duration-a.currentTime)*1000/(a.playbackRate||1)>endLeadMs()+250) return;
+      if(!this.heldNext(a)) return;   // the next track changed and is not held: it ends as before
+      a.endLead=true; endEarly();
+    },Math.max(0,left-lead));
+  },
+  heldNext(a){
+    const t=q[0]??exploratoryChoice(cur), n=t&&this.files.get(t.videoId);
+    return !!n&&n!==a&&!!n.held;
+  },
   cool(n){
     if(!n.warming) return;
     n.warming=false; n.pause(); n.volume=gainLinear();
@@ -1395,7 +1478,8 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
     this.audio=a;   // the track left by a skip sounds on (#100)
     audibleTime=new AudibleTime(a);
     if(a.warming){ a.warming=false; a.volume=gainLinear() }   // it plays for real now, heard, from its start (below)
-    a.warmedNext=false;
+    a.warmedNext=false; clearTimeout(a.endLead); a.endLead=null;
+    this.loading=a.held?{audio:a,at:performance.now()}:null;   // a held file's play() to 'playing' (startLatencies)
     if(!HOLD&&(a.preloadFailed||a.error)){ a.preloadFailed=false; a.src=t.audio_url; a.load() }
     this.startSeek={audio:a,track:t,fraction:t.start_fraction,applied:false};
     if(a.currentTime) a.currentTime=0;   // a seek even at 0 makes the element wait (#346)
@@ -1433,7 +1517,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
   },
   pos(){ return this.audio?.currentTime||0 },
   dur(){ return Number.isFinite(this.audio?.duration)?this.audio.duration:0 },
-  played(){ return audibleTime?.audio===this.audio?audibleTime.played():[] },
+  played(now){ return audibleTime?.audio===this.audio?audibleTime.played(now):[] },
   seek(s){
     if(!this.audio) return;
     audibleTime?.stop();
@@ -1445,12 +1529,39 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
 function listenedSeconds(played=X?.played?.()||[]){
   return X===B.local||played.length?played.reduce((seconds,[start,end])=>seconds+Math.max(0,end-start),0):dwell;
 }
-function eventData(kind,manualSwitch=false){ if(!cur) return null; const pos=X?X.pos():0, dur=X?X.dur():0;
-  const played=X?.played?.()||[];
-  const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds():undefined;
-  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:Math.max(pos,maxPos),dur,
-    reaction_ms:Number.isFinite(reaction)?Math.round(reaction):undefined,
+// #506 (the owner, 2027-01-01: every millisecond matters): a skip is measured up to the key press, not up to the moment
+// its command reached the page. What sounded in the last `lateMs` came after the press, so it leaves the played ranges,
+// the heard time, the reaction and the position.
+function pressLateMs(c){
+  if(!Number.isFinite(c?.at)) return 0;
+  const late=Date.now()-c.at;
+  return late>0&&late<=PRESS_LATE_MAX_MS?late:0;
+}
+// The ranges are sorted by position; the last one is the latest heard, since the listener cannot seek back (keys
+// only; the start-moment seek is forward, at the start).
+function beforePress(played,lateSeconds){
+  const out=played.map(range=>[...range]);
+  let left=lateSeconds;
+  while(left>0&&out.length){
+    const last=out[out.length-1], length=Math.max(0,last[1]-last[0]);
+    // A remainder under a millisecond is what rounding left of a range heard wholly after the press: none of it.
+    if(length-left>=.001){ last[1]=Math.max(last[0],Math.round((last[1]-left)*1000)/1000); left=0 }
+    else{ out.pop(); left-=length }
+  }
+  return out;
+}
+function eventData(kind,manualSwitch=false,lateMs=0){ if(!cur) return null;
+  // What sounded after the press, measured on the audio's own clock: a stall or pause after the press cuts nothing.
+  const now=performance.now();   // one reading for the cut and the ranges, so they agree to the microsecond
+  const after=lateMs>0&&audibleTime&&audibleTime.audio===X?.audio?audibleTime.heardSince(now-lateMs,now):{seconds:0,milliseconds:0};
+  const pos=Math.max(0,(X?X.pos():0)-after.seconds), dur=X?X.dur():0;
+  const played=beforePress(X?.played?.(now)||[],after.seconds);
+  const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds(now):undefined;
+  const reacted=Number.isFinite(reaction)?reaction-after.milliseconds:NaN;
+  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:lateMs>0?pos:Math.max(pos,maxPos),dur,
+    reaction_ms:Number.isFinite(reacted)&&(Math.round(reacted)>0||!lateMs)?Math.round(reacted):undefined,   // a press before any sound gives no sample
     dwell:Math.round(listenedSeconds(played)*1000)/1000, halfskip, played, exploratory:cur.exploratory,
+    ...(lateMs>0?{press_late_ms:Math.round(lateMs)}:{}),
     start_moment:cur.start_fraction>0?cur.start_moment:undefined} }
 let eventDelivery=null;
 function sendEvent(data){
@@ -1492,7 +1603,9 @@ function flipTrack(back=false){
   pageFlip?.finished?.then(()=>updateListProgress(),()=>{});
 }
 function nameTrack(){
-  $('pick').textContent=Number.isFinite(cur.bet_score)?'Ставка '+stakeText(cur.bet_score)+' из 100'+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
+  // #469: the chance to keep the track (fitted on the listener's plays) when the worker gives one, else the bet.
+  const keep=Number.isFinite(cur.keep_chance)?'Шанс дослушать '+Math.round(Math.max(0,Math.min(1,cur.keep_chance))*100)+'%':null;
+  $('pick').textContent=keep||Number.isFinite(cur.bet_score)?(keep||'Ставка '+stakeText(cur.bet_score)+' из 100')+(componentText(cur)?' · '+componentText(cur):''):(cur.why_pick||'');
   $('title').textContent=cur.title;
   $('artist').textContent=(cur.artists||'')+(cur.audio_platform==='tiktok'||cur.excerpt?' · Excerpt':'');
   document.title=APP_NAME+' · '+cur.title;
@@ -1602,8 +1715,9 @@ function endTrackWait(){
    next track's audio was silence. Now the track the listener left goes on sounding (handoff) until the next track
    fires 'playing', and stops in that same moment (switchOver). The skip has already been reported, so its listening
    clock stops at the skip. While it sounds the window keeps showing it, and when the next track is not there at once
-   the status line says so. Further skips add nothing until the next track sounds, so a track named for the skip, which
-   the window shows as the next one, is never left unheard; one whose audio never starts is given up (issue #98). If
+   the status line says so. A further skip press is kept until the next track sounds and then skips it (#479), so a
+   track named for the skip, which the window shows as the next one, is never left unheard and no press is lost; one
+   whose audio never starts is given up (issue #98). If
    the track left runs out first, its file fails, or something outside the player pauses it, the silence begins there,
    and the window shows the wait (counted from then) or the named track as after any other leave; a pause or another
    window stops it too. A quick second tap of right Ctrl (restoreAltx) cancels the switch, and the track goes on where
@@ -1612,7 +1726,65 @@ const NOT_READY='Next track is not ready yet';
 function handOff(kind){
   audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
   handoff={track:cur,audio:X.audio,kind};
+  if(kind!=='end') try{ windUp(X.audio) }catch{}   // a skip, not an end started early (#452); the effect never stops the skip
   return play();
+}
+// While a skip waits for the next track, the listener hears what the skip leaves behind in winds, like a tape being
+// wound forward (the owner's wish, #503). At once a wind of WIND_MS: the speed of the track left rises and falls back,
+// its pitch with it, at WIND_DIP of the gain. A held track left then jumps ahead, a quarter of what is left of it or
+// WIND_JUMP_S, whichever is more, and plays WIND_PLAY_MS at its own speed, so the listener hears what is still to come
+// in it; then the next wind. The winds tell how the next track is coming: a wind peaks at WIND_RATE_LOW while nothing
+// of it has come and at WIND_RATE once it is ready (nextComing). The skip waits for nothing: the next track starts as
+// before and the track left stops the moment it sounds (switchOver); a held next track takes 0.3-0.5 s to sound in the
+// window (#452), so an ordinary skip is heard as one short wind. It never winds or jumps within WIND_KEEP_S of its
+// end, and only lowers the track left: half its gain, since a raised pitch sounds louder.
+const WIND_MS=500, WIND_PLAY_MS=1500, WIND_RATE_LOW=1.6, WIND_RATE=3.5, WIND_DIP=0.5, WIND_STEP_MS=40,
+  WIND_KEEP_S=3, WIND_JUMP_S=8;
+let wind=null;
+// How far the next track has come, 0-1: held, or what its element has of it; nothing named yet is 0.
+function nextComing(left){
+  const n=X===B.local&&X.audio!==left?X.audio:null; if(!n) return 0;
+  if(n.held) return 1;
+  let ahead=0; try{ for(let i=0;i<n.buffered.length;i++) if(n.buffered.start(i)<=n.currentTime+0.1) ahead=Math.max(ahead,n.buffered.end(i)-n.currentTime) }catch{}
+  return Math.max(0,Math.min(1,Math.max((n.readyState||0)/4,ahead/4)));
+}
+function windShape(ms,a,coming){
+  const rest=Number.isFinite(a.duration)?a.duration-a.currentTime:Infinity;
+  const k=ms<WIND_MS&&rest>WIND_KEEP_S?Math.sin(Math.PI*ms/WIND_MS):0;
+  const peak=WIND_RATE_LOW+(WIND_RATE-WIND_RATE_LOW)*coming;
+  return {rate:1+(peak-1)*k,fade:1-(1-WIND_DIP)*k};
+}
+// A held file seeks at once; a streamed one would ask the network, which the next track needs: it only winds.
+function windJump(a){
+  if(!a.held||!Number.isFinite(a.duration)) return;
+  const to=a.currentTime+Math.max(WIND_JUMP_S,(a.duration-a.currentTime)/4);
+  if(to<a.duration-WIND_KEEP_S-WIND_PLAY_MS/1000) a.currentTime=to;
+}
+function windUp(a){
+  unwind();
+  wind={audio:a,phase:'wind',at:performance.now(),timer:null,fade:1};
+  a.preservesPitch=false;   // the pitch rises with the speed, as on a tape
+  windStep();
+}
+function windStep(){
+  const w=wind; if(!w) return;
+  const a=w.audio;
+  if(!LIVE.alive()||handoff?.audio!==a||a.paused) return unwind();
+  try{
+    const now=performance.now();
+    if(w.phase==='wind'&&now-w.at>=WIND_MS){ w.phase='play'; w.at=now; windJump(a) }
+    else if(w.phase==='play'&&now-w.at>=WIND_PLAY_MS){ w.phase='wind'; w.at=now }
+    const {rate,fade}=w.phase==='wind'?windShape(now-w.at,a,nextComing(a)):{rate:1,fade:1};
+    if(!(Math.abs((a.playbackRate||1)-rate)<0.01)) a.playbackRate=rate;
+    w.fade=fade; a.volume=gainLinear()*fade;
+  }catch{ return unwind() }   // a wind that fails leaves the track left as it was, never wound up
+  w.timer=setTimeout(windStep,WIND_STEP_MS);
+}
+// The track left is back at its own speed, pitch and gain: stopped, or back on show after an undo.
+function unwind(){
+  const w=wind; if(!w) return;
+  wind=null; clearTimeout(w.timer);
+  const a=w.audio; a.playbackRate=1; a.preservesPitch=true; if(!a.warming) a.volume=gainLinear();
 }
 // What the window shows while the track left sounds: its position, and the named track still as the next one.
 const leftPlayback={pos:()=>handoff?.audio.currentTime||0,dur:()=>Number.isFinite(handoff?.audio.duration)?handoff.audio.duration:0};
@@ -1625,7 +1797,7 @@ function shownQueue(){
 // record opens and closes here, so a switch without a gap records no silence (issue #287).
 function switchOver(){
   const h=handoff; handoff=null;
-  h.audio.pause();
+  h.audio.pause(); unwind();
   openSilence(h.kind); nameSilence();
   showTrack();
 }
@@ -1635,7 +1807,7 @@ function switchOver(){
 // the skip has been reported, and the track must not be reported again as ended or started.
 function leftStopped(){
   const h=handoff; if(!h) return;
-  handoff=null; started=false; h.audio.playGeneration=-1;
+  handoff=null; started=false; h.audio.playGeneration=-1; unwind();
   openSilence(h.kind);
   $('player-shell').dataset.playing='false';
   // No track named yet: the window shows the wait at once, and its clock counts the silence, which begins now.
@@ -1646,8 +1818,9 @@ function leftStopped(){
 // A pause or another window stops the track left too. A named track is then the one on show, and Resume plays it;
 // with none named the pause takes the wait over as before (takeOverTrackWait).
 function dropHandoff(){
+  laterSkips.length=0;
   const h=handoff; if(!h) return;
-  handoff=null; h.audio.pause();
+  handoff=null; h.audio.pause(); unwind();
   if(!trackWait) showTrack();
 }
 async function play(){
@@ -1686,7 +1859,7 @@ async function play(){
   }
   picked.add(queueKey(cur)); notePlayed(cur);
   // A replay of the track left restarts its own file, so that track stops here.
-  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
+  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); unwind(); openSilence(h.kind) }
   nameSilence();
   if(!handoff) showTrack();   // the track left by a skip stays on show until this one sounds (switchOver)
   started=false; started_=false;
@@ -1698,7 +1871,7 @@ async function play(){
   // The line is about this track only: not once it has sounded, and not after the listener has left it.
   clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status(handoff?NOT_READY:'Waiting for audio…') },AUDIO_WAIT_NOTICE_MS);
   watchStuck(version); }
-function nextTrack(kind,tentative=false){
+function nextTrack(kind,tentative=false,early=false){
   if(emergencyPaused) return;
   // A skip already waits for the next track to sound: it stays the one switch, and a track named for it is not left
   // unheard (issue #100).
@@ -1706,7 +1879,8 @@ function nextTrack(kind,tentative=false){
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
   // A skip keeps the track that sounds playing until the next one sounds (issue #100); a track that ended, or one that
   // was never heard, has nothing to keep.
-  if(kind!=='end'&&X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended) return handOff(tentative?'alt_x':kind);
+  // An end started early (endEarly, #452) keeps the ending track playing the same way until the next one sounds.
+  if((kind!=='end'||early)&&X===B.local&&started&&X.audio&&!X.audio.paused&&!X.audio.ended) return handOff(tentative?'alt_x':kind);
   openSilence(tentative?'alt_x':kind);
   // A committed head starts as-is. With low contact the transition chooses from the uncommitted reserve.
   X?.pause(); return play(); }
@@ -1750,12 +1924,14 @@ function commitAltx(beacon=false){
 }
 function restoreAltx(){
   const g=altxGesture; if(!g) return;
+  laterSkips.length=0;   // the skip is taken back, and with it the presses that waited for its track (#479)
+  if(g.mood){ const i=moodReactions.indexOf(g.mood); if(i>=0) moodReactions.splice(i,1) }   // and what it taught (#507)
   clearTimeout(g.timer); altxGesture=null;
   cancelAltxTransition();
   const s=g.snapshot, going=handoff?.track===s.cur;   // going: the track never stopped sounding (issue #100)
   // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
   ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait();
-  if(going){ handoff=null; if(X?.audio!==s.audio) X?.pause() }   // a named next track stops loading
+  if(going){ handoff=null; unwind(); if(X?.audio!==s.audio) X?.pause() }   // a named next track stops loading
   else{ X?.pause(); openSilence('undo') }
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
@@ -1785,6 +1961,14 @@ function restoreAltx(){
 // (an older worker) keeps the old rule, a second altx within 200 ms. Every skip key command leaves one worker log
 // line (keyRecord).
 const ALTX_AGAIN_MS=200;
+// Presses that came while a skip still waited for its track to sound (#479), each taken once that track has sounded.
+// A press older than LATER_SKIP_MS is dropped: the listener has stopped waiting for it.
+function takeLaterSkip(){
+  while(laterSkips.length&&performance.now()-laterSkips[0].t>LATER_SKIP_MS) laterSkips.shift();
+  // Taken once the hand-off is over and the track has started; otherwise the next begun() takes it.
+  if(!laterSkips.length||handoff||!started||emergencyPaused) return;
+  altx(laterSkips.shift().c);
+}
 let lastKeyAt=null;
 function keyRecord(c,did){
   const at=Number.isFinite(c?.at)?c.at:null, gap=at!==null&&lastKeyAt!==null?at-lastKeyAt:null;
@@ -1803,13 +1987,26 @@ function altx(c={}){
     commitAltx();   // a later press is a skip of its own
   }
   if(!cur) return keyRecord(c,'empty');
-  if(handoff) return keyRecord(c,'waiting');   // a skip already waits for the next track to sound (issue #100)
-  const oldEvent=eventData('early',true);
+  // A skip already waits for the next track to sound (issue #100): the press skips that track once it sounds, so the
+  // track on show still plays and no press is lost (#479).
+  // A quick second tap takes the kept press back, as it would take a skip back.
+  if(handoff){
+    const kept=laterSkips.at(-1), now=performance.now();
+    const again=kept&&(Number.isFinite(c.at)&&Number.isFinite(kept.c.at)?Math.abs(c.at-kept.c.at)<ALTX_AGAIN_MS:
+      !Number.isFinite(c.got)&&now-kept.t<ALTX_AGAIN_MS);
+    if(again){ laterSkips.pop(); return keyRecord(c,'restore') }
+    laterSkips.push({c,t:now}); return keyRecord(c,'later');
+  }
+  const oldEvent=eventData('early',true,pressLateMs(c));
   oldEvent.manual_switch=true;
+  // #507: the skip steers at once. The next track on show plays as shown (H1), and the choice of the one after it,
+  // made as the next track takes over just below, already weighs how long this one held the listener.
+  const mood=rememberMood(oldEvent);
+  if(mood) Object.defineProperty(oldEvent,'moodTaken',{value:true});   // not sent: the worker never sees it
   notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
-  altxGesture={snapshot,oldEvent,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null};
+  altxGesture={snapshot,oldEvent,mood,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null};
   altxGesture.timer=setTimeout(commitAltx,ALTX_AGAIN_MS);
   keyRecord(c,'skip');
   beginAltxTransition();
@@ -1920,7 +2117,8 @@ function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
 function applyGain(db=gainDb){
   if(!Number.isFinite(db)) return;
   const was=gainDb; gainDb=clampGain(db);
-  const v=gainLinear(); for(const a of B.local.files.values()) if(!a.warming) a.volume=v;   // a waking file stays unheard
+  const v=gainLinear();
+  for(const a of B.local.files.values()) if(a===wind?.audio) a.volume=v*wind.fade; else if(!a.warming) a.volume=v;   // a waking file stays unheard
   renderVolume();
   if(Math.abs(gainDb-was)>0.001) reportVolume();
 }
@@ -2105,7 +2303,7 @@ LIVE.handover=()=>{
   // Copies: code that is still finishing must not change the newer page's queue (issue #93).
   const handed={PID,q:[...q],cur,maxPos,picked:new Set(picked),started,dwell,lastPos,halfskip,selection,exploration,previewNext,
     guestCatalog,guestDeck:[...guestDeck],guestSerial,guestRefreshAt,guestFailed:[...guestFailed],moodTracks:[...moodTracks],
-    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
+    moodReactions:[...moodReactions],recentPlayed:[...recentPlayed],spareOptions:[...spareOptions],laterSkips:[...laterSkips],startLatencies:[...startLatencies],refillRequest,settledTrack,W,S,trackDetailId,timelineZoom,downloadState,
     // A page from before issue #193 reads N on every render: an empty list lets a revert to it take this state over.
     N:[],algoStats:blocks['algo-panel']?.state?.().stats??null,
     blocks:Object.fromEntries(Object.entries(blocks).map(([name,b])=>[name,b.state?.()])),local:X===B.local,files:B.local.files,audio:B.local.audio,generation:B.local.generation,
@@ -2127,6 +2325,8 @@ function liveAdopt(s){
   trackLeft=!!s.trackLeft;   // a page from before issue #143 does not hand it over
   recentPlayed.push(...(s.recentPlayed||[]));   // a page from before #392 does not hand it over
   spareOptions.push(...(s.spareOptions||[]));   // nor one from before #441 its spares
+  laterSkips.push(...(s.laterSkips||[]));   // presses kept for a track that has not sounded (#479); same window, same clock
+  startLatencies.push(...(s.startLatencies||[]).filter(Number.isFinite).slice(-START_SAMPLES));   // #452
   // The worker logs the first sound once per page, and this is still the same page (issue #101). A page from before
   // that change does not hand it over: this page then logs its next track start.
   firstSoundLogged=!!s.firstSoundLogged;
@@ -2143,6 +2343,7 @@ function liveAdopt(s){
   adoptVolume(s);
   X=s.local?B.local:null;
   audibleTime=s.audible?Object.assign(new AudibleTime(s.audible.audio),s.audible):null;
+  for(const a of B.local.files.values()) if(a.endLead) a.endLead=null;   // the older page's early end timer dies with it (#452)
   if(trackLeft) showNoTrack();   // the track the listener left stays out of the window
   else if(cur){ showTrack(); pageFlip?.cancel(); pageFlip=null }
   showQueue(); updateTransport(); refreshDev();
