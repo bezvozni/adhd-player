@@ -3843,6 +3843,7 @@ async function testChangeOfTrackSendsItsFrames(){
   p.tick(3500);   // no frame at all: a hidden window
   assert.equal(seen.length,1,'A window that draws nothing still sends its record');
   assert.equal(seen[0].cause,'end'); assert.equal(seen[0].frames,0); assert.equal(seen[0].first_ms,null);
+  assert.equal(seen[0].span_ms,3000,'It says how long it watched for nothing');
 }
 async function testStallAfterStartIsRecorded(){
   const p=gestureHarness();

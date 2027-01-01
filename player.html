@@ -1629,7 +1629,8 @@ function nameTrack(){
 // counts (the key flipTrack uses, kept by the window across page swaps): a swap in place or an undo of a skip that
 // never reached the screen draws no new track.
 const CHANGE_WATCH_MS=2000, LATE_FRAME_MS=25;
-let changeWatch=null, changeCause='first', changePressAt=null;
+// A page swapped in place starts with 'other': only a page that has shown no track yet starts with 'first'.
+let changeWatch=null, changeCause=globalThis.adhdWatchedTrack===undefined?'first':'other', changePressAt=null;
 function watchChangeFrames(){
   const key=cur?(cur.queue_id??cur.videoId):null, cause=changeCause, at=changePressAt;
   changeCause='other'; changePressAt=null;
@@ -1663,17 +1664,20 @@ function finishChangeFrames(){
   const w=changeWatch; if(!w) return;
   changeWatch=null; clearTimeout(w.timer);
   try{ for(const e of w.observer?.takeRecords?.()||[]) w.loafs.push(e); w.observer?.disconnect() }catch{}
-  if(!LIVE.alive()) return;   // replaced meanwhile: the new page's record is the one
+  if(!LIVE.alive()) return;   // replaced meanwhile: this change goes without a record (the new page sees no change)
   // Each Long Animation Frame counts only inside the watch, from the change to its last frame.
-  const stop=Math.max(w.last,w.t0), inside=(a,b)=>Math.max(0,Math.min(b,stop)-Math.max(a,w.t0));
+  const stop=w.first===null?performance.now():Math.max(w.last,w.t0), inside=(a,b)=>Math.max(0,Math.min(b,stop)-Math.max(a,w.t0));
   let busy=0, script=0, layout=0, top=null;
   for(const e of w.loafs){
     const end=e.startTime+e.duration, render=e.renderStart||end;
     if(end<w.t0||e.startTime>stop) continue;
     busy+=inside(e.startTime,end); layout+=inside(render,end);
-    for(const s of e.scripts||[]){ script+=inside(s.startTime,s.startTime+s.duration); if(!top||s.duration>top.duration) top=s }
+    for(const s of e.scripts||[]){
+      const ms=inside(s.startTime,s.startTime+s.duration); script+=ms;
+      if(ms>0&&(!top||ms>top.ms)) top={s,ms};   // the longest inside the watch, not a script from before the change
+    }
   }
-  const name=top?`${top.sourceFunctionName||top.invoker||'?'}:${String(top.sourceURL||'').split('/').pop().split('?')[0]}`:null;
+  const name=top?`${top.s.sourceFunctionName||top.s.invoker||'?'}:${String(top.s.sourceURL||'').split('/').pop().split('?')[0]}`:null;
   const round=x=>Number.isFinite(x)?Math.round(x):null;
   navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'frames',cause:w.cause,span_ms:round(stop-w.t0),frames:w.frames,late:w.late,
     worst_ms:round(w.worst),first_ms:round(w.first),press_ms:round(w.press),busy_ms:w.observer?round(busy):null,

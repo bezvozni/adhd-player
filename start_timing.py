@@ -44,7 +44,7 @@ STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
 # the longest gap; first_ms: to the first frame after the change; press_ms: from the skip key's press to that frame;
 # busy_ms, script_ms, layout_ms: main-thread time in Long Animation Frames (frames over 50 ms), in scripts of 5 ms or
 # more, and in rendering (rAF callbacks, style, layout and paint), inside the watch ('-' where the browser has none);
-# animations the compositor runs (the page flip, the queue's slide) drop frames these numbers cannot see; top: the longest script (its function and file); size: the window in CSS pixels; dpr: pixel density x
+# animations the compositor runs alone (the page flip, the queue's slide) can drop frames these cannot see; top: the longest script (its function and file); size: the window in CSS pixels; dpr: pixel density x
 # 100; shown: whether the window was visible.
 FRAMES_CAUSES = ("skip", "end", "first", "restore", "other")
 FRAMES_LINE = ("cause", "span_ms", "frames", "late", "worst_ms", "first_ms", "press_ms", "busy_ms", "script_ms",
