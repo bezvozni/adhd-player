@@ -61,6 +61,7 @@ class KeptTracksReturnTests(unittest.TestCase):
                                                side_effect=lambda con: {**real(con), **availability}))
             view = player.next_tracks(current=current, view=True, explore=True)
         self.prefetched = [vid for call in prefetch.call_args_list for vid in call.args[1]]
+        self.spares = view['spare']
         return view['exploration']
 
     def test_a_third_of_the_options_rounded_up_are_tracks_the_listener_kept(self):
@@ -76,6 +77,49 @@ class KeptTracksReturnTests(unittest.TestCase):
         self.assertTrue(all(t.get('favourite') and t['why_pick'].startswith('заходил раньше') for t in kept))
         self.assertFalse(any(t.get('favourite') for t in options if t not in kept))
         self.assertEqual([t['videoId'][:4] for t in options], ['newT', 'kept', 'newT', 'kept'], 'new and kept take turns')
+
+    def test_the_spares_keep_the_share_of_kept_tracks(self):
+        # #553: kept tracks score high, and spares drawn from all scores were mostly replays, so a skim past the
+        # options heard what the listener already knew instead of new sound.
+        self.fresh(20)
+        for i in range(12):
+            self.kept(f'keptTrack{i:02d}')
+        self.con.commit()
+        with patch.object(player.retention, 'pick', side_effect=lambda con, tracks, n, **kw: sorted(
+                [dict(t, bet_score=0.9 if t['videoId'].startswith('kept') else 0.5) for t in tracks],
+                key=lambda t: -t['bet_score'])[:n]):
+            self.options()
+        kept = [t for t in self.spares if t.get('favourite')]
+        self.assertEqual(len(self.spares), player.SPARE_OPTIONS)
+        self.assertEqual(len(kept), player._favourite_count(player.SPARE_OPTIONS))
+        self.assertEqual(self.spares[0]['videoId'][:4], 'newT', 'a new track is the first spare')
+
+    def test_kept_tracks_fill_the_spares_that_no_new_track_is_left_for(self):
+        self.fresh(5)
+        for i in range(12):
+            self.kept(f'keptTrack{i:02d}')
+        self.con.commit()
+        options = self.options()
+        new_left = 5 - sum(not t.get('favourite') for t in options)
+        self.assertEqual(len(self.spares), player.SPARE_OPTIONS, 'the spares are as many as before')
+        self.assertEqual(sum(not t.get('favourite') for t in self.spares), new_left)
+
+    def test_a_sung_new_spare_waits_behind_the_kept_ones(self):
+        # #447 inside the spares: the page never chooses a song while another spare exists.
+        self.fresh(12)
+        for i in range(12):
+            self.kept(f'keptTrack{i:02d}')
+        self.con.commit()
+        sung = {f'newTrack{i:03d}' for i in range(2, 12)}
+        with patch.object(player.retention, 'pick', side_effect=lambda con, tracks, n, **kw: sorted(
+                [dict(t, bet_score=0.9 if t['videoId'].startswith('new') else 0.5,
+                      **({'vocal_last': True} if t['videoId'] in sung else {})) for t in tracks],
+                key=lambda t: (bool(t.get('vocal_last')), -t['bet_score']))[:n]):
+            self.options()
+        kinds = ['song' if t.get('vocal_last') else 'other' for t in self.spares]
+        self.assertEqual(len(self.spares), player.SPARE_OPTIONS)
+        self.assertEqual(kinds, sorted(kinds, key=lambda k: k == 'song'), 'songs come after every other spare')
+        self.assertFalse(any(t.get('vocal_last') for t in self.spares), 'enough unsung kept tracks to fill the spares')
 
     def test_the_least_recently_played_kept_tracks_come_first(self):
         self.fresh(10)

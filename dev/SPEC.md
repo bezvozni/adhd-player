@@ -445,7 +445,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   or liked with a mean reward of at least `FAVOURITE_MEAN` over their plays, with audio ready, not disliked or
   unplayable, not started in the last 3 days and not just left unheard, least recently played first; they take turns
   with the new options, fill what new options leave (a sung one, #447, takes no kept slot; the untried-source slot of
-  M69 stays), carry `favourite` and start their `why_pick` with «заходил раньше». They go through the same playable
+  M69 stays), carry `favourite` and start their `why_pick` with «заходил раньше». The spares
+  (#441) keep the same share (#553: 3 of 8), new tracks first, kept tracks fill only the spare places no new track
+  is left for, and songs come last: spares drawn from all scores were mostly replays, and in a skim replays were
+  kept no more often than new tracks. They go through the same playable
   walk (while Drive is the only store, only cached ones), so H1 holds. While Drive is the only store, each answer
   asks Drive first for the two least recently played kept tracks not cached yet that a download can fetch
   (`FAVOURITE_PREFETCH`; registered, within a RAM buffer, not barred after a failure, so one that never downloads

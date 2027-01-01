@@ -371,6 +371,23 @@ def _favourite_count(reserve):
     return math.ceil(reserve * FAVOURITE_SHARE) if reserve > 0 else 0
 
 
+def _spare_pick(bets, chosen_ids, reserve, cluster_by_id, mode):
+    """The spares keep the options' share of kept tracks (#553): kept tracks score high, so spares drawn from all
+    scores were mostly replays, and a skim that ran past the options heard replays instead of new sound. Kept tracks
+    fill the spare places that no new track is left for, so the spares are never fewer than before. Songs (#447)
+    come after every other spare, new or kept, as in the chosen options."""
+    walk = reserve + SPARE_OPTIONS   # the new walk always has room for the untried-source slot, as before
+    new = [t for t in _diverse_pick([t for t in bets if not t.get('favourite')], walk, cluster_by_id,
+                                    reserve_explore=(mode == 'source_only')) if t['videoId'] not in chosen_ids]
+    kept = [t for t in _diverse_pick([t for t in bets if t.get('favourite')], walk, {}) if t['videoId'] not in chosen_ids]
+    new_plain = [t for t in new if not t.get('vocal_last')]
+    kept_plain = [t for t in kept if not t.get('vocal_last')]
+    kept_plain = kept_plain[:max(_favourite_count(SPARE_OPTIONS), SPARE_OPTIONS - len(new_plain))]
+    new_plain = new_plain[:SPARE_OPTIONS - len(kept_plain)]
+    songs = [t for t in new + kept if t.get('vocal_last')]
+    return ([t for pair in zip_longest(new_plain, kept_plain) for t in pair if t is not None] + songs)[:SPARE_OPTIONS]
+
+
 def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False, explore_slot=None):
     """Keep scored order while avoiding duplicate real sources or primary artists in one batch. Tracks marked
     vocal_last (#447: the listener skips songs) fill only what the others leave, so the page never chooses among
@@ -509,8 +526,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     # option of this answer has played, so a third or fourth quick skip sounds at once instead of waiting for a busy
     # worker's next answer; while options are left, the page chooses among the same ones as before.
     chosen_ids = {t['videoId'] for t in chosen}
-    spares = [t for t in _diverse_pick(bets, reserve + SPARE_OPTIONS, cluster_by_id, reserve_explore=(mode == 'source_only'))
-              if t['videoId'] not in chosen_ids][:SPARE_OPTIONS]
+    spares = _spare_pick(bets, chosen_ids, reserve, cluster_by_id, mode)
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=origins.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
