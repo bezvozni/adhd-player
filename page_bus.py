@@ -136,10 +136,12 @@ def poll_command(pid, timeout=25, sounds=False):
         command = commands.get(timeout=timeout)
     except queue.Empty:
         command = None
+    finally:   # the poll is over however the wait ended, so the page never stays present by a lost count
+        with _lock:
+            _polls[pid] -= 1
+            if not _polls[pid]:
+                del _polls[pid]
     with _lock:
-        _polls[pid] -= 1
-        if not _polls[pid]:
-            del _polls[pid]
         if _queues.get(pid) is not commands:
             return None
         _seen[pid] = time.time()
