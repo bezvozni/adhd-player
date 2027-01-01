@@ -351,8 +351,10 @@ def index_ready():
     import music
 
     with closing(music.db()) as db:
-        files = [(vid, local_audio._safe_path(path)) for vid, path in
-                 db.execute("select videoId,path from local_audio where state='ready' and path is not null")]
+        # A row stored outside music storage (a database copied from another folder) is skipped, not raised (#249).
+        stored = [(vid, local_audio._stored_path(path)) for vid, path in
+                  db.execute("select videoId,path from local_audio where state='ready' and path is not null")]
+        files = [(vid, path) for vid, path in stored if path is not None]
         return {"indexed": seed(db, files, ffmpeg_tool.ffmpeg()), "files": len(files)}
 
 

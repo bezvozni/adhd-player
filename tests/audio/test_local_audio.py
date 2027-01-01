@@ -506,9 +506,25 @@ class LocalAudioTests(unittest.TestCase):
         self.assertEqual(self.response('bytes=0-1,4-5')['status'], 416)
 
     def test_storage_path_cannot_escape_owned_audio_folders(self):
-        self.con.execute('update local_audio set path=?', (str(self.home / 'auth/token.json'),)); self.con.commit()
-        with self.assertRaises(ValueError):
-            local_audio.audio_path(self.con, 'sc:fixture')
+        # Issue 249: a ready row outside music storage is skipped, not raised, so /api/audio answers 404.
+        secret = self.home / 'auth/token.json'
+        secret.parent.mkdir(parents=True); secret.write_bytes(b'{"token": "synthetic"}')
+        self.con.execute('update local_audio set path=?', (str(secret),)); self.con.commit()
+        self.assertIsNone(local_audio.audio_path(self.con, 'sc:fixture'))
+        result = self.response()
+        self.assertEqual(result['status'], 404)
+        self.assertNotIn(b'synthetic', result['body'])
+
+    def test_sound_index_skips_a_ready_row_outside_music_storage(self):
+        # Issue 249: one row copied from another folder must not stop indexing of the rows that are here.
+        import intro
+        self.con.execute("insert into local_audio(videoId,state,path,title,artists) "
+                         "values('sc:moved','ready',?,'Moved','Fixture Artist')", (str(self.home / 'auth/moved.m4a'),))
+        self.con.commit()
+        with patch.object(intro, 'seed', return_value=1) as seed, patch.object(intro.ffmpeg_tool, 'ffmpeg', return_value='ffmpeg'):
+            result = intro.index_ready()
+        self.assertEqual(result, {'indexed': 1, 'files': 1})
+        self.assertEqual(seed.call_args.args[1], [('sc:fixture', self.path.resolve())])
 
     def test_ready_row_stored_outside_the_player_folder_is_not_ready_and_left_alone(self):
         # Issue 152: a database copied from another install keeps that install's absolute paths.
