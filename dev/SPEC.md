@@ -494,9 +494,9 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   backfill has measured it. While fewer measured new options are playable than one answer's reserve and its
   `SPARE_OPTIONS`, every track is offered as before, and a broken sound record changes nothing (`_measured_only`,
   `MEASURED_ONLY`; `test_measured_only.py`). Only new options count: the backfill measures played tracks first, and
-  measured kept tracks alone would leave an answer of replays. While the rule applies, Drive is not asked for
-  unmeasured recordings either (a download does not measure them), and the backfill's "last options first" list
-  holds measured tracks only, so it measures in its base order. Right after a worker start the vectors are still
+  measured kept tracks alone would leave an answer of replays. The Drive asks stay as they were (measured recordings
+  first, `_sound_first`). While the rule applies, the backfill's "last options first" list holds measured tracks
+  only, so it measures in its base order. Right after a worker start the vectors are still
   being read into memory, so the first answers may offer every track. Known songs count as measured tracks like any
   other; they still go after the others (#447).
 - Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again

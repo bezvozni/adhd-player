@@ -448,26 +448,25 @@ MEASURED_ONLY = True
 MEASURED_ENOUGH = SPARE_OPTIONS   # beyond the reserve: the options and the spares of one answer
 
 
-def _measured_only(con, options, favourites, reserve, asks=()):
-    """(options, favourites, asks) without the tracks whose sound is not measured, when at least the reserve and
-    MEASURED_ENOUGH more measured new options are playable; otherwise all three as they were. Only the new options
-    count: the backfill measures played tracks first, so kept tracks alone would pass and leave an answer of replays
-    (review of #567). asks: the recordings about to be asked from Drive, which a download does not measure, so an
-    unmeasured one would only take a cache place. What is measured comes from memory (retention.sound_known); a broken
-    sound record leaves everything as it was."""
+def _measured_only(con, options, favourites, reserve):
+    """(options, favourites) without the tracks whose sound is not measured, when at least the reserve and
+    MEASURED_ENOUGH more measured new options are playable; otherwise both as they were. Only the new options count:
+    the backfill measures played tracks first, so kept tracks alone would pass and leave an answer of replays (review
+    of #567). The Drive asks are left alone: _sound_first already asks measured recordings first, and cutting the
+    unmeasured ones after the asks were counted would ask Drive for fewer. What is measured comes from memory
+    (retention.sound_known); a broken sound record leaves both as they were."""
     if not MEASURED_ONLY or not options:
-        return options, favourites, asks
+        return options, favourites
     try:
         with music._lock:
-            vectors, _ = retention.sound_known(con, [t['videoId'] for t in options + favourites] + list(asks))
+            vectors, _ = retention.sound_known(con, [t['videoId'] for t in options + favourites])
     except Exception as e:
         retention._log_once('measured-only', f"selection: sound record unreadable, unmeasured tracks offered too ({type(e).__name__})")
-        return options, favourites, asks
+        return options, favourites
     measured = set(vectors)
     if sum(t['videoId'] in measured for t in options) < reserve + MEASURED_ENOUGH:
-        return options, favourites, asks   # too few measured yet: every track, as before
-    return ([t for t in options if t['videoId'] in measured], [t for t in favourites if t['videoId'] in measured],
-            [vid for vid in asks if vid in measured])
+        return options, favourites   # too few measured yet: every track, as before
+    return [t for t in options if t['videoId'] in measured], [t for t in favourites if t['videoId'] in measured]
 
 
 def _start_fraction(track, rapid):
@@ -526,7 +525,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                             if vid not in kept_asks][:COLD_PREFETCH]
         favourites = [t for t in favourites if t['videoId'] in cached]
     favourites = local_audio.ready_tracks(con, favourites) if favourites else []
-    options, favourites, cold = _measured_only(con, options, favourites, reserve, cold)
+    options, favourites = _measured_only(con, options, favourites, reserve)
     if cold:
         local_audio.prefetch(con, cold)
     with music._lock:
