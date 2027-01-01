@@ -142,8 +142,10 @@ class Compiled(unittest.TestCase):
         process = self.serve("take", 2)
         self.assertFalse(K.tell_window({"cmd": "volup"}),
                          "a command the window is not for is refused, and the worker's copy alone goes out")
+        began = time.perf_counter()
         self.assertTrue(K.tell_window({"cmd": "altx", "at": 1_800_000_000_000}),
                         "the window took the skip and handed it to the page")
+        first = (time.perf_counter() - began) * 1000
         # The keys send presses all day from one process: each after the first finds ctypes set up (#573).
         began = time.perf_counter()
         told = K.tell_window({"cmd": "altx", "at": 1_800_000_000_500})
@@ -153,6 +155,7 @@ class Compiled(unittest.TestCase):
         self.assertEqual([json.loads(line[4:]) for line in out.splitlines() if line.startswith("got ")],
                          [{"cmd": "altx", "at": 1_800_000_000_000, "via": "window"},
                           {"cmd": "altx", "at": 1_800_000_000_500, "via": "window"}], err)
+        print(f"key window: first skip {first:.1f} ms, the next {took:.1f} ms")   # for the job log
         self.assertLess(took, PRESS_TO_WINDOW_MS, f"a press took {took:.1f} ms to reach the window")
         self.assertTrue(K._key_window, "set up once and kept")
 
