@@ -960,17 +960,27 @@ def _refresh_stats(database):
 def _log_tail(path, count=25):
     """The last count lines of a log, read from its last _LOG_TAIL_BYTES only; [] when there is no log.
 
-    worker.log only grows (nothing rotates it), and a collection runs every few seconds while a panel is open: a whole
+    A collection runs every few seconds while a panel is open, and worker.log grows up to worklog.MAX_BYTES: a whole
     read would cost more time and memory as the log grows (issue #185). A window that starts inside the log starts
-    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character."""
+    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character.
+    Just after the log moved to worker.log.1 (#252) it holds fewer lines than count: the rest come from the end of .1."""
+    lines, whole = _log_window(path)
+    if whole and len(lines) < count:
+        lines = _log_window(os.fspath(path) + ".1")[0] + lines
+    return lines[-count:]
+
+
+def _log_window(path):
+    """(lines, whole) of a log's last _LOG_TAIL_BYTES, whole when that window is the whole file; ([], True) when there
+    is no such file."""
     try:
         with open(path, "rb") as log_file:
             start = max(0, log_file.seek(0, os.SEEK_END) - _LOG_TAIL_BYTES)
             log_file.seek(start)
             lines = log_file.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return []
-    return (lines[1:] if start else lines)[-count:]
+        return [], True
+    return (lines[1:] if start else lines), not start
 
 
 def _collect_stats():

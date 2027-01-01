@@ -328,3 +328,23 @@ class LogTailTests(unittest.TestCase):
     def test_a_byte_that_is_not_utf8_does_not_lose_the_tail(self):
         self.log.write_bytes(b'one\nbroken \xff byte\nthree\n')
         self.assertEqual(player._log_tail(self.log), ['one', 'broken \ufffd byte', 'three'])
+
+    def test_just_after_the_log_moved_the_tail_goes_on_in_worker_log_1(self):
+        """The log moves to worker.log.1 past its cap (#252): the panel still shows the last lines, not one or none."""
+        older = self.log.with_name('worker.log.1')
+        lines = [f'line {i}' for i in range(40)]
+        older.write_text('\n'.join(lines[:38]) + '\n', encoding='utf-8')
+        self.assertEqual(player._log_tail(self.log), lines[13:38], 'No worker.log yet: the end of worker.log.1')
+        self.log.write_text('\n'.join(lines[38:]) + '\n', encoding='utf-8')
+        self.assertEqual(player._log_tail(self.log), lines[-25:], 'The new lines after the end of worker.log.1')
+
+    def test_a_log_with_enough_lines_does_not_open_worker_log_1(self):
+        self.log.with_name('worker.log.1').write_text('older\n', encoding='utf-8')
+        lines = [f'line {i}' for i in range(30)]
+        self.log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        opened = []
+        real_open = open
+        with patch('player.open', lambda path, *a, **k: opened.append(Path(path).name) or real_open(path, *a, **k),
+                   create=True):
+            self.assertEqual(player._log_tail(self.log), lines[-25:])
+        self.assertEqual(opened, ['worker.log'])
