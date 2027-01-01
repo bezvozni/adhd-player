@@ -1649,6 +1649,80 @@ async function testAudibleReaction(){
   assert.equal(blocked.run('altxGesture.oldEvent.reaction_ms'),undefined,'No sound onset provides no reaction sample');
 }
 
+// #506 (the owner, 2027-01-01: every millisecond matters): a skip is measured up to the key press. The skip command
+// reached the page 1.2 s after the press, so the last 1.2 s of listening leave the heard time, the played ranges, the
+// reaction and the position; a press without a stamp, or with a stamp from a clock that moved, is taken as it comes.
+async function testSkipIsMeasuredUpToTheKeyPress(){
+  const page=gestureHarness();
+  page.run('Date.now=()=>1e12+performance.now()');
+  await page.run('play()'); await settle();
+  page.tick(100); page.run("X.audio.currentTime=.1; X.audio.listeners.timeupdate()");
+  page.tick(5000); page.run("X.audio.currentTime=5.1; X.audio.listeners.timeupdate()");
+  const full=JSON.parse(page.run("JSON.stringify(eventData('early',true))"));
+  page.run("altx({at:Date.now()-1200,got:Date.now()-5})");
+  const event=page.run('altxGesture.oldEvent');
+  assert.equal(event.press_late_ms,1200);
+  assert(Math.abs(event.dwell-(full.dwell-1.2))<.002,'The heard time ends at the press: '+event.dwell+' vs '+full.dwell);
+  assert.equal(event.reaction_ms,full.reaction_ms-1200,'The reaction ends at the press');
+  assert(Math.abs(event.pos-(5.1-1.2))<1e-9,'The position is where the track was at the press');
+  const end=ranges=>ranges.at(-1)?.[1];
+  assert(Math.abs(end(event.played)-(end(full.played)-1.2))<.002,'The played ranges end at the press');
+  page.tick(200); await page.run('eventDelivery');
+  assert.equal(page.events().find(e=>e.kind==='early').press_late_ms,1200,'The worker gets the measure up to the press');
+
+  // The track stalled right after the press: nothing sounded after it, so nothing heard before it is cut.
+  const stalled=gestureHarness();
+  stalled.run('Date.now=()=>1e12+performance.now()');
+  await stalled.run('play()'); await settle();
+  stalled.tick(100); stalled.run("X.audio.currentTime=.1; X.audio.listeners.timeupdate()");
+  stalled.tick(5000); stalled.run("X.audio.currentTime=5.1; X.audio.listeners.timeupdate()");
+  stalled.tick(200); stalled.run("X.audio.currentTime=5.3; X.audio.listeners.waiting()");
+  const heard=JSON.parse(stalled.run("JSON.stringify(eventData('early',true))"));
+  stalled.tick(1000); stalled.run("altx({at:Date.now()-1200,got:Date.now()-5})");   // pressed 0.2 s before the stall
+  const kept=stalled.run('altxGesture.oldEvent');
+  assert.equal(kept.press_late_ms,1200);
+  assert(Math.abs(kept.dwell-(heard.dwell-.2))<.002,'Only the 0.2 s that sounded after the press leave: '+kept.dwell+' vs '+heard.dwell);
+  assert(Math.abs(kept.pos-5.1)<.002,'The position at the press: '+kept.pos);
+  assert(Math.abs(kept.reaction_ms-(heard.reaction_ms-200))<=2,'The reaction loses only what sounded after the press');
+
+  // Pressed before the track sounded, on a clock that moves between readings: nothing was heard at the press, so no
+  // range, no heard time and no reaction sample are left (a real skip would else be scored on a rounding remainder).
+  for(let run=0;run<10;run++){
+    const early=gestureHarness();
+    early.run('Date.now=()=>1e12+performance.now()');
+    await early.run('play()'); await settle();
+    early.tick(700); early.run("X.audio.currentTime=.75");   // ahead of the clock: the running stretch is measured by the clock
+    early.run("var realNow=performance.now, drift=0; performance.now=()=>realNow()+(drift+=.002)");
+    early.run("altx({at:Date.now()-2000,got:Date.now()-5})");
+    const none=early.run('altxGesture.oldEvent');
+    assert.deepEqual(JSON.parse(JSON.stringify(none.played)),[],'No range is left of a track heard wholly after the press');
+    assert.equal(none.dwell,0);
+    assert.equal(none.reaction_ms,undefined,'A press before any sound gives no reaction sample');
+  }
+  // Late by 8 s on a page whose timeupdate checkpoints every 250 ms: all 8 s are cut, not only the last few spans.
+  const steady=gestureHarness();
+  steady.run('Date.now=()=>1e12+performance.now()');
+  await steady.run('play()'); await settle();
+  for(let step=1;step<=80;step++){ steady.tick(250); steady.run(`X.audio.currentTime=${step*.25}; X.audio.listeners.timeupdate()`) }
+  const whole20=JSON.parse(steady.run("JSON.stringify(eventData('early',true))"));
+  steady.run("altx({at:Date.now()-8000,got:Date.now()-5})");
+  assert(Math.abs(steady.run('altxGesture.oldEvent.dwell')-(whole20.dwell-8))<.01,'An 8 s late press cuts 8 s: '+steady.run('altxGesture.oldEvent.dwell'));
+
+  for(const press of ['{}','{at:Date.now()-60000,got:Date.now()}','{at:Date.now()+500,got:Date.now()}']){
+    const plain=gestureHarness();
+    plain.run('Date.now=()=>1e12+performance.now()');
+    await plain.run('play()'); await settle();
+    plain.tick(100); plain.run("X.audio.currentTime=.1; X.audio.listeners.timeupdate()");
+    plain.tick(5000); plain.run("X.audio.currentTime=5.1; X.audio.listeners.timeupdate()");
+    const whole=JSON.parse(plain.run("JSON.stringify(eventData('early',true))"));
+    plain.run(`altx(${press})`);
+    const taken=plain.run('altxGesture.oldEvent');
+    assert.equal(taken.press_late_ms,undefined,press);
+    assert.equal(taken.dwell,whole.dwell,press);
+    assert.equal(taken.reaction_ms,whole.reaction_ms,press);
+  }
+}
+
 async function testGuestPlayback(){
   assert.equal(gestureHarness('?name=guest').run('GUEST'),false);
   async function openGuest(size){
@@ -4602,6 +4676,7 @@ return vm.runInContext('pendingRefill',context);
   await testPlayOnOpen();
   await testStaleYieldAndResume();
   await testAudibleReaction();
+  await testSkipIsMeasuredUpToTheKeyPress();
   await testGuestPlayback();
   await testCommittedFIFO();
   await testDiagnosticsRequests();
