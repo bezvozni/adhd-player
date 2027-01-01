@@ -501,8 +501,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   asks are the walk's, as before (`test_sound_selection.py`).
 - The listener's whole record steers too (#570, `retention.taste`): a candidate scores by how much closer its 5
   nearest kept tracks sound than its 5 nearest skipped ones (the latest 1000 of each, by their latest verdict; a track
-  whose volume the listener raised counts as kept, never as skipped; a track is never compared with itself), over
-  `TASTE_SCALE` and clipped to -1..1, once 20 measured kept tracks exist. It adds `TASTE_WEIGHT` (0.25) times that to
+  whose volume the listener raised counts as kept, never as skipped; a track is never compared with itself; both sides
+  cut to the same size, newest kept), taken from the median of the candidates' own scores, over `TASTE_SCALE` and
+  clipped to -1..1, once 20 measured kept and 20 skipped tracks exist. The equal sides and the median keep a measured
+  track from being favoured or held back just for being measured. It adds `TASTE_WEIGHT` (0.25) times that to
   the source score, shows as `bet_components.taste` and `bet_contributions.taste`, and says «похоже на то, что ты
   дослушивал» or «…пропускал» in `why_pick`; the Drive asks add it to the session's pull in the same proportion, so a
   skim that keeps nothing still fetches what the listener kept before. While skimming, the session is nearly all

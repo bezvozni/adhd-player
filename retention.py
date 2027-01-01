@@ -463,8 +463,9 @@ def sound_pull(session, vectors, ids, reference):
 TASTE_WINDOW = 5000      # latest plays rows, by id, that the record is read from (#83: no read scans the table)
 TASTE_RECORD = 1000      # latest kept and latest skipped tracks, each, that the taste compares with
 TASTE_NEAREST = 5        # nearest tracks of each side that are averaged
-TASTE_MIN_KEPT = 20      # fewer measured kept tracks: no taste yet
-TASTE_SCALE = 0.03       # a difference this large counts fully (about the 95th percentile on the live plays)
+TASTE_MIN_KEPT = 20      # fewer measured kept or skipped tracks: no taste yet
+TASTE_SCALE = 0.03       # a difference this far from the median counts fully (about the 95th percentile of the
+                         # live plays' scores; an archive sample's 5th-95th span about -0.05..+0.03 around it)
 TASTE_WEIGHT = 0.25      # a fully matching taste adds a quarter point to a source score of -1..1
 TASTE_SAID = 0.03        # smallest effect on the score that why_pick names
 _taste_memo = {}         # database path -> (latest play id, likes count, kept ids, skipped ids)
@@ -472,40 +473,48 @@ _taste_memo = {}         # database path -> (latest play id, likes count, kept i
 
 def taste_record(con):
     """(kept, skipped): the videoIds of the latest TASTE_RECORD tracks the listener kept and skipped, newest last, by
-    their latest verdict; a track whose volume the listener raised is kept. Memoised per database until a new play."""
+    their latest verdict; a track whose volume the listener raised is kept. Likes of tracks with no play in the window
+    count as the oldest kept. Memoised per database until a new play or like."""
     path = _database(con)
     latest = con.execute("select coalesce(max(id), 0) from plays").fetchone()[0]
     has_likes = con.execute("select 1 from sqlite_master where type='table' and name='volume_changes'").fetchone()
-    liked = {vid for (vid,) in con.execute(
-        "select distinct videoId from volume_changes where direction = 'up' and coalesce(videoId, '') <> ''")} \
-        if has_likes else set()
+    last_like = con.execute("select coalesce(max(rowid), 0) from volume_changes").fetchone()[0] if has_likes else 0
     memo = _taste_memo.get(path) if path else None
-    if memo and memo[0] == latest and memo[1] == len(liked):
+    if memo and memo[0] == latest and memo[1] == last_like:
         return memo[2], memo[3]
+    liked = [vid for (vid,) in con.execute(
+        "select videoId from volume_changes where direction = 'up' and coalesce(videoId, '') <> '' "
+        "group by videoId order by max(rowid)")] if has_likes else []
+    liked_set = set(liked)
     verdict = {}
     for vid, reward in con.execute(
             "select videoId, reward from plays where id > ? - ? and reward is not null "
             "and coalesce(outcome, '') <> 'unheard' order by id", (latest, TASTE_WINDOW)):
         if vid:
             verdict.pop(vid, None)
-            verdict[vid] = float(reward) >= 1.0 or vid in liked
-    kept = [vid for vid, good in verdict.items() if good]
-    kept += [vid for vid in liked if vid not in verdict]
+            verdict[vid] = float(reward) >= 1.0 or vid in liked_set
+    kept = [vid for vid in liked if vid not in verdict] + [vid for vid, good in verdict.items() if good]
     skipped = [vid for vid, good in verdict.items() if not good]
     kept, skipped = kept[-TASTE_RECORD:], skipped[-TASTE_RECORD:]
     if path:
-        _taste_memo[path] = (latest, len(liked), kept, skipped)
+        _taste_memo[path] = (latest, last_like, kept, skipped)
     return kept, skipped
 
 
 def taste(kept, skipped, vectors, ids):
     """{videoId: -1..1} for the measured ids: how much closer their TASTE_NEAREST nearest kept tracks sound than their
-    nearest skipped ones, over TASTE_SCALE. A track is never compared with itself. Vectors are unit CLAP vectors."""
+    nearest skipped ones (plain cosine of the unit CLAP vectors, as measured in #570), over TASTE_SCALE. Both sides
+    hold as many tracks, the newest of each, and the score is taken from the median of the ids' own scores: the
+    nearest few of a larger side sit closer by chance alone, and the archive at large sounds a little nearer the wide
+    spread of skips, so without both a measured track would be favoured or held back just for being measured, which
+    leaks "this track has audio" (review of #570). A track is never compared with itself."""
     kept = [vid for vid in kept if vid in vectors]
     skipped = [vid for vid in skipped if vid in vectors]
     cands = [vid for vid in dict.fromkeys(ids) if vid in vectors]
-    if len(kept) < TASTE_MIN_KEPT or len(skipped) < TASTE_NEAREST or not cands:
+    if len(kept) < TASTE_MIN_KEPT or len(skipped) < TASTE_MIN_KEPT or not cands:
         return {}
+    size = min(len(kept), len(skipped))
+    kept, skipped = kept[-size:], skipped[-size:]
     matrix = np.stack([vectors[vid] for vid in cands])
 
     def nearest(side):
@@ -514,11 +523,11 @@ def taste(kept, skipped, vectors, ids):
         for i, vid in enumerate(cands):
             if vid in where:
                 likeness[i, where[vid]] = -np.inf
-        k = min(TASTE_NEAREST, len(side) - 1)
-        top = np.partition(likeness, -k, axis=1)[:, -k:]
+        top = np.partition(likeness, -TASTE_NEAREST, axis=1)[:, -TASTE_NEAREST:]
         return top.mean(axis=1)
 
-    score = np.clip((nearest(kept) - nearest(skipped)) / TASTE_SCALE, -1.0, 1.0)
+    raw = nearest(kept) - nearest(skipped)
+    score = np.clip((raw - float(np.median(raw))) / TASTE_SCALE, -1.0, 1.0)
     return {vid: float(value) for vid, value in zip(cands, score) if math.isfinite(value)}
 
 

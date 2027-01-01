@@ -45,6 +45,29 @@ class TasteTests(unittest.TestCase):
         score = retention.taste([*kept, 'loneKept'], list(skipped), vectors, ['loneKept'])
         self.assertLess(score['loneKept'], 0.5)
 
+    def test_measured_tracks_are_not_held_back_or_favoured_for_being_measured(self):
+        # Review of #570: the nearest few of a larger side sit closer by chance, so 500 kept against 1000 skipped from
+        # one and the same sound gave every measured track -0.16, which unmeasured tracks (0) never get.
+        rng = np.random.default_rng(9)
+
+        def sounds(prefix, n):
+            return {f'{prefix}{i:04d}': unit(0.5 + rng.normal(size=DIM)) for i in range(n)}
+
+        kept, skipped, cands = sounds('kept', 500), sounds('skip', 1000), sounds('cand', 400)
+        score = retention.taste(list(kept), list(skipped), {**kept, **skipped, **cands}, list(cands))
+        self.assertLess(abs(float(np.mean(list(score.values())))), 0.05)
+        self.assertLess(abs(float(np.median(list(score.values())))), 0.01)
+
+    def test_the_archive_at_large_is_not_held_back_by_the_wide_spread_of_skips(self):
+        # On the live record the archive at large sat nearer the skips, which spread wider than the kept tracks
+        # (median -0.011 against 0.002 for played tracks): measured tracks as such would go behind unmeasured ones.
+        rng = np.random.default_rng(13)
+        kept = {f'kept{i:03d}': unit(vec(0) + 0.2 * rng.random(DIM)) for i in range(50)}
+        skipped = {f'skip{i:03d}': unit(rng.random(DIM)) for i in range(50)}
+        archive = {f'arch{i:03d}': unit(rng.random(DIM)) for i in range(200)}
+        score = retention.taste(list(kept), list(skipped), {**kept, **skipped, **archive}, list(archive))
+        self.assertLess(abs(float(np.median(list(score.values())))), 0.01)
+
     def test_too_small_a_record_gives_no_taste(self):
         kept, skipped = self.record(retention.TASTE_MIN_KEPT - 1)
         vectors = {**kept, **skipped, 'likeKept': unit(vec(0, 2))}
@@ -110,6 +133,19 @@ class TastePickTests(unittest.TestCase):
         kept, skipped = retention.taste_record(self.con)
         self.assertIn('skipTrack01', kept)
         self.assertNotIn('skipTrack01', skipped)
+
+    def test_likes_outside_the_window_are_the_oldest_kept_and_a_new_like_reads_again(self):
+        self.old_record()
+        import volume_events
+        volume_events.volume_table(self.con)
+        for vid in ('likedFirst', 'likedThen'):
+            self.con.execute("insert into volume_changes(videoId,at,direction) values(?,datetime('now'),'up')", (vid,))
+        self.con.commit()
+        kept, _ = retention.taste_record(self.con)
+        self.assertEqual(kept[:2], ['likedFirst', 'likedThen'], 'oldest first, in the order they were liked')
+        self.con.execute("insert into volume_changes(videoId,at,direction) values('likedLast',datetime('now'),'up')")
+        self.con.commit()
+        self.assertIn('likedLast', retention.taste_record(self.con)[0], 'a new like is seen without a new play')
 
     def test_the_latest_verdict_on_a_track_counts(self):
         self.old_record()
