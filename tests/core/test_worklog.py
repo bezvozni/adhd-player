@@ -67,6 +67,15 @@ class WorkerLogRotationTests(unittest.TestCase):
         self.assertLessEqual(self.log.stat().st_size, 2 * CAP + 200, "The disk stays bounded")
         self.assertTrue(self.text(self.log).rstrip().endswith(f"проход 099 {'x' * 60}"), "and the log goes on")
 
+    def test_the_line_that_starts_the_log_over_is_kept(self):
+        """The line that takes a stuck log past twice the cap is the first line of the log that starts over."""
+        with patch.object(worklog.os, "replace", side_effect=PermissionError(32, "in use")):
+            for i in range(100):
+                worklog.log(f"upkeep: проход {i:03d}", "x" * 60)
+                lines = self.text(self.log).splitlines()
+                self.assertTrue(lines and lines[-1].endswith(f"проход {i:03d} {'x' * 60}"),
+                                f"Line {i:03d} is in the log right after it is written")
+
     def test_a_line_under_the_cap_costs_no_extra_look_at_the_disk(self):
         with patch.object(worklog.os.path, "getsize", wraps=os.path.getsize) as getsize, \
                 patch.object(worklog.os, "replace", wraps=os.replace) as replace:

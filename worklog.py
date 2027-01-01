@@ -6,12 +6,14 @@ The size comes from the position after the write, so a line costs no extra look 
 is looked at again before it moves."""
 import os
 import sys
+import threading
 import time
 
 import player_paths
 
 HERE = player_paths.HERE
 MAX_BYTES = 10 * 1024 * 1024   # cache/worker.log moves to worker.log.1 past this size
+_ROTATE = threading.Lock()     # one thread moves the log at a time, so a second move never puts a new log over .1
 
 
 def log(*a):
@@ -20,17 +22,20 @@ def log(*a):
         print(time.strftime("%H:%M:%S"), line, file=sys.stderr, flush=True)
     else:  # hidden (pythonw, however started): the worker and hotkeys write here
         path = os.path.join(HERE, "cache", "worker.log")
+        text = time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n"
         with open(path, "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+            f.write(text)
             size = f.tell()   # appended: the file's end, which is its size
         if size > MAX_BYTES:
-            _rotate(path)
+            with _ROTATE:
+                _rotate(path, text)
 
 
-def _rotate(path):
-    """worker.log moves to worker.log.1 (an older .1 is replaced). Windows refuses the move while another thread or
-    process holds either file; the line is already written, and the next line tries again. Should the move keep
-    failing, past twice the cap the log starts over in place, so the disk stays bounded (as cache/keys.log)."""
+def _rotate(path, text):
+    """worker.log moves to worker.log.1 (an older .1 is replaced). Windows refuses the move while another process
+    holds either file; the line is already written, and the next line tries again. Should the move keep failing,
+    past twice the cap the log starts over in place with the line just written, so the disk stays bounded and the
+    newest line is kept (as cache/keys.log)."""
     size = 0
     try:
         size = os.path.getsize(path)   # another thread or process may have just moved it
@@ -39,6 +44,7 @@ def _rotate(path):
     except OSError:
         if size > 2 * MAX_BYTES:
             try:
-                open(path, "w", encoding="utf-8").close()
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
             except OSError:
                 pass
