@@ -9,6 +9,7 @@ from unittest.mock import patch
 import music
 import play_queue
 import player
+import source_graph
 from tests.paths import ROOT
 
 PROFILE = {'selection_trust': 30, 'selection_depth': 1, 'selection_metrics': {}}
@@ -25,7 +26,12 @@ class KeptTracksReturnTests(unittest.TestCase):
         player.local_audio.table(self.con)
         self.con.commit()
 
+    def track(self, vid, artist=None):
+        self.con.execute('insert or ignore into tracks(videoId,title,artists) values(?,?,?)',
+                         (vid, 'Title ' + vid, artist or 'Artist ' + vid))
+
     def ready(self, vid, artist=None):
+        self.track(vid, artist)
         self.con.execute("insert or replace into local_audio(videoId,state,title,artists,updated) values(?,'ready',?,?,1)",
                          (vid, 'Title ' + vid, artist or 'Artist ' + vid))
 
@@ -111,6 +117,60 @@ class KeptTracksReturnTests(unittest.TestCase):
         options = self.options(cloud_primary=True, cloud=cached)
         self.assertEqual([t['videoId'] for t in options if t.get('favourite')], ['keptCached1'])
         self.assertIn('keptColdOne', self.prefetched)
+
+    def test_the_untried_source_keeps_its_slot_beside_the_kept_tracks(self):
+        # Review of #490: with two slots left for new options the untried-source slot (M69) was lost.
+        bad = source_graph.register(self.con, 'youtube', 'playlist', 'PL_BAD', 'Bad Playlist')
+        for j in range(8):
+            vid = f'histBad00{j:02d}'
+            self.track(vid)
+            source_graph.link(self.con, vid, bad)
+            self.played(vid, -0.9, 10)
+        for r in range(3):
+            proven = source_graph.register(self.con, 'youtube', 'radio', f'RD_WIN_{r}', f'Winning Radio {r}')
+            for j in range(5):
+                vid = f'histWin{r}0{j:02d}'
+                self.track(vid)
+                source_graph.link(self.con, vid, proven)
+                self.played(vid, 1.0, 10)
+            for j in range(2):
+                vid = f'winReady{r}{j:02d}'
+                self.ready(vid)
+                source_graph.link(self.con, vid, proven)
+        untried = source_graph.register(self.con, 'youtube', 'mix', 'MX_FRESH', 'Fresh Mix')
+        for j in range(2):
+            vid = f'freshMix{j:03d}'
+            self.ready(vid)
+            source_graph.link(self.con, vid, untried)
+        for i in range(3):
+            self.kept(f'keptTrack{i:02d}')
+        self.con.commit()
+        ids = [t['videoId'] for t in self.options()]
+        self.assertEqual(sum(v.startswith('kept') for v in ids), 2, ids)
+        self.assertEqual(sum(v.startswith('freshMix') for v in ids), 1, ids)
+        self.assertEqual(sum(v.startswith('winReady') for v in ids), 1, ids)
+
+    def test_a_sung_kept_track_takes_no_kept_slot(self):
+        # #447: songs fill only what the others leave. A kept song of an artist the listener mostly skips is sung.
+        self.fresh(10)
+        self.kept('keptSong001', artist='Singer')
+        self.con.execute("update tracks set lyrics_chars=1500 where videoId='keptSong001'")
+        for j in range(3):
+            self.con.execute("insert into plays(videoId,title,artists,outcome,at,reward) "
+                             "values(?,'Other','Singer','early',datetime('now','-4 day'),-0.6)", (f'singerOld{j:02d}',))
+        self.con.commit()
+        options = self.options()
+        self.assertEqual(len(options), play_queue.DISCOVERY_RESERVE)
+        self.assertNotIn('keptSong001', [t['videoId'] for t in options])
+
+    def test_a_kept_track_just_left_unheard_does_not_come_straight_back(self):
+        self.fresh(10)
+        self.kept('keptTrack00')
+        self.played('keptTrack00', -0.2, 0, outcome='unheard')
+        self.played('keptTrack00', 1.0, 0)   # keeps the mean high; the started-check is the served table
+        self.kept('keptTrack01')
+        self.con.commit()
+        self.assertEqual([t['videoId'] for t in self.options() if t.get('favourite')], ['keptTrack01'])
 
     def test_no_kept_tracks_leave_the_options_as_they_were(self):
         self.fresh(10)

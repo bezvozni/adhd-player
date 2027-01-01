@@ -280,6 +280,8 @@ def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
               and not exists (select 1 from disliked d where d.videoId = p.videoId)
               and not exists (select 1 from unplayable u where u.videoId = p.videoId)
               and not exists (select 1 from served s where s.videoId = p.videoId and s.at > datetime('now','-3 day'))
+              and not exists (select 1 from plays h where h.videoId = p.videoId and h.outcome = 'unheard'
+                              and h.at > datetime('now','-30 minutes'))
             group by p.videoId
             having max(p.reward) >= 1 and avg(p.reward) >= ?
             order by last, p.videoId
@@ -300,15 +302,18 @@ def _favourite_count(reserve):
     return math.ceil(reserve * FAVOURITE_SHARE) if reserve > 0 else 0
 
 
-def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
+def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False, explore_slot=None):
     """Keep scored order while avoiding duplicate real sources or primary artists in one batch. Tracks marked
     vocal_last (#447: the listener skips songs) fill only what the others leave, so the page never chooses among
     songs while another option exists."""
     songs = [t for t in scored if t.get('vocal_last')]
     scored = [t for t in scored if not t.get('vocal_last')]
+    # One slot goes to an untried source (M69). A caller that fills part of the answer elsewhere (#490) says whether
+    # the whole answer is large enough for it; by default a pick of four or more is.
+    explore = reserve_explore and limit >= 1 and (limit >= 4 if explore_slot is None else explore_slot)
     picked, rest = [], []
     seen_sources, seen_artists = set(), set()
-    exploit_limit = limit - 1 if (reserve_explore and limit >= 4) else limit
+    exploit_limit = limit - 1 if explore else limit
     for track in scored:
         src = cluster_by_id.get(track['videoId']) or ''
         artist = diversity._a0(track)
@@ -323,7 +328,7 @@ def _diverse_pick(scored, limit, cluster_by_id, reserve_explore=False):
                 seen_artists.add(artist)
         else:
             rest.append(track)
-    if reserve_explore and limit >= 4 and len(picked) < limit:
+    if explore and len(picked) < limit:
         picked_ids = {t['videoId'] for t in picked}
         untried = next((t for t in scored if t['videoId'] not in picked_ids
                         and (t.get('bet_components') or {}).get('source_n', 0) == 0
@@ -420,9 +425,10 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
             t['favourite'] = True
             t['why_pick'] = 'заходил раньше · ' + (t.get('why_pick') or '')
     loved = [t for t in bets if t.get('favourite')]
+    # A sung kept track takes no kept slot: songs fill only what the others leave (#447).
     fresh = _diverse_pick([t for t in bets if not t.get('favourite')],
-                          reserve - min(_favourite_count(reserve), len(loved)), cluster_by_id,
-                          reserve_explore=(mode == 'source_only'))
+                          reserve - min(_favourite_count(reserve), sum(not t.get('vocal_last') for t in loved)),
+                          cluster_by_id, reserve_explore=(mode == 'source_only'), explore_slot=reserve >= 4)
     kept = _diverse_pick(loved, reserve - len(fresh), {})   # and they fill what new options leave
     chosen = [t for pair in zip_longest(fresh, kept) for t in pair if t is not None]
     # Spares (#441): the next best options after the chosen ones, marked `spare`. The page takes one only once every

@@ -387,10 +387,11 @@ handler does, so time before that (the connection, the thread start) shows only 
   (`_blocked`), yet a repeat of a kept track was kept 66% of the time against 44% for a first play. So a third of an
   exploration answer's options, rounded up (`FAVOURITE_SHARE`: 2 of the usual 4), are tracks the listener held through
   or liked with a mean reward of at least `FAVOURITE_MEAN` over their plays, with audio ready, not disliked or
-  unplayable and not started in the last 3 days, least recently played first; they take turns with the new options,
-  fill what new options leave, carry `favourite` and start their `why_pick` with «заходил раньше». They go through the
-  same playable walk (while Drive is the only store, only cached ones, and two others are asked from Drive), so H1
-  holds (`test_kept_tracks_return.py`).
+  unplayable, not started in the last 3 days and not just left unheard, least recently played first; they take turns
+  with the new options, fill what new options leave (a sung one, #447, takes no kept slot; the untried-source slot of
+  M69 stays), carry `favourite` and start their `why_pick` with «заходил раньше». They go through the same playable
+  walk (while Drive is the only store, only cached ones, and two others are asked from Drive), so H1 holds
+  (`test_kept_tracks_return.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy
