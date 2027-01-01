@@ -19,7 +19,7 @@ package lock, that helper installs the packages before the worker starts (sync_p
 Updates never interrupt a track (dev/SPEC.md H9). An automatic update that restarts the worker (auto_core) applies at
 the player's start, before any page has reported sound to this worker (boot), or at a quiet moment (quiet(): nothing
 has played for a minute and every open page can say so); never at a track change (#368, the update module plan in
-#330). The button ("Обновить сейчас", action apply) for such an update waits, while music plays, for the next track
+#330). The button of exes before #486 ("Обновить сейчас", action apply) for such an update waits, while music plays, for the next track
 boundary, and then downloads, writes and restarts in one go (issue #108); with no music for a minute it applies at
 once.
 
@@ -709,7 +709,7 @@ def after_silence(root=HERE):
 
 
 def apply(root=HERE):
-    """The button: "Обновить сейчас" in the exe's update menu (POST /api/update {action: apply}). An update that
+    """The button of exes before #486: "Обновить сейчас" in their update menu (POST /api/update {action: apply}). An update that
     restarts the worker waits, while a page plays, for the next track boundary (track_boundary, or after_silence once
     the music has stopped), as auto_core does, whatever auto_core says. It is downloaded and written only then: written
     now, the open page would swap to the new code and talk to the old worker for the rest of the track (#109). A press

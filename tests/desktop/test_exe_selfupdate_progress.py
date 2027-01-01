@@ -259,7 +259,7 @@ class ShellSource(unittest.TestCase):
         fill = method(self.frame, "public static void Fill(")
         self.assertNotIn(".Click", fill)
         self.assertEqual(fill.count("AddSetting("), 1)
-        for gone in ("Обновить", "Отменить", "Проверить", "CheckNow", "ApplyExe", "SignIn", '"auto_web");', "auto_core", "auto_exe"):
+        for gone in ("Обновить", "Отменить", "Проверить", "CheckNow", "ApplyExe", "SignIn", '"auto_web");', '"auto_core");', "auto_exe"):
             self.assertNotIn(gone, fill)
         self.assertIn("items.Add(text).Enabled = false;", fill)
         self.assertIn('info("exe: " + SelfUpdate.Current);', fill)
@@ -275,7 +275,8 @@ class ShellSource(unittest.TestCase):
         # pending update then says it waits for the box instead of promising to install itself.
         pending = fill[fill.index('else if (Feed.Number("behind") > 0)'):]
         pending = pending[:pending.index("}")]
-        self.assertIn('(Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" : Feed.Setting("auto_web"))', pending)
+        self.assertIn('(Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" || Feed.Setting("auto_core") '
+                      ': Feed.Setting("auto_web"))', " ".join(pending.split()))
         self.assertIn('Feed.Setting("aggressive") ||', pending)
         self.assertIn("«Агрессивными обновлениями»", pending)
         # With no worker the box is shown but cannot be clicked.
@@ -289,6 +290,13 @@ class ShellSource(unittest.TestCase):
         self.assertEqual(callers, ["Frame.cs"])
         self.assertEqual(sources["Frame.cs"].count("ApplyExe("), 2)   # its definition and AutoExe
         self.assertIn("static void ApplyExe(", sources["Frame.cs"])
+        self.assertNotIn("public static void ApplyExe(", sources["Frame.cs"])
+        # The calls a button would make, each only where the automatic path or the sign-in makes it.
+        every = "".join(sources.values())
+        for call, where in (("SelfUpdate.Apply(", "static void ApplyExe("), ("SelfUpdate.Stage(", "static void StageExe("),
+                            ('\\"action\\":\\"check\\"', "public static void CheckNow(")):
+            self.assertEqual(every.count(call), 1, call)
+            self.assertIn(call, method(self.frame, where))
         self.assertIn("if (now) ApplyExe();", method(self.frame, "static void AutoExe("))
         for name, text in sources.items():
             self.assertNotIn('\\"action\\":\\"apply\\"', text, name)

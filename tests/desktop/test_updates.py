@@ -477,7 +477,7 @@ class TokenUpdates(unittest.TestCase):
         self.assertEqual(self.read("music.py"), "A")   # auto_core is off: the worker commit waits for the button
 
     def test_an_apply_before_the_first_check_checks_first(self):
-        # After a worker restart the exe's menu still shows the old worker's "Обновить сейчас" for a few seconds.
+        # After a worker restart an exe before #486 still shows the old worker's "Обновить сейчас" for a few seconds.
         self.push(B, "faster start", {"music.py": "B"})
         self.offline = True
         s = updates.apply(self.root)
@@ -568,10 +568,10 @@ class PressWhileMusicPlays(TokenHarness):
     def test_a_press_while_a_page_plays_waits_for_the_end_of_the_track(self):
         updates.save_settings({"auto_core": False})   # set off in the settings file: the press is the only way in
         self.playing()
-        s = updates.apply(self.root)            # "Обновить сейчас" in the update menu
+        s = updates.apply(self.root)            # "Обновить сейчас" in the menu of exes before #486
         self.assertEqual(self.done, [], "nothing is downloaded, written or restarted in the middle of a track")
         self.assertFalse(self.written())
-        # The update menu reads "применится после текущего трека" while waiting is true.
+        # The menu of exes before #486 reads "применится после текущего трека" while waiting is true.
         self.assertEqual((s["waiting"], s["behind"], s["busy"]), (True, 1, ""))
         self.now += 50
         self.playing()                          # the track goes on

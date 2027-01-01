@@ -475,7 +475,8 @@ namespace AdhdPlayer
                 // A settings file written before #486 can still hold auto_web or auto_core off, which the menu no longer
                 // turns on: then the update waits for the box, and the line says so instead of promising it.
                 bool itself = Feed.Setting("aggressive") ||
-                              (Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" : Feed.Setting("auto_web"));
+                              (Feed.Text("restart") == "True" ? Feed.Text("waiting") == "True" || Feed.Setting("auto_core")
+                                                                 : Feed.Setting("auto_web"));
                 info(itself ? "Есть обновление: встанет само" : "Есть обновление: встанет с «Агрессивными обновлениями»");
             }
             if (SelfUpdate.Busy && !Download.Cancelled)

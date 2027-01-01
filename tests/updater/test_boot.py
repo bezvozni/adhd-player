@@ -408,7 +408,7 @@ class Boot(Started):
         """#486: with no settings file the worker's start applies a waiting update: nobody has to turn it on."""
         self.installed()
         self.assertFalse((self.root / "state" / "update-settings.json").exists())
-        self.assertNotEqual(boot.boot(self.root, **self.github())["result"], "off")
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
 
     def test_only_with_auto_core_on_and_never_in_a_checkout(self):
         self.installed()

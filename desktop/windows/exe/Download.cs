@@ -56,7 +56,7 @@ namespace AdhdPlayer
         // refused after its check, and SelfUpdate.Apply asks again right before the swap.
         public static void Cancel() { stop = true; }
 
-        // "46 / 116 МБ": for the title bar and the update menu. Empty before the first byte is counted.
+        // "46 / 116 МБ": for the tray's tooltip and «Обновления». Empty before the first byte is counted.
         public static string Megabytes()
         {
             long size = Total, got = Done;
