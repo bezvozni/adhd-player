@@ -588,7 +588,7 @@ export function mount(host){
       n.value.textContent=barText(t);   // updateChartProgress sets the scale the whole chart shares
       const audio='Звук: '+(t.audio_platform?platformName(t.audio_platform):'локальный файл')+(t.excerpt?' · отрывок':'');
       const catalog='Каталог: '+platformName(t.platform);
-      const tooltip=full+(chance===null?'':' · Шанс дослушать '+chance+'%')+' · Ставка '+(bet!==null?stakeText(t.bet_score):'ещё нет')+'\n'+audio+'\n'+catalog+'\n'+origins
+      const tooltip=full+(chance===null?'':' · Шанс дослушать '+chance+'%')+' · '+(bet!==null?'Ставка '+stakeText(t.bet_score):'Ставки ещё нет')+'\n'+audio+'\n'+catalog+'\n'+origins
         +(durations[i]==null?'\nДлительность неизвестна':'');
       if(n.title.textContent!==tooltip)n.title.textContent=tooltip;
       n.g.setAttribute('aria-label',n.title.textContent);

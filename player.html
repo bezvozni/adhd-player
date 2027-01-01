@@ -410,7 +410,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <div class="position"><span id="elapsed">0:00</span> / <span id="duration">—</span><small id="status"></small><small id="notice"></small></div>
 </div>
 <div id="track-current-artwork" class="track-artwork" hidden></div>
-<div id="track-screens" class="track-screens" aria-label="Media about the track"></div>
+<div id="track-screens" class="track-screens" aria-label="Материалы о треке"></div>
 <div class="track-secondary">
 <div id="track-current-meta" class="track-meta"><div id="track-current-stake" class="track-stake"></div><div id="track-current-reasons" class="track-reasons"></div><div id="track-current-components" class="track-components"></div></div>
 <div id="track-current-media" class="track-media"></div>
@@ -806,9 +806,10 @@ function stakeText(v){
   const points=stakePoints(v);
   return points===null?'—':String(Math.round(points));
 }
-const componentText=(t,labels=[['experience','Опыт'],['game','Трек'],['similarity','Сходство'],['account','Библиотека']])=>labels
+// Short forms of the algorithm panel's signal names (#555): the same signal reads the same on a card and in the panel.
+const componentText=(t,labels=[['experience','Опыт'],['game','Сессия'],['similarity','Похожие'],['account','Библиотека']])=>labels
   .filter(([key])=>Number.isFinite(t?.bet_components?.[key])).map(([key,label])=>label+' '+stakeText(t.bet_components[key])).join(' · ');
-function trackComponents(t){ return componentText(t) }   // #555: the card's components in Russian, as the track line
+function trackComponents(t){ return componentText(t) }
 // What moved a track's bet, signal by signal: the worker's exact record, or for a pick without one the saved
 // components and prior. choiceReasons reads it, and the algorithm panel gets it through its host.
 function betContributions(track){
@@ -826,7 +827,7 @@ function choiceReasons(track){
     energy_low:'мягкое звучание',energy_medium:'средний напор',energy_high:'сильный напор'}[track.bet_mood];
   const labels={experience:'Долгий опыт',game:'Эта сессия',similarity:'Похожие треки',novelty:'Новизна',
     prior:'Исходный ранг',account:'Твоя библиотека',intro:trait?segment+' · '+trait:segment,
-    jev:'Метки Джефа'+(mood?' · '+mood:''),session_mood:'Настроение сессии'};
+    jev:'Метки Джефа'+(mood?' · '+mood:''),session_mood:'Настроение сессии',calibration:'Поправка ставки'};
   const contributions=betContributions(track), exact=contributions===track.bet_contributions;
   const known=Object.entries(labels).filter(([key])=>Number.isFinite(contributions[key])&&contributions[key]!==0);
   if(exact) known.sort(([a],[b])=>Math.abs(contributions[b])-Math.abs(contributions[a]));
@@ -845,9 +846,13 @@ const queueViewState={
   get listMode(){ return listMode }, set listMode(v){ listMode=v },
   get listState(){ return listState }, set listState(v){ listState=v },
   get timelineZoom(){ return timelineZoom }, set timelineZoom(v){ timelineZoom=v }};
-// A source's own title names its platform and kind («Spotify: плейлист Моя музыка»), which its label says already.
-function sourceDisplayTitle(title){
-  return title.replace(/^(?:Spotify|SoundCloud|YouTube Music|TikTok): (?:плейлист|радио|каталог|похожие на) /,'');
+// A source's own title names its platform («Spotify: плейлист Моя музыка»), which its label says already, and often
+// its kind: that word goes only where the label names the same kind, so «Другой источник» keeps «радио X».
+const TITLE_KINDS={playlist:'плейлист',radio:'радио',related:'похожие на',artist:'каталог',artist_catalog:'каталог'};
+function sourceDisplayTitle(title,kind){
+  const bare=title.replace(/^(?:Spotify|SoundCloud|YouTube Music): /,'');
+  const word=TITLE_KINDS[kind];
+  return word&&bare.startsWith(word+' ')?bare.slice(word.length+1):bare;
 }
 function provenanceEntries(t){
   const extra=t.phase==='current'&&W&&(!W.videoId||W.videoId===cur?.videoId)?W.sources||[]:[];
@@ -856,14 +861,14 @@ function provenanceEntries(t){
   const all=[...records.values()], historical=s=>['historical','legacy'].includes(s.kind), specific=all.filter(s=>!historical(s));
   const labels={search:'Поиск',playlist:'Плейлист',home:'Рекомендации · Главная',radio:'Рекомендации · Радио',
     foryou:'Рекомендации · Лента',related:'Рекомендации · Похожие',recommendations:'Рекомендации',saved:'Библиотека',
-    liked:'Лайки',history:'История прослушивания',
+    liked:'Лайки',history:'История прослушиваний',
     artist_catalog:'Каталог исполнителя',artist:'Каталог исполнителя'};
   const humanKey=s=>s&&!/^(?:\d+|[A-Za-z0-9_-]{16,}|\w+:[^\s]+|https?:\/\/)/.test(s)?s:'';
   if(!all.length) return [{platform:t.platform,kind:'other',label:platformName(t.platform)+' · Другой источник · '+sourceDisplayTitle(t.source||'не указан')}];
   return (specific.length?specific:all).map(s=>{
     const kind=s.kind==='playlists'?'playlist':s.kind;
     const category=historical(s)?'Другой источник · старая запись':labels[kind]||'Другой источник';
-    return {platform:s.platform,kind,label:platformName(s.platform)+' · '+category+' · '+sourceDisplayTitle(s.title||humanKey(s.key)||'без названия')};
+    return {platform:s.platform,kind,label:platformName(s.platform)+' · '+category+' · '+sourceDisplayTitle(s.title||humanKey(s.key)||'без названия',historical(s)?null:kind)};
   });
 }
 function provenanceText(t){return provenanceEntries(t).map(s=>s.label).join('\n')}

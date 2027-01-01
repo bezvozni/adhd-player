@@ -2358,7 +2358,7 @@ async function testPriorityChartAndStartPolicy(){
   assert(!priority.run("chartNodes.get('q:q-b').title.textContent").includes('%'));
   assert.equal(priority.run("chartNodes.get('q:unknown').g.getAttribute('data-unknown')"),'true');
   assert.equal(priority.run("chartNodes.get('q:unknown').bar.getAttribute('height')"),'0');
-  assert(priority.run("chartNodes.get('q:unknown').title.textContent").includes('Ставка ещё нет'));
+  assert(priority.run("chartNodes.get('q:unknown').title.textContent").includes('Ставки ещё нет'));
   assert.equal(priority.run("chartNodes.has('q:past')"),false,'History is separate from the current queue graph');
   assert(priority.dom.get('bet-history').innerHTML.includes('Past song'));
   assert(priority.dom.get('bet-history').innerHTML.includes('>85<'));
@@ -2463,6 +2463,14 @@ async function testColoredTrackList(){
   assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlists',title:'Imported playlist'}]})"),'Spotify · Плейлист · Imported playlist');
   assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlist',title:'Spotify: плейлист Моя музыка'}]})"),'Spotify · Плейлист · Моя музыка');
   assert(all.run("provenanceText({platform:'soundcloud',sources:[{platform:'soundcloud',kind:'historical',title:'Actual legacy'}]})").includes('Другой источник · старая запись'));
+  // #555: a source title loses its platform, and its kind word only where the label names the same kind.
+  for(const [source,label] of [
+    [{platform:'youtube',kind:'radio',title:'YouTube Music: радио Bonobo'},'YouTube Music · Рекомендации · Радио · Bonobo'],
+    [{platform:'soundcloud',kind:'related',title:'SoundCloud: похожие на Burial'},'SoundCloud · Рекомендации · Похожие · Burial'],
+    [{platform:'spotify',kind:'artist_catalog',title:'Spotify: каталог Idle'},'Spotify · Каталог исполнителя · Idle'],
+    [{platform:'spotify',kind:'saved',title:'Spotify: сохранённые треки'},'Spotify · Библиотека · сохранённые треки'],
+    [{platform:'youtube',kind:'historical',title:'YouTube Music: радио X'},'YouTube Music · Другой источник · старая запись · радио X']])
+    assert.equal(all.run('provenanceText('+JSON.stringify({platform:source.platform,sources:[source]})+')'),label);
   assert(all.run("provenanceText({platform:'tiktok',sources:[]})").includes('TikTok · Другой источник · не указан'));
   // Fixed scale (2026-12-08): the far end of a long queue is off the left edge and hidden.
   const coords=all.run("[...chartNodes.values()].filter(n=>n.g.getAttribute('visibility')==='visible').map(n=>Number(n.g.style.transform.match(/translate\\(([-.0-9]+)/)[1]))");
