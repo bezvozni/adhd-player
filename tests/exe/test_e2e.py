@@ -939,21 +939,24 @@ SILENCE_CASE = "test_e_a_windows_raise_while_paused_does_not_come_back_louder"
 
 
 def run_silence_case(case):
-    """Case e's body on `case`, offline, without any live.known around it: the page pauses at the first hold and plays
-    again at the second. Returns (when it went down, when it came up) of each hold."""
-    playing, holds, hold = iter([None] + [{"volume": 0.25}] * 50), [], case.hold
+    """Case e's body on `case`, offline, without any live.known around it: the page pauses at the first pausetoggle
+    and plays again at the second (#544: posted to /api/cmd, no longer a held skip key). Returns (when it was sent,
+    when it was sent) of each command, the shape the held keys had."""
+    playing, sent = iter([None] + [{"volume": 0.25}] * 50), []
     case.keyboard = PressLog()
     case.page = types.SimpleNamespace(playing=lambda: {"audio": next(playing)})
 
-    def timed(key, seconds):
-        holds.append(hold(key, seconds))
-        return holds[-1]
+    def api(path, body=None, timeout=10):
+        if path == "/api/cmd":
+            now = e2e.clock()
+            sent.append((now, now))
+        return 200, {"ok": True}
 
-    case.hold = timed
-    with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"):
+    with mock.patch.object(e2e, "hand_steps", return_value=[]), mock.patch.object(time, "sleep"), \
+            mock.patch.object(cases.live, "api", api):
         method = getattr(cases.VolumeRules, SILENCE_CASE)
         getattr(method, "__wrapped__", method)(case)    # the body, without a live.known mark around it
-    return holds
+    return sent
 
 
 class Silence(unittest.TestCase):
@@ -962,8 +965,9 @@ class Silence(unittest.TestCase):
         (pausing_down, _), (_, resuming_up) = run_silence_case(case)
         self.assertEqual(len(case.silences), 1)
         began, ended = case.silences[0]
-        self.assertEqual(began, pausing_down)           # from the moment the pausing hold went down
-        self.assertGreaterEqual(ended, resuming_up)     # until the music played again, after the resuming hold
+        self.assertLessEqual(began, pausing_down)       # from just before the pause was sent
+        self.assertLess(pausing_down - began, 0.5)
+        self.assertGreaterEqual(ended, resuming_up)     # until the music played again, after the resume
         self.assertLessEqual(ended, e2e.clock())
 
 
