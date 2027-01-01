@@ -139,7 +139,10 @@ class AgainstARepository(unittest.TestCase):
         # Issue #251: git quotes a non-ASCII name in the "+++" header by default, and the check then had
         # no path for the file and skipped all of it. A name with a space gets a trailing tab instead,
         # and a name with a double quote stays quoted even with core.quotePath=false.
-        for name in ("заметки.md", "my notes.md", 'say "hi".md'):
+        names = ["заметки.md", "my notes.md"]
+        if os.name != "nt":   # Windows cannot name a file with a quote in it
+            names.append('say "hi".md')
+        for name in names:
             with self.subTest(name=name):
                 self.git("reset", "-q", "--hard", "base")
                 self.commit(name, f"start\nmail {PERSONAL}\n", NOREPLY)
