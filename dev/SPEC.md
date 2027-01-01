@@ -666,8 +666,14 @@ database starts with two tracks (README "Постоянная очередь"; `
   its staging copy is removed, and so is every recording the recommendation archive stores on Drive, while its bytes
   are in memory (#174; `test_recommendation_archive.py`), while the analysis queue is less than half full. The selection reads the
   CLAP vectors (6). Submission never blocks and counts dropped work. Missing models disable the module
-  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
-  at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
+  without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive (#476):
+  downloads on threads, decoding and CLAP inputs in below-normal-priority CPU processes, the models in the main
+  process; at most workers*2+processes recordings are ahead of the models, so its memory stays bounded. It writes an
+  optional progress JSON (a write that meets a reader is skipped) and stops after 50 failures in a row or when its CPU
+  processes are lost. `--clap-only-ok` stores CLAP alone without the PANNs checkpoint; such rows are measured again
+  once the checkpoint is there. Played tracks come first, then the pool the selection picks from, then the rest of
+  the archive, newest first. Every two minutes it also asks which tracks the player needs now (the latest plays,
+  the play queue, the options last offered, and tracks archived since the start) and measures those next.
 
 ### 4.9 Jev labelling (jev_mood.py, jev_tasks.py, codex_planner.py)
 

@@ -13,8 +13,11 @@ What is stored (table `audio_features`, one row per track and recipe, float16 bl
                                   re-analysis
 The work runs on one background thread with a bounded queue and uses the GPU when torch sees one. It
 never delays a track becoming ready: when the models are missing or the queue is full, the track is
-simply left without features. `python audio_features.py backfill` measures archived recordings.
+simply left without features. `python audio_features.py backfill` measures archived recordings: decoding and the
+CLAP input features run in a few low-priority CPU processes, the models in the main process (#476).
 """
+import json
+import os
 import queue
 import subprocess
 import sys
@@ -33,6 +36,12 @@ CLAP_MODEL = 'laion/clap-htsat-unfused'
 CLAP_RATE, PANNS_RATE = 48000, 32000
 WINDOW_S, FIRST_S, MAX_S = 10, 30, 600
 QUEUE_LIMIT = 32
+CLAP_BATCH, PANNS_BATCH = 8, 16   # the player's own path, on a GPU it shares
+BACKFILL_CLAP_BATCH = 32          # the backfill has the GPU to itself
+FAILED_IN_A_ROW = 50   # the backfill stops when this many recordings fail one after another (login gone, disk full)
+WANTED_REFRESH_S = 120   # how often the backfill asks again which tracks the player needs measured now
+WANTED_PLAYS = 200       # the latest plays the backfill measures first
+WANTED_LOOKUPS = 500     # at most this many tracks archived since the start are looked up per refresh
 COLUMNS = ('panns_whole', 'panns_first30', 'panns_emb', 'clap_whole', 'clap_first30')
 
 _jobs = queue.Queue(maxsize=QUEUE_LIMIT)
@@ -154,22 +163,26 @@ def _panns_path():
     return None
 
 
-def _load_models():
-    """Load PANNs and CLAP once; a missing piece disables this module (the player works without it)."""
+def _load_models(require_panns=True):
+    """Load PANNs and CLAP once; a missing piece disables this module (the player works without it).
+
+    The backfill may pass require_panns=False: without the PANNs checkpoint it stores CLAP alone and leaves the
+    PANNs columns empty (#476). The player's own path keeps requiring both.
+    """
     if _models or _state['disabled']:
-        return bool(_models)
+        return bool(_models) and (_models['panns'] is not None or not require_panns)
     try:
         import torch
-        from panns_inference import AudioTagging
         from transformers import ClapModel, ClapProcessor
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
         ckpt = _panns_path()
-        if ckpt is None:
-            raise FileNotFoundError('PANNs checkpoint')
         tagger = voice_audio._tagger
-        if tagger is None:
+        if tagger is None and ckpt is not None:
+            from panns_inference import AudioTagging
             tagger = AudioTagging(checkpoint_path=str(ckpt), device=device)
             voice_audio._tagger = tagger
+        if tagger is None and require_panns:
+            raise FileNotFoundError('PANNs checkpoint')
         clap = ClapModel.from_pretrained(CLAP_MODEL, local_files_only=True).to(device).eval()
         processor = ClapProcessor.from_pretrained(CLAP_MODEL, local_files_only=True)
         _models.update(torch=torch, device=device, panns=tagger, clap=clap, processor=processor)
@@ -182,103 +195,310 @@ def _load_models():
 
 def _panns(win):
     probs, embs = [], []
-    for i in range(0, len(win), 16):
-        p, e = _models['panns'].inference(win[i:i + 16])
+    for i in range(0, len(win), PANNS_BATCH):
+        p, e = _models['panns'].inference(win[i:i + PANNS_BATCH])
         probs.append(p)
         embs.append(e)
     return np.concatenate(probs), np.concatenate(embs)
 
 
-def _clap(win):
+def clap_inputs(processor, win):
+    """The CLAP model's inputs for 10 s windows (CPU work: the mel features), as numpy arrays.
+
+    Every window is exactly the model's 10 s, so the processor neither pads nor crops at random: computing the
+    windows together or in batches gives the same features.
+    """
+    inputs = processor(audios=list(win), sampling_rate=CLAP_RATE, return_tensors='np')
+    return {k: np.asarray(v) for k, v in inputs.items()}
+
+
+def _clap_from_inputs(inputs, size=None):
     torch = _models['torch']
+    size = size or CLAP_BATCH
     out = []
-    for i in range(0, len(win), 8):
-        inputs = _models['processor'](audios=list(win[i:i + 8]), sampling_rate=CLAP_RATE, return_tensors='pt')
-        inputs = {k: v.to(_models['device']) for k, v in inputs.items()}
+    n = len(next(iter(inputs.values())))
+    for i in range(0, n, size):
+        batch = {k: torch.from_numpy(np.ascontiguousarray(v[i:i + size])).to(_models['device'])
+                 for k, v in inputs.items()}
         with torch.no_grad():
-            out.append(_models['clap'].get_audio_features(**inputs).float().cpu().numpy())
+            out.append(_models['clap'].get_audio_features(**batch).float().cpu().numpy())
     e = np.concatenate(out)
     return e / (np.linalg.norm(e, axis=1, keepdims=True) + 1e-9)
+
+
+def _clap(win):
+    return _clap_from_inputs(clap_inputs(_models['processor'], win))
 
 
 def _unit(v):
     return v / (np.linalg.norm(v) + 1e-9)
 
 
+def prepare(data, processor, panns=True):
+    """The CPU half of the analysis: decoded windows and CLAP inputs, or None when the audio is under a second."""
+    clap_audio = decode(data, CLAP_RATE)
+    if clap_audio.size < CLAP_RATE:
+        return None
+    return {'clap': clap_inputs(processor, windows(clap_audio, CLAP_RATE)),
+            'panns': windows(decode(data, PANNS_RATE), PANNS_RATE) if panns else None,
+            'duration_s': clap_audio.size / CLAP_RATE}
+
+
+def embed(prepared, clap_batch=None):
+    """The model half: one feature row from prepare()'s output (PANNs columns empty when PANNs is not loaded)."""
+    first = int(np.ceil(FIRST_S / WINDOW_S))
+    row = {'duration_s': prepared['duration_s'], 'device': _models['device']}
+    with voice_audio._gpu:  # one GPU shared with the other model users
+        if _models['panns'] is not None and prepared['panns'] is not None:
+            probs, embs = _panns(prepared['panns'])
+            row.update(panns_whole=probs.mean(0), panns_first30=probs[:first].mean(0), panns_emb=embs.mean(0))
+        clap = _clap_from_inputs(prepared['clap'], clap_batch)
+    row.update(clap_whole=_unit(clap.mean(0)), clap_first30=_unit(clap[:first].mean(0)))
+    return row
+
+
 def analyze(data):
     """Feature row for one recording, or None when the models are unavailable or the audio is empty."""
     if not _load_models():
         return None
-    clap_audio = decode(data, CLAP_RATE)
-    if clap_audio.size < CLAP_RATE:
-        return None
-    panns_audio = decode(data, PANNS_RATE)
-    first = int(np.ceil(FIRST_S / WINDOW_S))
-    with voice_audio._gpu:  # one GPU shared with the other model users
-        probs, embs = _panns(windows(panns_audio, PANNS_RATE))
-        clap = _clap(windows(clap_audio, CLAP_RATE))
-    return {'panns_whole': probs.mean(0), 'panns_first30': probs[:first].mean(0), 'panns_emb': embs.mean(0),
-            'clap_whole': _unit(clap.mean(0)), 'clap_first30': _unit(clap[:first].mean(0)),
-            'duration_s': clap_audio.size / CLAP_RATE, 'device': _models['device']}
+    prepared = prepare(data, _models['processor'])
+    return None if prepared is None else embed(prepared)
 
 
-def backfill(limit=None, workers=4):
+_prep = {}
+
+
+def _prep_init():
+    """A backfill CPU process: low priority, its own CLAP processor (no model, no GPU)."""
+    lower_priority()
+    try:
+        import torch
+        torch.set_num_threads(1)
+    except ImportError:
+        pass
+    from transformers import ClapProcessor
+    _prep['processor'] = ClapProcessor.from_pretrained(CLAP_MODEL, local_files_only=True)
+
+
+def _prep_one(data, panns):
+    return prepare(data, _prep['processor'], panns)
+
+
+def lower_priority():
+    """Below-normal priority for this process; on Windows its children (ffmpeg, the CPU processes) inherit it."""
+    try:
+        import psutil
+        psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == 'nt' else 10)
+        return True
+    except Exception:
+        return False
+
+
+def _write_progress(path, values):
+    """Best effort: on Windows the replace fails while someone reads the file; that write is skipped."""
+    if not path:
+        return
+    try:
+        tmp = Path(str(path) + '.tmp')
+        tmp.write_text(json.dumps(values), encoding='utf-8')
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+
+def _order_sql(con, complete=''):
+    """The backfill's start-up order: tracks the listener played (the selection compares the next track with them),
+    then the pool the selection picks from, then the rest of the archive, newest first. Each `in (select ...)` is
+    read once: plays has no videoId index, and a per-recording exists() scanned it for every recording, minutes
+    on the PC, with a read snapshot that kept the WAL from being checkpointed."""
+    first = [f'd.videoId in (select videoId from {t}) desc' for t in ('plays', 'pool') if
+             con.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone()]
+    return f"""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
+        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})
+        order by {', '.join(first + ['d.verified_at desc'])}"""
+
+
+def wanted_now(con):
+    """The tracks the player needs measured now, most needed first: the latest plays (the selection compares the
+    next track with the session's plays), the play queue, and the options last offered (the file beside the
+    database that player.py keeps). Tracks already measured are left out by the caller."""
+    ids = []
+    tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+    if 'plays' in tables:
+        ids += [r[0] for r in con.execute('select videoId from plays order by id desc limit ?', (WANTED_PLAYS,))]
+    if 'play_queue' in tables and 'videoId' in {r[1] for r in con.execute('pragma table_info(play_queue)')}:
+        ids += [r[0] for r in con.execute('select videoId from play_queue')]
+    try:
+        answer = json.loads((Path(music.DB).parent / 'last-options.json').read_text(encoding='utf-8'))['answer']
+        ids += [t['videoId'] for key in ('tracks', 'exploration', 'spare') for t in answer.get(key) or []]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return ids
+
+
+def _ordered(con, rows, wanted, refresh_s, complete, report):
+    """The backfill's recordings in order; every refresh_s seconds the tracks wanted(con) names go first, among
+    them ones archived after the start. A wanted() that fails leaves the order as it was.
+
+    What was measured before the start is known from `rows` (the recordings without features then), so a wanted
+    list of thousands costs no database reads; only a track archived since the start is looked up, and one not
+    archived yet (a track just played) is looked up again at the next refresh."""
+    by_id = {r[0]: r for r in rows}
+    looked_up = {r[0] for r in con.execute('select videoId from drive_audio')}
+    queued, pending = set(), []
+    rest = iter(rows)
+    asked = None
+    while True:
+        if wanted and (asked is None or time.monotonic() - asked >= refresh_s):
+            asked = time.monotonic()
+            try:
+                ids = [v for v in dict.fromkeys(wanted(con)) if v and v not in queued]
+                new = [v for v in ids if v not in by_id and v not in looked_up][:WANTED_LOOKUPS]
+                if new:
+                    found = {r[0]: r for r in con.execute(f"""select d.videoId, d.name, d.file_id, d.size,
+                        d.sha256, exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?
+                        {complete}) from drive_audio d where d.videoId in (select value from json_each(?))""",
+                        (RECIPE, json.dumps(new)))}
+                    looked_up.update(found)   # archived: measured already, or queued below; never asked again
+                    by_id.update((v, r[:5]) for v, r in found.items() if not r[5])
+                # wanted() gives its whole list, most needed first, each time: it replaces the one still waiting
+                pending = [by_id[v] for v in ids if v in by_id][::-1]
+                report['wanted'] = len(pending)
+            except Exception as e:
+                music.log('audio features: wanted tracks unreadable', type(e).__name__)
+        if pending:
+            r = pending.pop()
+            queued.add(r[0])
+            yield r
+            continue
+        r = next(rest, None)
+        while r is not None and r[0] in queued:
+            r = next(rest, None)
+        if r is None:
+            return
+        queued.add(r[0])
+        yield r
+
+
+def backfill(limit=None, workers=4, processes=None, require_panns=True, progress=None, wanted=None,
+             refresh_s=None):
     """Measure the Drive archive's recordings that have no features yet.
 
-    The analysis is slower than the downloads and every download is a whole recording in RAM, so at most
-    workers*2 downloads run or wait ahead of the analysis; the next one starts when the analysis takes one.
+    Downloads run on `workers` threads; decoding and the CLAP input features on `processes` low-priority CPU
+    processes (0: one thread in this process, for tests); the models in this process. Every download is a whole
+    recording in RAM, so at most workers*2+processes recordings are downloaded or prepared ahead of the models.
+
+    The order is read once at the start, so every `refresh_s` seconds the backfill also asks `wanted(con)` (default
+    wanted_now) which tracks the player needs now, such as a track just played or just offered, and measures those
+    next: the listener should not wait hours for the track they are hearing (the owner, 2027-01-01, #476).
     """
     import drive_audio
+    from collections import deque
+    from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolExecutor
+    from itertools import islice
+    if not lower_priority():
+        music.log('audio features: backfill runs at normal priority (psutil missing or refused)')
+    if processes is None:
+        processes = max(1, min(6, (os.cpu_count() or 2) // 3))
+    if not _load_models(require_panns):
+        print('disabled:', _state['disabled'])
+        return
+    panns = _models['panns'] is not None
     con = music.db()
     ensure(con)
-    rows = con.execute("""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
-        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?)
-        order by d.verified_at desc""", (RECIPE,)).fetchall()
+    # A row stored without PANNs (--clap-only-ok) is measured again once the PANNs checkpoint is there.
+    complete = 'and f.panns_whole is not null' if panns else ''
+    # Tracks the listener played come first (the selection compares the next track with them), then the pool the
+    # selection picks from, then the rest of the archive, newest first.
+    rows = con.execute(_order_sql(con, complete), (RECIPE,)).fetchall()
     if limit:
         rows = rows[:limit]
-    from collections import deque
-    from concurrent.futures import ThreadPoolExecutor
-    from itertools import islice
-    started, done = time.time(), 0
+    started, done, failed, skipped, in_a_row = time.time(), 0, 0, 0, 0
+    report = dict(total=len(rows), done=0, failed=0, skipped=0, panns=panns, processes=processes, workers=workers,
+                  started=started)
+    if processes:
+        # One math thread per CPU process: several processes each starting a thread per core ran 8x slower on the
+        # PC. The children read these when they import numpy, so they are set before the pool starts them.
+        for name in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+            os.environ[name] = '1'
+        prep = ProcessPoolExecutor(processes, initializer=_prep_init)
+        run = lambda data: prep.submit(_prep_one, data, panns)
+    else:
+        prep = ThreadPoolExecutor(1)
+        run = lambda data: prep.submit(prepare, data, _models['processor'], panns)
 
-    def fetch(r):
+    def fetch(r):  # a download thread: read the recording, then hand it to the CPU processes
         try:
-            return r[0], drive_audio.remote_bytes(r[1], r[2], r[3], r[4])
-        except Exception as e:
-            music.log('audio features: backfill read failed', r[0], type(e).__name__)
-            return r[0], None
+            return r[0], run(drive_audio.remote_bytes(r[1], r[2], r[3], r[4]))
+        except Exception as e:  # the read failed, or the CPU processes are gone (counted in the loop below)
+            return r[0], e
 
-    todo = iter(rows)
-    with ThreadPoolExecutor(workers) as pool:
-        ahead = deque(pool.submit(fetch, r) for r in islice(todo, workers * 2))
-        try:
-            while ahead:
-                vid, data = ahead.popleft().result()
-                nxt = next(todo, None)
-                if nxt is not None:
-                    ahead.append(pool.submit(fetch, nxt))
-                if data is None:
-                    continue
-                row = analyze(data)
-                if row is None and _state['disabled']:
-                    print('disabled:', _state['disabled'])
-                    break
-                if row is not None:
-                    store(con, vid, row)
+    wanted = wanted_now if wanted is None else wanted
+    refresh_s = WANTED_REFRESH_S if refresh_s is None else refresh_s
+    todo = _ordered(con, rows, wanted, refresh_s, complete, report)
+    downloads = ThreadPoolExecutor(workers)
+    ahead = deque(downloads.submit(fetch, r) for r in islice(todo, workers * 2 + processes))
+    try:
+        while ahead:
+            vid, prepared = ahead.popleft().result()
+            nxt = next(todo, None)
+            if nxt is not None:
+                ahead.append(downloads.submit(fetch, nxt))
+            try:
+                if isinstance(prepared, Exception):
+                    raise prepared
+                prepared = prepared.result()
+                if prepared is None:  # under a second of audio: nothing to measure
+                    skipped += 1
+                else:
+                    store(con, vid, embed(prepared, BACKFILL_CLAP_BATCH))
                     done += 1
-                if done and done % 50 == 0:
-                    rate = (time.time() - started) / done
-                    print(f'{done}/{len(rows)} tracks, {rate:.2f} s per track, ~{rate * (len(rows) - done) / 3600:.1f} h left',
-                          flush=True)
-        finally:  # stopping early: downloads that have not started are dropped, not waited for
-            for future in ahead:
-                future.cancel()
-    con.close()
-    print(f'done: {done} of {len(rows)} in {(time.time() - started) / 60:.1f} min')
+                in_a_row = 0
+            except Exception as e:  # one bad recording is skipped; a run of them, or lost CPU processes, stop it
+                failed += 1
+                in_a_row += 1
+                music.log('audio features: backfill failed', vid, type(e).__name__)
+                if in_a_row >= FAILED_IN_A_ROW or isinstance(e, BrokenExecutor):
+                    report['stopped'] = f'{in_a_row} failed in a row, last {type(e).__name__}'
+                    print(f'stopped: {in_a_row} recordings failed in a row ({type(e).__name__})', flush=True)
+                    break
+            seen = done + failed + skipped
+            if seen % 20 == 0 or not ahead:
+                rate = (time.time() - started) / max(1, seen)
+                report.update(done=done, failed=failed, skipped=skipped, s_per_track=round(rate, 3),
+                              updated=time.time(), hours_left=round(rate * (len(rows) - seen) / 3600, 2))
+                _write_progress(progress, report)
+                if seen % 100 == 0:
+                    print(f"{done}/{len(rows)} tracks, {failed} failed, {rate:.2f} s per track, "
+                          f"~{report['hours_left']:.1f} h left", flush=True)
+    finally:  # stopping early: work that has not started is dropped, not waited for
+        for future in ahead:
+            future.cancel()
+        downloads.shutdown(wait=True, cancel_futures=True)
+        prep.shutdown(wait=True, cancel_futures=True)
+        con.close()
+    report.update(done=done, failed=failed, skipped=skipped, finished=time.time())
+    _write_progress(progress, report)
+    print(f'done: {done} of {len(rows)}, {failed} failed, in {(time.time() - started) / 60:.1f} min', flush=True)
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description='Measure sound features of the archived Drive recordings.')
+    parser.add_argument('command', nargs='?', choices=['backfill'])
+    parser.add_argument('limit', nargs='?', type=int)
+    parser.add_argument('--workers', type=int, default=4, help='parallel downloads')
+    parser.add_argument('--processes', type=int, help='CPU processes for decoding and CLAP inputs')
+    parser.add_argument('--clap-only-ok', action='store_true', help='without the PANNs checkpoint, store CLAP alone')
+    parser.add_argument('--progress', help='JSON file the backfill keeps its progress in')
+    args = parser.parse_args(argv)
+    if args.command != 'backfill':
+        print(__doc__)
+        return
+    backfill(args.limit, workers=args.workers, processes=args.processes, require_panns=not args.clap_only_ok,
+             progress=args.progress)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == 'backfill':
-        backfill(int(sys.argv[2]) if len(sys.argv) > 2 else None)
-    else:
-        print(__doc__)
+    main()
