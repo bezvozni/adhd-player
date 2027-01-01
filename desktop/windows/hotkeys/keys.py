@@ -733,7 +733,8 @@ _key_window = {}                       # tell_window's user32 functions and stru
 
 
 def _key_window_api():  # pragma: no cover - Windows only
-    """(FindWindowExW, SendMessageTimeoutW, COPYDATASTRUCT), made once: building them took about 50 ms a press (#573)."""
+    """(FindWindowExW, SendMessageTimeoutW, COPYDATASTRUCT), made once, so that a press only finds the window and
+    sends (#573). Two presses that both find it empty both build it: each set is whole, and the last one stays."""
     if not _key_window:
         import ctypes
         from ctypes import wintypes

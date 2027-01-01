@@ -48,6 +48,9 @@ namespace AdhdPlayer
             window.Caption = Title;
             window.Parent = new IntPtr(-3);   // HWND_MESSAGE: no window on screen, found by its title alone
             CreateHandle(window);
+            // The first press would otherwise pay for loading and compiling the JSON reader and writer (about 20 ms on
+            // a Windows runner, #573): done here, at the shell's start, instead.
+            Clean("{\"cmd\":\"altx\",\"at\":0}");
         }
 
         // The command as the page gets it, or null when it is none of ours: only cmd and at are kept.
