@@ -90,12 +90,20 @@ class PlayerKeys(unittest.TestCase):
             gone = live.wait_until(lambda: text not in live.window_texts(self.keys.pid), 1.5, 0.02)
             self.assertTrue(gone, f"the label {text!r} did not go within 1.5 s (it shows for 0.6 s)")
 
-    def test_holding_right_ctrl_pauses_and_does_not_skip(self):
-        self.keyboard.down("RCTRL")
-        time.sleep(0.9)                             # PAUSE_HOLD_MS is 600
+    def test_holding_right_ctrl_pauses_for_an_older_worker_and_does_not_skip(self):
+        self.keyboard.down("RCTRL")                 # the stand-in answers {}: a worker older than #545
+        time.sleep(0.9)                             # SKIP_HOLD_MS is 600
         self.keyboard.up("RCTRL")
-        self.assertEqual(self.worker.wait_for(1), ["pausetoggle"])
-        self.assertNothingMore(["pausetoggle"], 0.5)
+        self.assertEqual(self.worker.wait_for(2), ["skimstart", "pausetoggle"])
+        self.assertNothingMore(["skimstart", "pausetoggle"], 0.5)
+
+    def test_holding_right_ctrl_skims_and_letting_go_stops_it(self):
+        self.worker.answer = {"ok": True, "to": "skimstart", "shown": True}   # #545: a page that skims got it
+        self.keyboard.down("RCTRL")
+        time.sleep(0.9)
+        self.keyboard.up("RCTRL")
+        self.assertEqual(self.worker.wait_for(2), ["skimstart", "skimstop"])
+        self.assertNothingMore(["skimstart", "skimstop"], 0.5)
 
     def test_holding_left_ctrl_does_nothing(self):
         """The owner 2026-12-31 (#443): the volume key only adds. Held 0.5 s or longer, it sends nothing and moves no

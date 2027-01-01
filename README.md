@@ -39,7 +39,7 @@ window.
 
 | Key | Tap | Hold |
 |---|---|---|
-| Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: pause / resume |
+| Right Ctrl | next track; a second tap within 200 ms brings the previous one back, 30% further on, or where it is if it never stopped | 600 ms: skim through tracks while the player window shows (let go to stay on the one that sounds); with the window hidden, pause / resume |
 | Left Ctrl | louder by a third of what is left up to your level, never past it; at your level it raises the level by a third of what is left up to Windows 100%; a tap that raises counts as a like. A label in the corner says «Громче», «Это твой уровень», «Громче некуда» or «Музыка не играет»; Windows shows no volume flyout | nothing: the key only adds, and you lower with the Windows volume |
 | Both together | show the player window; keep holding to assign new keys | |
 
