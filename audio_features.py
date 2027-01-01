@@ -39,6 +39,9 @@ QUEUE_LIMIT = 32
 CLAP_BATCH, PANNS_BATCH = 8, 16   # the player's own path, on a GPU it shares
 BACKFILL_CLAP_BATCH = 32          # the backfill has the GPU to itself
 FAILED_IN_A_ROW = 50   # the backfill stops when this many recordings fail one after another (login gone, disk full)
+WANTED_REFRESH_S = 120   # how often the backfill asks again which tracks the player needs measured now
+WANTED_PLAYS = 200       # the latest plays the backfill measures first
+WANTED_LOOKUPS = 500     # at most this many tracks archived since the start are looked up per refresh
 COLUMNS = ('panns_whole', 'panns_first30', 'panns_emb', 'clap_whole', 'clap_first30')
 
 _jobs = queue.Queue(maxsize=QUEUE_LIMIT)
@@ -303,12 +306,78 @@ def _write_progress(path, values):
         pass
 
 
-def backfill(limit=None, workers=4, processes=None, require_panns=True, progress=None):
+
+def wanted_now(con):
+    """The tracks the player needs measured now, most needed first: the latest plays (the selection compares the
+    next track with the session's plays), the play queue, and the options last offered (the file beside the
+    database that player.py keeps). Tracks already measured are left out by the caller."""
+    ids = []
+    tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+    if 'plays' in tables:
+        ids += [r[0] for r in con.execute('select videoId from plays order by id desc limit ?', (WANTED_PLAYS,))]
+    if 'play_queue' in tables and 'videoId' in {r[1] for r in con.execute('pragma table_info(play_queue)')}:
+        ids += [r[0] for r in con.execute('select videoId from play_queue')]
+    try:
+        answer = json.loads((Path(music.DB).parent / 'last-options.json').read_text(encoding='utf-8'))['answer']
+        ids += [t['videoId'] for key in ('tracks', 'exploration', 'spare') for t in answer.get(key) or []]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return ids
+
+
+def _ordered(con, rows, wanted, refresh_s, complete, report):
+    """The backfill's recordings in order; every refresh_s seconds the tracks wanted(con) names go first, among
+    them ones archived after the start. A wanted() that fails leaves the order as it was.
+
+    What was measured before the start is known from `rows` (the recordings without features then), so a wanted
+    list of thousands costs no database reads; only a track archived since the start is looked up."""
+    by_id = {r[0]: r for r in rows}
+    looked_up = {r[0] for r in con.execute('select videoId from drive_audio')}
+    queued, pending = set(), []
+    rest = iter(rows)
+    asked = None
+    while True:
+        if wanted and (asked is None or time.monotonic() - asked >= refresh_s):
+            asked = time.monotonic()
+            try:
+                ids = [v for v in dict.fromkeys(wanted(con)) if v and v not in queued]
+                new = [v for v in ids if v not in by_id and v not in looked_up][:WANTED_LOOKUPS]
+                if new:
+                    looked_up.update(new)
+                    by_id.update((r[0], r) for r in con.execute(f"""select d.videoId, d.name, d.file_id, d.size,
+                        d.sha256 from drive_audio d where d.videoId in (select value from json_each(?))
+                        and not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?
+                        {complete})""", (json.dumps(new), RECIPE)))
+                # wanted() gives its whole list, most needed first, each time: it replaces the one still waiting
+                pending = [by_id[v] for v in ids if v in by_id][::-1]
+                report['wanted'] = len(pending)
+            except Exception as e:
+                music.log('audio features: wanted tracks unreadable', type(e).__name__)
+        if pending:
+            r = pending.pop()
+            queued.add(r[0])
+            yield r
+            continue
+        r = next(rest, None)
+        while r is not None and r[0] in queued:
+            r = next(rest, None)
+        if r is None:
+            return
+        queued.add(r[0])
+        yield r
+
+
+def backfill(limit=None, workers=4, processes=None, require_panns=True, progress=None, wanted=None,
+             refresh_s=None):
     """Measure the Drive archive's recordings that have no features yet.
 
     Downloads run on `workers` threads; decoding and the CLAP input features on `processes` low-priority CPU
     processes (0: one thread in this process, for tests); the models in this process. Every download is a whole
     recording in RAM, so at most workers*2+processes recordings are downloaded or prepared ahead of the models.
+
+    The order is read once at the start, so every `refresh_s` seconds the backfill also asks `wanted(con)` (default
+    wanted_now) which tracks the player needs now, such as a track just played or just offered, and measures those
+    next: the listener should not wait hours for the track he is hearing (Ars, 2027-01-01: "не чувствую изменений").
     """
     import drive_audio
     from collections import deque
@@ -354,7 +423,9 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
         except Exception as e:  # the read failed, or the CPU processes are gone (counted in the loop below)
             return r[0], e
 
-    todo = iter(rows)
+    wanted = wanted_now if wanted is None else wanted
+    refresh_s = WANTED_REFRESH_S if refresh_s is None else refresh_s
+    todo = _ordered(con, rows, wanted, refresh_s, complete, report)
     downloads = ThreadPoolExecutor(workers)
     ahead = deque(downloads.submit(fetch, r) for r in islice(todo, workers * 2 + processes))
     try:

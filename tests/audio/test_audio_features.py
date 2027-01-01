@@ -164,6 +164,51 @@ class AudioFeatureTests(unittest.TestCase):
         # played (newest first), then the pool, then the rest newest first
         self.assertEqual(seen, [b'02.m4a', b'04.m4a', b'05.m4a', b'00.m4a', b'01.m4a', b'03.m4a'])
 
+    def test_tracks_wanted_during_the_run_are_measured_next(self):
+        # Ars, 2027-01-01: the tracks he played an hour into the run waited at the end of the order.
+        self.archive(6)
+        self.models()
+        calls = []
+
+        def wanted(con):
+            calls.append(1)
+            if len(calls) == 1:
+                return []
+            drive_audio.table(con)
+            con.execute("insert or ignore into drive_audio(videoId,name,file_id,size,sha256,duration,verified_at) "
+                        "values('v99','99.m4a','f99',10,'sha',180,1)")   # archived after the start
+            return ['v05', 'v99', 'v00', 'unknown']
+        seen = []
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+             patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: seen.append(data) or {}), \
+             patch.object(audio_features, 'embed', return_value=fake_row()), redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0, wanted=wanted, refresh_s=0)
+        self.assertEqual(seen, [b'00.m4a', b'05.m4a', b'99.m4a', b'01.m4a', b'02.m4a', b'03.m4a', b'04.m4a'])
+
+    def test_a_failing_wanted_list_leaves_the_order_as_it_was(self):
+        self.archive(3)
+        self.models()
+        seen = []
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+             patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: seen.append(data) or {}), \
+             patch.object(audio_features, 'embed', return_value=fake_row()), patch.object(music, 'log'), \
+             redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0, wanted=lambda con: 1 / 0, refresh_s=0)
+        self.assertEqual(seen, [b'00.m4a', b'01.m4a', b'02.m4a'])
+
+    def test_wanted_now_names_the_latest_plays_the_queue_and_the_offered_options(self):
+        self.con.execute('create table if not exists plays(id integer primary key, videoId text)')
+        self.con.executemany('insert into plays(videoId) values(?)', [('old',), ('new',)])
+        self.con.execute('create table if not exists play_queue(id integer primary key, videoId text)')
+        self.con.execute("insert into play_queue(videoId) values('queued')")
+        self.con.commit()
+        self.assertEqual(audio_features.wanted_now(self.con), ['new', 'old', 'queued'])
+        options = Path(music.DB).parent / 'last-options.json'
+        options.write_text(json.dumps({'at': 1, 'answer': {'tracks': [{'videoId': 'next'}],
+                                                           'exploration': [{'videoId': 'option'}],
+                                                           'spare': [{'videoId': 'spare'}]}}), encoding='utf-8')
+        self.assertEqual(audio_features.wanted_now(self.con), ['new', 'old', 'queued', 'next', 'option', 'spare'])
+
     def test_clap_only_rows_are_measured_again_once_panns_is_there(self):
         self.archive(3)
         audio_features.store(self.con, 'v00', fake_row())
