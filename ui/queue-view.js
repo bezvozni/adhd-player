@@ -415,8 +415,9 @@ export function mount(host){
   function loadStakeRecord(){
     try{
       const s=JSON.parse(globalThis.localStorage?.getItem(STAKE_RECORD_STORE)||'null');
-      const value=v=>Number.isFinite(v)?v:null;
-      return s&&typeof s==='object'&&Number.isFinite(s.at)?{keep:value(s.keep),bet:value(s.bet),at:s.at,track:null,played:null,saved:s.at}:null;
+      const value=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):null;
+      // A time ahead of the clock (the clock was set back) is no session to carry on.
+      return s&&typeof s==='object'&&Number.isFinite(s.at)&&s.at<=Date.now()?{keep:value(s.keep),bet:value(s.bet),at:s.at,track:null,played:null,saved:s.at}:null;
     }catch(e){ return null }
   }
   function saveStakeRecord(kept){
@@ -427,12 +428,15 @@ export function mount(host){
     const now=Date.now();
     if(!view.stakeRecord) view.stakeRecord=loadStakeRecord();
     let kept=view.stakeRecord, changed=false;
-    if(!kept||now-kept.at>STAKE_SESSION_GAP_MS){ kept=view.stakeRecord={keep:null,bet:null,at:now,track:null,played:null,saved:null}; changed=true }
+    if(!kept||now-kept.at>STAKE_SESSION_GAP_MS||now<kept.at){ kept=view.stakeRecord={keep:null,bet:null,at:now,track:null,played:null,saved:null}; changed=true }
     // The session goes on while a track plays: the clock moves or another track is current. A paused page does not
     // keep the record alive.
-    if(current&&(kept.track!==current||kept.played!==played)){ kept.at=now; kept.track=current; kept.played=played }
+    const playing=Boolean(current&&(kept.track!==current||kept.played!==played));
+    if(playing){ kept.at=now; kept.track=current; kept.played=played }
     if(kind) for(const stake of stakes) if(kept[kind]===null||stake>kept[kind]){ kept[kind]=stake; changed=true }
-    if((kept.keep!==null||kept.bet!==null)&&(changed||kept.saved===null||kept.at-kept.saved>=STAKE_RECORD_SAVE_MS)) saveStakeRecord(kept);
+    // Only a window that plays writes, so an idle second window never overwrites the playing one's record; the store
+    // is written when the record changes and at most once a minute otherwise.
+    if(playing&&(kept.keep!==null||kept.bet!==null)&&(changed||kept.saved===null||kept.at-kept.saved>=STAKE_RECORD_SAVE_MS)) saveStakeRecord(kept);
     return kind?kept[kind]:null;
   }
   const keepPercent=track=>Number.isFinite(track?.keep_chance)?Math.round(Math.max(0,Math.min(1,track.keep_chance))*100):null;

@@ -2610,14 +2610,17 @@ async function testTimelineTopIsTheSessionRecord(){
 async function testTimelineRecordOutlivesThePage(){
   const storage=new Map();
   const localStorage={getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
-  const open=async clock=>{
-    const page=gestureHarness('',null,{localStorage}); await page.start();
-    page.run(`var clockNow=${clock}; Date.now=()=>clockNow; var position=10; X.pos=()=>position;
+  // Every page reads one test clock, from its first line on.
+  const clock={now:0};
+  class TestDate extends Date{ static now(){ return clock.now } }
+  const open=async at=>{
+    clock.now=at;
+    const page=gestureHarness('',null,{localStorage,Date:TestDate}); await page.start();
+    page.run(`var position=10; X.pos=()=>position;
       selection={selection_trust:70,selection_depth:3,selection_metrics:{}};`);
     return page;
   };
-  // The pages start on the real clock, so the test's clock runs just after it.
-  const base=Date.now()+60e3;
+  const base=1e12;
   const top=page=>page.dom.get('bet-max').textContent;
   const first=await open(base);
   first.run("cur.keep_chance=.75; q=[{...tracks[1],bet_score:.6,keep_chance:.3}]; render()");
@@ -2628,10 +2631,25 @@ async function testTimelineRecordOutlivesThePage(){
   const later=await open(base+45*60e3);
   later.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
   assert.equal(top(later),'30%','After a longer pause a new page starts a new session');
+  // Forty minutes of steady listening with no new record: the store follows the session, at most once a minute, so a
+  // page opened five minutes after them still carries on.
+  let writes=0; const setItem=localStorage.setItem; localStorage.setItem=(k,v)=>{ if(k==='adhd.stakeRecord') writes++; setItem(k,v) };
+  later.run("cur.keep_chance=.65; render()");
+  for(let second=0;second<40*60;second++) { clock.now+=1e3; later.run(`position=20+${second}/100; updateChartProgress()`) };
+  assert(writes>=40&&writes<=45,'The record is written about once a minute while it plays, not every second: '+writes);
+  localStorage.setItem=setItem;
+  const resumed=await open(base+90*60e3);
+  resumed.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
+  assert.equal(top(resumed),'65%','A page five minutes after long listening keeps the session record');
+  // A stored record out of range (a corrupt store) is held to 0-100 %.
+  storage.set('adhd.stakeRecord',JSON.stringify({keep:1e9,bet:null,at:base+95*60e3}));
+  const clamped=await open(base+96*60e3);
+  clamped.run("cur.keep_chance=.3; render()");
+  assert.equal(top(clamped),'100%');
   // In the list layout (a tall, narrow window) playback still keeps the session alive.
   const listed=await open(base+200*60e3);
   listed.run("cur.keep_chance=.7; q=[{...tracks[1],bet_score:.6,keep_chance:.3}]; render(); chartTimeline=null");
-  for(let minute=0;minute<40;minute++) listed.run(`clockNow+=60e3; position=20+${minute}; updateChartProgress()`);
+  for(let minute=0;minute<40;minute++) { clock.now+=60e3; listed.run(`position=20+${minute}; updateChartProgress()`) };
   listed.run("cur.keep_chance=.3; render()");
   assert.equal(top(listed),'70%','Listening in the list layout is still the same session');
 }
