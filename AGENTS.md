@@ -119,6 +119,14 @@ contributor asks, return its link, and keep the contributor's accounts, history 
   and a new wish gets a new issue with a short concrete title and no M-number. A superseded or cancelled wish keeps
   the reason on its issue, with a link to what replaced it. Then say in a line or two what you captured, with links,
   and what is still active. Answer simple questions directly.
+- **Every wish becomes an issue at once, whoever hears it** (2027-01-01, #562). The owner wants everything they write
+  on the board, also what nobody works on yet. Whoever reads the owner's message captures it in the same turn, before
+  answering or passing it on: a coordinator, a thread busy with another topic, a reviewer. Passing a message to
+  another chat or thread is not capture. Ideas, remarks for later, questions that imply a wish ("do the tests catch
+  this?") and decisions given in passing count; a wish you argue against or cannot do yet is captured too, with the
+  open question and `waiting-for-owner`. When unsure, capture: a duplicate costs less than a lost wish. Every
+  complaint is captured with its local time, and the logs of that minute are checked before anyone answers why
+  (2026-12-31). The reply that captures a wish links its issue.
 - **Keep the active task.** You own capture, order and continuity: keep the issue numbers and links yourself and never
   ask the owner to track them. Work on one change at a time; a new idea goes to the issues and does not displace it.
   Switch only when the owner changes the priority or says stop, or on a real blocker, and first leave the last
