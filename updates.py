@@ -161,7 +161,8 @@ def page_snapshot():
 #              quiet moment (#368), never in the middle of a track and never at a track change.
 #   auto_exe   update ADHDPlayer.exe itself from GitHub Releases (the shell does it, SelfUpdate.cs) when the worker
 #              stamps boundary_at. Since #368 nothing stamps it: the automatic exe swap waits for reported pauses
-#              (stage 4 of #330) and the exe batch (stage 6); the tray's manual exe update still works.
+#              (stage 4 of #330). Without «Агрессивные обновления» the exe downloads a new release quietly and swaps
+#              it in when the listener quits or at the next start (#485).
 # The owner 2026-12-31 (#444): a tray checkbox «Агрессивные обновления».
 #   aggressive every update applies as soon as it is seen, mid-track too: a check every AGGRESSIVE_EVERY seconds, a
 #              page-only change at once whatever auto_web says, a worker change at once with a restart; a restart that
