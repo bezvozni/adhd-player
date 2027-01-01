@@ -37,8 +37,10 @@ QUARANTINE = swap.UPDATE / "quarantine.json"
 UPDATE_NOW = Path("state") / "update-now"
 WORKER_ERR = Path("cache") / "worker.err"
 GO = swap.UPDATE / "helper.go"        # the old worker's pid: the helper that beats is the one it started (U10)
-MARK_WAIT = rules.BUSY_MAX["write"]   # longest wait for another start that recovers or swaps
+MARK_WAIT = 20                        # longest wait for another start that holds the mark: the old worker waits
+                                      # updates.HEARTBEAT_WAIT for this helper, then stays and tries again later
 LOCK_WAIT = 60                        # longest wait for the worker lock once the old or a killed worker has gone
+OTHER_WAIT = 30                       # a child that ended without an error: how long another worker may take to answer
 LOOK_EVERY = 1                        # seconds between two looks at the new worker
 
 
@@ -97,6 +99,16 @@ def _as_new(answer, old_pid, root, sha):
                                 _int(old_pid), "here", sha)
 
 
+def _here(answer, root):
+    """/api/ping's answer comes from a worker of this folder (however the folder is spelled)."""
+    if not isinstance(answer, dict):
+        return False
+    try:
+        return swap._key(answer.get("root") or "") == swap._key(root)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _int(value):
     try:
         return int(value)
@@ -113,8 +125,17 @@ def _traceback_since(root, size):
             lines = err.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return False
-    return any(line.startswith("Traceback (most recent call last)") and
-               not (at > 0 and lines[at - 1].startswith("Exception in thread")) for at, line in enumerate(lines))
+    chained = ("During handling of the above exception", "The above exception was the direct cause")
+    in_thread, before = False, ""
+    for line in lines:
+        if line.startswith("Traceback (most recent call last)"):
+            if before.startswith("Exception in thread") or (in_thread and before.startswith(chained)):
+                in_thread = True   # a thread's traceback, or one chained to it
+            else:
+                return True
+        if line.strip():
+            before = line
+    return False
 
 
 def _err_size(root):
@@ -131,7 +152,8 @@ def _start(host):
 
 def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
     """rules.health until a verdict: ("healthy", ""), ("rollback", reason), or ("other", "") when the child ended
-    without an error: it found another worker of this folder running, or it ended itself (its own restart). err_at:
+    without an error and a worker of this folder answers within OTHER_WAIT: it found another worker running, or it
+    ended itself (its own restart). Ended without an error and nobody answers: ("rollback", "ended"). err_at:
     cache/worker.err's size before the start. Measured on the monotonic clock, so a clock step judges nothing."""
     began, answered = monotonic(), None
     while True:
@@ -141,7 +163,13 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
             host.log(f"restart: the new worker {child.pid} answers with {sha[:12]}")
         code = child.poll()
         if code == 0:
-            return "other", ""
+            end = monotonic() + OTHER_WAIT
+            while True:
+                if _here(host.ping(), root):
+                    return "other", ""
+                if monotonic() >= end:
+                    return "rollback", "ended"   # no crash seen: no quarantine (rules.quarantines)
+                sleep(LOOK_EVERY)
         traceback = answered is None and _traceback_since(root, err_at)
         verdict, reason = rules.health(monotonic(), began, answered, code is not None, traceback, p90)
         if verdict in ("healthy", "rollback"):
@@ -149,7 +177,7 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
         sleep(LOOK_EVERY)
 
 
-def _start_and_wait(host, monotonic, sleep, wait=rules.HEALTH_GIVE_UP):
+def _start_and_wait(root, host, monotonic, sleep, wait=rules.HEALTH_GIVE_UP):
     """Start the worker of what the folder holds now and wait until some worker of this folder answers."""
     child = _start(host)
     if child is None:
@@ -157,10 +185,10 @@ def _start_and_wait(host, monotonic, sleep, wait=rules.HEALTH_GIVE_UP):
         return False
     end = monotonic() + wait
     while monotonic() < end:
-        if host.ping() is not None:
+        if _here(host.ping(), root):
             return True
         if child.poll() is not None:
-            return host.ping() is not None
+            return _here(host.ping(), root)
         sleep(LOOK_EVERY)
     return False
 
@@ -168,14 +196,16 @@ def _start_and_wait(host, monotonic, sleep, wait=rules.HEALTH_GIVE_UP):
 def _lock(host, monotonic, sleep, wait):
     """host.take_lock(), tried until `wait` seconds are over: a worker killed a moment ago lets its lock go only after a
     while on Windows. Returns the release callable, None while a worker still holds it, or False when the lock cannot be
-    taken at all (host.take_lock raised OSError)."""
+    taken at all (host.take_lock raised OSError until `wait` was over: a scanner may hold the file for a moment)."""
     end = monotonic() + wait
     while True:
         try:
             release = host.take_lock()
         except OSError as error:
-            host.log(f"restart: the worker lock cannot be taken: {error}")
-            return False
+            if monotonic() >= end:
+                host.log(f"restart: the worker lock cannot be taken: {error}")
+                return False
+            release = None
         if release is not None or monotonic() >= end:
             return release
         sleep(0.25)
@@ -240,9 +270,9 @@ def run(root, old_pid, folder, host, clock=time.time, sleep=time.sleep, monotoni
         release = _lock(host, monotonic, sleep, LOCK_WAIT)
         if not release:
             host.log("restart: the worker lock is not free; nothing was written")
-            if host.ping() is None:   # the old worker is gone: someone must play
+            if not _here(host.ping(), root):   # the old worker is gone: someone must play
                 mark.release()
-                return dict(out, result="not_written", started=_start_and_wait(host, monotonic, sleep))
+                return dict(out, result="not_written", started=_start_and_wait(root, host, monotonic, sleep))
             return dict(out, result="busy")
         written = None
         try:
@@ -267,7 +297,7 @@ def run(root, old_pid, folder, host, clock=time.time, sleep=time.sleep, monotoni
         if not settled:   # the worker's own recovery must not wait for this helper's heartbeat
             mark.release()
         if written is None:
-            return dict(out, result="not_written", started=_start_and_wait(host, monotonic, sleep))
+            return dict(out, result="not_written", started=_start_and_wait(root, host, monotonic, sleep))
         err_at = _err_size(root)   # only what the new worker writes counts
         child = _start(host)
         if child is None:   # no process: no evidence against the commit, so no quarantine
@@ -292,30 +322,34 @@ def run(root, old_pid, folder, host, clock=time.time, sleep=time.sleep, monotoni
         release = _lock(host, monotonic, sleep, LOCK_WAIT)
         if not release:
             host.log("restart: the worker lock is not free; the previous version was not put back")
-            if host.ping() is not None:
+            if _here(host.ping(), root):
                 return dict(out, result="restore_failed", reason=reason)
             mark.release()
-            return dict(out, result="restore_failed", reason=reason, started=_start_and_wait(host, monotonic, sleep))
+            return dict(out, result="restore_failed", reason=reason,
+                        started=_start_and_wait(root, host, monotonic, sleep))
         failed = False
         try:
-            swap.restore(root, written["backup"])
-        except (OSError, swap.SwapError) as error:
-            host.log(f"restart: the restore failed: {error}")
-            failed = True
-            _settle(root, host)
-        if not failed:
-            try:   # the previous version's packages: the step above installed the new commit's
-                host.packages()
-            except Exception as error:
-                host.log(f"restart: packages step failed: {type(error).__name__}: {error}")
-        settled = not swap._pending(root)
-        release()
+            try:
+                swap.restore(root, written["backup"])
+            except (OSError, swap.SwapError) as error:
+                host.log(f"restart: the restore failed: {error}")
+                failed = True
+                _settle(root, host)
+            if not failed:
+                try:   # the previous version's packages: the step above installed the new commit's
+                    host.packages()
+                except Exception as error:
+                    host.log(f"restart: packages step failed: {type(error).__name__}: {error}")
+            settled = not swap._pending(root)
+        finally:
+            release()
         if not settled:
             mark.release()
         if failed:   # silence is worse than one more try: a start that failed once may still come up
-            return dict(out, result="restore_failed", reason=reason, started=_start_and_wait(host, monotonic, sleep))
+            return dict(out, result="restore_failed", reason=reason,
+                        started=_start_and_wait(root, host, monotonic, sleep))
         host.log(f"restart: put back the previous version ({reason})")
-        return dict(out, result="rolled_back", reason=reason, started=_start_and_wait(host, monotonic, sleep))
+        return dict(out, result="rolled_back", reason=reason, started=_start_and_wait(root, host, monotonic, sleep))
     finally:
         try:
             os.remove(root / GO)   # a worker that still waits for this helper runs on (U10)

@@ -1178,7 +1178,7 @@ def _stop_worker(child, log):
 
 def _restart_staged(pid, stage, root, log):
     sys.path.insert(0, str(root))
-    from updater import helper
+    from updater import helper   # a failed import raises before the old worker is told to go, so it stays (U10)
     host = helper.Host(old_gone=lambda: _wait_old(pid, root, log), take_lock=lambda: _take_lock(root, log),
                        packages=lambda: sync_packages(root=root, log=log), start=lambda: _spawn_worker(root, log),
                        ping=_ping, stop=lambda child: _stop_worker(child, log), log=log)
