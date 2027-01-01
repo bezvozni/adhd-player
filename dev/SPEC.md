@@ -442,7 +442,18 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   queue holds 8 and drops the rest; before #518 the walk's hundred cold recordings came first, and only 16 of 411
   kept tracks were in the disk cache. Being first, kept tracks take the first place that frees up in each answer
   (`test_kept_tracks_return.py`; `test_next_availability.py`). Known vocals do not change which kept tracks are
-  fetched.
+  fetched. The `COLD_PREFETCH` places go by the session's sound (#528), chosen from the whole archive, not only from
+  what the walk names: among the walkable uncached recordings with a measured sound (at most `SOUND_ARCHIVE_POOL`,
+  5000, a sample that changes with the current track; not the session's own plays, the current track or a kept track
+  asked already), those whose pull is above `SOUND_ASK_MIN` and that pass the title rules and can be fetched (the
+  first `SOUND_ASK_LOOK`, 24, checked like the kept asks) come first, most alike first, leaving `SOUND_USUAL_ASKS` (2) places to the walk's usual asks (the first two cold ones of each chunk)
+  of unknown or neutral sound, so Drive keeps bringing new sounds; the usual asks that sound like what was left quickly
+  go last. Each play weighs by its reward taken from the session's recency-weighted mean while that mean is below 0,
+  so while every play is a skip the one held longer still pulls and equal skips move nothing, while kept tracks keep
+  their full pull, and a lone skip fetches what sounds least like it (`retention.sound_pull`). The vectors of the whole measured archive are read into memory by a background thread
+  (`retention.sound_archive`: keyed chunks of 500 on its own read-only connection, again every 6 hours as the
+  backfill adds, while `sound_known` brings the walk's new ids sooner; half precision, about 1.3 KB a track in memory); without a session, a measured sound or a readable record the
+  asks are the walk's, as before (`test_sound_selection.py`).
 - An exploration answer also carries `spare`: up to eight next best options after its own (`SPARE_OPTIONS`), none of
   them offered already. The page keeps them, with the options of earlier answers that never played, and takes one
   only once every option of the last answer has played, so a burst of quick skips never waits 8-25 s for a busy

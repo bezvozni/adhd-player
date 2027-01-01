@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import audio_features
+import drive_audio
 import music
 import player
 import retention
@@ -122,6 +123,14 @@ class SoundPickTests(unittest.TestCase):
         retention._sound_reference_memo.clear()
         self.addCleanup(retention._sound_reference_memo.clear)
         self.enterContext(patch.object(retention, 'SOUND_ASYNC', False))   # read at once; one test below waits instead
+        self.on_drive(*sounds, *(f'freshTrack{i}' for i in range(10)))
+
+    def on_drive(self, *ids, size=4_000_000):
+        drive_audio.table(self.con)
+        for vid in ids:
+            self.con.execute('insert or replace into drive_audio values(?,?,?,?,?,?,?)',
+                             (vid, 'file-' + vid, vid + '.webm', size, 'ab' * 32, 200.0, 1.0))
+        self.con.commit()
 
     def play(self, vid, reward, minutes_ago):
         at = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(time.time() - 60 * minutes_ago))
@@ -165,6 +174,135 @@ class SoundPickTests(unittest.TestCase):
         near = player._sound_near(self.con, options, 'curTrack001')
         self.assertGreater(near['likeSkip001']['skipTrack01'], near['likeKept001']['skipTrack01'])
         self.assertIn('otherSound1', near['likeKept001'])
+
+    def drive_asks(self):
+        """The recordings asked from Drive by one answer while Drive is the only store and almost nothing is cached."""
+        import play_queue
+        ready = ['likeKept001', 'likeSkip001', 'otherSound1', *(f'freshTrack{i}' for i in range(10)), 'cachedTrak1']
+        for vid in ready:
+            self.con.execute("insert or replace into local_audio(videoId,state,title,artists,updated) "
+                             "values(?,'ready',?,?,1)", (vid, vid, 'Artist ' + vid))
+        self.con.commit()
+        profile = {'selection_trust': 30, 'selection_depth': 1, 'selection_metrics': {}}
+        real = player.local_audio.availability
+        with patch.object(play_queue, 'trust_profile', return_value=profile), \
+             patch.object(player.local_audio, 'ready_tracks', side_effect=lambda c, tracks: tracks), \
+             patch.object(player.local_audio, 'availability',
+                          side_effect=lambda con: {**real(con), 'cloud_primary': True, 'cloud': {'cachedTrak1'}}), \
+             patch.object(player.local_audio, 'prefetch') as prefetch:
+            player.next_tracks(current='curTrack001', view=True, explore=True)
+        return [vid for call in prefetch.call_args_list for vid in call.args[1]]
+
+    def test_drive_is_asked_first_for_what_sounds_like_the_held_tracks(self):
+        # #528: while Drive is the only store only cached recordings are offered, so the session's sound reached the
+        # options only if the walk happened to fetch alike tracks. Now the sound decides what is fetched.
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        asked = self.drive_asks()
+        self.assertEqual(asked[0], 'likeKept001', 'the track that sounds like the held one is fetched first')
+        self.assertNotEqual(asked[1], 'likeSkip001')
+
+    def sound_first(self, cold, walkable, cached=()):
+        rows = [(vid, vid, 'Artist ' + vid) for vid in dict.fromkeys([*cold, *walkable])]
+        return player._sound_first(self.con, cold, rows, set(cached), 'curTrack001')
+
+    def test_the_order_of_drive_asks(self):
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        self.assertEqual(self.sound_first(['likeSkip001', 'freshTrack1'], ['likeKept001', 'freshTrack2']),
+                         ['likeKept001', 'freshTrack1', 'likeSkip001'],
+                         'alike to the held track from the whole archive first, the usual asks next, '
+                         'alike to the skip last')
+        self.assertEqual(self.sound_first(['freshTrack1'], ['likeKept001'], cached={'likeKept001'}), ['freshTrack1'],
+                         'a cached recording is not asked')
+
+    def test_equal_skips_leave_the_walks_order(self):
+        # Review of #528: equal rewards minus their mean are 1e-16, not 0, and that rounding decided the order.
+        for minutes, vid in ((5, 'keptTrack01'), (3, 'skipTrack01'), (1, 'otherSound2')):
+            self.play(vid, -0.8, minutes)
+        self.assertEqual(self.sound_first(['freshTrack1', 'likeSkip001', 'likeKept001'], ['otherSound1']),
+                         ['freshTrack1', 'likeSkip001', 'likeKept001'])
+
+    def test_the_walks_usual_asks_keep_two_places(self):
+        rng = np.random.default_rng(3)
+        alike = [f'alikeKept{i:02d}' for i in range(10)]
+        for vid in alike:
+            self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
+                             (vid, retention.SOUND_RECIPE, blob(vec(0) + 0.05 * rng.random(DIM))))
+        self.on_drive(*alike)
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        asked = self.sound_first(['freshTrack1', 'freshTrack2', 'freshTrack3'], alike)[:player.COLD_PREFETCH]
+        self.assertEqual(asked[:4], [vid for vid in asked if vid.startswith('alike')][:4])
+        self.assertEqual(asked[4:], ['freshTrack1', 'freshTrack2'], 'so Drive keeps bringing new sounds too')
+
+    def test_a_lone_skip_fetches_what_sounds_least_like_it(self):
+        self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
+                         ('unlikeSkip1', retention.SOUND_RECIPE, blob(vec(0, 2, 3, 4, 5, 6, 7))))
+        self.on_drive('unlikeSkip1')
+        self.play('skipTrack01', -0.8, 1)
+        asked = self.sound_first(['freshTrack1'], ['likeSkip001', 'unlikeSkip1'])
+        self.assertEqual(asked[0], 'unlikeSkip1', 'one skip already steers')
+        self.assertNotIn('likeSkip001', asked)
+
+    def test_kept_tracks_keep_pulling_when_the_session_goes_well(self):
+        # Review of #528: centred on their mean, two kept plays pulled nothing at all.
+        self.play('otherSound2', 1.0, 3)
+        self.play('keptTrack01', 1.0, 1)
+        self.assertEqual(self.sound_first(['freshTrack1'], ['likeKept001'])[0], 'likeKept001')
+
+    def test_only_fetchable_tracks_that_may_play_are_asked_by_sound(self):
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        self.con.execute("delete from drive_audio where videoId='likeKept001'")   # not registered: never downloads
+        self.con.commit()
+        self.assertNotIn('likeKept001', self.sound_first(['freshTrack1'], ['likeKept001']))
+        self.on_drive('likeKept001', size=drive_audio.MAX_TRACK_BYTES + 1)         # a long mix
+        self.assertNotIn('likeKept001', self.sound_first(['freshTrack1'], ['likeKept001']))
+        self.on_drive('likeKept001')
+        with patch.object(music, 'title_rules_fail', side_effect=lambda title, artists: title == 'likeKept001'):
+            self.assertNotIn('likeKept001', self.sound_first(['freshTrack1'], ['likeKept001']), 'title rules hold')
+        rows = [(vid, vid, 'Artist ' + vid) for vid in ('freshTrack1', 'likeKept001')]
+        self.assertNotIn('likeKept001', player._sound_first(self.con, ['freshTrack1'], rows, set(), 'likeKept001'),
+                         'nor the current track')
+        self.assertNotIn('likeKept001', player._sound_first(self.con, ['freshTrack1'], rows, set(), 'cur',
+                                                            exclude={'likeKept001'}), 'nor one asked already')
+        self.assertEqual(self.sound_first(['freshTrack1'], ['keptTrack01', 'likeKept001'])[0], 'likeKept001',
+                         "nor the session's own plays")
+
+    def test_the_sound_weighs_a_sample_of_a_large_archive(self):
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        with patch.object(player, 'SOUND_ARCHIVE_POOL', 1), \
+             patch.object(retention, 'sound_pull', wraps=retention.sound_pull) as pull:
+            self.sound_first(['freshTrack1'], ['likeKept001', 'likeSkip001', 'otherSound1'])
+        self.assertEqual(len(pull.call_args.args[2]), 1)
+
+    def test_the_live_worker_reads_the_archive_in_the_background(self):
+        with patch.object(retention, 'SOUND_ASYNC', True), patch.dict(retention._sound, clear=True), \
+             patch.object(retention, 'SOUND_ARCHIVE_CHUNK', 7), patch.object(retention, 'SOUND_ARCHIVE_PAUSE_S', 0):
+            retention.sound_archive(self.con)
+            known = retention._sound[retention._database(self.con)]
+            deadline = time.time() + 30
+            while known.get('archive_thread') is not None and time.time() < deadline:
+                time.sleep(.02)
+            archive = retention.sound_archive(self.con)
+            self.assertIsNone(known.get('archive_thread'), 'read once: not again before SOUND_ARCHIVE_S')
+        self.assertEqual(len(archive), 126, 'every measured track, read in chunks')
+        self.assertIn('likeKept001', archive)
+
+    def test_a_longer_hold_pulls_drive_toward_its_sound(self):
+        # Every second counts: two skips, the one held longer (a higher reward) decides what is fetched first.
+        self.play('keptTrack01', -0.7, 3)   # left after a few seconds
+        self.play('skipTrack01', -0.2, 1)   # held longer, still skipped
+        self.assertEqual(self.drive_asks()[0], 'likeSkip001')
+
+    def test_without_a_session_drive_is_asked_in_the_walks_order(self):
+        without = self.drive_asks()
+        with patch.object(retention, 'sound_known', side_effect=RuntimeError('broken')):
+            self.play('keptTrack01', 1.0, 1)
+            broken = self.drive_asks()
+        self.assertEqual(broken, without, 'an unreadable sound record changes nothing')
 
     def test_a_broken_sound_record_gives_options_without_likeness(self):
         with patch.object(retention, 'sound_known', side_effect=RuntimeError('broken')):
