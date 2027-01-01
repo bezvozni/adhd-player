@@ -82,6 +82,17 @@ class HeldSkipKey(unittest.TestCase):
         self.poll("shown")
         self.assertEqual(self.answer(self.post({"cmd": "skimstop"}))["shown"], True)
 
+    def test_a_poll_without_skim_withdraws_the_claim(self):
+        """Review of #545: a page swapped in place keeps its id; a build that cannot skim must get a pause again."""
+        self.poll("shown")
+        self.poll()
+        self.assertEqual(self.answer(self.post({"cmd": "skimstart"}))["to"], "pausetoggle")
+
+    def test_the_claims_of_pages_gone_for_good_go(self):
+        page_bus._skims["gone"] = True                 # a page that timed out instead of saying goodbye
+        self.poll("shown")
+        self.assertEqual(set(page_bus._skims), {"p1"})
+
     def test_another_skim_value_is_no_claim_to_skim(self):
         for value in ("", "yes", "1"):
             page_bus._skims.clear()

@@ -47,6 +47,7 @@ import hashlib
 import http.client
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -432,7 +433,7 @@ class Keys:
         if elapsed >= ASSIGN_AFTER_MS and not any(self.misses.get(vk) for vk in (self.vol, self.skip)):
             # Not while the keyboard shows a player key up: on the next tick it is held again, or forgotten (which
             # ends the countdown), so keys let go unheard in the countdown's last tick start no reassign.
-            self._start_assign(now)
+            self._start_assign()
         elif elapsed >= SHOW_AFTER_MS:
             self._countdown(elapsed)
 
@@ -491,6 +492,8 @@ class Keys:
         if not isinstance(outcome, dict) or (outcome.get("error") and not outcome.get("ok")):
             return
         if "to" not in outcome:
+            if self.holding or self.assigning:
+                return                                # both keys are down by now: no pause while peeking or assigning
             self.send({"cmd": "pausetoggle"}, reply=self._reply("pausetoggle"))
             self.paused_instead = self.skip_held      # still held: its release sends no skimstop
         elif outcome.get("to") != "pausetoggle" and outcome.get("shown") is not False:
@@ -502,7 +505,11 @@ class Keys:
             self.said_until = now + SAID_MS
 
     def _end_skip_hold(self, now):
-        """The held skip key's press ends (a release, a release that never came, a reassign): skimstop, with when."""
+        """The held skip key's press ends (a release, a release that never came, the volume key going down):
+        skimstop, with when. A skip key forgotten over an administrator window whose press the helper's repeat then
+        brings back (_resume) stays stopped: its skim ended with the forget, and its real release sends nothing more.
+        Accepted: it needs an administrator window to come to the front in the half second before the helper's first
+        repeat, and the listener holds the key again to skim on (review of #545)."""
         self.skip_held = False
         if not self.paused_instead:
             self.send({"cmd": "skimstop", "at": self._wall_at(now)}, reply=self._reply("skimstop"))
@@ -658,13 +665,10 @@ class Keys:
         self._hide()
         self.unpeek()
 
-    def _start_assign(self, now):
-        # The skip key's release while the prompt shows returns early in _release (assigning), before the held-skip
-        # branch, so a hold still going ends here, with its skimstop (#545): else the next skip tap would only end
-        # it, and the answer to a volume tap would not show.
+    def _start_assign(self):
+        # No held skip key can still be skimming here: the volume key going down ended it (key_down, #545), and a
+        # reassign needs both keys.
         self.holding = False
-        if self.skip_held:
-            self._end_skip_hold(now)
         self.assigning, self.assigned = True, []
         self.tap.clear()
         self._show("Нажми новую клавишу громкости (Esc — отмена)", 1)
@@ -713,16 +717,35 @@ def post(body, url=PLAYER, timeout=ANSWER_S):
     return answer if isinstance(answer, dict) else {}
 
 
+IN_ORDER = ("skimstart", "skimstop")   # the held skip key's commands: one after the other, never overtaking (#545)
+
+
 class Sender:
     """Keys.send: a command to the worker, so that a slow worker never holds up the keys; reply(outcome) runs on the
-    sending thread. Every command (a tap, a skip, a pause) goes out on a thread of its own. A hold's commands,
-    which went out in order from one thread, went with the hold (#443)."""
+    sending thread. Every command (a tap, a skip, a pause) goes out on a thread of its own. A hold's volume commands,
+    which went out in order from one thread, went with the hold (#443).
+
+    The held skip key's skimstart and skimstop (IN_ORDER) go out from one thread, each after the one before it was
+    answered: on threads of their own a skimstop could overtake its skimstart in a busy worker, and the page would
+    start a skim that nothing stops (review of #545)."""
 
     def __init__(self, deliver=None):
         self.deliver = deliver or post
+        self.ordered = queue.Queue()
+        self.orderly = None                 # the thread that sends IN_ORDER, started with the first of them
 
     def __call__(self, body, reply=None):
+        if body.get("cmd") in IN_ORDER:
+            self.ordered.put((body, reply))
+            if self.orderly is None:
+                self.orderly = threading.Thread(target=self._in_order, daemon=True)
+                self.orderly.start()
+            return
         threading.Thread(target=self._send, args=(body, reply), daemon=True).start()
+
+    def _in_order(self):
+        while True:
+            self._send(*self.ordered.get())
 
     def _send(self, body, reply):
         try:

@@ -365,8 +365,8 @@ def get_cmd(h, qs):
     if sounds:
         page_bus.sounding(pid)
     skim = (qs.get("skim") or [""])[0]
-    if skim in ("shown", "hidden"):     # the page can skim, and whether its window shows (#544, #545)
-        page_bus.skim_view(pid, skim == "shown")
+    # The page can skim, and whether its window shows (#544, #545); a poll without it withdraws the claim.
+    page_bus.skim_view(pid, skim == "shown" if skim in ("shown", "hidden") else None)
     command = page_bus.poll_command(pid, sounds=sounds)
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
     return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})

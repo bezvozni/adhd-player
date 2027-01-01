@@ -167,9 +167,16 @@ def send(command, extra=None):
 
 
 def skim_view(pid, shown):
-    """Page `pid` can skim, and its window shows (`shown`) or not, as its poll says (#545)."""
+    """Page `pid` can skim, and its window shows (`shown`) or not, as its poll says (#545). shown None: its poll
+    does not say so, and a claim it made before goes (a page swapped in place keeps its id, and a build that cannot
+    skim would else get skimstart, which it ignores, instead of a pause). Pages gone for good go too."""
     with _lock:
-        _skims[pid] = bool(shown)
+        if shown is None:
+            _skims.pop(pid, None)
+        else:
+            _skims[pid] = bool(shown)
+        for gone in [p for p in _skims if p != pid and p not in _seen]:
+            del _skims[gone]
 
 
 def send_held(command, extra=None):

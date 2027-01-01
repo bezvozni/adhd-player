@@ -674,6 +674,16 @@ class SkimHold(unittest.TestCase):
         r.run(K.SAID_MS)
         self.assertIsNone(r.shown[-1])
 
+    def test_an_older_workers_late_answer_pauses_nothing_once_both_keys_are_down(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(P)
+        r.run(630)
+        r.down(Q)                                      # both keys: peek at the window, or reassign
+        r.answer_now({"ok": True}, "skimstart")
+        r.run(30)
+        self.assertEqual(r.sent, ["skimstart", "skimstop"])
+        self.assertNotIn(K.PAUSED, r.shown)
+
     def test_no_worker_or_no_page_pauses_nothing_and_shows_nothing(self):
         for answer in (K.REFUSED, None, {"error": K.NO_PAGE}):
             r = self.rig(answer)
@@ -1755,6 +1765,22 @@ class Sending(unittest.TestCase):
         send({"cmd": "volup"}, reply=lambda outcome: answered.set())
         self.assertTrue(answered.wait(5))
         self.assertEqual(self.arrived, [slow, {"cmd": "volup"}])
+
+    def test_skimstop_never_overtakes_its_skimstart(self):
+        """Review of #545: skimstart and skimstop go out from one thread, the second after the first was answered,
+        so a busy worker cannot hand the page a skimstop before the skimstart it ends. A tap still goes at once."""
+        start, stop = {"cmd": "skimstart", "at": 1}, {"cmd": "skimstop", "at": 2}
+        send, stopped, tapped = K.Sender(self.worker(slow=start)), threading.Event(), threading.Event()
+        send(start)
+        self.assertTrue(self.started.wait(5))
+        send(stop, reply=lambda outcome: stopped.set())
+        send({"cmd": "altx", "at": 3}, reply=lambda outcome: tapped.set())
+        self.assertTrue(tapped.wait(5))
+        self.assertFalse(stopped.wait(0.3), "skimstop went out before skimstart was answered")
+        self.assertEqual(self.arrived, [start, {"cmd": "altx", "at": 3}])
+        self.go.set()
+        self.assertTrue(stopped.wait(5))
+        self.assertEqual(self.arrived, [start, {"cmd": "altx", "at": 3}, stop])
 
     def test_the_keys_send_through_post_by_default(self):
         self.assertIs(K.Sender().deliver, K.post)
