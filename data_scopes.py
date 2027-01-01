@@ -44,7 +44,8 @@ PRIVATE = frozenset({
 # drive_audio maps each archived recording to its Drive file. forget-private keeps it: without it the recordings
 # stay on Drive unreachable, and the archive would upload them again.
 LOCAL = frozenset({'search_cache', 'q', 'q_pl', 'fq', 'st_q', 'feed_state', 'source_stats', 'unplayable',
-                   'drive_audio', 'audio_storage', 'audio_retention'})
+                   'drive_audio', 'audio_storage', 'audio_retention',
+                   'snippet'})   # snippets.py keeps it in its own file beside the database (#543)
 # No current code creates these; older databases may still hold them, so they keep their scope.
 LEGACY = frozenset({'motif_skip', 'volume_burst', 'feedback'})
 

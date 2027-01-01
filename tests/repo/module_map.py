@@ -120,6 +120,7 @@ HOME = {
     "ffmpeg_tool.py": "audio_files",
     "local_audio.py": "audio_files",
     "recommendation_archive.py": "audio_files",
+    "snippets.py": "audio_files",   # a few seconds of every archived recording (#543)
     # data
     "catalog.py": "data",
     "data_scopes.py": "data",
