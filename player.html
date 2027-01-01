@@ -1672,9 +1672,10 @@ function handOff(kind){
 // WIND_JUMP_S, whichever is more, and plays WIND_PLAY_MS at its own speed, so the listener hears what is still to come
 // in it; then the next wind. The winds tell how the next track is coming: a wind peaks at WIND_RATE_LOW while nothing
 // of it has come and at WIND_RATE once it is ready (nextComing). The skip waits for nothing: the next track starts as
-// before and the track left stops the moment it sounds (switchOver), so with a held next track only the start of the
-// first wind is heard. It never winds or jumps within WIND_KEEP_S of its end, and only lowers the track left.
-const WIND_MS=500, WIND_PLAY_MS=1500, WIND_RATE_LOW=1.6, WIND_RATE=3.5, WIND_DIP=0.6, WIND_STEP_MS=40,
+// before and the track left stops the moment it sounds (switchOver); a held next track takes 0.3-0.5 s to sound in the
+// window (#452), so an ordinary skip is heard as one short wind. It never winds or jumps within WIND_KEEP_S of its
+// end, and only lowers the track left: half its gain, since a raised pitch sounds louder.
+const WIND_MS=500, WIND_PLAY_MS=1500, WIND_RATE_LOW=1.6, WIND_RATE=3.5, WIND_DIP=0.5, WIND_STEP_MS=40,
   WIND_KEEP_S=3, WIND_JUMP_S=8;
 let wind=null;
 // How far the next track has come, 0-1: held, or what its element has of it; nothing named yet is 0.
@@ -1793,7 +1794,7 @@ async function play(){
   }
   picked.add(queueKey(cur)); notePlayed(cur);
   // A replay of the track left restarts its own file, so that track stops here.
-  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
+  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); unwind(); openSilence(h.kind) }
   nameSilence();
   if(!handoff) showTrack();   // the track left by a skip stays on show until this one sounds (switchOver)
   started=false; started_=false;

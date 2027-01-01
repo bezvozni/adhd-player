@@ -4116,9 +4116,9 @@ async function testTracksPlayFromMemory(){
   assert.equal(wf.run('lb.preservesPitch'),false,'Its pitch goes with its speed');
   wf.tick(250);
   assert.ok(Math.abs(wf.run('lb.playbackRate')-3.5)<0.2,'Mid-wind it runs at 3.5x: the next track is held, so the wind is at its fastest');
-  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.6)<0.05,'at 0.6 of the gain');
+  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.5)<0.05,'at half the gain');
   wf.run('applyGain(-6)');
-  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.6)<0.05,'A new gain keeps the wind lower');
+  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.5)<0.05,'A new gain keeps the wind lower');
   wf.tick(280);
   assert.deepEqual(JSON.parse(wf.run('JSON.stringify([lb.currentTime,lb.playbackRate,lb.volume===gainLinear()])')),[40,1,true],
     'After the wind it jumps a quarter of what is left ahead and plays as it is');
@@ -4135,12 +4135,27 @@ async function testTracksPlayFromMemory(){
   wu.run(`var ua2=X.audio; B.local.files.get('b').play=${silent}`);
   wu.run("altx({cmd:'altx'})"); wu.tick(120);
   assert.ok(wu.run('ua2.playbackRate')>1,'It winds');
-  assert.equal(wu.run('ua2.currentTime'),0,'A streamed track left does not jump: that would ask the network');
   wu.run('restoreAltx()'); await settle();
   assert.deepEqual(JSON.parse(wu.run('JSON.stringify([cur.videoId,ua2.paused,ua2.playbackRate,ua2.preservesPitch,ua2.volume===gainLinear(),wind])')),
     ['a',false,1,true,true,null],'An undo brings it back as it was');
   wu.tick(3000);
   assert.equal(wu.run('ua2.playbackRate'),1,'and no wind comes later');
+  // A streamed track left winds but never jumps: a seek would ask the network the next track needs.
+  const wst=ending();
+  await wst.run('play()'); await drain(); await wst.answer('b'); await wst.answer('c');
+  wst.run(`var sa3=X.audio; B.local.files.get('b').play=${silent}`);
+  assert.equal(wst.run('!!sa3.held'),false);
+  wst.run("altx({cmd:'altx'})"); wst.tick(2200);
+  assert.deepEqual(JSON.parse(wst.run('JSON.stringify([handoff?.audio===sa3,sa3.currentTime])')),[true,0],'A streamed track left does not jump');
+  // An emergency pause, or the track left running out, ends the wind at once.
+  wst.run('emergencyPause()');
+  assert.deepEqual(JSON.parse(wst.run('JSON.stringify([sa3.playbackRate,sa3.preservesPitch,wind])')),[1,true,null],'A pause puts it back at once');
+  const wo=ending();
+  await wo.run('play()'); await drain(); await wo.answer('b'); await wo.answer('c');
+  wo.run(`var oa=X.audio; B.local.files.get('b').play=${silent}`);
+  wo.run("altx({cmd:'altx'})"); wo.tick(250);
+  wo.run('oa.paused=true; oa.listeners.pause()');
+  assert.deepEqual(JSON.parse(wo.run('JSON.stringify([!!handoff,oa.playbackRate,oa.preservesPitch,wind])')),[false,1,true,null],'A track left that stops is itself again at once');
   // An end started early (#452) does not wind; a wind tells how far the next track has come; none near the end.
   const we=ending();
   await we.run('play()'); await drain(); await we.answer('b'); await we.answer('c');
