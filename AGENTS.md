@@ -468,6 +468,7 @@ Read the listed files before you change an area. A rule with a date is the owner
   pick never asks the network, and a broken vocal record never stops it.
   The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
   `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
+  The timeline is a bar chart of fixed height whose top is always the tallest visible bar (the owner, 2027-01-01, #483).
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
   is `source_only` (2026-12-13); `MUSIC_SELECTION_MODE=full` brings back the other signals, and only the owner
   changes this. H1: a track shown in the queue will play. Measure real audio first, and judge variants on the offline
