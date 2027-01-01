@@ -358,11 +358,15 @@ def get_track_media(h, qs):
 def get_cmd(h, qs):
     """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
     that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108), and the
-    page takes the keys from a page that holds them only by polling (#521)."""
+    page takes the keys from a page that holds them only by polling (#521). `skim=shown` or `skim=hidden`: the page
+    can skim through tracks, and its window shows or not (#545, page_bus.send_held)."""
     pid = (qs.get("pid") or ["?"])[0]
     sounds = (qs.get("playing") or [""])[0] == "1"
     if sounds:
         page_bus.sounding(pid)
+    skim = (qs.get("skim") or [""])[0]
+    if skim in ("shown", "hidden"):     # the page can skim, and whether its window shows (#544, #545)
+        page_bus.skim_view(pid, skim == "shown")
     command = page_bus.poll_command(pid, sounds=sounds)
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
     return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})
@@ -483,7 +487,8 @@ def post_event(h, body):
 
 def post_cmd(h, body):
     """A command from the keys. The volume commands go to the volume owner, whose answer says "volume": "owner" and
-    what it did; every other command goes to the active page. Each one keeps a worker update from its quiet moment
+    what it did; the held skip key's skimstart and skimstop go to a page that can skim, or as a pause (#545); every
+    other command goes to the active page. Each one keeps a worker update from its quiet moment
     for a few seconds (updates.quiet)."""
     page_bus.key_command()
     owner = volume_owner.running()
@@ -500,6 +505,13 @@ def post_cmd(h, body):
     at = body.get("at")
     if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at):
         stamps["at"] = int(at)
+    if body.get("cmd") in page_bus.HELD:
+        # The held skip key (#545): the answer says what went to the page, so the keys' corner label can say when
+        # the hold paused, and a keys process finds that this worker knows skimstart.
+        held = page_bus.send_held(body["cmd"], stamps)
+        if held is None:
+            return h._send(409, '{"error":"no player page open"}')
+        return h._json({"ok": True, "to": held[0], "shown": held[1]})
     if not page_bus.send(body.get("cmd"), stamps):
         return h._send(409, '{"error":"no player page open"}')
 
