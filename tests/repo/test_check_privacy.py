@@ -59,6 +59,17 @@ class Findings(unittest.TestCase):
             self.assertEqual(kinds(text), [], text)
 
 
+class HeaderPath(unittest.TestCase):
+    def test_header_names_are_read_as_git_writes_them(self):
+        # Issue #251: quoted, octal-escaped (core.quotePath=true) and tab-terminated names.
+        self.assertEqual(check_privacy.header_path("b/notes.md"), "notes.md")
+        self.assertEqual(check_privacy.header_path("b/my notes.md\t"), "my notes.md")
+        self.assertEqual(check_privacy.header_path('"b/say \\"hi\\".md"\t'), 'say "hi".md')
+        self.assertEqual(check_privacy.header_path('"b/\\321\\217.md"'), "\u044f.md")
+        self.assertEqual(check_privacy.header_path('"b/a\\\\b\\tc.md"'), "a\\b\tc.md")
+        self.assertIsNone(check_privacy.header_path("/dev/null"))
+
+
 class AgainstARepository(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -112,6 +123,27 @@ class AgainstARepository(unittest.TestCase):
             "::error file=readme.md,line=3::user-profile path in an added line",
             "::error file=start.md,line=2::personal email in an added line",
         ])
+
+    def test_line_breaks_git_does_not_count_do_not_hide_the_rest_of_the_line(self):
+        # Issue #251: git counts lines by "\n" only, but str.splitlines() also breaks on a form feed,
+        # a lone CR and U+2028, so the text after one was read as a new row without its "+" and skipped.
+        self.commit("breaks.md", f"page\fmail {PERSONAL}\nold\rrun from {WIN_PATH}\nsep\u2028see {CHAT}\n",
+                    NOREPLY)
+        self.assertEqual(self.run_check(), [
+            "::error file=breaks.md,line=1::personal email in an added line",
+            "::error file=breaks.md,line=2::user-profile path in an added line",
+            "::error file=breaks.md,line=3::private chat link in an added line",
+        ])
+
+    def test_file_whose_name_git_quotes_is_checked(self):
+        # Issue #251: git quotes a non-ASCII name in the "+++" header by default, and the check then had
+        # no path for the file and skipped all of it. A name with a space gets a trailing tab instead,
+        # and a name with a double quote stays quoted even with core.quotePath=false.
+        for name in ("заметки.md", "my notes.md", 'say "hi".md'):
+            with self.subTest(name=name):
+                self.git("reset", "-q", "--hard", "base")
+                self.commit(name, f"start\nmail {PERSONAL}\n", NOREPLY)
+                self.assertEqual(self.run_check(), [f"::error file={name},line=2::personal email in an added line"])
 
     def test_removed_line_is_not_reported(self):
         self.commit("old.md", f"{PERSONAL}\n", NOREPLY)
