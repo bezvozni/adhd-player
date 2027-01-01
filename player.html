@@ -1669,7 +1669,65 @@ const NOT_READY='Next track is not ready yet';
 function handOff(kind){
   audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
   handoff={track:cur,audio:X.audio,kind};
+  if(kind!=='end') try{ windUp(X.audio) }catch{}   // a skip, not an end started early (#452); the effect never stops the skip
   return play();
+}
+// While a skip waits for the next track, the listener hears what the skip leaves behind in winds, like a tape being
+// wound forward (the owner's wish, #503). At once a wind of WIND_MS: the speed of the track left rises and falls back,
+// its pitch with it, at WIND_DIP of the gain. A held track left then jumps ahead, a quarter of what is left of it or
+// WIND_JUMP_S, whichever is more, and plays WIND_PLAY_MS at its own speed, so the listener hears what is still to come
+// in it; then the next wind. The winds tell how the next track is coming: a wind peaks at WIND_RATE_LOW while nothing
+// of it has come and at WIND_RATE once it is ready (nextComing). The skip waits for nothing: the next track starts as
+// before and the track left stops the moment it sounds (switchOver); a held next track takes 0.3-0.5 s to sound in the
+// window (#452), so an ordinary skip is heard as one short wind. It never winds or jumps within WIND_KEEP_S of its
+// end, and only lowers the track left: half its gain, since a raised pitch sounds louder.
+const WIND_MS=500, WIND_PLAY_MS=1500, WIND_RATE_LOW=1.6, WIND_RATE=3.5, WIND_DIP=0.5, WIND_STEP_MS=40,
+  WIND_KEEP_S=3, WIND_JUMP_S=8;
+let wind=null;
+// How far the next track has come, 0-1: held, or what its element has of it; nothing named yet is 0.
+function nextComing(left){
+  const n=X===B.local&&X.audio!==left?X.audio:null; if(!n) return 0;
+  if(n.held) return 1;
+  let ahead=0; try{ for(let i=0;i<n.buffered.length;i++) if(n.buffered.start(i)<=n.currentTime+0.1) ahead=Math.max(ahead,n.buffered.end(i)-n.currentTime) }catch{}
+  return Math.max(0,Math.min(1,Math.max((n.readyState||0)/4,ahead/4)));
+}
+function windShape(ms,a,coming){
+  const rest=Number.isFinite(a.duration)?a.duration-a.currentTime:Infinity;
+  const k=ms<WIND_MS&&rest>WIND_KEEP_S?Math.sin(Math.PI*ms/WIND_MS):0;
+  const peak=WIND_RATE_LOW+(WIND_RATE-WIND_RATE_LOW)*coming;
+  return {rate:1+(peak-1)*k,fade:1-(1-WIND_DIP)*k};
+}
+// A held file seeks at once; a streamed one would ask the network, which the next track needs: it only winds.
+function windJump(a){
+  if(!a.held||!Number.isFinite(a.duration)) return;
+  const to=a.currentTime+Math.max(WIND_JUMP_S,(a.duration-a.currentTime)/4);
+  if(to<a.duration-WIND_KEEP_S-WIND_PLAY_MS/1000) a.currentTime=to;
+}
+function windUp(a){
+  unwind();
+  wind={audio:a,phase:'wind',at:performance.now(),timer:null,fade:1};
+  a.preservesPitch=false;   // the pitch rises with the speed, as on a tape
+  windStep();
+}
+function windStep(){
+  const w=wind; if(!w) return;
+  const a=w.audio;
+  if(!LIVE.alive()||handoff?.audio!==a||a.paused) return unwind();
+  try{
+    const now=performance.now();
+    if(w.phase==='wind'&&now-w.at>=WIND_MS){ w.phase='play'; w.at=now; windJump(a) }
+    else if(w.phase==='play'&&now-w.at>=WIND_PLAY_MS){ w.phase='wind'; w.at=now }
+    const {rate,fade}=w.phase==='wind'?windShape(now-w.at,a,nextComing(a)):{rate:1,fade:1};
+    if(!(Math.abs((a.playbackRate||1)-rate)<0.01)) a.playbackRate=rate;
+    w.fade=fade; a.volume=gainLinear()*fade;
+  }catch{ return unwind() }   // a wind that fails leaves the track left as it was, never wound up
+  w.timer=setTimeout(windStep,WIND_STEP_MS);
+}
+// The track left is back at its own speed, pitch and gain: stopped, or back on show after an undo.
+function unwind(){
+  const w=wind; if(!w) return;
+  wind=null; clearTimeout(w.timer);
+  const a=w.audio; a.playbackRate=1; a.preservesPitch=true; if(!a.warming) a.volume=gainLinear();
 }
 // What the window shows while the track left sounds: its position, and the named track still as the next one.
 const leftPlayback={pos:()=>handoff?.audio.currentTime||0,dur:()=>Number.isFinite(handoff?.audio.duration)?handoff.audio.duration:0};
@@ -1682,7 +1740,7 @@ function shownQueue(){
 // record opens and closes here, so a switch without a gap records no silence (issue #287).
 function switchOver(){
   const h=handoff; handoff=null;
-  h.audio.pause();
+  h.audio.pause(); unwind();
   openSilence(h.kind); nameSilence();
   showTrack();
 }
@@ -1692,7 +1750,7 @@ function switchOver(){
 // the skip has been reported, and the track must not be reported again as ended or started.
 function leftStopped(){
   const h=handoff; if(!h) return;
-  handoff=null; started=false; h.audio.playGeneration=-1;
+  handoff=null; started=false; h.audio.playGeneration=-1; unwind();
   openSilence(h.kind);
   $('player-shell').dataset.playing='false';
   // No track named yet: the window shows the wait at once, and its clock counts the silence, which begins now.
@@ -1705,7 +1763,7 @@ function leftStopped(){
 function dropHandoff(){
   laterSkips.length=0;
   const h=handoff; if(!h) return;
-  handoff=null; h.audio.pause();
+  handoff=null; h.audio.pause(); unwind();
   if(!trackWait) showTrack();
 }
 async function play(){
@@ -1744,7 +1802,7 @@ async function play(){
   }
   picked.add(queueKey(cur)); notePlayed(cur);
   // A replay of the track left restarts its own file, so that track stops here.
-  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); openSilence(h.kind) }
+  if(handoff&&B.local.files.get(cur.videoId)===handoff.audio){ const h=handoff; handoff=null; h.audio.pause(); unwind(); openSilence(h.kind) }
   nameSilence();
   if(!handoff) showTrack();   // the track left by a skip stays on show until this one sounds (switchOver)
   started=false; started_=false;
@@ -1815,7 +1873,7 @@ function restoreAltx(){
   const s=g.snapshot, going=handoff?.track===s.cur;   // going: the track never stopped sounding (issue #100)
   // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
   ++playVersion; stopRetry(); clearTimeout(gate); endTrackWait();
-  if(going){ handoff=null; if(X?.audio!==s.audio) X?.pause() }   // a named next track stops loading
+  if(going){ handoff=null; unwind(); if(X?.audio!==s.audio) X?.pause() }   // a named next track stops loading
   else{ X?.pause(); openSilence('undo') }
   const preview=cur&&cur!==s.cur?cur:null, tail=q;
   cur=s.cur; q=[...s.q]; picked=s.picked; X=s.backend;
@@ -1997,7 +2055,8 @@ function gainLinear(){ return Math.pow(10, Math.min(0,gainDb)/20) }
 function applyGain(db=gainDb){
   if(!Number.isFinite(db)) return;
   const was=gainDb; gainDb=clampGain(db);
-  const v=gainLinear(); for(const a of B.local.files.values()) if(!a.warming) a.volume=v;   // a waking file stays unheard
+  const v=gainLinear();
+  for(const a of B.local.files.values()) if(a===wind?.audio) a.volume=v*wind.fade; else if(!a.warming) a.volume=v;   // a waking file stays unheard
   renderVolume();
   if(Math.abs(gainDb-was)>0.001) reportVolume();
 }

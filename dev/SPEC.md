@@ -251,23 +251,33 @@ handler does, so time before that (the connection, the thread start) shows only 
   `first-track-waiting-minutes`, `track-ends-nothing-prepared`).
 - A skip (the skip key, right Ctrl, the `next` command, the media Next button) keeps the skipped track playing until
   the next track sounds, and pauses it in that same moment, so a skip never ends in silence (issue #100). The skip is
-  reported at once as before, and the skipped track's listening clock stops there: what it plays after the skip is not
-  listening time. While it plays on, the window keeps showing it and its position; when the next track is not there
-  at once, the status line says "Next track is not ready yet" (with nothing prepared at once, with a named track
-  whose audio has not started after 1.5 s), and the page asks the worker, again every second while its answer
-  brings no track. A further press of the skip key is kept until the next track sounds, whether it is named yet or
-  not, and then skips it: a track named for the skip, which the window shows as the next one, is never left unheard
-  (H1), and no press is lost (#479; it used to be dropped, and the listener had to press again). A quick second tap
-  takes the kept press back, a pause or another window drops it, and a press kept for over 30 s is dropped
-  (`LATER_SKIP_MS`); its worker log line says `later`, and the skip it makes says `skip` (`test_player.cjs`
+  reported at once as before, and the skipped track's listening clock stops there: what it plays after the skip is
+  not listening time. While it plays on, it winds forward like a tape (the owner's wish, 2027-01-01, #503), so the
+  wait lets the listener hear what the skip leaves behind: at once a wind of 0.5 s (its speed rises and falls back,
+  its pitch with it, at half the gain, since a raised pitch sounds louder); a held track then jumps ahead, a quarter
+  of what is left or 8 s, whichever is more, and plays 1.5 s at its own speed; then the next wind, until the next
+  track sounds. A wind peaks at 1.6x while nothing of the next track has come and at 3.5x once it is held or ready,
+  so the winds tell how it is coming. A streamed track left only winds (a seek would ask the network the next track
+  needs), none winds or jumps within 3 s of its end, the wind only lowers the track left, a new gain keeps it lower,
+  and the track left is back at its own speed, pitch and gain when it stops or an undo brings it back. A held next
+  track still takes 0.3-0.5 s to sound in the window (#452), so an ordinary skip is heard as one short wind; an end
+  started early (#452) does not wind (`player.html` `windUp`, `test_player.cjs` `testTracksPlayFromMemory` (13)).
+  While it plays on, the window keeps showing it and its position; when the next track is not there at once, the
+  status line says "Next track is not ready yet" (with nothing prepared at once, with a named track whose audio has
+  not started after 1.5 s), and the page asks the worker, again every second while its answer brings no track. A
+  further press of the skip key is kept until the next track sounds, whether it is named yet or not, and then skips
+  it: a track named for the skip, which the window shows as the next one, is never left unheard (H1), and no press is
+  lost (#479; it used to be dropped, and the listener had to press again). A quick second tap takes the kept press
+  back, a pause or another window drops it, and a press kept for over 30 s is dropped (`LATER_SKIP_MS`); its worker
+  log line says `later`, and the skip it makes says `skip` (`test_player.cjs`
   `testSkipKeepsTheTrackUntilTheNextSounds`, the playback guard's "never skipped" claim). A track whose audio never
-  starts is given up as below (issue #98). The Like key rates
-  nothing meanwhile. When the skipped track runs out, its file fails or something outside the player pauses it first,
-  the silence begins there and the window shows the wait above, its clock counting from then, or the named track
-  with "Waiting for audio…". The skipped track is not reported again then: not as `end` when it runs out, nor as
-  `start` when something outside the player plays it again. A track that ended by itself, a failed file and a track
-  that was never heard have nothing to keep playing: the page moves on as before (`test_player.cjs`; `tests/visual`,
-  states `skips-nothing-prepared`, `like-while-waiting`; `swap.spec.mjs`, "after a skip").
+  starts is given up as below (issue #98). The Like key rates nothing meanwhile. When the skipped track runs out, its
+  file fails or something outside the player pauses it first, the silence begins there and the window shows the wait
+  above, its clock counting from then, or the named track with "Waiting for audio…". The skipped track is not
+  reported again then: not as `end` when it runs out, nor as `start` when something outside the player plays it
+  again. A track that ended by itself, a failed file and a track that was never heard have nothing to keep playing:
+  the page moves on as before (`test_player.cjs`; `tests/visual`, states `skips-nothing-prepared`,
+  `like-while-waiting`; `swap.spec.mjs`, "after a skip").
 - When nothing is prepared and a queue request is already on its way (the page asks every 3 s), the next track comes
   from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
   listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
@@ -949,14 +959,19 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   at full width and its column shrinks as it plays; the next takes the freed room. What does not fit is hidden,
   never scrolled. Ctrl+wheel zooms (steps 1, 1.5, 2, 3, 4, 6, 8); a plain wheel does not change the zoom; zoom is
   unavailable with one waiting track (`test_player.cjs`; `dev/check_timeline.py`).
-- The timeline is a bar chart with a fixed pixel height: each track is a bar, and the top of the chart is always the
-  tallest bar on screen (not a track the zoom pushed off the left edge, not the finished current track), the bottom 0
-  (the owner, restated 2027-01-01, #483). Bar height = the chance that the listener keeps the track (`keep_chance`:
+- The timeline is a bar chart with a fixed pixel height: each track is a bar, the bottom is 0, and the top of the
+  chart is the record of the listening session: the highest chance any track has shown on screen since the session
+  began, so a bar compares with the session's best track (the owner, 2027-01-01, #501, refining #483's tallest bar on
+  screen). A track the zoom pushed off the left edge or the finished current track never sets the record, but one
+  set earlier stays. A pause of 30 minutes without playback ends the session, as in the worker
+  (`retention.SOUND_GAP_S`); the list layout's playback keeps it going too. The record is kept in localStorage, so a
+  new page version, a reload or a worker restart within the session keeps it. Bar height = the chance that the listener keeps the track (`keep_chance`:
   heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
   (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
   track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
-  the same scale; one or equal bars reach the top (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`,
-  `testBetGraphRescalesOnQueueGrowth`).
+  the same scale, with a record of its own; at the start of a session one or equal bars reach the top
+  (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`, `testTimelineTopIsTheSessionRecord`,
+  `testTimelineRecordOutlivesThePage`, `testBetGraphRescalesOnQueueGrowth`).
 - Track colours from a fixed palette of 8 muted colours, unique among visible tracks.
 
 ### 11.3 Playlist
