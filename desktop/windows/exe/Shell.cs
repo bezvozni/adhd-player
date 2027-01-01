@@ -70,6 +70,7 @@ namespace AdhdPlayer
             }
             // A new exe downloaded quietly while the player ran and not swapped in at the last quit (a shutdown) takes this
             // exe's place now, before anything opens (#485): the new one starts and waits for this one to exit.
+            SelfUpdate.Forward = SelfUpdate.Quoted(args);
             if (!Has(args, "--extract-only") && !Has(args, "--prepare") && !Has(args, "--no-window") && SelfUpdate.SwapStaged(true))
                 return 0;
             try
@@ -441,7 +442,7 @@ namespace AdhdPlayer
             }
             menu.Items.Add(new ToolStripSeparator());
 
-            var updates = new ToolStripMenuItem(Updates.Feed.Number("behind") > 0 || SelfUpdate.Available ? "Обновления · есть новое" : "Обновления");
+            var updates = new ToolStripMenuItem(Updates.Feed.Number("behind") > 0 || Updates.ExeNews() ? "Обновления · есть новое" : "Обновления");
             var sub = updates.DropDown as ToolStripDropDownMenu;
             if (sub != null) { sub.ShowCheckMargin = true; sub.ShowImageMargin = false; }
             Updates.Fill(updates.DropDownItems, null);
@@ -483,7 +484,7 @@ namespace AdhdPlayer
             if (Accounts.Text("youtube") == "False") text += "\nYouTube Music: нужен вход";
             if (Accounts.Text("ffmpeg") == "question" || Accounts.Text("ffmpeg") == "missing") text += "\nffmpeg: нужен ответ";
             if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
-            else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || SelfUpdate.Available)) text += "\nЕсть обновление";
+            else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || Updates.ExeNews())) text += "\nЕсть обновление";
             // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
             if (Accounts.Text("cpu") != "")
                 text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +

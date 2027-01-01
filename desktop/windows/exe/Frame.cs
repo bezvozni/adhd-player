@@ -342,6 +342,7 @@ namespace AdhdPlayer
             quit = quitForUpdate;
             try { if (File.Exists(CancelledFile)) cancelledTag = File.ReadAllText(CancelledFile).Trim(); }
             catch (Exception) { }
+            SelfUpdate.ReadStaged();
             Feed = new UpdateFeed(owner);
             Feed.Changed += delegate { CheckExeOften(); AutoExe(); Raise(); };
             // The exe itself: ask GitHub Releases at start and every 30 minutes (every minute with aggressive updates).
@@ -392,6 +393,13 @@ namespace AdhdPlayer
             if (failedLately || !SelfUpdate.Available || SelfUpdate.Busy || SelfUpdate.LatestTag == cancelledTag) return;
             if (now) ApplyExe();
             else if (SelfUpdate.Staged != SelfUpdate.LatestTag) StageExe();
+        }
+
+        // A new exe the listener should hear of: not one being downloaded quietly or already waiting for the next quit or
+        // start (#485), which installs itself without them.
+        public static bool ExeNews()
+        {
+            return SelfUpdate.Available && SelfUpdate.Staged != SelfUpdate.LatestTag && !(SelfUpdate.Busy && SelfUpdate.Quiet);
         }
 
         // Quietly (#485): download and check the new exe for the next quit or start; the running exe stays as it is.
@@ -590,7 +598,7 @@ namespace AdhdPlayer
             if (feed == null || feed.State == null) return "";
             string busy = feed.Text("busy");
             if (busy == "apply" || busy == "restart") return "Обновляю…";
-            if (SelfUpdate.Busy)
+            if (SelfUpdate.Busy && !SelfUpdate.Quiet)
             {
                 if (Download.Cancelled) return "Отменяю обновление exe…";
                 string got = Download.Megabytes();
@@ -598,7 +606,7 @@ namespace AdhdPlayer
             }
             int behind = feed.Number("behind");
             if (behind > 0) return "↑ Обновить · " + behind;
-            if (SelfUpdate.Available) return "↑ Новый exe";
+            if (Updates.ExeNews()) return "↑ Новый exe";
             if (feed.Text("mode") == "none") return "⚠ Войти в GitHub";
             if (feed.Text("error") != "") return "⚠ обновления";
             string current = feed.Text("current");
@@ -607,7 +615,8 @@ namespace AdhdPlayer
 
         bool PillLoud()
         {
-            return feed != null && feed.State != null && (feed.Number("behind") > 0 || feed.Text("busy") != "" || SelfUpdate.Available || SelfUpdate.Busy);
+            return feed != null && feed.State != null && (feed.Number("behind") > 0 || feed.Text("busy") != "" || Updates.ExeNews() ||
+                                                          (SelfUpdate.Busy && !SelfUpdate.Quiet));
         }
 
         Rectangle Pill()

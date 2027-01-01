@@ -172,7 +172,9 @@ from `github-client-id.txt` beside the exe. The menu holds the auto-update setti
   exe's place when the listener quits ("Выход"), so the next start is the new exe, or, when the player was not quit (a
   shutdown), at the next start before anything opens. The swap checks the file against its note again and takes only
   a release published after the running exe was built; anything else is deleted. The menu then says "Новый exe скачан:
-  встанет при выходе или при следующем запуске". The music is never cut for it.
+  встанет при выходе или при следующем запуске"; the title bar and the tray say nothing of a quiet download or a staged
+  release. The music is never cut for it. (The exe setting's swap between tracks waits for the worker to report
+  track boundaries again, #330 stage 4; today it never fires.)
 
 Above the settings the menu shows the versions: the commit the interface and the worker run, each with the time it
 began (the worker's `versions` in `/api/update`; an older worker shows none), and the exe's own release.

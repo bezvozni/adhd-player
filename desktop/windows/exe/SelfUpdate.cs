@@ -43,6 +43,9 @@ namespace AdhdPlayer
         static volatile HttpWebRequest pending;   // the request Apply waits on, for Cancel to abort
         public static volatile string Staged = "";  // the release downloaded, checked and waiting for a quit or a start
         static volatile bool replaced;            // this exe's file has been swapped: no second swap over it
+        public static volatile bool Quiet;        // the download under way is a Stage: the window says nothing of it
+        static int claim;                         // 1 while a download owns the part file (Interlocked)
+        public static string Forward = "";        // this start's arguments (quoted, without --replace) for the new exe
 
         public static string Current { get { return "exe-" + Unpack.Id().Split('-')[0]; } }
 
@@ -137,8 +140,9 @@ namespace AdhdPlayer
         // could not; the running exe is untouched then.
         public static bool Apply(Action quit)
         {
-            if (Busy || !Available) return false;
+            if (!Available || Interlocked.CompareExchange(ref claim, 1, 0) != 0) return false;   // one download at a time
             Busy = true;
+            Quiet = quit == null;
             Error = "";                  // the menu shows this download, not why the last one ended
             Download.Begin(assetSize);   // the progress the title bar shows, and no cancel left from an earlier update
             string exe = Program.Exe;
@@ -175,7 +179,9 @@ namespace AdhdPlayer
                 try { File.Move(part, exe); }
                 catch { File.Move(old, exe); throw; }
                 Program.Log("self-update: " + Current + " -> " + LatestTag);
-                try { Process.Start(new ProcessStartInfo(exe, "--replace") { UseShellExecute = false, WorkingDirectory = Program.Home }); }
+                // The listener may be looking at the window now: the new one opens it, whatever this start said.
+                string again = Forward.Replace(" \"--background\"", "");
+                try { Process.Start(new ProcessStartInfo(exe, "--replace" + again) { UseShellExecute = false, WorkingDirectory = Program.Home }); }
                 catch
                 {
                     // The new exe did not start: this one keeps running under its own name.
@@ -194,7 +200,7 @@ namespace AdhdPlayer
                 try { if (File.Exists(part)) File.Delete(part); } catch (IOException) { }
                 return false;
             }
-            finally { pending = null; Busy = false; }
+            finally { pending = null; Busy = false; Interlocked.Exchange(ref claim, 0); }
         }
 
         // From the update menu and when the player quits: the download stops now, also while a request waits for an
@@ -254,7 +260,8 @@ namespace AdhdPlayer
                 catch { File.Move(old, exe); throw; }
                 if (restart)
                 {
-                    try { Process.Start(new ProcessStartInfo(exe, "--replace") { UseShellExecute = false, WorkingDirectory = Program.Home }); }
+                    // With this start's arguments: the autostart's --background keeps the window closed, --root its folder.
+                    try { Process.Start(new ProcessStartInfo(exe, "--replace" + Forward) { UseShellExecute = false, WorkingDirectory = Program.Home }); }
                     catch
                     {
                         File.Move(exe, staged);   // the new exe did not start: this one keeps its name, the staged one waits
@@ -262,10 +269,11 @@ namespace AdhdPlayer
                         throw;
                     }
                 }
-                replaced = true;
-                File.Delete(note);
+                replaced = true;   // from here the swap has happened, whatever the note's removal does
                 Staged = "";
                 Program.Log("self-update at " + (restart ? "start" : "quit") + ": " + Current + " -> " + tag);
+                try { File.Delete(note); }
+                catch (Exception) { }   // a note left behind names the running exe's release: the next start forgets it
                 return true;
             }
             catch (Exception ex)
@@ -273,6 +281,34 @@ namespace AdhdPlayer
                 Program.Log("self-update of the staged exe failed: " + ex);
                 return false;
             }
+        }
+
+        // At start of the window: a release staged in an earlier run (its swap failed, say) is not downloaded again.
+        public static void ReadStaged()
+        {
+            try
+            {
+                if (File.Exists(StagedPath) && File.Exists(StagedNote))
+                {
+                    string[] lines = File.ReadAllLines(StagedNote);
+                    if (lines.Length > 0) Staged = lines[0].Trim();
+                }
+            }
+            catch (Exception) { }
+        }
+
+        // The arguments a new exe started by a swap gets (after --replace): each one quoted, --replace itself left out.
+        public static string Quoted(string[] args)
+        {
+            var text = new StringBuilder();
+            foreach (string arg in args)
+            {
+                if (arg == "--replace") continue;
+                string one = arg.Replace("\"", "\\\"");
+                if (one.EndsWith("\\")) one += "\\";   // a closing quote after a backslash would be taken as text
+                text.Append(" \"").Append(one).Append("\"");
+            }
+            return text.ToString();
         }
 
         static void Forget()

@@ -232,12 +232,15 @@ class ShellSource(unittest.TestCase):
             self.assertIn("if (Download.Cancelled) throw", apply[set_at:apply.index(f"{request}.GetResponse()")])
         cancel = method(self.update, "public static void Cancel(")
         self.assertLess(cancel.index("Download.Cancel();"), cancel.index("request.Abort();"))
-        self.assertIn("finally { pending = null; Busy = false; }", apply)
+        self.assertIn("finally { pending = null; Busy = false; Interlocked.Exchange(ref claim, 0); }", apply)
+        # One download at a time, also when the menu's button and a quiet download start together (#485): they share
+        # the part file.
+        self.assertIn("if (!Available || Interlocked.CompareExchange(ref claim, 1, 0) != 0) return false;", apply)
         self.assertIn('Download.Cancelled ? "обновление exe отменено"', apply)
 
     def test_the_pill_shows_the_megabytes_while_the_exe_downloads(self):
         pill = method(self.frame, "string PillText(")
-        busy = pill[pill.index("if (SelfUpdate.Busy)"):]
+        busy = pill[pill.index("if (SelfUpdate.Busy && !SelfUpdate.Quiet)"):]
         busy = busy[:busy.index("}")]
         self.assertLess(busy.index('if (Download.Cancelled) return "Отменяю обновление exe…";'), busy.index("Download.Megabytes()"))
         # Repainted once a second while it runs, and the timer ends with the update.
@@ -317,6 +320,35 @@ class ShellSource(unittest.TestCase):
         self.assertIn("return 0;", main[start:start + 60])
         fill = method(self.frame, "public static void Fill(")
         self.assertLess(fill.index("SelfUpdate.Staged == SelfUpdate.LatestTag"), fill.index("Обновить exe сейчас"))
+        self.assertIn("SelfUpdate.ReadStaged();", method(self.frame, "public static void Start("))   # not downloaded twice
+
+    def test_a_quiet_exe_update_keeps_the_window_and_the_tray_quiet(self):
+        """#485: a quiet download and a staged release are not news: the pill stays calm and the tray says nothing."""
+        news = method(self.frame, "public static bool ExeNews(")
+        self.assertIn("SelfUpdate.Available && SelfUpdate.Staged != SelfUpdate.LatestTag && !(SelfUpdate.Busy && SelfUpdate.Quiet)", news)
+        self.assertIn("Quiet = quit == null;", method(self.update, "public static bool Apply("))
+        pill = method(self.frame, "string PillText(")
+        self.assertIn('if (Updates.ExeNews()) return "↑ Новый exe";', pill)
+        self.assertNotIn("SelfUpdate.Available", pill)
+        loud = method(self.frame, "bool PillLoud(")
+        self.assertIn("Updates.ExeNews()", loud)
+        self.assertIn("(SelfUpdate.Busy && !SelfUpdate.Quiet)", loud)
+        self.assertNotIn("SelfUpdate.Available", loud)
+        self.assertNotIn("SelfUpdate.Available", self.shell)   # the tray's title and tooltip ask ExeNews too
+        self.assertEqual(self.shell.count("Updates.ExeNews()"), 2)
+
+    def test_the_new_exe_gets_this_start_s_arguments(self):
+        """#485: after a swap at start the autostart's --background keeps the window closed and --root its folder; after
+        a swap from the running window the new one opens it."""
+        main = method(self.shell, "static int Main(")
+        self.assertLess(main.index("SelfUpdate.Forward = SelfUpdate.Quoted(args);"), main.index("SelfUpdate.SwapStaged(true)"))
+        swap = method(self.update, "public static bool SwapStaged(")
+        self.assertIn('new ProcessStartInfo(exe, "--replace" + Forward)', swap)
+        apply = method(self.update, "public static bool Apply(")
+        self.assertIn('string again = Forward.Replace(" \\"--background\\"", "");', apply)
+        self.assertIn('new ProcessStartInfo(exe, "--replace" + again)', apply)
+        quoted = method(self.update, "public static string Quoted(")
+        self.assertIn('if (arg == "--replace") continue;', quoted)
 
     def test_aggressive_updates_ask_releases_every_minute_and_show_in_the_menu(self):
         """#444: the tray checkbox, the versions above the settings, and Releases asked once a minute while it is on."""
