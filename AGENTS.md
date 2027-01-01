@@ -413,7 +413,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   judges it in every visual state. Videos show no black bars (2026-12-31, #376).
 - **Volume.** [dev/volume-flow.md](dev/volume-flow.md), `volume/flow.py`, `volume/owner.py` and the volume block in
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
-  level (2026-12-04). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the Windows
+  level (2026-12-04); the one audible effect is the skip's wind, which only lowers the track left (2027-01-01, #503,
+  dev/SPEC.md 2.1). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the Windows
   volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise that
   needs Windows and, for keys older than #443, a held key's step. The worker's owner thread (`volume/owner.py`) is the
   only writer of the Windows volume: the keys only send it commands and never set Windows themselves (#443); the page
@@ -472,7 +473,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   pick never asks the network, and a broken vocal record never stops it.
   The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
   `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
-  The timeline is a bar chart of fixed height whose top is always the tallest visible bar (the owner, 2027-01-01, #483).
+  The timeline is a bar chart of fixed height whose top is the highest chance shown in this listening session
+  (the owner, 2027-01-01, #501; it refines #483's tallest visible bar).
   Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not
   started in the last 3 days (`player._favourite_rows`), because a track heard through is otherwise never offered again.
   Claude sessions own this code again (2026-12-09); the "Boundaries" in #14 ended when #40-#45 merged. Live selection
