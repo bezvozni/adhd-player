@@ -195,8 +195,6 @@ class Source(unittest.TestCase):
     def test_the_strip_uses_the_axis_of_the_windows_slider(self):
         strip = (EXE / "VolumeStrip.cs").read_text(encoding="utf-8")
         self.assertIn("Taper = 34.32", strip)
-        flow = (ROOT / "volume" / "flow.py").read_text(encoding="utf-8")
-        self.assertRegex(flow, r"WINDOWS_HOME\s*=\s*50\b", "the dot at 50 % is the Windows home of the volume flow")
 
 
 @unittest.skipUnless(CSC.exists(), "needs csc.exe of the .NET Framework (Windows)")

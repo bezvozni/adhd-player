@@ -3,14 +3,15 @@
 // worker that is as slow as the owner's busy one: one connection per request (Connection: close, as the worker's
 // HTTP/1.0), /api/next 8-25 s, /api/event 7-13 s, /api/stats 3-5 s, audio sent slowly after a first-byte delay, and
 // Range answers capped at 1 MiB. The audio is synthetic Opus made with ffmpeg. Random skips (the skip key's `altx`, as
-// keys.py sends it), quick bursts of skips
+// keys.py sends it), quick bursts of skips (once a run four presses a second apart, #441)
 // and natural track ends, for MINUTES minutes per seed. It measures from inside the page, every 50 ms, the time from
 // each skip to the next track sounding, every silence after the first start and every stall of the playing track,
 // and fails when playback breaks:
 //   - a playing track stalls, or the music goes silent after the first start (a gap over 150 ms);
 //   - a skip to a track whose file the page holds takes over 0.5 s to sound, any skip over 2.5 s, or a skip never
 //     sounds;
-//   - the first track sounds more than 3 s after the worker first named it.
+//   - the first track sounds more than 3 s after the worker first named it;
+//   - a press ends in no skip, as when one came while a skip still waited for its track (#479).
 // usage: node playback/guard.mjs [minutes] [seed ...]   (from tests/visual; defaults: 3 minutes, seeds 11 and 4)
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
@@ -112,6 +113,7 @@ async function run(media, seed) {
     window.Audio = function (...a) { const el = new Real(...a); made.push(el); return el };
     window.Audio.prototype = Real.prototype;
     const log = window.__guard = [];
+    window.__cmds = [];   // skip commands since the last look, the kept presses the page takes included (#479)
     let last = new Map(), silentSince = null, firstSound = null, skip = null, stallOn = null, heard = [];
     const idOf = (el) => { try { for (const [id, a] of B.local.files) if (a === el) return id } catch {} return el.__id ?? null };
     const current = () => { try { return B.local.audio } catch { return undefined } };
@@ -143,12 +145,20 @@ async function run(media, seed) {
       // A skip is measured from its first press: presses during a pending skip join it rather than restart the clock.
       // It has sounded once the page's current element advances and is none of the tracks heard or named at that
       // first press, so the track left, still heard during the hand-off, never counts as the skip's arrival.
-      const c = window.__cmd; window.__cmd = null;
-      if (c && skip) skip.presses++;
-      else if (c) {
-        let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
-        skip = { t: c.t, presses: 1, early: firstSound == null, held: new Set(held),
-          from: new Set([c.from, ...heard.map((el) => el.__id)].filter(Boolean)) };
+      // The commands since the last look, in order (several can come within one look).
+      for (const c of window.__cmds.splice(0)) {
+        // The page takes a kept press only once the track it waited for has sounded (its 'playing'), within a few ms
+        // and so often between two looks: that moment closes the skip before it, on that track, and the kept skip opens.
+        if (c.kept && skip) {
+          log.push({ k: 'skip', t: c.t, ms: Math.round(c.t - skip.t), id: c.from, held: skip.held.has(c.from), presses: skip.presses, early: skip.early });
+          skip = null;
+        }
+        if (skip) skip.presses += c.n;
+        else {
+          let held = []; try { held = [...B.local.files].filter(([, el]) => el.held).map(([id]) => id) } catch {}
+          skip = { t: c.t, presses: c.n, early: firstSound == null, held: new Set(held),
+            from: new Set([c.from, ...heard.map((el) => el.__id)].filter(Boolean)) };
+        }
       }
       heard = sounding;
       const next = skip && (a === undefined ? sounding : [a]).find((el) => el && sounding.includes(el) && el.__id && !skip.from.has(el.__id));
@@ -164,23 +174,56 @@ async function run(media, seed) {
   await page.waitForFunction(() => typeof command === 'function' && typeof B === 'object');
   await page.evaluate(() => {
     const real = command;
-    command = function (c) { if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmd = { t: performance.now(), from: cur?.videoId }; return real.apply(this, arguments) };
+    // Two presses can reach the page within one 50 ms look: the skip counts from the first, and the second joins it.
+    command = function (c) {
+      if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
+      if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
+      window.__inCommand = true;
+      try { return real.apply(this, arguments) } finally { window.__inCommand = false }
+    };
+    // What the page did with each press, from its own worker log line (#479): every press must end in a skip.
+    const record = keyRecord;
+    // A kept press skips later, outside any command: that skip is timed from when it is taken, as a skip of its own.
+    keyRecord = function (c, did) {
+      window.__guard.push({ k: 'key', did, t: performance.now() });
+      if (did === 'skip' && !window.__inCommand) window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1, kept: true });
+      return record.apply(this, arguments);
+    };
     // The guard never taps twice within 200 ms, so an undo means a skip was taken for a quick second tap (#445).
     const undo = restoreAltx;
     restoreAltx = function () { window.__guard.push({ k: 'undo', t: performance.now() }); return undo.apply(this, arguments) };
   });
   await page.evaluate(() => { const b = document.getElementById('startbtn'); if (b && !b.hidden) b.click() });
 
-  const end = Date.now() + MINUTES * 60000;
-  let presses = 0;
+  const end = Date.now() + MINUTES * 60000, burstAt = Date.now() + 60000;
+  let presses = 0, burst = false;
   while (Date.now() < end) {
     await sleep(rand() < 0.15 ? between(500, 1500) : between(2000, 25000));
+    // Once a run, four presses a second apart, as a listener leafing through: they used every option of the worker's
+    // last answer, and the fourth skip waited 15-20 s for its next one (#441). They come 2 s after the press before,
+    // so that none of them is a quick second tap.
+    if (!burst && Date.now() > burstAt) {
+      burst = true; await sleep(2000);
+      for (let i = 0; i < 4; i++) { const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(1000) }
+      continue;
+    }
     if (rand() >= 0.7) continue;
     const now = Date.now();
     // Sometimes two presses 0.8 s apart reach the page together and in the wrong order, as when the worker was slow
     // (the owner's complaint of 2026-12-31): they are two skips, never a skip and an undo (#445).
     if (rand() < 0.2) { await standin.press('altx', { at: now + 800, got: now + 900 }); await standin.press('altx', { at: now, got: now + 900 }); presses += 2 }
     else { await standin.press('altx', { at: now, got: now }); presses++ }
+  }
+  // Then a track ends by itself: skip to a short one and let it play out, so the change of track at an end is measured
+  // in every run (the silence check), not only when the random presses happen to leave a track alone (#452).
+  // 2 s after the last random press, so that the first press here is no quick second tap of it.
+  let endWaited = false;
+  await sleep(2000);
+  for (let i = 0; i < 12 && !endWaited; i++) {
+    const left = await page.evaluate(() => { try { return handoff || !started ? null : X.dur() - X.pos() } catch { return null } });
+    if (left > 0 && left < 55) { await sleep(left * 1000 + 3000); endWaited = true; break }
+    // 5 s apart, so that the worker's answers keep up and the short track's next one is held by its end.
+    const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(5000);
   }
   await sleep(20000);
   const { log, origin } = await page.evaluate(() => { window.__guardClose(); return { log: window.__guard, origin: performance.timeOrigin } });
@@ -201,11 +244,19 @@ async function run(media, seed) {
   else if (firstNamed !== null && origin + first.t - firstNamed > LIMITS.firstAfterNamedMs)
     failures.push(`the first track sounded ${Math.round(origin + first.t - firstNamed)} ms after the worker named it`);
   for (const e of of('undo')) failures.push('a skip was undone, although no two presses came within 200 ms');
+  // A press kept while a skip waits for its track (did 'later') skips once that track sounds, with a 'skip' line of its
+  // own; one that comes before any track is named ('empty') has nothing to skip. Any other press was lost (#479).
+  const did = (d) => of('key').filter((e) => e.did === d).length;
+  const lost = of('press').length - did('empty') - did('skip');
+  if (lost > 0) failures.push(`${lost} press${lost > 1 ? 'es' : ''} never skipped (${of('key').map((e) => e.did).join(' ')})`);
+  // The run let a track end by itself, and the page recorded that change of track (cause end, #452).
+  const ends = standin.timings.filter((r) => r.cause === 'end');
+  if (!ends.length) failures.push(`no track ended by itself${endWaited ? '' : ': none of the tracks skipped to was short'}`);
   for (const message of errors) failures.push(`page error: ${message}`);
   // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
   const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
   const q = (p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null;
-  return { presses, skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
+  return { presses, ends: ends.map((r) => r.silence_ms), skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
     beforeFirstSound: skips.filter((s) => s.early).length,
     skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures,
     // every skip in order, so a red run can be read: ms, h = to a file held at the press, xN = N presses in a burst

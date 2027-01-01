@@ -121,6 +121,13 @@ class KeyLine(unittest.TestCase):
         self.assertEqual(dict(fields(lines[0])), {"cmd": "altx", "did": "restore", "to_worker_ms": "2625",
                                                   "to_page_ms": "15", "gap_ms": "812", "up_s": "9", "v": "sc:abc"})
 
+    def test_a_press_kept_for_a_track_that_has_not_sounded(self):
+        # #479: the page keeps a press while a skip waits for its track, and skips that track once it sounds.
+        status, lines = post({"kind": "key", "cmd": "altx", "did": "later", "at": 1_800_000_000_800,
+                              "got": 1_800_000_000_900, "page": 1_800_000_000_910, "gap_ms": 800, "v": "sc:abc"})
+        self.assertEqual(status, 200)
+        self.assertEqual(dict(fields(lines[0]))["did"], "later")
+
     def test_an_older_keys_py_without_a_press_time_and_garbage(self):
         status, lines = post({"kind": "key", "cmd": "altx", "did": "skip", "at": None, "got": 5_000, "page": 5_040})
         self.assertEqual(status, 200)

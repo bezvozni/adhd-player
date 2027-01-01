@@ -1000,7 +1000,7 @@ async function testVolumeGuestAndPreview(){
   for(const v of guest.volumes()) nearly(v,linear(-15),'a guest swapped in place plays the gain it played before');
   // A guest's own file plays for a while: it still reports nothing. A guest becomes the active page, and the owner
   // would lead it from a report, yet it holds no state poll and never plays the gains the owner publishes, so every
-  // return step would make it quieter and a tap's gain would never sound (V9).
+  // drain step would make it quieter and a tap's gain would never sound (V9).
   guest.run("var f=B.local.files.get('a'); f.paused=false; f.listeners.playing()"); await drain();
   guest.tick(5000); await drain();
   assert.deepEqual(guest.w.all.filter(c=>c.path.startsWith('/api/volume')),[],'a guest asks nothing about the volume');
@@ -2525,6 +2525,35 @@ async function testDurationTimelineAndNaturalHandoff(){
   assert(Math.abs(time.run("band('b','width')") - .75*aloneWidth)<.002);
 }
 
+async function testBarsShowTheChanceToKeepATrack(){
+  // #469 (the owner, 2026-12-31): with keep_chance from the worker a bar is the chance to keep the track on a fixed
+  // 0-100% scale, not the bet against the highest visible bet (which made every bar look full).
+  const graph=gestureHarness(); await graph.start();
+  graph.run(`
+    selection={selection_trust:70,selection_depth:3,selection_metrics:{}};
+    cur.bet_score=.7; cur.keep_chance=.62; q=[{...tracks[1],bet_score:.8,keep_chance:.48}]; render();
+  `);
+  const bars=graph.dom.get('bet-bars');
+  const heights=()=>bars.children.map(group=>Number(group.children[0].getAttribute('height')));
+  const labels=()=>['bet-max','bet-min'].map(id=>graph.dom.get(id).textContent);
+  const baseline=graph.run('chartTimeline.baseline');
+  const [current,next]=heights();
+  assert(Math.abs(current/baseline-.62)<1e-9&&Math.abs(next/baseline-.48)<1e-9,'Heights are the chances, not bets against the top bet');
+  assert.deepEqual(labels(),['100%','0']);
+  assert.equal(bars.children[1].children[1].textContent,'48%');
+  assert(graph.run("chartNodes.get('q:q-b').title.textContent").includes('Шанс дослушать 48%'));
+  assert.equal(graph.dom.get('track-current-stake').textContent,'Шанс дослушать 62%');
+  // A library track with neither a bet nor a chance keeps the percent scale and says nothing.
+  graph.run('appendQueue([...q,{...tracks[3]}]); render()');
+  assert.deepEqual(labels(),['100%','0']);
+  assert.equal(bars.children[2].children[1].textContent,'—');
+  graph.run('q=q.slice(0,1); render()');
+  // A track without a chance (an older worker) brings back the bet scale for the whole chart.
+  graph.run('appendQueue([...q,{...tracks[2],bet_score:.6}]); render()');
+  assert.deepEqual(labels(),['90','0']);
+  assert.equal(bars.children[2].children[1].textContent,'80');
+}
+
 async function testBetGraphRescalesOnQueueGrowth(){
   const graph=gestureHarness(); await graph.start();
   graph.run(`
@@ -3626,6 +3655,51 @@ async function testNextCarriesWhatPlayed(){
   p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
   assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
 }
+// Issue #441: a burst of quick skips used every option of the worker's last answer, and the next skip waited 15-20 s
+// for a busy worker while the track left played on. The worker now sends spares, the next best options after the
+// answer's own; the page takes one at once when the answer is used up, never while an option of it is left.
+async function testSkipBurstTakesASpare(){
+  const p=gestureHarness(); await p.start();
+  p.run(`var nextAsks=0, track=id=>({queue_id:-Math.random(),videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id});
+    api=(url,body)=>{ calls.push({url,body});
+      if(url.startsWith('/api/next')){ nextAsks++; return nextAsks===1?Promise.resolve({single_next:true,discovery_reserve:2,
+        tracks:[track('n1')],exploration:[track('e1'),track('e2')],spare:[track('s1'),track('s2')]}):new Promise(()=>{}) }
+      return Promise.resolve({}) }`);
+  p.run('q=[]; exploration=[]; refill()'); await settle(); p.tick(1000); await settle();
+  assert.equal(p.run('nextAsks'),1);
+  assert.deepEqual(JSON.parse(p.run('JSON.stringify(spareOptions.map(t=>t.videoId))')),['n1','e1','e2','s1','s2']);
+  const skip=async()=>{ p.run('nextTrack("early")'); await settle() };
+  const seen=[];
+  for(let i=0;i<4;i++){ await skip(); seen.push(p.run('cur?.videoId'));
+    // With two options left the page holds the first two spares as well, so a third and fourth quick skip sound at
+    // once; the track being loaded holds the same list (primeList).
+    if(i===0) assert.deepEqual(JSON.parse(p.run("JSON.stringify(['s1','s2'].filter(id=>B.local.files.has(id)))")),['s1','s2'],'The spares are held a skip ahead');
+  }
+  assert.equal(p.run('visibleQueue()[0]?.videoId'),'s2','The next spare is on show');
+  // A page swapped in place keeps the spares, so the spare on show still plays (H1).
+  p.run('var handed=LIVE.handover(); poll=async()=>{}; spareOptions.length=0; liveAdopt(handed)');
+  assert.equal(p.run('visibleQueue()[0]?.videoId'),'s2','A swapped page shows the same spare');
+  await skip(); seen.push(p.run('cur?.videoId'));
+  assert.equal(seen[0],'n1','The answer\'s own track first');
+  assert.deepEqual(new Set(seen.slice(1,3)),new Set(['e1','e2']),'then its options, chosen as before');
+  assert.deepEqual(seen.slice(3),['s1','s2'],'and only then the spares, in the worker\'s order, without waiting for an answer');
+  assert.equal(p.run('trackWait'),null,'Nothing waits for the worker');
+  await skip();
+  assert.equal(p.run('cur?.videoId'),'s2','With every spare played the skip waits for the worker, as before');
+  assert.notEqual(p.run('trackWait'),null);
+  // A spare never comes back once played, also from an older answer, and a guest page has none.
+  assert.equal(p.run("usableSpares(null).length"),0);
+  p.run("keepSpares([track('s1'),track('s3')])");
+  assert.deepEqual(JSON.parse(p.run('JSON.stringify(usableSpares(null).map(t=>t.videoId))')),['s3']);
+  // The spare on show stays the one that plays (H1), and a spare whose file failed is never chosen.
+  p.run("keepSpares([track('s4'),track('s5')])");
+  assert.equal(p.run('exploratoryChoice(cur)?.videoId'),'s4','The worker\'s first spare');
+  p.run("previewNext={anchor:queueKey(cur),videoId:'s5'}");
+  assert.equal(p.run('exploratoryChoice(cur)?.videoId'),'s5','The spare on show stays');
+  p.run("B.local.files.set('s5',{preloadFailed:true})");
+  assert.equal(p.run('exploratoryChoice(cur)?.videoId'),'s4','A spare whose file failed is passed over');
+  p.run("B.local.files.delete('s5')");
+}
 // Issue #346: a paused preload element loses its bytes in the browser, and a started track then sounded for a second
 // and waited for the rest behind the page's own requests. The page fetches every prepared track whole, one at a time,
 // plays it from a blob: URL. A track to start that is not held yet plays at once from the worker's address (#379).
@@ -3892,6 +3966,127 @@ async function testTracksPlayFromMemory(){
   ws.run("var sb=B.local.files.get('b'), sbPlays=0; if(sb) sb.play=function(){ sbPlays++; return Promise.resolve() }");
   ws.run('X.audio.currentTime=98; X.audio.listeners.timeupdate()');
   assert.equal(ws.run('sbPlays'),0);
+
+  // (12) A held file still took 0.3-0.5 s from play() to 'playing' on the live player, so every track end had that
+  // silence (#452). The page measures it at each start of a held file and starts the next track that much (plus
+  // 50 ms) before the current one ends; the ending track plays on until the next one sounds, as in a skip (#100).
+  function ending(){
+    const e=page(); e.run('exploration=null');
+    e.run(`var timings=[]; const sb=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ if(url==='/api/start-timing') timings.push(JSON.parse(body)); return sb(url,body) }`);
+    return e;
+  }
+  const silent=`function(){ this.paused=false; return Promise.resolve() }`;
+  const el=ending();
+  await el.run('play()'); await drain(); await el.answer('b'); await el.answer('c');
+  assert.equal(el.run('endLeadMs()'),0,'A page that has not started a held file yet does not start early');
+  el.run(`var eb=B.local.files.get('b'); eb.play=${silent}`);
+  el.run('X.audio.currentTime=99.5; X.audio.listeners.timeupdate()');
+  el.tick(5000);
+  assert.equal(el.run('cur.videoId'),'a','Without a measure the track plays to its end');
+  el.run('X.audio.currentTime=100; X.audio.listeners.ended()'); await settle();
+  assert.equal(el.run('cur.videoId'),'b');
+  el.tick(400); el.run('eb.listeners.playing()');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400],'The held file took 400 ms to sound');
+  assert.equal(el.run('endLeadMs()'),450);
+  el.run(`var ec=B.local.files.get('c'); ec.play=${silent}`);
+  el.run('eb.currentTime=97; eb.listeners.timeupdate()');
+  el.tick(2000);
+  assert.equal(el.run('cur.videoId'),'b','Three seconds before the end it does not start yet');
+  el.run('eb.currentTime=98.9; eb.listeners.timeupdate(); eb.listeners.timeupdate()');
+  el.run('eb.currentTime=99.55'); el.tick(649);
+  assert.equal(el.run('cur.videoId'),'b','Not before 450 ms before the end');
+  el.tick(1);
+  assert.equal(el.run('cur.videoId'),'c','450 ms before the end the next track starts');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify([ec.paused,eb.paused,handoff?.kind,handoff?.audio===eb])')),[false,false,'end',true],
+    'and the ending track plays on while it loads');
+  el.tick(450); el.run('ec.listeners.playing()');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify([eb.paused,!!handoff,started])')),[true,false,true],'It stops when the next one sounds');
+  const endTiming=JSON.parse(el.run("JSON.stringify(timings.filter(t=>t.cause==='end').at(-1))"));
+  assert.equal(endTiming.silence_ms,0,'and the end records no silence');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400,450],'Its own start is measured too');
+  await drain();
+  const earlyEnd=el.events().filter(e=>e.kind==='end'&&e.videoId==='b').at(-1);
+  assert.equal(earlyEnd.pos,100,'The track that ended early is reported at its end');
+  assert.equal(earlyEnd.played.at(-1)[1],100,'and heard to its end, so the worker keeps it as a full listen');
+  el.run('cancelAltxTransition(); var handedLead=LIVE.handover(); poll=async()=>{}; startLatencies.length=0; liveAdopt(handedLead)');
+  assert.deepEqual(JSON.parse(el.run('JSON.stringify(startLatencies)')),[400,450],'A newer page keeps the measure');
+  // A position moved back after the timer was set waits for the end again; a skip first leaves the timer nothing.
+  const eback=ending();
+  await eback.run('play()'); await drain(); await eback.answer('b'); await eback.answer('c');
+  eback.run('startLatencies.push(400)');
+  eback.run('X.audio.currentTime=98.9; X.audio.listeners.timeupdate(); X.audio.currentTime=50'); eback.tick(700);
+  assert.equal(eback.run('cur.videoId'),'a','A track moved back does not end early');
+  eback.run('X.audio.currentTime=99.2; X.audio.listeners.timeupdate()'); eback.run('X.audio.currentTime=99.6'); eback.tick(400);
+  assert.equal(eback.run('cur.videoId'),'b','It starts the next track early at its new end');
+  const eskip=ending();
+  await eskip.run('play()'); await drain(); await eskip.answer('b'); await eskip.answer('c');
+  eskip.run('startLatencies.push(400)');
+  eskip.run('var ea=X.audio; X.audio.currentTime=98.9; X.audio.listeners.timeupdate()');
+  eskip.run("command({cmd:'next'})"); await settle();
+  assert.equal(eskip.run('cur.videoId'),'b');
+  eskip.tick(2000);
+  assert.equal(eskip.run('cur.videoId'),'b','The timer of a track skipped away does nothing');
+  // A skip undone in the last second lets the track end early after all; so does a newer page taking over.
+  const eundo=ending();
+  await eundo.run('play()'); await drain(); await eundo.answer('b'); await eundo.answer('c');
+  eundo.run('startLatencies.push(400)');
+  eundo.run(`var ua=X.audio; B.local.files.get('b').play=${silent}; ua.currentTime=98.9; ua.listeners.timeupdate()`);
+  eundo.tick(600); eundo.run("altx({cmd:'altx'})");
+  eundo.tick(100);
+  assert.equal(eundo.run('ua.endLead'),null,'The timer that found a skip pending is cleared');
+  eundo.run('cancelAltxTransition(); restoreAltx()'); await settle();
+  assert.deepEqual(JSON.parse(eundo.run('JSON.stringify([cur.videoId,X.audio===ua,!!handoff])')),['a',true,false],'The undo returns to the ending track');
+  {
+    eundo.run('ua.paused=false; ua.currentTime=99.2; ua.listeners.timeupdate(); ua.currentTime=99.6'); eundo.tick(400);
+    assert.equal(eundo.run('cur.videoId'),'b','After the undo the track still ends early');
+  }
+  const eswap=ending();
+  await eswap.run('play()'); await drain(); await eswap.answer('b'); await eswap.answer('c');
+  eswap.run('startLatencies.push(400)');
+  eswap.run('var sa=X.audio; sa.currentTime=98.9; sa.listeners.timeupdate()');
+  assert.notEqual(eswap.run('sa.endLead'),null);
+  // The live host clears the older page's timers as it retires it (retire()); here that is done by hand.
+  eswap.run('cancelAltxTransition(); clearTimeout(sa.endLead); var handedEnd=LIVE.handover(); poll=async()=>{}; liveAdopt(handedEnd)');
+  assert.equal(eswap.run('sa.endLead'),null,'A newer page sets its own timer');
+  eswap.run('sa.listeners.timeupdate(); sa.currentTime=99.6'); eswap.tick(700);
+  assert.equal(eswap.run('cur.videoId'),'b','and ends the track early');
+  // A stall at the moment the timer fires still reports the track heard to its end: it was not left.
+  const estall=ending();
+  await estall.run('play()'); await drain(); await estall.answer('b'); await estall.answer('c');
+  estall.run('startLatencies.push(400)');
+  estall.run('var ta=X.audio; ta.currentTime=98.9; ta.listeners.timeupdate(); ta.currentTime=99.5; ta.listeners.waiting()'); estall.tick(700);
+  assert.equal(estall.run('cur.videoId'),'b'); await drain();
+  assert.equal(estall.events().filter(e=>e.kind==='end'&&e.videoId==='a').at(-1).played.at(-1)[1],100,'A stall does not make it a track left');
+  // The next file let go meanwhile, an emergency pause, or a page not started: the timer does nothing.
+  const egone=ending();
+  await egone.run('play()'); await drain(); await egone.answer('b'); await egone.answer('c');
+  egone.run('startLatencies.push(400)');
+  egone.run("X.audio.currentTime=98.9; X.audio.listeners.timeupdate(); B.local.files.get('b').held=false; X.audio.currentTime=99.6"); egone.tick(700);
+  assert.equal(egone.run('cur.videoId'),'a','A next file no longer held is not started early');
+  const epause=ending();
+  await epause.run('play()'); await drain(); await epause.answer('b'); await epause.answer('c');
+  epause.run('startLatencies.push(400)');
+  epause.run('var pa=X.audio; pa.currentTime=98.9; pa.listeners.timeupdate(); emergencyPaused=true; pa.currentTime=99.6'); epause.tick(700);
+  assert.deepEqual(JSON.parse(epause.run('JSON.stringify([cur.videoId,maxPos<100,pa.endLead])')),['a',true,null],
+    'An emergency pause leaves the timer nothing to do');
+  epause.run('pa.listeners.timeupdate()');
+  assert.equal(epause.run('pa.endLead'),null,'and no timer is set while it lasts');
+  epause.run('emergencyPaused=false; started=false; pa.currentTime=99.2; pa.listeners.timeupdate()');
+  assert.equal(epause.run('pa.endLead'),null,'nor while the page has not started');
+  epause.run('started=true; pa.listeners.timeupdate(); started=false; pa.currentTime=99.6'); epause.tick(700);
+  assert.equal(epause.run('cur.videoId'),'a','A timer that finds the page not started does nothing');
+  // A next track that is not held does not start early: it would only begin loading.
+  const enh=ending();
+  await enh.run('play()'); await drain();
+  enh.run('startLatencies.push(400)');
+  enh.run('X.audio.currentTime=99.5; X.audio.listeners.timeupdate()'); enh.tick(2000);
+  assert.equal(enh.run('cur.videoId'),'a','The next track is not held: no early start');
+  // The lead is the median of the last five starts plus 50 ms, and never over a second.
+  enh.run('startLatencies.splice(0,9,100,5000,300,200,4000)');
+  assert.equal(enh.run('endLeadMs()'),350);
+  enh.run('startLatencies.splice(0,9,3000)');
+  assert.equal(enh.run('endLeadMs()'),1000);
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
@@ -3973,8 +4168,9 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   await named.run('eventDelivery');
   assert.deepEqual(named.kinds(),['early:a','start:b'],'One skip, one start');
 
-  // (2b) More skips while the named track has not sounded add nothing: that track, shown as the next one, is not dropped
-  // unheard (H1), and the track left plays on. A quick double tap of right Ctrl brings nothing back either.
+  // (2b) More skips while the named track has not sounded do not drop it: that track, shown as the next one, is not
+  // left unheard (H1), and the track left plays on. A quick double tap of right Ctrl keeps nothing and brings nothing
+  // back.
   const again=page(); await again.start();
   again.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle();
   again.run("command({cmd:'next'}); nextTrack('early')"); await settle();
@@ -3988,6 +4184,62 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   await again.run('eventDelivery');
   assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',true,'Song b']);
   assert.deepEqual(again.kinds(),['early:a','start:b'],'Only the first skip is reported, and the named track plays');
+  again.tick(1000); await settle(); await again.run('eventDelivery');
+  assert.deepEqual([again.run('cur.videoId'),again.kinds()],['b',['early:a','start:b']],'The double tap kept no skip');
+
+  // (2c) A press while the named track has not sounded is not lost (#479): once that track sounds, the press skips it.
+  // Two presses 0.8 s apart that reach the page together, the earlier one second, are two skips (#445).
+  const later=page(); await later.start();
+  later.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at:at+800,got:at+900}); altx({at,got:at+900})");
+  await settle();
+  assert.deepEqual([later.run('cur.videoId'),later.run('left.paused'),later.run('laterSkips.length')],['b',false,1],
+    'The second press waits for the named track, and the track left plays on');
+  assert.deepEqual(later.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later"]',
+    'and the worker log says so');
+  later.tick(300); await settle();
+  assert.equal(later.run('cur.videoId'),'b','A kept press does nothing before the named track sounds');
+  later.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  assert.equal(later.text('title'),'Song b','The named track sounds and comes on show');
+  later.tick(1); await settle(); later.tick(300); await settle(); await later.run('eventDelivery');
+  assert.deepEqual([later.run('cur.videoId'),later.run('laterSkips.length')],['c',0],'then the kept press skips it');
+  assert.deepEqual(later.kinds().slice(0,3),['early:a','start:b','early:b'],'The named track was heard, then left');
+  assert.deepEqual(later.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later","skip"]');
+  // A press kept longer than LATER_SKIP_MS is dropped, and a pause drops the kept presses.
+  const stale=page(); await stale.start();
+  stale.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  stale.tick(31000); stale.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  stale.tick(1); await settle();
+  assert.deepEqual([stale.run('cur.videoId'),stale.run('laterSkips.length')],['b',0],'A press kept for over 30 s is dropped');
+  // A quick second tap takes a kept press back, by the press times: with neither track held, two presses 0.8 s apart
+  // and a third 0.1 s after the second skip the named track once, and the next track plays on.
+  const taken=page(); await taken.start();
+  taken.run("var left=X.audio; silentFile('b'); silentFile('c'); var at=Date.now(); altx({at,got:at}); "+
+    "altx({at:at+800,got:at+800}); altx({at:at+900,got:at+900})"); await settle();
+  assert.equal(taken.run('laterSkips.length'),0,'The quick second tap takes the kept press back');
+  assert.deepEqual(taken.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))"),'["skip","later","restore"]');
+  taken.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
+  taken.tick(1); await settle(); taken.tick(300); await settle();
+  assert.equal(taken.run('cur.videoId'),'b','and the named track plays on');
+  // Two kept presses 0.8 s apart that reach the page together are two presses (#445), not a press and its take-back.
+  const both=page(); await both.start();
+  both.run("var left=X.audio; silentFile('b'); silentFile('c'); var at=Date.now(); altx({at,got:at+1700}); "+
+    "altx({at:at+800,got:at+1700}); altx({at:at+1600,got:at+1700})"); await settle();
+  assert.deepEqual([both.run('laterSkips.length'),both.run("JSON.stringify(timings.filter(t=>t.kind==='key').map(t=>t.did))")],
+    [2,'["skip","later","later"]'],'Two kept presses 0.8 s apart stay two');
+  // A page swapped in place keeps a kept press. Today a swap waits while the skip's transition is open, which lasts
+  // until the named track sounds; the hand-over keeps the press should that wait ever end sooner.
+  const swapped=page(); await swapped.start();
+  swapped.run("var left=X.audio; silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  await swapped.runOut('left');
+  assert.deepEqual([swapped.run('!!handoff'),swapped.run('laterSkips.length')],[false,1]);
+  assert.equal(swapped.run('LIVE.handover()'),null,'The swap waits for the open transition');
+  swapped.run('cancelAltxTransition(); var handed=LIVE.handover(); poll=async()=>{}; laterSkips.length=0; liveAdopt(handed)');
+  assert.equal(swapped.run('laterSkips.length'),1,'A swapped page keeps the kept press');
+  const stopped=page(); await stopped.start();
+  stopped.run("silentFile('b'); var at=Date.now(); altx({at,got:at}); altx({at:at+800,got:at+800})"); await settle();
+  assert.equal(stopped.run('laterSkips.length'),1);
+  stopped.run('emergencyPause()'); await settle();
+  assert.equal(stopped.run('laterSkips.length'),0,'A pause drops the kept presses');
 
   // (3) The give-up of issue #98 applies to the named track while the track left plays on.
   const stuck=page(); await stuck.start();
@@ -4199,6 +4451,7 @@ return vm.runInContext('pendingRefill',context);
   await testTrustScaleAndImmediatePreparedResponse();
   await testUncommittedExplorationAndMillisecondListening();
   await testDurationTimelineAndNaturalHandoff();
+  await testBarsShowTheChanceToKeepATrack();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
@@ -4219,6 +4472,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipKeepsTheTrackUntilTheNextSounds();
   await testTracksPlayFromMemory();
   await testNextCarriesWhatPlayed();
+  await testSkipBurstTakesASpare();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`

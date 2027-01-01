@@ -20,8 +20,6 @@ ALLOWED = {
     'desktop/portable.py': 'the same names off Windows, setting nothing',
     'volume/owner.py': 'the owner thread, the one writer while the worker runs',
     'volume_events.py': 'the old POST /api/volume while no owner runs',
-    'desktop/windows/hotkeys/keys.py': "the keys' fallback for a hold that no owner takes (an older worker, no "
-                                       "worker, an owner without the Windows volume)",
 }
 
 
@@ -38,17 +36,13 @@ class OneWriter(unittest.TestCase):
         self.assertEqual(sorted(found - set(ALLOWED)), [], 'a second writer of the Windows volume (ADR-0009)')
         self.assertIn('volume/owner.py', found)
 
-    def test_the_keys_lower_windows_only_where_no_owner_takes_the_hold(self):
-        # keys.Keys calls set_volume only in _lower, for a hold marked `here` (lowers_here: the answer lacked
-        # "volume": "owner", or no worker listens), and the keys press no Windows Volume key (#278, #286).
+    def test_the_keys_never_set_windows(self):
+        # Since #443 the volume key only adds: the keys send volup and set no volume, also not as a fallback, and press
+        # no Windows Volume key (#278). A held key only lowered Windows here until then.
         source = (ROOT / 'desktop/windows/hotkeys/keys.py').read_text(encoding='utf-8')
-        calls = [line.strip() for line in source.splitlines() if 'self.set_volume(' in line]
-        self.assertEqual(calls, ['self.set_volume(max(0, vol - LOWER_STEP))'])
-        lower = source.split('    def _lower(self, now):', 1)[1].split('\n    def ', 1)[0]
-        self.assertIn('if lowering["here"]:', lower)
-        self.assertLess(lower.index('if lowering["here"]:'), lower.index('self.set_volume('))
-        for press in ('keybd_event', 'SendInput', 'VK_VOLUME', '0xAE', '0xAF'):
-            self.assertNotIn(press, source)
+        for name in ('set_volume', 'set_system_volume', 'system_volume', 'desktop.windows.volume', 'voldown',
+                     'keybd_event', 'SendInput', 'VK_VOLUME', '0xAE', '0xAF'):
+            self.assertNotIn(name, source)
 
 
 class ThePage(unittest.TestCase):
@@ -68,7 +62,6 @@ class ThePage(unittest.TestCase):
             found = re.search(r'\b' + name + r'\s*=\s*(-?[0-9.]+)', self.html)
             self.assertIsNotNone(found, name + ' is gone from player.html')
             return float(found.group(1))
-        self.assertEqual(const('WINDOWS_HOME'), flow.WINDOWS_HOME)
         self.assertEqual(const('GAIN_FLOOR_DB'), flow.GAIN_FLOOR_DB)
         self.assertEqual(const('AT_LEVEL_DB'), flow.AT_LEVEL_DB)
         self.assertEqual(const('VOLUME_PROTOCOL'), owner.PROTOCOL)

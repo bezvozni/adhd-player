@@ -4,8 +4,8 @@
 Two ways in, for two kinds of caller:
 
 - The old functions (system_volume, set_system_volume, system_volume_db, set_system_volume_db, wait_volume_event)
-  work from any thread and any process: the player keys (desktop/windows/hotkeys/keys.py), the worker's HTTP
-  threads and the live tests (tests/exe). Each returns a value or None and never raises. Their sets carry no event
+  work from any thread and any process: the player keys older than #443 (desktop/windows/hotkeys/keys.py; the keys
+  set no volume since), the worker's HTTP threads and the live tests (tests/exe). Each returns a value or None and never raises. Their sets carry no event
   context (NULL), so Windows' change events report them as somebody else's change.
 - `Endpoint` (#284, step 3 of the volume module #280) is for the one thread that will own the Windows volume. It
   opens the default output device once, tells its own changes from everybody else's by a per-set event id, never
@@ -549,12 +549,10 @@ class Endpoint:
                flow.reading(None, None, False, now) when reacquire() gave no reading.
             Either call ends the set's wait for its read-back, and so does flow.follow(). From a flow.reading()
             read-back the flow re-baselines: it never opens or extends a gesture, never likes and never changes a
-            level from it. After a raise (step_up or tap), whatever Windows went above the planned target comes off
-            the gain (down to -40 dB), so the music is never louder than planned; when Windows landed short of the
-            target or did not move, the gain is not raised to make up for it, and the music is that much quieter
-            until the next return step or tap. After a down step (step_down), the gain makes up the move, at most
-            what was asked plus one rounding allowance and never above what was heard before the step; anything
-            beyond is not booked as the listener's and only makes the music quieter.
+            level from it. After a tap's raise (the flow's only SetWindows, #442), whatever Windows went above the
+            planned target comes off the gain (down to -40 dB), so the music is never louder than planned; when
+            Windows landed short of the target or did not move, the gain is not raised to make up for it, and the
+            music is that much quieter until the next tap.
             The exception is a hold step (set_pct): its read-back is the held key's lowering, the listener's own, as
             it is for a hold step that came back 'moved'. It opens or extends the hold's gesture and settles like
             one, and the gain does not make it up, because that would undo the listener's lowering.

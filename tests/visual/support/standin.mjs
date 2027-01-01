@@ -155,7 +155,7 @@ export class StandIn {
     // The worker's volume owner (volume/owner.py), as far as the page sees it: it leads the page that reports
     // protocol 2, adopts the gain the page plays and its stored level, and publishes them. At an in-place swap it
     // keeps leading from the leaving until the newer generation's hello (1 s at most), and then keeps its own level
-    // and the higher of the gain it published and the one the hello plays. No drain and no return to 50%, so the
+    // and the higher of the gain it published and the one the hello plays. No drain, so the
     // pictures stay still. `old`: a worker from before the owner (its state and report routes are 404).
     this.owner = { old: false, follows: false, lead: false, leadPid: null, lastLeadPid: null, gen: null, gainDb: null,
       levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set(), waiting: null, kept: null };
@@ -196,7 +196,7 @@ export class StandIn {
     this.publish();
     return this;
   }
-  // The volume owner publishes another gain (its drain, a tap, a return step); `lead(false)`: it follows the page
+  // The volume owner publishes another gain (its drain or a tap); `lead(false)`: it follows the page
   // whatever the page reports, as it follows a page it does not lead (another window plays, or an older page).
   setGain(db) { this.owner.gainDb = db; this.publish(); return this }
   lead(on) { this.owner.follows = !on; this.owner.lead = on && this.owner.leadPid != null; this.publish(); return this }
@@ -283,7 +283,7 @@ export class StandIn {
   next(route) {
     const current = new URL(route.request().url()).searchParams.get('v') || '';
     const fresh = this.catalog.slice(0, this.readyCount).filter((t) => !this.started.has(t.videoId) && t.videoId !== current);
-    return { ...PROFILE, tracks: fresh.slice(0, 1), exploration: fresh.slice(1, 5), single_next: true, skip_burst: 0, discovery_reserve: 4 };
+    return { ...PROFILE, tracks: fresh.slice(0, 1), exploration: fresh.slice(1, 5), spare: fresh.slice(5, 13), single_next: true, skip_burst: 0, discovery_reserve: 4 };
   }
 
   // ---- answering ----

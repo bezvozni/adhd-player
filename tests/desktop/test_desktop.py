@@ -335,10 +335,10 @@ class KeysRestartOnlyForNewCode(unittest.TestCase):
         source = Path(K.__file__).read_text(encoding="utf-8")
         run = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "run")
         body = ast.get_source_segment(source, run)
-        read, volume = body.index("code = code_id()"), body.index("from desktop.windows.volume import")
+        read = body.index("code = code_id()")
         mutex, leave, stamp = body.index("CreateMutexW"), body.index("return", body.index("CreateMutexW")), \
             body.index("stamp_code(code)")
-        self.assertLess(read, volume, "the code is read before the volume module loads")
+        self.assertLess(read, mutex, "the code is read as this copy starts")
         self.assertLess(mutex, leave)
         self.assertLess(leave, stamp, "a second copy leaves before it could overwrite the running copy's stamp")
 
