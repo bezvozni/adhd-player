@@ -280,7 +280,7 @@ class FramesLine(unittest.TestCase):
 
     def test_one_line_per_change_with_the_fixed_tokens_in_order(self):
         with patch.object(server, "WORKER_STARTED", time.monotonic() - 7):
-            status, lines = post({"kind": "frames", "pid": "p1", "cause": "skip", "frames": 98, "late": 11,
+            status, lines = post({"kind": "frames", "pid": "p1", "cause": "skip", "span_ms": 2004, "frames": 98, "late": 11,
                                   "worst_ms": 121.6, "first_ms": 64, "press_ms": 231, "busy_ms": 410, "script_ms": 150,
                                   "layout_ms": 220, "top": "renderTrackStage:track-stage.js", "size": "400x1040",
                                   "dpr": 150, "shown": True, "v": "sc:abc"})
@@ -288,7 +288,7 @@ class FramesLine(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("player: frames "))
         self.assertEqual([key for key, _ in fields(lines[0])], list(start_timing.FRAMES_LINE))
-        self.assertEqual(dict(fields(lines[0])), {"cause": "skip", "frames": "98", "late": "11", "worst_ms": "122",
+        self.assertEqual(dict(fields(lines[0])), {"cause": "skip", "span_ms": "2004", "frames": "98", "late": "11", "worst_ms": "122",
                                                   "first_ms": "64", "press_ms": "231", "busy_ms": "410",
                                                   "script_ms": "150", "layout_ms": "220",
                                                   "top": "renderTrackStage:track-stage.js", "size": "400x1040",
@@ -301,6 +301,7 @@ class FramesLine(unittest.TestCase):
         values = dict(fields(lines[0]))
         self.assertEqual((values["first_ms"], values["busy_ms"], values["shown"]), ("-", "-", "false"))
         self.assertEqual(post({"kind": "frames", "cause": "nope"})[0], 400, "an unknown cause: no line")
+        self.assertEqual(dict(fields(post({"kind": "frames", "cause": "restore"})[1][0]))["cause"], "restore")
         status, lines = post({"kind": "frames", "cause": "skip", "size": "4 x 4\nplayer: start", "top": "a b\nc",
                               "late": -3})
         values = dict(fields(lines[0]))

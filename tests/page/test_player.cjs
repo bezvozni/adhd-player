@@ -3817,6 +3817,28 @@ async function testChangeOfTrackSendsItsFrames(){
   assert.equal(r.shown,true);
 
   seen.length=0;
+  p.run('showTrack()'); draw(16,140);   // the same track shown again, as a page swapped in place does
+  assert.equal(seen.length,0,'No record when the track on show did not change');
+
+  // A skip whose next track sounds (and comes on show) 400 ms after the press, past the 200 ms gesture: the press
+  // time is kept for the record.
+  p.run("var realPlay=Audio.prototype.play; Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' yet
+  p.run('command({cmd:\'altx\',at:Date.now()-450,got:Date.now()})');   // the harness's Date does not move with tick()
+  p.tick(400);
+  p.run('X.audio.paused=false; X.audio.listeners.playing()');
+  draw(16,140);
+  assert.equal(seen.length,1); assert.equal(seen[0].cause,'skip'); assert.equal(seen[0].v,'c');
+  assert.ok(seen[0].press_ms>=450&&seen[0].press_ms<700,`the press time outlives the gesture: ${seen[0].press_ms}`);
+  p.run('Audio.prototype.play=realPlay');
+
+  // A skip taken back by a quick second tap: the track coming back is a change of its own, 'restore'.
+  seen.length=0;
+  p.run('command({cmd:\'altx\',at:Date.now(),got:Date.now()})'); p.tick(100);
+  p.run('command({cmd:\'altx\',at:Date.now()+100,got:Date.now()})');
+  draw(16,140);
+  assert.deepEqual(seen.map(r=>[r.cause,r.v]),[['skip','d'],['restore','c']]);
+
+  seen.length=0;
   await p.run("nextTrack('end')"); await settle();
   p.tick(3500);   // no frame at all: a hidden window
   assert.equal(seen.length,1,'A window that draws nothing still sends its record');

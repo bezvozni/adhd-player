@@ -1624,19 +1624,26 @@ function nameTrack(){
 // in the test browser only; this is the one measure from the owner's own window. From the moment the new track comes
 // on show the page counts its frames for 2 s and sends one record, which the worker writes as a `player: frames` line:
 // frames and late ones (a gap over 25 ms), the worst gap, the time to the first frame after the change and from the
-// key press to it, and how much main-thread time Long Animation Frames spent in scripts and in style and layout, with
-// the longest script by name. A hidden window draws no frames: its record says so.
+// key press to it, and how much main-thread time Long Animation Frames spent in scripts and in rendering, with the
+// longest script by name. A hidden window draws no frames: its record says so. Only a change of the track on show
+// counts (the key flipTrack uses, kept by the window across page swaps): a swap in place or an undo of a skip that
+// never reached the screen draws no new track.
 const CHANGE_WATCH_MS=2000, LATE_FRAME_MS=25;
-let changeWatch=null, changeCause='first';
+let changeWatch=null, changeCause='first', changePressAt=null;
 function watchChangeFrames(){
+  const key=cur?(cur.queue_id??cur.videoId):null, cause=changeCause, at=changePressAt;
+  changeCause='other'; changePressAt=null;
+  if(key===globalThis.adhdWatchedTrack) return;
+  globalThis.adhdWatchedTrack=key;
   if(changeWatch) finishChangeFrames();   // a change during the last one's watch ends that watch
-  const cause=changeCause; changeCause='other';
-  if(GUEST||PREVIEW||!LIVE.alive()||typeof requestAnimationFrame!=='function') return;
-  const t0=performance.now(), at=Number.isFinite(altxGesture?.at)?altxGesture.at:null;
+  if(!key||GUEST||PREVIEW||!LIVE.alive()||typeof requestAnimationFrame!=='function') return;
+  const t0=performance.now();
   const w={t0,last:t0,frames:0,late:0,worst:0,first:null,press:null,at,cause,v:cur?.videoId||'',loafs:[],observer:null,timer:null};
   try{
-    w.observer=new PerformanceObserver(list=>{ for(const e of list.getEntries()) if(e.startTime+e.duration>=t0) w.loafs.push(e) });
-    w.observer.observe({type:'long-animation-frame',buffered:true});
+    if(PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')){
+      w.observer=new PerformanceObserver(list=>{ for(const e of list.getEntries()) w.loafs.push(e) });
+      w.observer.observe({type:'long-animation-frame',buffered:true});
+    }
   }catch{ w.observer=null }
   const frame=()=>{
     if(changeWatch!==w) return;
@@ -1655,16 +1662,20 @@ function watchChangeFrames(){
 function finishChangeFrames(){
   const w=changeWatch; if(!w) return;
   changeWatch=null; clearTimeout(w.timer);
-  try{ for(const e of w.observer?.takeRecords?.()||[]) if(e.startTime+e.duration>=w.t0) w.loafs.push(e); w.observer?.disconnect() }catch{}
+  try{ for(const e of w.observer?.takeRecords?.()||[]) w.loafs.push(e); w.observer?.disconnect() }catch{}
+  if(!LIVE.alive()) return;   // replaced meanwhile: the new page's record is the one
+  // Each Long Animation Frame counts only inside the watch, from the change to its last frame.
+  const stop=Math.max(w.last,w.t0), inside=(a,b)=>Math.max(0,Math.min(b,stop)-Math.max(a,w.t0));
   let busy=0, script=0, layout=0, top=null;
   for(const e of w.loafs){
-    const end=e.startTime+e.duration, style=e.styleAndLayoutStart||e.renderStart||end;
-    busy+=e.duration; layout+=Math.max(0,end-style);
-    for(const s of e.scripts||[]){ script+=s.duration; if(!top||s.duration>top.duration) top=s }
+    const end=e.startTime+e.duration, render=e.renderStart||end;
+    if(end<w.t0||e.startTime>stop) continue;
+    busy+=inside(e.startTime,end); layout+=inside(render,end);
+    for(const s of e.scripts||[]){ script+=inside(s.startTime,s.startTime+s.duration); if(!top||s.duration>top.duration) top=s }
   }
   const name=top?`${top.sourceFunctionName||top.invoker||'?'}:${String(top.sourceURL||'').split('/').pop().split('?')[0]}`:null;
   const round=x=>Number.isFinite(x)?Math.round(x):null;
-  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'frames',cause:w.cause,frames:w.frames,late:w.late,
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'frames',cause:w.cause,span_ms:round(stop-w.t0),frames:w.frames,late:w.late,
     worst_ms:round(w.worst),first_ms:round(w.first),press_ms:round(w.press),busy_ms:w.observer?round(busy):null,
     script_ms:w.observer?round(script):null,layout_ms:w.observer?round(layout):null,top:name,
     size:`${Math.round(globalThis.innerWidth||0)}x${Math.round(globalThis.innerHeight||0)}`,dpr:round((globalThis.devicePixelRatio||1)*100),
@@ -1672,7 +1683,7 @@ function finishChangeFrames(){
 }
 function showTrack(back=false){
   trackLeft=false;
-  watchChangeFrames();
+  try{ watchChangeFrames() }catch{ /* a measure never stands in the way of the track on show */ }
   flipTrack(back);
   moodTracks.set(cur.queue_id??cur.videoId,cur);
   if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
@@ -1944,7 +1955,9 @@ function nextTrack(kind,tentative=false,early=false){
   // A skip already waits for the next track to sound: it stays the one switch, and a track named for it is not left
   // unheard (issue #100).
   if(handoff&&kind!=='end') return;
-  changeCause=kind==='end'?'end':'skip';   // for the frames record of the change this starts (#569)
+  // For the frames record of the change this starts (#569): a skip's press time, kept past its 200 ms gesture, since
+  // the next track may come on show only when it sounds.
+  changeCause=kind==='end'?'end':'skip'; changePressAt=kind==='end'?null:Number.isFinite(altxGesture?.at)?altxGesture.at:null;
   if(!tentative){ commitAltx(); ev(kind,kind==='early'||kind==='alt_x') }
   // A skip keeps the track that sounds playing until the next one sounds (issue #100); a track that ended, or one that
   // was never heard, has nothing to keep.
@@ -1996,6 +2009,7 @@ function restoreAltx(){
   laterSkips.length=0;   // the skip is taken back, and with it the presses that waited for its track (#479)
   if(g.mood){ const i=moodReactions.indexOf(g.mood); if(i>=0) moodReactions.splice(i,1) }   // and what it taught (#507)
   clearTimeout(g.timer); altxGesture=null;
+  changeCause='restore'; changePressAt=null;   // the frames record of the track coming back, if it had left the screen
   cancelAltxTransition();
   const s=g.snapshot, going=handoff?.track===s.cur;   // going: the track never stopped sounding (issue #100)
   // The skip is taken back, so its wait for the next track ends here: a pause right after it keeps the restored track.
