@@ -749,6 +749,15 @@ class SkipOnKeyDown(unittest.TestCase):
         r.run(630)
         self.assertEqual(r.bodies, [{"cmd": "altx", "at": 1_700_000_001_000}, {"cmd": "skimstart", "at": 1_700_000_001_000}])
 
+    def test_a_hold_names_the_press_exactly_when_the_clocks_drift_apart(self):
+        # Windows ticks time.time() and time.monotonic() apart (about 15.6 ms each, and NTP slews the wall clock): an
+        # `at` worked out again at the hold could differ from the altx's, and the page would skip a second time.
+        r = self.rig()
+        r.down(P)
+        r.k.wall = lambda: 1_700_000_000_000 + r.now + 8
+        r.run(630)
+        self.assertEqual([b["at"] for b in r.bodies], [1_700_000_001_000, 1_700_000_001_000])
+
     def test_a_shortcut_with_right_ctrl_takes_its_skip_back(self):
         for name, steps in (("another key", lambda r: (r.k.key_down(0x56, r.now), r.k.key_up(0x56, r.now))),
                             ("the volume key", lambda r: (r.down(Q), r.up(Q)))):

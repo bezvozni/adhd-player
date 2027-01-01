@@ -429,8 +429,10 @@ class Keys:
             # label waits for the worker's answer, which says what went to the page (_held_answer).
             self.tap.discard(self.skip)
             self.skip_held, self.paused_instead = True, False
-            self.send({"cmd": "skimstart", "at": self._wall_at(self.down_at.get(self.skip, now))},
-                      reply=self._reply("skimstart"))
+            # The press's own `at`, as its altx carried it: worked out again, it could differ by a few ms (Windows
+            # ticks the wall clock and the monotonic clock apart), and the page pairs the two by it (#575).
+            at = self.skip_at if self.skip_at is not None else self._wall_at(self.down_at.get(self.skip, now))
+            self.send({"cmd": "skimstart", "at": at}, reply=self._reply("skimstart"))
             return
         if not self.holding:
             return

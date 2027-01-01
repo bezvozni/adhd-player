@@ -3808,6 +3808,26 @@ async function testSkipOnKeyDown(){
   assert.equal(overtook.cur(),'b','The press that came after its own hold does not skip again');
   assert.deepEqual(overtook.keys(),[['skimstart','skim'],['altx','twin']]);
 
+  const ended=await harness();   // ...and its release too: the hold is over before the press comes
+  const e0=ended.at()-900;
+  ended.run(`command({cmd:'skimstart',at:${e0},got:${ended.at()}})`);
+  ended.tick(50);
+  ended.run(`command({cmd:'skimstop',at:${e0+700},got:${ended.at()}})`);
+  assert.equal(ended.cur(),'b');
+  ended.run(`command({cmd:'altx',at:${e0},got:${ended.at()+20}})`);
+  assert.equal(ended.cur(),'b','A press that came after its whole hold does not skip again');
+  assert.deepEqual(ended.keys(),[['skimstart','skim'],['skimstop','stop'],['altx','undone']]);
+
+  const hiddenLate=await harness();   // a hidden window: the hold paused before its press came
+  hiddenLate.run("document.visibilityState='hidden'");
+  const n0=hiddenLate.at()-600;
+  hiddenLate.run(`command({cmd:'skimstart',at:${n0},got:${hiddenLate.at()}})`);
+  assert.ok(hiddenLate.run('emergencyPaused'),'The hold pauses');
+  hiddenLate.run(`command({cmd:'altx',at:${n0},got:${hiddenLate.at()+20}})`);
+  assert.equal(hiddenLate.cur(),'a','The press that came after its hold neither skips...');
+  assert.ok(hiddenLate.run('emergencyPaused'),'...nor plays again');
+  assert.deepEqual(hiddenLate.keys(),[['skimstart','pause'],['altx','undone']]);
+
   // A press while a skip still waits for its track is kept (#479); when the press becomes a hold, the skip that waits
   // is the hold's, as before, and the kept press goes: the skim steps on only after the awaited track's dwell.
   const waiting=await harness();

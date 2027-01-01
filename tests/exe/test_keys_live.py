@@ -94,7 +94,9 @@ class PlayerKeys(unittest.TestCase):
         self.keyboard.down("RCTRL")                 # the stand-in answers {}: a worker older than #545
         time.sleep(0.9)                             # SKIP_HOLD_MS is 600
         self.keyboard.up("RCTRL")
-        # #575: the skip goes out as the key goes down; the page takes it back when the hold pauses
+        # #575: the skip goes out as the key goes down. With a worker this old the page never gets the skimstart, so
+        # the keys' own pausetoggle pauses the track skipped to (a mixed-version edge; a new worker's page takes the
+        # skip back before it pauses)
         self.assertEqual(self.worker.wait_for(3), ["altx", "skimstart", "pausetoggle"])
         self.assertNothingMore(["altx", "skimstart", "pausetoggle"], 0.5)
 

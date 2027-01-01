@@ -1994,7 +1994,12 @@ const ALTX_AGAIN_MS=200;
    finds no skip of its press and makes the press's own step as before. */
 const PRESS_OPEN_HIDDEN_MS=1500;
 let pressSkip=null;               // {at, t (performance clock)}: the latest press that skipped, or was kept to skip
-const undoneAt=new Map();         // press time -> when its altxundo came before its altx
+const undoneAt=new Map();         // press time -> when its altx was found to come late: it is dropped when it comes
+function dropLateAltx(at){
+  const now=performance.now();
+  for(const [k,t] of undoneAt) if(now-t>KEY_TWIN_MS) undoneAt.delete(k);
+  undoneAt.set(at,now);
+}
 function takeBackPress(at){
   // The press's skip, while it can still be taken back: its open gesture, or its press kept for a track still loading.
   const g=altxGesture;
@@ -2007,9 +2012,7 @@ function altxUndo(c){
   if(!Number.isFinite(c.at)) return keyRecord(c,'empty');
   if(takeBackPress(c.at)) return keyRecord(c,'undo');
   if(pressSkip?.at===c.at) return keyRecord(c,'empty');   // its skip was already kept: too late to take back
-  const now=performance.now();
-  for(const [k,t] of undoneAt) if(now-t>KEY_TWIN_MS) undoneAt.delete(k);
-  undoneAt.set(c.at,now); keyRecord(c,'undo');   // it came before its altx, which is dropped when it comes
+  dropLateAltx(c.at); keyRecord(c,'undo');   // it came before its altx, which is dropped when it comes
 }
 // Presses that came while a skip still waited for its track to sound (#479), each taken once that track has sounded.
 // A press older than LATER_SKIP_MS is dropped: the listener has stopped waiting for it.
@@ -2031,8 +2034,8 @@ function keyRecord(c,did){
 }
 function altx(c={}){
   if(!c.skimStep&&Number.isFinite(c.at)){
-    if(undoneAt.delete(c.at)) return keyRecord(c,'undone');   // its altxundo came first (#575)
-    if(skim&&c.at===skim.at) return keyRecord(c,'twin');     // the hold's start came first and made this press's step
+    if(skim&&c.at===skim.at){ undoneAt.delete(c.at); return keyRecord(c,'twin') }   // the hold's start came first and made this press's step
+    if(undoneAt.delete(c.at)) return keyRecord(c,'undone');   // its altxundo, or its hold's start, came first (#575)
   }
   if(emergencyPaused) return keyRecord(c,'paused');
   if(altxGesture){
@@ -2103,7 +2106,9 @@ function skimAsk(){ return '&skim='+(document.visibilityState==='hidden'?'hidden
 function skimStart(c){
   const at=Number.isFinite(c.at)?c.at:Date.now();
   if(emergencyPaused||document.visibilityState==='hidden'){
-    if(Number.isFinite(c.at)) takeBackPress(at);   // the press's own skip goes: the hold pauses instead (#575)
+    // The press's own skip goes: the hold pauses instead (#575). A skip of the press not here yet (a busy worker let
+    // the skimstart overtake it) is dropped when it comes, or it would skip and play again after the pause.
+    if(Number.isFinite(c.at)&&!takeBackPress(at)&&pressSkip?.at!==at) dropLateAltx(at);
     keyRecord(c,'pause'); return togglePause();
   }
   if(skim&&at<=skim.at) return keyRecord(c,'twin');   // one key, one hold at a time
@@ -2111,6 +2116,9 @@ function skimStart(c){
   if(!cur) return keyRecord(c,'empty');
   // The press already skipped as the key went down (#575): that skip is the hold's first step.
   const pressed=Number.isFinite(c.at)&&pressSkip?.at===at?pressSkip:null;
+  // No skip of the press here: an older keys.py sent none, or the skimstart overtook it. The hold makes that step now,
+  // so the press's altx, should it still come, is dropped, also once the hold has ended.
+  if(Number.isFinite(c.at)&&!pressed) dropLateAltx(at);
   const early=skimEarlyStop; skimEarlyStop=null;
   if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); if(!pressed) skimStep(); return }
   keyRecord(c,'skim');
