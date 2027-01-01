@@ -331,11 +331,12 @@ html,body{overflow:hidden}   /* The owner 2026-12-08: no scrolling anywhere; the
 .algo-table td:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;inline-size:auto}
 .algo-table td:not(:first-child){inline-size:3.6em;text-align:right;white-space:nowrap}
 .algo-table td.algo-bar-cell{inline-size:38%}
+.algo-table td.algo-wide{inline-size:5.2em}   /* «целиком», «не звучал» (#538) */
 .algo-bar{position:relative;display:block;block-size:6px;background:#1c1c1c;border-radius:3px}
 .algo-bar>i{position:absolute;top:0;bottom:0;border-radius:3px;background:#8cbed2}
 .algo-bar>i[data-sign="-"]{background:#d99fa8}
 .algo-bar::after{content:"";position:absolute;left:50%;top:-1px;bottom:-1px;width:1px;background:#555}
-.algo-hit{color:#abc48e}.algo-miss{color:#d99fa8}
+.algo-hit{color:#abc48e}.algo-miss{color:#d99fa8}.algo-dim{color:#808080}
 #algo-panel [data-cut]{display:none!important}   /* a line or row that does not fit whole (ui/algo-panel.js fitRows) */
 /* Issue #382: the docked playlist left three quarters of the window empty under its cards, and showed none of the
    current track's media. There the room under the cards is the current track's stage: its media screens in one
@@ -424,12 +425,12 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <!-- Issue #382: in the docked playlist the current track's media screens, or its cover, take the room under the cards
      (ui/queue-view.js placeCurrentMedia moves them here and back to the card on the timeline). -->
 <section id="list-stage" class="list-stage" aria-label="The current track's media"></section>
-<section id="algo-panel" aria-label="How the player picks tracks" aria-live="off" hidden>
+<section id="algo-panel" aria-label="Как плеер подбирает треки" aria-live="off" hidden>
 <p id="algo-summary"></p>
 <div id="algo-columns">
-<section id="algo-current" aria-label="Why this track"></section>
-<section id="algo-recent" aria-label="Recent bets and what happened"></section>
-<section id="algo-sources" aria-label="Sources feeding the picks"></section>
+<section id="algo-current" aria-label="Почему этот трек"></section>
+<section id="algo-recent" aria-label="Как ты слушал"></section>
+<section id="algo-sound" aria-label="Звучание"></section>
 </div>
 </section>
 <details id="selection-lab" hidden><summary>Selection lab · Jev, taste &amp; mood</summary>
@@ -678,7 +679,7 @@ function rememberMood(data){
     // Durable positive feedback still comes from likes and sustained listening.
     weight=Math.max(-1,Math.min(.55,Math.log2(ms/baseline)*.7-.15));
   }else return;
-  const reaction={track,weight,ms:data.reaction_ms,at:now};
+  const reaction={track,weight,ms:data.reaction_ms,at:now,kind:data.kind};   // kind: for the algorithm panel (#538)
   moodReactions.push(reaction);
   if(moodReactions.length>6) moodReactions.shift();
   return reaction;
@@ -931,7 +932,10 @@ function renderSelectionLab(){ callBlock('selection-lab','render') }
 const BLOCK_HOSTS={
   'algo-panel':()=>({$, esc, attr, stakeText, stakePoints, betContributions, provenanceEntries, sourceDisplayTitle, platformName, queueKey,
     guest:GUEST, preview:PREVIEW, alive:()=>LIVE.alive(), now:()=>Date.now(), api:(...a)=>backgroundApi(...a),
-    cur:()=>shownTrack(), selection:()=>selection}),
+    cur:()=>shownTrack(), selection:()=>selection,
+    // #538: what the page's own choice of the next option reads: the options, the latest skips and holds with the pull
+    // each gives (rememberMood), the score it ranks an option by (recentMoodScore) and the option it chose.
+    options:()=>exploration||[], reactions:()=>moodReactions, moodScore:t=>recentMoodScore(t), nextChoice:()=>previewNext?.videoId??null}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>shownPlayback(), selection:()=>selection,
     choiceReasons:(...a)=>choiceReasons(...a), fit:()=>fit(), formatClock, platformName, provenanceEntries, provenanceText,
     queueKey, stakePoints, stakeText:(...a)=>stakeText(...a), trackComponents:(...a)=>trackComponents(...a),

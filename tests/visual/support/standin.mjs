@@ -57,6 +57,15 @@ const STATS = { counts: { pool: 1280, liked: 212, disliked: 96 }, candidates: 34
     ['Past Ten', -0.2, 0.1], ['Past Eleven', 0.35, 0.8], ['Past Twelve', 0.15, -0.9], ['Past Thirteen', -0.4, -0.2],
     ['Past Fourteen', 0.45, 0.3], ['Past Fifteen', 0.25, 0.65]]
     .map(([title, bet_score, reward], i) => ({ videoId: 'past-' + i, title, bet_score, reward })),
+  // #538: the same plays as the listener made them, newest first, with how long each was held before the skip key.
+  listening: [['Past Fifteen', 'early', 2.61], ['Past Fourteen', 'alt_x', 0.43], ['Past Thirteen', 'done', 212],
+    ['Past Twelve', 'early', 1.27], ['Past Eleven', 'unheard', 0], ['Past Ten', 'early', 8.4], ['Past Nine', 'alt_x', 0.91],
+    ['Past Eight', 'done', 187], ['Past Seven', 'early', 14], ['Past Six', 'early', 1.66], ['Past Five', 'alt_x', 0.58],
+    ['Past Four', 'early', 3.2], ['Past Three', 'done', 240], ['Past Two', 'early', 0.77], ['Past One', 'early', 5.9]]
+    .map(([title, outcome, held], i) => ({ queue_id: 100 + i, videoId: 'past-' + (14 - i), title, artists: 'Fixture', outcome,
+      dwell_s: held, length_s: 240, reaction_ms: ['early', 'alt_x'].includes(outcome) ? Math.round(held * 1000) : null,
+      reward: outcome === 'done' ? 1 : outcome === 'unheard' ? null : Math.max(-1, -0.9 + held / 20) })),
+  sound: { measured: 23104 },
   sources: [['youtube', 'YouTube Music: радио Amber Lines', 9, 41, 12, 60], ['soundcloud', 'SoundCloud: похожие на Basalt', 6, 17, 9, 30],
     ['spotify', 'Spotify: плейлист Night drive', 3, 22, 4, 28], ['youtube', 'YouTube Music: микс Calm focus', 2, 14, 6, 24],
     ['soundcloud', 'SoundCloud: лайки Mira Holt Trio', 2, 9, 3, 15], ['spotify', 'Spotify: радио Northern Relay', 1, 6, 2, 11]]

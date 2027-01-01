@@ -222,6 +222,10 @@ class StatsCollectionTests(StatsCase):
         self.assertEqual((snapshot['prepared'], snapshot['library'], snapshot['available']), (2, 0, 2))
         self.assertEqual(snapshot['bet_history'],
                          [dict(queue_id=7, videoId='sp:a', title='Alpha', bet_score=.4, reward=-.5)])
+        self.assertEqual(snapshot['listening'],
+                         [dict(queue_id=7, videoId='sp:a', title='Alpha', artists='One', outcome='early', dwell_s=30,
+                               length_s=120, reaction_ms=None, reward=-.5)])
+        self.assertEqual(snapshot['sound'], {'measured': None}, 'No sound was read for this database yet')
         self.assertEqual(snapshot['health'], {'state': 'learning', 'moves': 1})
         self.assertEqual(snapshot['queue_target'], 2)
         self.assertEqual(snapshot['selection_metrics']['catalog_size'], 4)

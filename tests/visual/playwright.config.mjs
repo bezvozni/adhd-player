@@ -24,7 +24,8 @@ export default defineConfig({
   expect: {
     timeout: 10_000,
     // A handful of pixels, not a share of the window: one changed digit must fail in a window of any size.
-    toHaveScreenshot: { animations: 'disabled', caret: 'hide', scale: 'css', maxDiffPixels: 8 },
+    // support/screenshot.css: what differs by milliseconds from run to run stays out of the picture (#538).
+    toHaveScreenshot: { animations: 'disabled', caret: 'hide', scale: 'css', maxDiffPixels: 8, stylePath: './support/screenshot.css' },
   },
   use: {
     contextOptions: { screen: SCREEN },   // the window is smaller than the screen, as on a desk
