@@ -2299,6 +2299,7 @@ class Scenarios(unittest.TestCase):
         rig.hand(log_pct(-7.5))
         rig.advance(SETTLE + 250)
         self.assertEqual(len(rig.flow.raise_times), 1)
+        self.assertEqual(rig.flow.level_db, -19.0, "heard stays under the level, so the raise leaves it")
         g = rig.flow.gain_db
         rig.advance(99_900 - rig.now)
         self.assertEqual(rig.flow.gain_db, g, "no drain step 20 s after the last one once a raise is counted")

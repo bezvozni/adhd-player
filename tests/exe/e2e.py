@@ -1089,8 +1089,15 @@ def runs(segments, excess, shortest=0.0):
     return [run for run in found if run[1] - run[0] >= shortest]
 
 
-DRAIN_STEP_DB = -20 * math.log10(0.995)     # 0.0435 dB: the most the drain takes, once every 10 s (R2 of #280)
-DRAIN_EVERY_S = 10
+DRAIN_STEP_DB = -20 * math.log10(0.995)     # 0.0435 dB: one drain step (R2 of #280)
+
+
+def drain_every_s(heard):
+    """R2 (#583): the shortest time between two drain steps while what is heard is at most `heard` dB, as the flow
+    itself works it out (louder drains more often). It takes Windows' 100% as 0 dB, the flow's default (TOP_DB): an
+    endpoint whose range ends higher drains less often, which only makes a check built on this more lenient."""
+    from volume import flow
+    return flow.drain_every_ms(flow.TOP_DB - heard) / 1000
 DIP_DB = 0.55                               # a dip deeper than this is a problem even when it is short
 DIP_S = 1.0                                 # how long a shallower dip may last before it counts as quieter for good
 PERIOD_S = 2.0                              # the stretch of sound before a check that says where it starts from
@@ -1142,10 +1149,12 @@ def steady_problems(segments, first, since, shortest):
     - a deep dip: it fell more than DIP_DB below `first` minus the drain so far minus 0.1 dB;
     - quieter for good: it stayed below `first` minus the drain so far minus 0.1 dB for DIP_S or more. A dip of a
       wrong order (Windows read before the gain the page plays, or the other way round) is allowed while it is short.
-    The drain so far is DRAIN_STEP_DB for every DRAIN_EVERY_S begun, at the end of the stretch (the drain may take a
-    step at any moment, the first one at once)."""
+    The drain so far is DRAIN_STEP_DB for every drain_every_s(first) begun, at the end of the stretch (the drain may
+    take a step at any moment, the first one at once; what is heard only falls, so its interval only grows)."""
+    every = drain_every_s(first)
+
     def floor(t):
-        return first - DRAIN_STEP_DB * ((t - since) // DRAIN_EVERY_S + 1) - 0.1
+        return first - DRAIN_STEP_DB * ((t - since) // every + 1) - 0.1
 
     problems = []
     for start, end, most in runs(segments, lambda a, b, heard: heard - first - 0.05, shortest):

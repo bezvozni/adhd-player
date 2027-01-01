@@ -540,7 +540,7 @@ class VolumeRules(unittest.TestCase):
         now = self.level()
         self.assertAlmostEqual(now, raised, delta=0.15, msg="after the page swap the raise by hand is not the "
                                "listener's level. " + self.why())
-        drain = e2e.DRAIN_STEP_DB * (1 + math.ceil((e2e.clock() - begin) / e2e.DRAIN_EVERY_S))
+        drain = e2e.DRAIN_STEP_DB * (1 + math.ceil((e2e.clock() - begin) / e2e.drain_every_s(raised)))
         floor = raised - 0.1 - drain
         dips = e2e.runs(self.ear.segments(since), lambda a, b, value: floor - value, self.shortest("page swap"))
         most = max([m for _, _, m in dips] or [0]) + 0.1 + drain

@@ -198,6 +198,13 @@ class Log:
     fields: dict
 
 
+def drain_every_ms(below: float) -> int:
+    """R2 (#583): ms between two drain steps, before raises, for music heard `below` dB under Windows' 100% at gain
+    0 dB. The exe's live checks take their drain allowance from it (tests/exe/e2e.py)."""
+    every = DRAIN_MIN_MS * 2 ** ((below - DRAIN_REF_BELOW_DB) / DRAIN_HALVES_DB)
+    return int(round(min(DRAIN_SLOW_MS, max(DRAIN_FAST_MS, every))))
+
+
 def _finite(value) -> bool:
     """A real number: not a bool, not NaN or infinite. Reports and stores come from a browser and may hold anything."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -1140,9 +1147,7 @@ class Flow:
         heard = self.heard_db
         if heard is None:
             return DRAIN_MIN_MS
-        below = self._top_db() - heard
-        every = DRAIN_MIN_MS * 2 ** ((below - DRAIN_REF_BELOW_DB) / DRAIN_HALVES_DB)
-        return int(round(min(DRAIN_SLOW_MS, max(DRAIN_FAST_MS, every))))
+        return drain_every_ms(self._top_db() - heard)
 
     def _hold_step(self, now, out) -> None:
         """R6: one hold step, at most every HOLD_EVERY_MS (none while a set waits for its read-back)."""

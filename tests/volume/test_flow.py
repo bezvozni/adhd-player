@@ -118,7 +118,7 @@ def older_excess(pct, raises=3):
     assert flow.gesture is None and flow.level_db == db_of(pct) - 6.0
     # What the drain took meanwhile (R2): one step at a quiet level, more at a loud one (#583).
     drained = flow.gain_db + 6.0
-    assert drained <= 0 and abs(drained / F.DRAIN_DB - round(drained / F.DRAIN_DB)) < 1e-6, drained
+    assert round(drained / F.DRAIN_DB) >= 1 and abs(drained / F.DRAIN_DB - round(drained / F.DRAIN_DB)) < 1e-6, drained
     excess = 0.45 * raises + drained
     assert abs(flow.heard_db - flow.level_db - excess) < 1e-3, flow.heard_db - flow.level_db
     return flow, now
