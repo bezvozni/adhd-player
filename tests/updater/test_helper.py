@@ -113,6 +113,7 @@ class Folder(Swap):
         self.folder = self.staged(self.new_files(music_dot_py="new()\n", ui__new_dot_js="n()\n"))
 
     def run_helper(self, world, folder=None):
+        self.started = self.clock()
         return helper.run(self.root, 1234, folder or self.folder, world.host(), clock=self.clock,
                           sleep=self.clock.sleep, monotonic=self.clock)
 
@@ -159,7 +160,9 @@ class Transaction(Folder):
         self.assertEqual((result["result"], result["reason"], result["started"]), ("rolled_back", "exited", True))
         self.assert_old()
         self.assertEqual([e[0] for e in world.events],
-                         ["old_gone", "lock", "packages", "unlock", "start", "stop", "lock", "unlock", "start"])
+                         ["old_gone", "lock", "packages", "unlock", "start", "stop", "lock", "packages", "unlock",
+                          "start"])
+        self.assertEqual(world.events[-3], ("packages", True, OLD))   # the previous version's packages, under the lock
         self.assertEqual(world.events[-1][2], OLD[:7])   # the previous version comes back
         entry = helper.read_quarantine(self.root)
         self.assertEqual((entry["sha"], entry["reason"]), (SHA, "exited"))
@@ -241,13 +244,39 @@ class Transaction(Folder):
     def test_a_quarantined_commit_is_not_written_and_update_now_clears_it(self):
         helper._put_in_quarantine(self.root, SHA, self.clock(), "exited")
         world = World(self)
-        result = self.run_helper(world)
-        self.assertEqual((result["result"], result["started"]), ("not_written", True))
+        self.assertEqual(self.run_helper(world)["result"], "refused")
+        self.assertEqual(world.events, [])   # the old worker is never told to go: it stays and leads (U10)
+        self.assertFalse((self.root / helper.GO).exists())
         self.assert_old()
-        self.assertEqual(world.events[-1][2], OLD[:7])
         self.put({"state/update-now": ""})
         self.assertEqual(self.run_helper(World(self))["result"], "healthy")
         self.assert_new()
+
+    def test_only_the_new_worker_of_this_folder_counts_as_the_answer(self):
+        key = str(self.root)
+        self.assertTrue(helper._as_new({"root": key, "pid": 5, "loaded_sha": SHA}, 1234, self.root, SHA))
+        self.assertTrue(helper._as_new({"root": key + os.sep + ".", "pid": 5, "loaded_sha": SHA[:7]}, 1234, self.root,
+                                       SHA))   # another spelling of the same folder, a short sha
+        self.assertFalse(helper._as_new({"root": key, "pid": 1234, "loaded_sha": SHA}, 1234, self.root, SHA))
+        self.assertFalse(helper._as_new({"root": str(self.root.parent), "pid": 5, "loaded_sha": SHA}, 1234,
+                                        self.root, SHA))
+        self.assertFalse(helper._as_new({"root": key, "pid": 5, "loaded_sha": SHA[:6]}, 1234, self.root, SHA))
+        self.assertFalse(helper._as_new(None, 1234, self.root, SHA))
+
+    def test_a_thread_traceback_before_the_first_answer_is_no_evidence(self):
+        err = self.root / helper.WORKER_ERR
+        err.parent.mkdir(parents=True, exist_ok=True)
+        err.write_text("", encoding="utf-8")
+        world = World(self, starts=[{"answer_at": 20}])
+        real = world.start
+
+        def start():
+            child = real()
+            with open(err, "a", encoding="utf-8") as out:
+                out.write("Exception in thread collect:\nTraceback (most recent call last):\n  x\nOSError: y\n")
+            return child
+        world.start = start
+        self.assertEqual(self.run_helper(world)["result"], "healthy")
 
     def test_another_commit_is_not_held_back_by_a_quarantine(self):
         helper._put_in_quarantine(self.root, OTHER, self.clock(), "exited")
@@ -261,10 +290,33 @@ class Transaction(Folder):
         self.assert_old()
         self.assert_released()
 
-    def test_nothing_is_written_or_started_while_a_worker_holds_the_lock(self):
+    def test_nothing_is_written_or_started_while_an_answering_worker_holds_the_lock(self):
         world = World(self, lock_free=False)
+        world.ping = lambda: {"ok": True, "root": str(self.root), "pid": 99, "loaded_sha": OLD[:7]}
         self.assertEqual(self.run_helper(world)["result"], "busy")
+        self.assertGreaterEqual(sum(1 for e in world.events if e[0] == "lock"), 2)   # it waited for the lock
         self.assertEqual(world.children, [])
+        self.assert_old()
+        self.assert_released()
+
+    def test_a_lock_that_stays_held_with_no_worker_answering_still_starts_one(self):
+        # The old worker is gone; silence is the worst outcome, so the previous version is started (ensure-worker
+        # decides for itself whether one already runs).
+        world = World(self, lock_free=False)
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["started"]), ("not_written", True))
+        self.assertGreaterEqual(self.clock() - self.started, helper.LOCK_WAIT)
+        self.assertEqual(world.events[-1][2], OLD[:7])
+        self.assert_old()
+
+    def test_a_lock_that_cannot_be_taken_at_all_writes_nothing(self):
+        world = World(self)
+
+        def take_lock():
+            raise OSError("the lock file cannot be opened")
+        world.take_lock = take_lock
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["started"]), ("not_written", True))
         self.assert_old()
 
     def test_it_waits_for_another_start_that_holds_the_mark(self):
@@ -295,19 +347,123 @@ class Transaction(Folder):
         self.assertEqual((self.root / "server.py").read_text(encoding="utf-8"), self.old["server.py"])
         self.assertTrue(any("half swap was undone" in line for line in world.lines))
 
-    def test_a_broken_stage_writes_nothing_and_starts_the_worker(self):
+    def test_a_broken_stage_writes_nothing_and_the_old_worker_stays(self):
         broken = self.root.parent / "not-a-stage"
         broken.mkdir()
         world = World(self)
-        result = helper.run(self.root, 1234, broken, world.host(), clock=self.clock, sleep=self.clock.sleep,
-                            monotonic=self.clock)
+        self.assertEqual(self.run_helper(world, broken)["result"], "refused")
+        self.assertEqual(world.events, [])
+        self.assert_old()
+
+    def test_a_checkout_is_never_written(self):
+        (self.root / ".git").mkdir()
+        world = World(self)
+        self.assertEqual(self.run_helper(world)["result"], "refused")
+        self.assertEqual(world.events, [])
+        self.assertEqual((self.root / "music.py").read_text(encoding="utf-8"), self.old["music.py"])
+
+    def assert_no_wait_at_start(self, world):
+        """Each worker the helper starts recovers at once: its music.py never waits for this helper's heartbeat."""
+        real = world.start
+        waits = []
+
+        def start():
+            began = self.clock()
+            done = boot.recover_at_start(self.root, sleep=self.clock.sleep, clock=self.clock, monotonic=self.clock)
+            waits.append((done, self.clock() - began))
+            return real()
+        world.start = start
+        return waits
+
+    def test_a_swap_whose_finish_failed_is_undone_before_a_worker_starts(self):
+        world = World(self)
+        waits = self.assert_no_wait_at_start(world)
+        with mock.patch.object(swap, "finish", side_effect=OSError("held by a scanner")):
+            result = self.run_helper(world)
         self.assertEqual((result["result"], result["started"]), ("not_written", True))
+        self.assertEqual(swap.journal(self.root)["phase"], "done")
+        self.assert_old()
+        self.assertEqual([w[1] for w in waits], [0])
+
+    def test_a_swap_left_pending_lets_the_worker_recover_it_at_once(self):
+        world = World(self)
+        waits = self.assert_no_wait_at_start(world)
+        with mock.patch.object(swap, "finish", side_effect=OSError("held")), \
+                mock.patch.object(swap, "undo", side_effect=OSError("held too")):
+            result = self.run_helper(world)
+            self.assertEqual(swap.journal(self.root)["phase"], "written")
+        self.assertEqual(result["result"], "not_written")
+        # The mark was let go first: the start's own recovery tries at once (it fails here too: finish is broken).
+        self.assertEqual(waits, [("error", 0)])
+
+    def test_a_restore_cut_off_half_way_is_completed_before_the_worker_starts(self):
+        world = World(self, starts=[{"answer_at": None, "exit_at": 2}, {"answer_at": 1}])
+        real = swap._put_back
+        calls = []
+
+        def put_back(root, record, backup):
+            calls.append(1)
+            if len(calls) == 1:   # the restore's own put-back stops after the first file
+                target = Path(root) / record["saved"][0]
+                target.write_bytes((backup / "files" / record["saved"][0]).read_bytes())
+                raise OSError("cut off")
+            return real(root, record, backup)
+        waits = []
+        with mock.patch.object(swap, "_put_back", side_effect=put_back):
+            real_start = world.start
+
+            def start():
+                if len(world.children) == 1:
+                    waits.append(boot.recover_at_start(self.root, sleep=self.clock.sleep, clock=self.clock,
+                                                       monotonic=self.clock))
+                return real_start()
+            world.start = start
+            result = self.run_helper(world)
+        self.assertEqual((result["result"], result["started"]), ("restore_failed", True))
+        self.assertEqual(waits, ["none"])   # the helper completed it while it held the lock
         self.assert_old()
 
     def test_another_worker_of_this_folder_is_left_running(self):
         world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}])
         self.assertEqual(self.run_helper(world)["result"], "other")
         self.assert_new()
+
+    def test_a_worker_that_answered_and_ended_itself_is_not_watched_on(self):
+        world = World(self, starts=[{"answer_at": 2, "exit_at": 5, "code": 0}])
+        self.assertEqual(self.run_helper(world)["result"], "other")
+        self.assertLess(self.clock() - world.children[0].born, rules.HEALTH_ALIVE)
+        self.assert_released()
+
+    def test_a_start_that_fails_is_tried_again(self):
+        world = World(self)
+        real, calls = world.start, []
+        world.start = lambda: calls.append(1) or (None if len(calls) == 1 else real())
+        self.assertEqual(self.run_helper(world)["result"], "healthy")
+
+    def test_a_worker_that_never_starts_puts_back_the_previous_version_without_a_quarantine(self):
+        world = World(self)
+        real, calls = world.start, []
+        world.start = lambda: calls.append(1) or (None if len(calls) <= 2 else real())
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["reason"], result["started"]), ("rolled_back", "not_started", True))
+        self.assertIsNone(helper.read_quarantine(self.root))   # no process, no evidence against the commit
+        self.assert_old()
+
+    def test_a_clock_step_does_not_roll_back_a_slow_start(self):
+        world = World(self, starts=[{"answer_at": 100}])
+        steady = Clock()
+        world.clock = steady   # the worker comes up 100 s after its start, whatever the wall clock says
+        real = self.clock.sleep
+
+        def sleep(seconds):
+            real(seconds)
+            steady.sleep(seconds)
+            if len(world.events) == 5 and not getattr(sleep, "stepped", False):
+                sleep.stepped = True
+                self.clock.now += 3600   # the wall clock jumps an hour ahead (a time sync)
+        result = helper.run(self.root, 1234, self.folder, world.host(), clock=self.clock, sleep=sleep,
+                            monotonic=steady)
+        self.assertEqual(result["result"], "healthy")
 
     def test_a_failed_restore_still_starts_a_worker(self):
         world = World(self, starts=[{"answer_at": None, "exit_at": 2}, {"answer_at": 1}])
@@ -317,17 +473,51 @@ class Transaction(Folder):
         self.assertEqual(helper.read_quarantine(self.root)["sha"], SHA)   # a crash all the same
         self.assertEqual(len(world.children), 2)
 
-    def test_a_worker_that_took_the_lock_during_a_rollback_is_left_alone(self):
+    def test_a_rollback_waits_for_the_killed_workers_lock(self):
+        # Windows lets a killed process's lock go only after a while.
         world = World(self, starts=[{"answer_at": None, "exit_at": 2}])
-        real = world.take_lock
-        calls = []
+        real, calls = world.take_lock, []
+
+        def take_lock():
+            calls.append(1)
+            return real() if len(calls) == 1 or len(calls) > 4 else None
+        world.take_lock = take_lock
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["started"]), ("rolled_back", True))
+        self.assert_old()
+        self.assert_released()
+
+    def test_a_rollback_whose_lock_stays_held_still_quarantines_and_starts_a_worker(self):
+        world = World(self, starts=[{"answer_at": None, "exit_at": 2}])
+        real, calls = world.take_lock, []
 
         def take_lock():
             calls.append(1)
             return real() if len(calls) == 1 else None
         world.take_lock = take_lock
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["started"]), ("restore_failed", True))
+        self.assertEqual(helper.read_quarantine(self.root)["sha"], SHA)
+        self.assertEqual(len(world.children), 2)   # nobody answered, so a worker was started
+        self.assert_released()
+
+    def test_a_rollback_whose_lock_is_held_by_an_answering_worker_leaves_it(self):
+        world = World(self, starts=[{"answer_at": None, "exit_at": 2}])
+        real, calls = world.take_lock, []
+        other = {"ok": True, "root": str(self.root), "pid": 99, "loaded_sha": SHA[:7]}
+        ping, answering = world.ping, []
+        world.ping = lambda: other if answering else ping()
+
+        def take_lock():
+            calls.append(1)
+            if len(calls) == 1:
+                return real()
+            answering.append(1)   # ensure-worker started one meanwhile
+            return None
+        world.take_lock = take_lock
         self.assertEqual(self.run_helper(world)["result"], "restore_failed")
         self.assertEqual(len(world.children), 1)
+        self.assertEqual(helper.read_quarantine(self.root)["sha"], SHA)
         self.assert_released()
 
 
@@ -346,8 +536,22 @@ class RealProcesses(Folder):
                 mock.patch.object(updates, "record"):
             self.assertTrue(updates._restart_main("1234", root=self.root))   # U22: without --stage, as before
         plain.assert_called_once()
-        source = (Path(updates.__file__)).read_text(encoding="utf-8")
-        self.assertIn('stage=rest[rest.index("--stage") + 1] if "--stage" in rest[:-1] else None', source)
+
+    def test_the_command_line_is_read_as_the_helper_is_started(self):
+        import runpy
+        for argv, want in ((["restart", "1234", "--stage", "S"], ("1234", "S")),
+                           (["restart", "--stage", "S", "1234"], ("1234", "S")),
+                           (["restart", "1234"], ("1234", None)), (["restart"], ("", None))):
+            calls = []
+            with mock.patch.object(updates.sys, "argv", ["updates.py"] + argv), \
+                    mock.patch("builtins.print"):
+                namespace = runpy.run_path(updates.__file__, init_globals={"__builtins__": __builtins__},
+                                           run_name="not-main")
+                namespace["_restart_main"] = lambda pid, stage=None: calls.append((pid, stage))
+                code = compile(Path(updates.__file__).read_text(encoding="utf-8").split('if __name__ == "__main__":')[1]
+                               .replace("\n    ", "\n"), "updates-main", "exec")
+                exec(code, namespace)
+            self.assertEqual(calls, [want], argv)
 
     def test_the_transaction_runs_with_the_real_calls_of_updates(self):
         calls = {}
@@ -377,7 +581,14 @@ class RealProcesses(Folder):
         os.utime(path, (clock() - 60, clock() - 60))   # an old heartbeat of another writer is not this helper's
         self.assertFalse(updates.helper_beats(self.root, clock(), wait=3, clock=clock, sleep=clock.sleep))
         os.utime(path, (clock(), clock()))
-        self.assertTrue(updates.helper_beats(self.root, clock(), wait=3, clock=clock, sleep=clock.sleep))
+        self.assertFalse(updates.helper_beats(self.root, clock(), wait=3, clock=clock, sleep=clock.sleep, pid=77),
+                         "a fresh heartbeat of another start is not this worker's helper")
+        go = self.root / updates.HELPER_GO
+        go.write_text("78", encoding="ascii")
+        self.assertFalse(updates.helper_beats(self.root, clock(), wait=3, clock=clock, sleep=clock.sleep, pid=77))
+        go.write_text("77", encoding="ascii")
+        os.utime(path, (clock(), clock()))
+        self.assertTrue(updates.helper_beats(self.root, clock(), wait=3, clock=clock, sleep=clock.sleep, pid=77))
 
     def test_without_a_heartbeat_the_old_worker_stays_and_leads_again(self):
         with mock.patch.object(updates, "_retire_volume_owner"), \
@@ -410,6 +621,7 @@ class RealProcesses(Folder):
 
     def test_the_copies_of_the_updater_constants_agree(self):
         self.assertEqual(updates.HEARTBEAT, boot.HEARTBEAT)
+        self.assertEqual(updates.HELPER_GO, helper.GO)
         self.assertEqual(updates.HEARTBEAT_LIVE, rules.HEARTBEAT_LIVE)
         self.assertLess(updates.HEARTBEAT_WAIT, helper.MARK_WAIT)
 

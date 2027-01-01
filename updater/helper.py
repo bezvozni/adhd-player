@@ -36,7 +36,9 @@ from updater import boot, rules, stage, swap
 QUARANTINE = swap.UPDATE / "quarantine.json"
 UPDATE_NOW = Path("state") / "update-now"
 WORKER_ERR = Path("cache") / "worker.err"
+GO = swap.UPDATE / "helper.go"        # the old worker's pid: the helper that beats is the one it started (U10)
 MARK_WAIT = rules.BUSY_MAX["write"]   # longest wait for another start that recovers or swaps
+LOCK_WAIT = 60                        # longest wait for the worker lock once the old or a killed worker has gone
 LOOK_EVERY = 1                        # seconds between two looks at the new worker
 
 
@@ -103,13 +105,16 @@ def _int(value):
 
 
 def _traceback_since(root, size):
-    """A traceback written to cache/worker.err after it was `size` bytes long."""
+    """A traceback written to cache/worker.err after it was `size` bytes long, other than one of a thread ("Exception
+    in thread ..."): a worker whose background thread failed still plays."""
     try:
         with open(Path(root) / WORKER_ERR, "rb") as err:
             err.seek(size)
-            return b"Traceback (most recent call last)" in err.read()
+            lines = err.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return False
+    return any(line.startswith("Traceback (most recent call last)") and
+               not (at > 0 and lines[at - 1].startswith("Exception in thread")) for at, line in enumerate(lines))
 
 
 def _err_size(root):
@@ -119,32 +124,39 @@ def _err_size(root):
         return 0
 
 
-def _watch(root, old_pid, sha, child, host, clock, sleep, err_at, p90=None):
-    """rules.health until a verdict: ("healthy", ""), ("rollback", reason), or ("other", "") when the start found
-    another worker of this folder running and left it. err_at: cache/worker.err's size before the start."""
-    began, answered = clock(), None
+def _start(host):
+    """host.start(), tried once more when it did not start (a blocked or missing pythonw for a moment)."""
+    return host.start() or host.start()
+
+
+def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
+    """rules.health until a verdict: ("healthy", ""), ("rollback", reason), or ("other", "") when the child ended
+    without an error: it found another worker of this folder running, or it ended itself (its own restart). err_at:
+    cache/worker.err's size before the start. Measured on the monotonic clock, so a clock step judges nothing."""
+    began, answered = monotonic(), None
     while True:
         answer = host.ping()
         if answered is None and _as_new(answer, old_pid, root, sha):
-            answered = clock()
+            answered = monotonic()
             host.log(f"restart: the new worker {child.pid} answers with {sha[:12]}")
         code = child.poll()
-        if code == 0 and answered is None:   # ensure-worker ends at once when another worker runs
+        if code == 0:
             return "other", ""
         traceback = answered is None and _traceback_since(root, err_at)
-        verdict, reason = rules.health(clock(), began, answered, code not in (None, 0), traceback, p90)
+        verdict, reason = rules.health(monotonic(), began, answered, code is not None, traceback, p90)
         if verdict in ("healthy", "rollback"):
             return verdict, reason
         sleep(LOOK_EVERY)
 
 
-def _start_and_wait(host, clock, sleep, wait=rules.HEALTH_GIVE_UP):
+def _start_and_wait(host, monotonic, sleep, wait=rules.HEALTH_GIVE_UP):
     """Start the worker of what the folder holds now and wait until some worker of this folder answers."""
-    child = host.start()
+    child = _start(host)
     if child is None:
+        host.log("restart: the worker did not start; the exe starts one when it finds none")
         return False
-    end = clock() + wait
-    while clock() < end:
+    end = monotonic() + wait
+    while monotonic() < end:
         if host.ping() is not None:
             return True
         if child.poll() is not None:
@@ -153,15 +165,65 @@ def _start_and_wait(host, clock, sleep, wait=rules.HEALTH_GIVE_UP):
     return False
 
 
+def _lock(host, monotonic, sleep, wait):
+    """host.take_lock(), tried until `wait` seconds are over: a worker killed a moment ago lets its lock go only after a
+    while on Windows. Returns the release callable, None while a worker still holds it, or False when the lock cannot be
+    taken at all (host.take_lock raised OSError)."""
+    end = monotonic() + wait
+    while True:
+        try:
+            release = host.take_lock()
+        except OSError as error:
+            host.log(f"restart: the worker lock cannot be taken: {error}")
+            return False
+        if release is not None or monotonic() >= end:
+            return release
+        sleep(0.25)
+
+
+def _settle(root, host):
+    """Finish or undo a swap left pending (a failed finish, a failed undo or restore), while the lock and the mark are
+    held. True when the journal is done: a worker may start without its own recovery waiting for this helper."""
+    try:
+        done = swap.recover(root, None)
+        if done != "none":
+            host.log(f"restart: a half swap was {'finished' if done == 'finish' else 'undone'}")
+    except (OSError, swap.SwapError) as error:
+        host.log(f"restart: the half swap could not be finished or undone: {error}")
+    return not swap._pending(root)
+
+
+def _signal(root, old_pid):
+    """U10: tell the old worker, and only it, that this helper beats: cache/update/helper.go holds its pid."""
+    path = Path(root) / GO
+    path.parent.mkdir(parents=True, exist_ok=True)
+    swap._atomic(path, str(old_pid).encode("ascii", "replace"))
+
+
 def run(root, old_pid, folder, host, clock=time.time, sleep=time.sleep, monotonic=time.monotonic, p90=None):
-    """The transaction. Returns {"result": ..., "sha": ...}. Results: "busy" (another start held the mark, or a worker
-    still held its lock: nothing written or started), "healthy", "rolled_back", "restore_failed", "not_written" (a
-    quarantined commit, a broken stage or a failed swap: the previous version was started), "other" (another worker of
-    this folder runs)."""
+    """The transaction. Returns {"result": ..., "sha": ...}. Results:
+    "refused"      a checkout, a broken stage or a quarantined commit: the old worker was never told to go, so it stays
+    "busy"         another start held the mark, or the old worker did not go: nothing written or started
+    "healthy"      written, and the new worker is healthy
+    "rolled_back"  the new worker failed; the previous version is back and started
+    "restore_failed", "not_written"  the previous version could not be put back, or the stage not written: a worker
+                   was started on what the folder holds (silence is the worst outcome)
+    "other"        the new worker ended without an error: another worker of this folder runs, or it restarted itself
+    """
     root, folder = Path(root), Path(folder)
     manifest = stage.read_manifest(folder)
     sha = manifest["sha"] if manifest else ""
     out = {"sha": sha}
+    # What would write nothing is decided before the old worker is told to go: it stays and leads again (U10).
+    if (root / ".git").exists():
+        host.log("restart: a checkout updates through git; the stage is not written here")
+        return dict(out, result="refused")
+    if not manifest:
+        host.log("restart: the stage is not finished; nothing was written")
+        return dict(out, result="refused")
+    if held_back(root, sha, clock()):
+        host.log(f"restart: {sha[:12]} crashed at its start lately (quarantine); nothing was written")
+        return dict(out, result="refused")
     mark = boot.Mark(root)
     began = monotonic()
     while not mark.take(clock()):
@@ -170,72 +232,93 @@ def run(root, old_pid, folder, host, clock=time.time, sleep=time.sleep, monotoni
             return dict(out, result="busy")
         sleep(1)
     try:
-        mark.beat()   # the old worker exits once it sees this (U10)
+        mark.beat()
+        _signal(root, old_pid)   # the old worker exits once it sees this and the heartbeat (U10)
         if not host.old_gone():
             host.log("restart: the old worker still runs; nothing was written")
             return dict(out, result="busy")
-        release = host.take_lock()
-        if release is None:
-            host.log("restart: a worker holds the lock; nothing was written")
+        release = _lock(host, monotonic, sleep, LOCK_WAIT)
+        if not release:
+            host.log("restart: the worker lock is not free; nothing was written")
+            if host.ping() is None:   # the old worker is gone: someone must play
+                mark.release()
+                return dict(out, result="not_written", started=_start_and_wait(host, monotonic, sleep))
             return dict(out, result="busy")
         written = None
         try:
-            done = swap.recover(root, None)
-            if done != "none":
-                host.log(f"restart: a half swap was {'finished' if done == 'finish' else 'undone'} first")
-            if not manifest:
-                host.log("restart: the stage is not finished; starting what the folder holds")
-            elif held_back(root, sha, clock()):
-                host.log(f"restart: {sha[:12]} crashed at its start lately (quarantine); starting what the folder holds")
-            else:
+            if _settle(root, host):
                 try:
                     written = swap.swap(folder, root, beat=lambda: boot._beat(root))
                     host.log(f"restart: wrote {sha[:12]} ({written['written']} written, {written['deleted']} deleted)")
                 except swap.SwapError as error:
                     host.log(f"restart: the swap failed: {error}")
+                    try:   # the previous version ran: put it back rather than finish a write that failed
+                        if swap.undo(root):
+                            host.log("restart: the failed swap was undone")
+                    except (OSError, swap.SwapError) as failed:
+                        host.log(f"restart: the failed swap could not be undone: {failed}")
             try:
                 host.packages()
             except Exception as error:   # it catches its own failures; anything else must not stop the start
                 host.log(f"restart: packages step failed: {type(error).__name__}: {error}")
+            settled = not swap._pending(root)
         finally:
             release()
+        if not settled:   # the worker's own recovery must not wait for this helper's heartbeat
+            mark.release()
         if written is None:
-            return dict(out, result="not_written", started=_start_and_wait(host, clock, sleep))
+            return dict(out, result="not_written", started=_start_and_wait(host, monotonic, sleep))
         err_at = _err_size(root)   # only what the new worker writes counts
-        child = host.start()
-        if child is None:
-            verdict, reason = "rollback", "exited"
+        child = _start(host)
+        if child is None:   # no process: no evidence against the commit, so no quarantine
+            verdict, reason = "rollback", "not_started"
         else:
-            verdict, reason = _watch(root, old_pid, sha, child, host, clock, sleep, err_at, p90)
+            verdict, reason = _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90)
         if verdict == "healthy":
             host.log(f"restart: {sha[:12]} is healthy")
             return dict(out, result="healthy")
         if verdict == "other":
-            host.log("restart: another worker of this folder runs; it is left running")
+            host.log("restart: the new worker ended without an error; another worker of this folder runs, or it "
+                     "restarted itself")
             return dict(out, result="other")
         host.log(f"restart: rolling back {sha[:12]}: {reason}")
-        if child is not None:
-            host.stop(child)
-        release = host.take_lock()
-        if release is None:
-            host.log("restart: a worker holds the lock; the rollback waits for the next start")
-            return dict(out, result="restore_failed", reason=reason)
-        failed = False
-        try:
-            swap.restore(root, written["backup"])
-        except (OSError, swap.SwapError) as error:
-            host.log(f"restart: the restore failed: {error}; starting what the folder holds")
-            failed = True
-        finally:
-            release()
-        if rules.quarantines(reason):   # a crash, restored or not: the next update does not try this commit again
+        if rules.quarantines(reason):   # a crash, restored or not: no update tries this commit again for a while
             try:
                 _put_in_quarantine(root, sha, clock(), reason)
             except OSError as error:
                 host.log(f"restart: the quarantine was not written: {error}")
+        if child is not None:
+            host.stop(child)
+        release = _lock(host, monotonic, sleep, LOCK_WAIT)
+        if not release:
+            host.log("restart: the worker lock is not free; the previous version was not put back")
+            if host.ping() is not None:
+                return dict(out, result="restore_failed", reason=reason)
+            mark.release()
+            return dict(out, result="restore_failed", reason=reason, started=_start_and_wait(host, monotonic, sleep))
+        failed = False
+        try:
+            swap.restore(root, written["backup"])
+        except (OSError, swap.SwapError) as error:
+            host.log(f"restart: the restore failed: {error}")
+            failed = True
+            _settle(root, host)
+        if not failed:
+            try:   # the previous version's packages: the step above installed the new commit's
+                host.packages()
+            except Exception as error:
+                host.log(f"restart: packages step failed: {type(error).__name__}: {error}")
+        settled = not swap._pending(root)
+        release()
+        if not settled:
+            mark.release()
         if failed:   # silence is worse than one more try: a start that failed once may still come up
-            return dict(out, result="restore_failed", reason=reason, started=_start_and_wait(host, clock, sleep))
+            return dict(out, result="restore_failed", reason=reason, started=_start_and_wait(host, monotonic, sleep))
         host.log(f"restart: put back the previous version ({reason})")
-        return dict(out, result="rolled_back", reason=reason, started=_start_and_wait(host, clock, sleep))
+        return dict(out, result="rolled_back", reason=reason, started=_start_and_wait(host, monotonic, sleep))
     finally:
+        try:
+            os.remove(root / GO)   # a worker that still waits for this helper runs on (U10)
+        except OSError:
+            pass
         mark.release()

@@ -852,21 +852,26 @@ def _unretire_volume_owner():
 
 
 HEARTBEAT = Path("cache") / "update" / "helper.heartbeat"   # updater.boot.HEARTBEAT (tests/updater/test_helper.py)
+HELPER_GO = Path("cache") / "update" / "helper.go"   # updater.helper.GO: the pid of the worker the helper replaces
 HEARTBEAT_WAIT = 30    # seconds the old worker waits for a staged restart's helper to beat before it gives up (U10)
 HEARTBEAT_LIVE = 15    # updater.rules.HEARTBEAT_LIVE: a heartbeat younger than this is a helper at work
 
 
-def helper_beats(root=HERE, since=0.0, wait=HEARTBEAT_WAIT, clock=time.time, sleep=time.sleep):
-    """U10: True once cache/update/helper.heartbeat has been touched at or after `since` (less a second of rounding)
-    and is fresh. Waits `wait` seconds at most."""
+def helper_beats(root=HERE, since=0.0, wait=HEARTBEAT_WAIT, clock=time.time, sleep=time.sleep, pid=None):
+    """U10: True once this worker's own helper beats: cache/update/helper.go names this worker's pid (the helper writes
+    it once it holds the mark, updater.helper.GO), and cache/update/helper.heartbeat has been touched at or after
+    `since` (less a second of rounding) and is fresh. Another start's heartbeat alone does not count. Waits `wait`
+    seconds at most."""
+    pid = os.getpid() if pid is None else pid
     end = clock() + wait
     while True:
         try:
             touched = os.stat(root / HEARTBEAT).st_mtime
-        except OSError:
-            touched = None
+            mine = (root / HELPER_GO).read_text(encoding="ascii").strip() == str(pid)
+        except (OSError, ValueError):
+            touched, mine = None, False
         now = clock()
-        if touched is not None and touched >= since - 1 and now - touched < HEARTBEAT_LIVE:
+        if mine and touched is not None and touched >= since - 1 and now - touched < HEARTBEAT_LIVE:
             return True
         if now >= end:
             return False
@@ -1131,13 +1136,9 @@ def _wait_old(pid, root, log):
 
 def _take_lock(root, log):
     """The worker lock, held, as a release callable; None while a worker holds it. A lock file that cannot be opened
-    gives a release that does nothing: the old worker is gone, and silence would be worse (as _restart_steps)."""
+    raises OSError: the staged restart then writes nothing (updater.helper._lock) and starts what the folder holds."""
     import desktop
-    try:
-        held = desktop.single_instance(str(root / "cache" / "worker.lock"))
-    except OSError as error:
-        log(f"restart: could not take the worker lock ({error}); going on without it")
-        return lambda: None
+    held = desktop.single_instance(str(root / "cache" / "worker.lock"))
     if held is None:
         return None
 
@@ -1235,8 +1236,10 @@ def _restart_steps(pid, root, log):
 
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "restart":
-        rest = sys.argv[3:]
-        _restart_main(sys.argv[2] if len(sys.argv) > 2 else "",
-                      stage=rest[rest.index("--stage") + 1] if "--stage" in rest[:-1] else None)
+        rest = sys.argv[2:]
+        stage = rest[rest.index("--stage") + 1] if "--stage" in rest[:-1] else None
+        if stage is not None:
+            del rest[rest.index("--stage"):rest.index("--stage") + 2]
+        _restart_main(rest[0] if rest else "", stage=stage)
     else:
         print(json.dumps(check(), ensure_ascii=False, indent=1))
