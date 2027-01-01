@@ -473,7 +473,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   recent plays, then the downloaded copies, then the whole playable archive a chunk at a time, #474). A
   pick never asks the network, and a broken vocal record never stops it.
   The timeline's bars show the chance that the listener keeps a track (2026-12-31, #469): `retention.pick` adds
-  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`), and a broken fit leaves the pick without it.
+  `keep_chance`, fitted from the bet on their latest plays (`keep_fit`; its level follows the latest few dozen plays,
+  and a track with little evidence shows 50%, #537), and a broken fit leaves the pick without it.
   The timeline is a bar chart of fixed height whose top is the highest chance shown in this listening session
   (the owner, 2027-01-01, #501; it refines #483's tallest visible bar).
   Tracks the listener kept come back (2027-01-01, #490): a third of the options, rounded up, are kept tracks not
