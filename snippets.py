@@ -130,7 +130,7 @@ def moments(con, video_ids):
                                if isinstance(p, dict) and str(p.get('kind', '')).startswith('moment')
                                and isinstance(p.get('at_s'), (int, float)) and not isinstance(p['at_s'], bool)
                                and math.isfinite(p['at_s']))   # a NaN would break the JSON answer on the page
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, ArithmeticError):
                 continue
             if times:
                 found[vid] = times

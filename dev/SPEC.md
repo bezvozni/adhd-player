@@ -277,7 +277,8 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   next of its signature moments at least 1 s ahead (the `moments` of the option it came as: where the passages that
   tell which track it is begin, read from the snippet store, #543/#556; a track that only came in a queue view or as
   a planned track has them only from an earlier option answer), or, with none left ahead, a quarter of what is left
-  or 8 s, whichever is more, and plays 1.5 s at its own speed; then the next wind, until the next track sounds. A wind peaks at 1.6x while nothing of the next track has come and at 3.5x once it is held or ready,
+  or 8 s, whichever is more, and plays 1.5 s at its own speed; then the next wind, until the next track sounds. A
+  wind peaks at 1.6x while nothing of the next track has come and at 3.5x once it is held or ready,
   so the winds tell how it is coming. A streamed track left only winds (a seek would ask the network the next track
   needs), none winds or jumps within 3 s of its end, the wind only lowers the track left, a new gain keeps it lower,
   and the track left is back at its own speed, pitch and gain when it stops or an undo brings it back. A held next
