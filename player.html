@@ -429,7 +429,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <p id="algo-summary"></p>
 <div id="algo-columns">
 <section id="algo-current" aria-label="Почему этот трек"></section>
-<section id="algo-recent" aria-label="Как ты слушал"></section>
+<section id="algo-recent" aria-label="Последние прослушивания"></section>
 <section id="algo-sound" aria-label="Звучание"></section>
 </div>
 </section>
@@ -936,7 +936,7 @@ const BLOCK_HOSTS={
     // #538: what the page's own choice of the next option reads: the options, the latest skips and holds with the pull
     // each gives (rememberMood), the score it ranks an option by (recentMoodScore) and the option it chose.
     // Only options it can still choose: not played, not the track on show (exploratoryChoice leaves those out too).
-    options:()=>(exploration||[]).filter(t=>!picked.has(queueKey(t))&&t.videoId!==shownTrack()?.videoId),
+    options:()=>(exploration||[]).filter(t=>!picked.has(queueKey(t))&&t.videoId!==shownTrack()?.videoId&&!B.local.files.get(t.videoId)?.preloadFailed),
     reactions:()=>moodReactions, moodScore:t=>recentMoodScore(t),
     nextChoice:()=>{ const shown=shownTrack(); return previewNext&&shown&&previewNext.anchor===queueKey(shown)?previewNext.videoId:null }}),
   'queue-view':()=>({$, B:()=>B, chartNodes, TIMELINE_PX_PER_SECOND, view:queueViewState, cur:()=>shownTrack(), X:()=>shownPlayback(), selection:()=>selection,

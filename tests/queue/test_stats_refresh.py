@@ -224,7 +224,8 @@ class StatsCollectionTests(StatsCase):
                          [dict(queue_id=7, videoId='sp:a', title='Alpha', bet_score=.4, reward=-.5)])
         self.assertEqual(snapshot['listening'],
                          [dict(queue_id=7, videoId='sp:a', title='Alpha', artists='One', outcome='early', dwell_s=30,
-                               length_s=120, reaction_ms=None, reward=-.5)])
+                               length_s=120, reaction_ms=None, reward=-.5, at=snapshot['listening'][0]['at'])])
+        self.assertRegex(snapshot['listening'][0]['at'], r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$')
         self.assertEqual(snapshot['sound'], {'measured': None}, 'No sound was read for this database yet')
         self.assertEqual(snapshot['health'], {'state': 'learning', 'moves': 1})
         self.assertEqual(snapshot['queue_target'], 2)

@@ -20,7 +20,7 @@ const SOURCE_KINDS={search:'поиск',playlist:'плейлист',playlists:'�
 // on a worker that has been running, gets the usual background collection beside its first /api/next.
 const ALGO_STATS_EVERY_MS=15000, ALGO_STATS_RECHECK_MS=6000;
 const FIT_SLACK_PX=4, SHARE_ROWS=3, MAX_SHARE_ROUNDS=40;
-const LISTENED_ROWS=15, OPTION_ROWS=12, SOUND_LINES=2, PULL_LINES=3, RECORD_LAG_MS=30000;
+const LISTENED_ROWS=15, OPTION_ROWS=12, SOUND_LINES=2, PULL_LINES=3;
 
 // 640 мс, 2,4 с, 38 с, 1:20: below a second every millisecond shows (#506).
 export function heldText(ms){
@@ -39,11 +39,13 @@ const pullText=v=>(v>0?'▲ ':v<0?'▼ ':'')+Math.round(Math.abs(v)*100);
 // at the end of its line or in a cell of its own, so a picture test can leave it out without moving anything else.
 const live=text=>'<span data-live>'+text+'</span>';
 const cls=name=>name?' class="'+name+'"':'';
+// plays.at, SQLite's datetime('now'): 'YYYY-MM-DD HH:MM:SS' in UTC. NaN when there is none.
+const recordedAt=t=>typeof t?.at==='string'?Date.parse(t.at.replace(' ','T')+'Z'):NaN;
 const median=list=>{ const s=[...list].sort((a,b)=>a-b); return s.length?s.length%2?s[(s.length-1)/2]:(s[s.length/2-1]+s[s.length/2])/2:null };
 
 export function mount(host, saved){
   const {$, esc, attr, stakeText, betContributions, platformName, queueKey, guest:GUEST, preview:PREVIEW}=host;
-  let algoStats=saved?.stats??null, statsAskedAt=saved?.askedAt??0, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
+  let algoStats=saved?.stats??null, algoStatsKey=null, algoStatsAt=0, algoRecheckAt=0, algoStatsPending=false, algoSignature=null;
   const algoPoints=v=>{ const n=v*50; return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(1) };
   // A page older than this block hands over no options or reactions (the block can load a moment before the page
   // code is replaced): the panel then draws without them.
@@ -90,16 +92,18 @@ export function mount(host, saved){
     const byKey=new Map();
     for(const r of seen){ const key=r.track?.queue_id??r.track?.videoId; if(!byKey.has(key)) byKey.set(key,r) }   // the newest
     const recorded=new Set(record.map(t=>t.queue_id??t.videoId));
-    // A reaction the record lacks is new only while the record is short or the reaction came after the read began
-    // (less RECORD_LAG_MS, the time an event can take on a busy worker): else it is older than the record's 15 plays,
-    // pushed out by unheard skips, which leave no reaction on the page (review of #538).
-    const full=record.length>=LISTENED_ROWS;
+    // A reaction the record lacks is not recorded yet, unless the record is full and the reaction is older than its
+    // oldest play: then unheard skips (which leave no reaction on the page) pushed it out (review of #538). The page
+    // sends its events in order, so a play recorded after a reaction was made came from a key pressed before it.
+    // plays.at is the worker's UTC second, on the same computer as the page's clock.
+    const full=record.length>=LISTENED_ROWS, oldest=full?recordedAt(record.at(-1)):NaN;
     const unrecorded=r=>r.track&&!recorded.has(r.track.queue_id??r.track.videoId)&&
-      (!full||!Number.isFinite(r.at)||r.at>statsAskedAt-RECORD_LAG_MS);
+      (!Number.isFinite(oldest)||!Number.isFinite(r.at)||r.at>=oldest);
     const heldMs=(t,r)=>Number.isFinite(r?.ms)&&r.ms>0?r.ms:Number.isFinite(t?.reaction_ms)&&t.reaction_ms>0?t.reaction_ms:
       Number.isFinite(t?.dwell_s)?t.dwell_s*1000:null;
     const rows=[];
-    for(const r of seen) if(unrecorded(r))
+    const shown=new Set();   // a like and the skip or end of the same track make one row, the newest
+    for(const r of seen) if(unrecorded(r)&&!shown.has(r.track.queue_id??r.track.videoId)&&shown.add(r.track.queue_id??r.track.videoId))
       rows.push({fresh:true,title:r.track.title,videoId:r.track.videoId,kept:r.kind==='end',liked:r.kind==='like',skip:['early','alt_x'].includes(r.kind),
         ms:heldMs(null,r),pull:r.weight,reaction:r});
     for(const t of record){
@@ -156,7 +160,9 @@ export function mount(host, saved){
       if(track.vocal_last) now+='<p class="algo-line">С вокалом: стоит после всех без вокала</p>';
       // Which recent plays it sounds like, strongest pull first: the reason the page's choice leaned to it.
       const near=track.sound_near||{};
-      const alike=seen.filter(r=>r.track&&r.track.videoId!==track.videoId&&Number.isFinite(near[r.track.videoId])&&Number.isFinite(r.weight))
+      const named=new Set();   // each recent track once, its newest reaction
+      const alike=seen.filter(r=>r.track&&r.track.videoId!==track.videoId&&Number.isFinite(near[r.track.videoId])&&Number.isFinite(r.weight)&&
+          !named.has(r.track.videoId)&&named.add(r.track.videoId))
         .map(r=>({r,likeness:near[r.track.videoId]})).sort((a,b)=>Math.abs(b.r.weight*b.likeness)-Math.abs(a.r.weight*a.likeness))
         .slice(0,SOUND_LINES);
       for(const {r,likeness} of alike){
@@ -292,8 +298,8 @@ export function mount(host, saved){
     algoRecheckAt=again;
     algoStatsPending=true;
     try{
-      const asked=host.now(), data=await host.api(changed&&cur?'/api/stats?fresh=1':'/api/stats');
-      if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; statsAskedAt=asked; render() }
+      const data=await host.api(changed&&cur?'/api/stats?fresh=1':'/api/stats');
+      if(data&&typeof data==='object'&&!Array.isArray(data)){ algoStats=data; render() }
     }catch{
       // Keep the last numbers until the next read.
     }finally{
@@ -309,5 +315,5 @@ export function mount(host, saved){
     remounted(){ resized?.observe($('algo-panel')) },   // also when the page brings this version back after a newer one failed
     recheckSoon(ms=0){ algoRecheckAt=host.now()+ms },                 // a like asks for a fresh read
     reset(){ algoStats=null; algoSignature=null; fitKey=null },
-    state:()=>({stats:algoStats, askedAt:statsAskedAt, recheckAt:algoRecheckAt})};
+    state:()=>({stats:algoStats, recheckAt:algoRecheckAt})};
 }

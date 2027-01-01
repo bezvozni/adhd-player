@@ -1951,16 +1951,19 @@ async function testAlgorithmPanel(){
     options:undefined,reactions:undefined,moodScore:undefined,nextChoice:undefined}); blocks['algo-panel'].render()`));
   assert(text('algo-sound').includes('В этой сессии ещё нет пропусков и дослушанных'));
 
-  // A reaction the worker's full record of 15 plays lacks is old once it came well before the stats read: unheard skips
-  // (which leave no reaction) pushed it out. It does not come back on top as if new (review of #538).
-  page.run(`clockNow=5e6; moodReactions.length=0;
-    moodReactions.push({track:{queue_id:'q-old-r',videoId:'oldr',title:'Pushed out'},weight:-.5,ms:300,at:clockNow-120000,kind:'early'},
-                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:-.5,ms:300,at:clockNow-5000,kind:'early'});
-    blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{askedAt:clockNow-1000,stats:{sources:[],
-      listening:Array.from({length:15},(_,i)=>({queue_id:'u'+i,videoId:'u'+i,title:'Unheard '+i,outcome:'unheard',dwell_s:0,reward:null}))}});
+  // A reaction that a full record of 15 plays lacks and that is older than its oldest play was pushed out by unheard
+  // skips (which leave no reaction): it does not come back on top as if new. One made after that play is not
+  // recorded yet, however old the stats snapshot or slow the worker (review of #538). plays.at is UTC.
+  page.run(`var base=Date.parse('2027-01-01T12:00:00Z'); moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-old-r',videoId:'oldr',title:'Pushed out'},weight:-.5,ms:300,at:base-60000,kind:'early'},
+                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:-.5,ms:300,at:base+1500,kind:'early'},
+                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:1,at:base+1000,kind:'like'});
+    blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{sources:[],
+      listening:Array.from({length:15},(_,i)=>({queue_id:'u'+i,videoId:'u'+i,title:'Unheard '+i,outcome:'unheard',dwell_s:0,reward:null,
+        at:'2027-01-01 12:00:'+String(14-i).padStart(2,'0')}))}});
     blocks['algo-panel'].render()`);
   assert(!text('algo-recent').includes('Pushed out'),text('algo-recent'));
-  assert(text('algo-recent').includes('Just skipped'),'A reaction from just before the read is still new');
+  assert.equal((text('algo-recent').match(/>Just skipped</g)||[]).length,1,'A reaction after the oldest recorded play is still new, one row per track: '+text('algo-recent'));
   // Titles are the platforms' text: escaped wherever they go.
   page.run(`moodReactions.length=0; exploration=[{videoId:'x1',title:'<img src=x onerror=alert(1)>"'}];
     cur={...cur,title:'<b>"bold"</b>',why_pick:'<i>why</i>',sources:[{platform:'youtube',kind:'radio',title:'<s>src</s>'}]};
