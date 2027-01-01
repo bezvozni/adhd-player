@@ -11,7 +11,10 @@
 //   - a skip to a track whose file the page holds takes over 0.5 s to sound, any skip over 2.5 s, or a skip never
 //     sounds;
 //   - the first track sounds more than 3 s after the worker first named it;
-//   - a press ends in no skip, as when one came while a skip still waited for its track (#479).
+//   - a press ends in no skip, as when one came while a skip still waited for its track (#479);
+//   - a press through the exe's key window (#540: keys.py -> the exe -> a web message, no worker) to a held track takes
+//     over 50 ms to change the card on screen or to start the next track's sound, or the worker's late copy of that
+//     press (2 s later, as the live worker kept presses on 2027-01-01) changes anything.
 // usage: node playback/guard.mjs [minutes] [seed ...]   (from tests/visual; defaults: 3 minutes, seeds 11 and 4)
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
@@ -23,7 +26,8 @@ import { StandIn, TRACKS, ORIGIN } from '../support/standin.mjs';
 
 const MINUTES = Number(process.argv[2] || 3);
 const SEEDS = process.argv.slice(3).map(Number).filter(Number.isFinite);
-const LIMITS = { heldSkipMs: 500, anySkipMs: 2500, firstAfterNamedMs: 3000, gapMs: 150 };
+const LIMITS = { heldSkipMs: 500, anySkipMs: 2500, firstAfterNamedMs: 3000, gapMs: 150, windowShownMs: 50, windowSoundMs: 50 };
+const WINDOW_PRESSES = 5;   // presses through the exe's key window at the end of each run (#540)
 
 // Twelve synthetic tracks, 30 s to 4 min, as large as real 160 kbit/s Opus (0.6-4.8 MB).
 const DURATIONS = [30, 45, 200, 35, 180, 240, 40, 160, 210, 50, 190, 220];
@@ -107,6 +111,14 @@ async function run(media, seed) {
 
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'] });
   const context = await browser.newContext({ serviceWorkers: 'block' });
+  // What the exe gives its page (#540): chrome.webview, whose 'message' events carry the skips of its key window.
+  await context.addInitScript(() => {
+    const target = new EventTarget();
+    window.chrome = { ...(window.chrome || {}), webview: {
+      addEventListener: (kind, fn) => target.addEventListener(kind, fn),
+      removeEventListener: (kind, fn) => target.removeEventListener(kind, fn) } };
+    window.__keyWindow = (data) => { const e = new Event('message'); e.data = data; target.dispatchEvent(e) };
+  });
   await context.route('**/*', (route) => route.request().url().startsWith(ORIGIN) ? route.continue() : answer(route).catch(() => {}));
   await context.addInitScript(() => {
     const made = [], Real = window.Audio;
@@ -176,6 +188,8 @@ async function run(media, seed) {
     const real = command;
     // Two presses can reach the page within one 50 ms look: the skip counts from the first, and the second joins it.
     command = function (c) {
+      // The worker's late copy of a press the exe's window already handed over (#540) is no press of its own.
+      if (c?.cmd === 'altx' && Number.isFinite(c.at) && KEY_TWINS.has(c.cmd + ':' + c.at)) return real.apply(this, arguments);
       if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
       if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
       window.__inCommand = true;
@@ -225,6 +239,45 @@ async function run(media, seed) {
     // 5 s apart, so that the worker's answers keep up and the short track's next one is held by its end.
     const now = Date.now(); await standin.press('altx', { at: now, got: now }); presses++; await sleep(5000);
   }
+  // Presses through the exe's key window (#540), each to a track whose file the page holds, so that the budget is the
+  // page's own: from the press to the new card's first frame, and to the new track's 'playing'. The worker's copy of
+  // each press comes 2 s later and must change nothing. Measured inside the page with its own clock.
+  const windowPresses = [];
+  for (let i = 0; i < WINDOW_PRESSES; i++) {
+    await sleep(3000);
+    const ready = await page.waitForFunction(() => { try {
+      const next = shownQueue()[0];
+      return !handoff && started && !altxGesture && next && next !== cur && B.local.files.get(next.videoId)?.held;
+    } catch { return false } }, null, { timeout: 30000, polling: 100 }).then(() => true, () => false);
+    if (!ready) { windowPresses.push({ held: false }); continue }
+    const at = Date.now();
+    const press = await page.evaluate((at) => new Promise((resolve) => {
+      const from = cur, next = shownQueue()[0], title = document.getElementById('title'), t0 = performance.now();
+      const out = { held: true, to: next.videoId, shownMs: null, soundMs: null };
+      const done = () => { if (out.shownMs !== null && out.soundMs !== null) { observer.disconnect(); resolve(out) } };
+      // On screen: the first frame after the card names the new track.
+      const observer = new MutationObserver(() => {
+        if (out.shownMs === null && title.textContent === next.title)
+          requestAnimationFrame(() => { out.shownMs ??= Math.round(performance.now() - t0); done() });
+      });
+      observer.observe(title, { childList: true, characterData: true, subtree: true });
+      // The sound: the new track's 'playing', or its clock moving where a warmed-up file never paused (#457).
+      const el = B.local.files.get(next.videoId), start = el.currentTime;
+      const sounded = () => { if (out.soundMs === null && B.local.audio === el && !el.paused) { out.soundMs = Math.round(performance.now() - t0); done() } };
+      el.addEventListener('playing', sounded, { once: true });
+      const moving = () => { if (out.soundMs !== null) return; if (el.currentTime > start + 0.001) sounded(); else requestAnimationFrame(moving) };
+      window.__keyWindow({ cmd: 'altx', at, via: 'window' });
+      requestAnimationFrame(moving);
+      setTimeout(() => { observer.disconnect(); out.from = from.videoId; resolve(out) }, 3000);
+    }), at);
+    press.twinChanged = false;
+    await sleep(2000);
+    const before = await page.evaluate(() => cur?.videoId);
+    await standin.press('altx', { at, got: Date.now() });   // the worker's copy, 2 s late
+    await sleep(500);
+    press.twinChanged = (await page.evaluate(() => cur?.videoId)) !== before;
+    windowPresses.push(press);
+  }
   await sleep(20000);
   const { log, origin } = await page.evaluate(() => { window.__guardClose(); return { log: window.__guard, origin: performance.timeOrigin } });
   await browser.close(); server.close();
@@ -253,11 +306,19 @@ async function run(media, seed) {
   const ends = standin.timings.filter((r) => r.cause === 'end');
   if (!ends.length) failures.push(`no track ended by itself${endWaited ? '' : ': none of the tracks skipped to was short'}`);
   for (const message of errors) failures.push(`page error: ${message}`);
+  const measured = windowPresses.filter((w) => w.held);
+  if (measured.length < 3) failures.push(`only ${measured.length} of ${WINDOW_PRESSES} presses through the exe's window found a held next track`);
+  for (const w of measured) {
+    if (w.shownMs === null || w.shownMs > LIMITS.windowShownMs) failures.push(`a press through the exe's window showed the new track after ${w.shownMs ?? 'over 3000'} ms`);
+    if (w.soundMs === null || w.soundMs > LIMITS.windowSoundMs) failures.push(`a press through the exe's window started the new track's sound after ${w.soundMs ?? 'over 3000'} ms`);
+    if (w.twinChanged) failures.push("the worker's late copy of a press through the exe's window changed the track");
+  }
   // A skip pressed before anything sounded waits for the worker's first answer, which the first-track limit covers.
   const sorted = skips.filter((s) => !s.early).map((s) => s.ms).sort((a, b) => a - b);
   const q = (p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null;
   return { presses, ends: ends.map((r) => r.silence_ms), skips: sorted.length, held: skips.filter((s) => s.held && !s.early).length,
     beforeFirstSound: skips.filter((s) => s.early).length,
+    window: measured.map((w) => `${w.shownMs}/${w.soundMs}`).join(' '),
     skip_ms: { p50: q(0.5), p90: q(0.9), max: sorted.at(-1) ?? null }, failures,
     // every skip in order, so a red run can be read: ms, h = to a file held at the press, xN = N presses in a burst
     each: skips.map((s) => `${s.ms}${s.held ? 'h' : ''}${s.presses > 1 ? 'x' + s.presses : ''}${s.early ? 'e' : ''}`).join(' ') };
@@ -271,8 +332,8 @@ for (const seed of SEEDS.length ? SEEDS : [11, 4]) {
   console.log(JSON.stringify(result));
 }
 const failed = results.filter((r) => r.failures.length);
-const lines = ['### Playback guard', '', '| seed | skips (to held files) | skip p50 / p90 / max | result |', '|---|---|---|---|',
-  ...results.map((r) => `| ${r.seed} | ${r.skips} (${r.held}) | ${r.skip_ms.p50} / ${r.skip_ms.p90} / ${r.skip_ms.max} ms | ${r.failures.length ? r.failures.join('; ') : 'ok'} |`)];
+const lines = ['### Playback guard', '', '| seed | skips (to held files) | skip p50 / p90 / max | exe window press: shown / sound ms | result |', '|---|---|---|---|---|',
+  ...results.map((r) => `| ${r.seed} | ${r.skips} (${r.held}) | ${r.skip_ms.p50} / ${r.skip_ms.p90} / ${r.skip_ms.max} ms | ${r.window} | ${r.failures.length ? r.failures.join('; ') : 'ok'} |`)];
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
 console.log(failed.length ? `Playback guard FAILED: ${failed.flatMap((r) => r.failures).join('; ')}` : 'Playback guard passed');
 process.exit(failed.length ? 1 : 0);

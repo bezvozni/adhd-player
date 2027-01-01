@@ -3399,6 +3399,60 @@ async function testSkipKeyJudgedByPressTimes(){
   paused.run("emergencyPause(); command({cmd:'altx',at:5,got:6})");
   assert.deepEqual(keys(paused).map(k=>k.did),['paused']);
 }
+// Issue #540: the exe hands the skip key's command straight to the page as a web message, so a worker busy with a
+// selection (1-2.4 s in the live log) never holds a skip back. The same press still comes through the worker, and the
+// copy that comes second is dropped by its press time: one press is one skip, a quick second tap still restores, and
+// a window whose music does not sound leaves the press to the worker.
+async function testSkipThroughTheExeWindow(){
+  const harness=async()=>{
+    const listeners=[];
+    const p=gestureHarness('',null,{chrome:{webview:{addEventListener(kind,fn){ if(kind==='message') listeners.push(fn) }}}});
+    await p.start();
+    p.run(`var keys=[], beacon=navigator.sendBeacon;
+      navigator.sendBeacon=(url,body)=>{ const b=JSON.parse(body); if(url==='/api/start-timing'&&b.kind==='key') keys.push(b); return beacon(url,body) }`);
+    p.window=data=>listeners.forEach(fn=>fn({data:JSON.parse(JSON.stringify(data))}));
+    p.keys=()=>JSON.parse(p.run('JSON.stringify(keys)'));
+    assert.equal(listeners.length,1,'The page listens to the exe');
+    return p;
+  };
+
+  const p=await harness();
+  p.window({cmd:'altx',at:1000,via:'window'});
+  assert.equal(p.run('cur.videoId'),'b','A press through the window skips at once, with no worker');
+  p.tick(10);
+  p.run("command({cmd:'altx',at:1000,got:2657})");   // the worker's copy, 1.6 s after the press
+  p.tick(400);
+  assert.equal(p.run('cur.videoId'),'b','The worker\'s copy of the same press neither undoes nor skips again');
+  assert.deepEqual(p.keys().map(k=>[k.did,k.via]),[['skip','window'],['twin','worker']]);
+  assert.equal(p.keys()[1].got,2657,'The twin\'s record keeps how long the worker held the press');
+
+  const quick=await harness();
+  quick.window({cmd:'altx',at:1000,via:'window'}); quick.tick(100);
+  quick.window({cmd:'altx',at:1120,via:'window'});
+  assert.equal(quick.run('cur.videoId'),'a','Two presses 120 ms apart through the window restore the track left');
+  quick.run("command({cmd:'altx',at:1000,got:3000})"); quick.run("command({cmd:'altx',at:1120,got:3010})");
+  quick.tick(400);
+  assert.equal(quick.run('cur.videoId'),'a','Their late worker copies change nothing');
+  assert.deepEqual(quick.keys().map(k=>k.did),['skip','restore','twin','twin']);
+
+  const first=await harness();   // the worker was quick this time: its copy came first, and the window's is the twin
+  first.run("command({cmd:'altx',at:1000,got:1005})"); first.tick(300);
+  first.window({cmd:'altx',at:1000,via:'window'}); first.tick(300);
+  assert.equal(first.run('cur.videoId'),'b');
+  assert.deepEqual(first.keys().map(k=>[k.did,k.via]),[['skip','worker'],['twin','window']]);
+
+  const paused=await harness();
+  paused.run('emergencyPause()');
+  paused.window({cmd:'altx',at:5,via:'window'});
+  assert.deepEqual(paused.keys(),[],'A window whose music is paused leaves the press to the worker');
+  paused.run("command({cmd:'altx',at:5,got:6})");
+  assert.deepEqual(paused.keys().map(k=>k.did),['paused'],'...which gives it to the page as before');
+
+  const other=await harness();
+  other.window({cmd:'volup',at:5,via:'window'}); other.window({cmd:'altx',at:6});
+  assert.deepEqual(other.keys(),[],'Only a skip that the exe\'s window handed over is taken this way');
+  assert.equal(other.run('cur.videoId'),'a');
+}
 async function testStallAfterStartIsRecorded(){
   const p=gestureHarness();
   p.run(`var stalls=[], beacon=navigator.sendBeacon;
@@ -4751,6 +4805,7 @@ return vm.runInContext('pendingRefill',context);
   await testSilenceBeforeEveryStart();
   await testStallAfterStartIsRecorded();
   await testSkipKeyJudgedByPressTimes();
+  await testSkipThroughTheExeWindow();
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();
