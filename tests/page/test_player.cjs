@@ -39,7 +39,9 @@ class Element {
   setAttribute(k,v){this.attrs[k]=String(v)} getAttribute(k){return this.attrs[k]??null}
   removeAttribute(k){delete this.attrs[k]}
   appendChild(n){return this.insertBefore(n,null)}
-  insertBefore(n,before){if(n===before)return n;n.remove();const i=before?this.children.indexOf(before):-1;this.children.splice(i<0?this.children.length:i,0,n);n.parentNode=this;return n}
+  insertBefore(n,before){if(n===before)return n;
+    for(let p=this;p;p=p.parentNode) if(p===n) throw new Error("HierarchyRequestError: Failed to execute 'insertBefore' on 'Node': The new child element contains the parent.");   // as a browser does
+    n.remove();const i=before?this.children.indexOf(before):-1;this.children.splice(i<0?this.children.length:i,0,n);n.parentNode=this;return n}
   remove(){if(this.parentNode){const a=this.parentNode.children;a.splice(a.indexOf(this),1);this.parentNode=null}}
 }
 const elements = new Map();
@@ -3215,6 +3217,19 @@ async function testBlocksReadThePageThroughTheirHost(){
   assert(page.dom.get('track-current-stake').textContent.includes('Ставка 30'),'The card of the current track describes it');
   assert(page.dom.get('selection-work').innerHTML.includes('Bet:'),'The selection lab drew the current track');
 }
+// Issue #372: a frame the page asked for before its code was replaced in place still runs after the swap (the host
+// retires timers and listeners, not animation frames). The replaced generation's $() answers every id with the same
+// stand-in node, so the queue view must not try to put that node inside itself: it draws nowhere and logs no error.
+async function testReplacedGenerationDrawsNowhere(){
+  const page=gestureHarness(); await page.start();
+  page.run('var blockErrors=[]; console={...console,error:(...a)=>blockErrors.push(String(a[0]))}');
+  // As in Chromium, earlier retired draws can leave nodes inside the stand-in: give it the card's .track-info, so a
+  // draw that carries on reaches the cover's move (placeCurrentMedia) and puts the stand-in inside its own child.
+  page.run("LIVE.alive=()=>false; var stand=$('track-current'), info=document.createElement('div'); stand.appendChild(info);"+
+    "info.querySelector=()=>null; stand.querySelector=s=>s==='.track-info'?info:null; fit()");
+  assert.deepEqual(JSON.parse(page.run('JSON.stringify(blockErrors)')),[],'A replaced page draws nowhere and logs no error');
+  assert.equal(page.run("$('track-list')===$('track-current')"),true,'(every id gives the same stand-in node)');
+}
 // Issue #168: a block whose code throws (a defect in ui/*.js reaches open windows without a reload) stays inside its
 // part of the window. The error is logged; play(), the pause and the refill around it carry on; and a new version that
 // throws while it draws leaves the previous version in place.
@@ -5129,6 +5144,7 @@ return vm.runInContext('pendingRefill',context);
   await testTrackCardBackgroundFollowsTheTrack();
   await testTrackCardMediaScreens();
   await testBrokenBlockKeepsTheMusic();
+  await testReplacedGenerationDrawsNowhere();
   await testShortSuccessorStartsAtFullWidth();
   await testShortSuccessorStartsAtFullWidth(12,100);
   await testCurrentInfoStaysInsideItsBetColumn();
