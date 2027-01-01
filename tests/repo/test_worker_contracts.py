@@ -84,6 +84,7 @@ ROUTES = {
     # playing: the queue, the audio, what the page reports
     "GET /api/next": "server.get_next",
     "GET /api/audio": "server.get_audio",
+    "GET /api/snippet": "server.get_snippet",
     "GET /api/guest": "guest_catalog.tracks",
     "POST /api/guest-active": "server.post_guest_active",
     "POST /api/event": "server.post_event",

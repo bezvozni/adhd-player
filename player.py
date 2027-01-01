@@ -533,7 +533,8 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
     near = _sound_near(con, chosen + spares, current)
-    moments = _moments(chosen + spares)
+    parts = _snippet_parts(chosen + spares)
+    moments = snippets.moments_of(parts)
     by_id = {t['videoId']: t for t in chosen + spares}
     with music._lock:
         artwork = catalog.artwork_urls(con, by_id)
@@ -544,6 +545,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                      excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
                      **({'sound_near': near[t['videoId']]} if t['videoId'] in near else {}),
                      **({'moments': moments[t['videoId']]} if t['videoId'] in moments else {}),
+                     **({'snippet': parts[t['videoId']]} if t['videoId'] in parts else {}),
                      **({'spare': True} if spare else {}))
                 for spare, group in ((False, chosen), (True, spares)) for t in group]
 
@@ -554,20 +556,26 @@ SOUND_NEAR_RECENT = 8   # the page's latest plays that options are compared with
 MOMENTS_WAIT_S = 0.2   # a locked snippet store is skipped, never waited for: /api/next answers a skip
 
 
-def _moments(options):
-    """{videoId: [s, ...]} of the options' signature moments from the snippet store (#543), which the skip wind lands
-    on (#556). Read-only on its own file; a missing or broken store gives none, and the wind jumps evenly as before."""
+def _snippet_parts(options):
+    """{videoId: [{kind, at_s, from_s}, ...]} of the options' snippets in the store (#543): the page fetches those
+    from /api/snippet and can sound one at once (#557), and the skip wind lands on their moments (#556). Read-only on
+    its own file; a missing or broken store gives none, and the page plays and winds as before."""
     try:
         if not os.path.exists(player_paths.SNIPPETS):
             return {}
         con = snippets.connect(readonly=True, timeout=MOMENTS_WAIT_S)
         try:
-            return snippets.moments(con, [t['videoId'] for t in options])
+            return snippets.parts(con, [t['videoId'] for t in options])
         finally:
             con.close()
     except Exception as e:
-        retention._log_once('moments', f"selection: moments unreadable, the wind jumps evenly ({type(e).__name__})")
+        retention._log_once('moments', f"selection: snippets unreadable, the wind jumps evenly ({type(e).__name__})")
         return {}
+
+
+def _moments(options):
+    """{videoId: [s, ...]} of the options' signature moments (#556), from _snippet_parts."""
+    return snippets.moments_of(_snippet_parts(options))
 
 
 def _sound_near(con, options, current):

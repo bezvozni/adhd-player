@@ -118,6 +118,7 @@ Behaviour:
 | `/api/accounts`, `/api/drive-login`, `/api/youtube-login`, `/api/sptoken` | sign-in state and flows |
 | `/api/track` | details of one track |
 | `/api/audio` | the audio bytes, with Range; one answer to a Range request carries at most 1 MiB (see 3.7) |
+| `/api/snippet` | `v`: the recording's snippet (start and signature moments, 3 s each, one Opus/WebM file from `cache/snippets.sqlite`, read-only, with Range); 404 at once when it has none or the store is missing or locked. Each `/api/next` option with a snippet carries `snippet: [{kind, at_s, from_s}]` (where each part begins in the recording and in the file) and `moments` (#556, #557) |
 
 Only the player itself may call the API: its page (its own Origin on this server's port, `Sec-Fetch-Site: same-origin`)
 and programs on this machine that send no Origin (the exe, the keys). A foreign or `null` Origin, a cross-site or

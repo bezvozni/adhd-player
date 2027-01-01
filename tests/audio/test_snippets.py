@@ -139,8 +139,10 @@ class MomentsTest(unittest.TestCase):
                                                   dict(kind='moment1', at_s=60.0, from_s=3.0)])
         snippets.store(con, 'v2', 'r1', b'opus', [dict(kind='head', at_s=0.0, from_s=0.0)])
         snippets.store(con, 'v3', 'r1', b'opus', [dict(kind='moment1', at_s='x'), 'junk'])
-        snippets.store(con, 'v4', 'r1', b'opus', [dict(kind='moment1', at_s=float('nan')), dict(kind='moment2', at_s=True),
-                                                  dict(kind='moment3', at_s=30)])
+        snippets.store(con, 'v4', 'r1', b'opus', [dict(kind='moment1', at_s=float('nan'), from_s=0),
+                                                  dict(kind='moment2', at_s=True, from_s=3),
+                                                  dict(kind='moment3', at_s=30, from_s=6), dict(kind='moment4', at_s=40),
+                                                  dict(kind='moment5', at_s=10 ** 400, from_s=9)])
         con.execute("insert into snippet(videoId, recipe, parts, data) values('v5', 'r1', '{not json', x'00')")
         con.commit()
         con.close()
@@ -150,6 +152,51 @@ class MomentsTest(unittest.TestCase):
         self.addCleanup(con.close)
         self.assertEqual(snippets.moments(con, ['v1', 'v2', 'v3', 'v4', 'v5', 'missing', 'v1']),
                          {'v1': [60.0, 120.25], 'v4': [30.0]}, 'no NaN or bool; a broken row costs only itself')
+
+    def test_parts_say_where_each_part_lies_in_the_recording_and_in_the_snippet(self):
+        con = snippets.connect(self.path, readonly=True)
+        self.addCleanup(con.close)
+        found = snippets.parts(con, ['v1', 'v2', 'v4', 'v5'])
+        self.assertEqual(found['v1'], [dict(kind='head', at_s=0.5, from_s=0.0), dict(kind='moment1', at_s=60.0, from_s=3.0),
+                                       dict(kind='moment2', at_s=120.25, from_s=6.0)], 'in the order of the file')
+        self.assertEqual(found['v4'], [dict(kind='moment3', at_s=30.0, from_s=6.0)], 'a part without both times is left out')
+        self.assertNotIn('v5', found)
+
+    def test_the_worker_serves_a_snippet_with_ranges_and_404_without_one(self):
+        import server
+
+        class Handler:
+            def __init__(self, headers=None):
+                self.headers, self.wfile, self.status, self.sent = headers or {}, io.BytesIO(), None, {}
+
+            def send_response(self, code):
+                self.status = code
+
+            def send_header(self, name, value):
+                self.sent[name] = value
+
+            def end_headers(self):
+                pass
+
+            def _send(self, code, body, ctype='application/json', headers=()):
+                self.status, self.body = code, body
+
+        with patch.object(server.player_paths, 'SNIPPETS', str(self.path)), \
+                patch.object(snippets.player_paths, 'SNIPPETS', str(self.path)):
+            whole = Handler()
+            server.get_snippet(whole, {'v': ['v1']})
+            self.assertEqual((whole.status, whole.wfile.getvalue()), (200, b'opus'))
+            part = Handler({'Range': 'bytes=1-2'})
+            server.get_snippet(part, {'v': ['v1']})
+            self.assertEqual((part.status, part.wfile.getvalue()), (206, b'pu'))
+            for qs in ({'v': ['missing']}, {}):
+                none = Handler()
+                server.get_snippet(none, qs)
+                self.assertEqual(none.status, 404)
+        with patch.object(server.player_paths, 'SNIPPETS', str(Path(self.folder.name, 'none.sqlite'))):
+            absent = Handler()
+            server.get_snippet(absent, {'v': ['v1']})
+            self.assertEqual(absent.status, 404, 'no store: 404 at once, the page streams as before')
 
     def test_the_options_carry_them_and_a_missing_store_gives_none(self):
         import player

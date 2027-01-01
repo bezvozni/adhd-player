@@ -158,10 +158,13 @@ class SoundPickTests(unittest.TestCase):
         with patch.object(play_queue, 'trust_profile', return_value=profile), \
              patch.object(player.local_audio, 'ready_tracks', side_effect=lambda c, tracks: tracks), \
              patch.object(player.local_audio, 'prefetch'), \
-             patch.object(player, '_moments', return_value={'likeKept001': [42.0]}):
+             patch.object(player, '_snippet_parts', return_value={'likeKept001': [
+                 {'kind': 'head', 'at_s': 0.0, 'from_s': 0.0}, {'kind': 'moment1', 'at_s': 42.0, 'from_s': 3.0}]}):
             options = {t['videoId']: t for t in player.next_tracks(current='curTrack001', view=True, explore=True)['exploration']}
         self.assertEqual(options.get('likeKept001', {}).get('moments'), [42.0], 'its signature moments too (#556)')
         self.assertNotIn('moments', options.get('likeSkip001', {}))
+        self.assertEqual(options['likeKept001']['snippet'][1], {'kind': 'moment1', 'at_s': 42.0, 'from_s': 3.0},
+                         'and where its snippet lies (#557)')
         self.assertIn('likeKept001', options)
         self.assertIn('likeSkip001', options)
         like_kept, like_skip = options['likeKept001']['sound_near'], options['likeSkip001']['sound_near']
