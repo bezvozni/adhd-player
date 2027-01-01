@@ -38,6 +38,8 @@ ROUNDS = 24
 # steers (0.75-0.88 and 0.79-0.83).
 FLOOR_OPTIONS = 0.70
 FLOOR_KEPT = 0.75
+# Not caught here: a reversed pull of the session's sound alone (0.77-0.83 / 0.75-0.83), because this listener's
+# session agrees with their record and the taste covers for it; a session that departs from the record is #594.
 
 
 def blob(v):
@@ -96,14 +98,15 @@ class RecommendationsGuard(unittest.TestCase):
                                      (vid, f'Title {vid}', f'Artist K{i}'))   # no source: no source gains from them
                 else:
                     self.con.execute("insert into unplayable(videoId) values(?)", (vid,))
-        # Held tracks whose sound is not measured yet: never offered while enough measured ones are (#567).
+        # Held tracks whose sound is not measured yet: never offered while enough measured ones are (#567). By an artist
+        # the record kept, so that without the rule they would be offered (review of #592: 46 of them were).
         for i in range(60):
             vid = f'unms{i:03d}'
             self.sound[vid] = 'U'
             self.con.execute("insert into local_audio(videoId,state,title,artists,updated) values(?,'ready',?,?,1)",
-                             (vid, f'Title {vid}', f'Artist U{i % 20}'))
+                             (vid, f'Title {vid}', 'Artist A'))
             self.con.execute('insert into tracks(videoId,title,artists,lyrics_chars) values(?,?,?,0)',
-                             (vid, f'Title {vid}', f'Artist U{i % 20}'))
+                             (vid, f'Title {vid}', 'Artist A'))
             source_graph.link(self.con, vid, sources[i % 3])
         self.con.commit()
 
