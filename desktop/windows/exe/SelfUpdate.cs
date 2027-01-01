@@ -141,8 +141,8 @@ namespace AdhdPlayer
         public static bool Apply(Action quit)
         {
             if (!Available || Interlocked.CompareExchange(ref claim, 1, 0) != 0) return false;   // one download at a time
+            Quiet = quit == null;   // before Busy: a paint in between must not take a manual download for a quiet one
             Busy = true;
-            Quiet = quit == null;
             Error = "";                  // the menu shows this download, not why the last one ended
             Download.Begin(assetSize);   // the progress the title bar shows, and no cancel left from an earlier update
             string exe = Program.Exe;

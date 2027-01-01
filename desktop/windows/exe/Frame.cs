@@ -395,11 +395,12 @@ namespace AdhdPlayer
             else if (SelfUpdate.Staged != SelfUpdate.LatestTag) StageExe();
         }
 
-        // A new exe the listener should hear of: not one being downloaded quietly or already waiting for the next quit or
-        // start (#485), which installs itself without them.
+        // A new exe the listener should hear of: only with «Агрессивные обновления» on, or a release they cancelled. Without
+        // the box it downloads quietly and waits for the next quit or start (#485), also through a failed try's wait.
         public static bool ExeNews()
         {
-            return SelfUpdate.Available && SelfUpdate.Staged != SelfUpdate.LatestTag && !(SelfUpdate.Busy && SelfUpdate.Quiet);
+            return SelfUpdate.Available && SelfUpdate.Staged != SelfUpdate.LatestTag && !(SelfUpdate.Busy && SelfUpdate.Quiet) &&
+                   (Feed != null && Feed.Setting("aggressive") || SelfUpdate.LatestTag == cancelledTag);
         }
 
         // Quietly (#485): download and check the new exe for the next quit or start; the running exe stays as it is.

@@ -326,6 +326,10 @@ class ShellSource(unittest.TestCase):
         """#485: a quiet download and a staged release are not news: the pill stays calm and the tray says nothing."""
         news = method(self.frame, "public static bool ExeNews(")
         self.assertIn("SelfUpdate.Available && SelfUpdate.Staged != SelfUpdate.LatestTag && !(SelfUpdate.Busy && SelfUpdate.Quiet)", news)
+        # Without the box a failed quiet try is no news either, during its wait: only a cancelled release is.
+        self.assertIn('(Feed != null && Feed.Setting("aggressive") || SelfUpdate.LatestTag == cancelledTag)', news)
+        apply = method(self.update, "public static bool Apply(")
+        self.assertLess(apply.index("Quiet = quit == null;"), apply.index("Busy = true;"))
         self.assertIn("Quiet = quit == null;", method(self.update, "public static bool Apply("))
         pill = method(self.frame, "string PillText(")
         self.assertIn('if (Updates.ExeNews()) return "↑ Новый exe";', pill)
