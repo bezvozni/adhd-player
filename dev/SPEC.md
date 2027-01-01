@@ -1022,7 +1022,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Smooth (the owner 2027-01-01, #491): the window keeps 60 frames a second while a track plays with its videos and its
   screens glide, also with the CPU slowed 4× (`tests/visual/frames.spec.mjs`, job Frames of the Visual check). No CSS
   `filter` or `backdrop-filter`: the compositor applies one again on every frame it draws, and the card's clock and
-  videos make it draw all the time. A blur is drawn into a picture once instead.
+  videos make it draw all the time. A blur is drawn into a picture once instead. At a skip in the timeline the card
+  slides from its old height to the new track's over 0.3 s instead of jumping (#520, the owner 2027-01-01: «всё должно
+  плавно работать»): transform only, clipped at the chart's baseline when it comes from below; none under reduced motion
+  or in the docked playlist.
 - The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a darkened copy of its own
   cover, blurred until none of its pixels can be seen (drawn into a canvas once, #491), tinted with a colour read from that cover; a track without a
   readable cover gets a colour from its
