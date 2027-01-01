@@ -729,11 +729,12 @@ KEY_WINDOW_MS = 200                    # SendMessageTimeout: an exe whose window
 THROUGH_WINDOW = ("altx", "skimstart", "skimstop")
 
 
-def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_exe_key_commands.py runs it there)
-    """Hand a command to the exe's key window. True when the exe passed it on to its player page; False when there is
-    no such window (no exe, or one older than #540), it did not answer in time, or it had no player page to give it
-    to. It never raises: the worker's copy still goes out whatever happens here."""
-    try:
+_key_window = {}                       # tell_window's user32 functions and struct, set up on its first call (#573)
+
+
+def _key_window_api():  # pragma: no cover - Windows only
+    """(FindWindowExW, SendMessageTimeoutW, COPYDATASTRUCT), made once: building them took about 50 ms a press (#573)."""
+    if not _key_window:
         import ctypes
         from ctypes import wintypes
 
@@ -746,15 +747,27 @@ def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_ex
         user32.SendMessageTimeoutW.restype = ctypes.c_size_t
         user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
                                                wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
-        window = user32.FindWindowExW(wintypes.HWND(-3), None, None, KEY_WINDOW)     # HWND_MESSAGE: message-only
+        _key_window.update(find=user32.FindWindowExW, send=user32.SendMessageTimeoutW, copy=COPYDATASTRUCT,
+                           ctypes=ctypes, message_only=wintypes.HWND(-3))
+    return _key_window
+
+
+def tell_window(body):  # pragma: no cover - Windows only (tests/desktop/test_exe_key_commands.py runs it there)
+    """Hand a command to the exe's key window. True when the exe passed it on to its player page; False when there is
+    no such window (no exe, or one older than #540), it did not answer in time, or it had no player page to give it
+    to. It never raises: the worker's copy still goes out whatever happens here."""
+    try:
+        api = _key_window_api()
+        ctypes = api["ctypes"]
+        window = api["find"](api["message_only"], None, None, KEY_WINDOW)     # HWND_MESSAGE: message-only windows
         if not window:
             return False
         data = json.dumps(body).encode("utf-16-le")
         buffer = ctypes.create_string_buffer(data, len(data))
-        copy = COPYDATASTRUCT(KEY_WINDOW_TAG, len(data), ctypes.cast(buffer, ctypes.c_void_p))
+        copy = api["copy"](KEY_WINDOW_TAG, len(data), ctypes.cast(buffer, ctypes.c_void_p))
         result = ctypes.c_size_t(0)
-        sent = user32.SendMessageTimeoutW(window, 0x004A, 0, ctypes.byref(copy), 0x0002,      # WM_COPYDATA, SMTO_ABORTIFHUNG
-                                          KEY_WINDOW_MS, ctypes.byref(result))
+        sent = api["send"](window, 0x004A, 0, ctypes.byref(copy), 0x0002,      # WM_COPYDATA, SMTO_ABORTIFHUNG
+                           KEY_WINDOW_MS, ctypes.byref(result))
         return bool(sent and result.value == 1)
     except Exception:       # never at the cost of the press: the worker's copy follows
         return False

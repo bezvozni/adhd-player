@@ -139,17 +139,22 @@ class Compiled(unittest.TestCase):
         self.assertEqual(lines[2:], ["null"], "a pause is the worker's to map, not the window's")
 
     def test_a_skip_from_keys_py_reaches_the_window_within_the_budget(self):
-        process = self.serve("take", 1)
+        process = self.serve("take", 2)
         self.assertFalse(K.tell_window({"cmd": "volup"}),
                          "a command the window is not for is refused, and the worker's copy alone goes out")
+        self.assertTrue(K.tell_window({"cmd": "altx", "at": 1_800_000_000_000}),
+                        "the window took the skip and handed it to the page")
+        # The keys send presses all day from one process: each after the first finds ctypes set up (#573).
         began = time.perf_counter()
-        told = K.tell_window({"cmd": "altx", "at": 1_800_000_000_000})
+        told = K.tell_window({"cmd": "altx", "at": 1_800_000_000_500})
         took = (time.perf_counter() - began) * 1000
-        self.assertTrue(told, "the window took the skip and handed it to the page")
+        self.assertTrue(told)
         out, err = process.communicate(timeout=30)
         self.assertEqual([json.loads(line[4:]) for line in out.splitlines() if line.startswith("got ")],
-                         [{"cmd": "altx", "at": 1_800_000_000_000, "via": "window"}], err)
+                         [{"cmd": "altx", "at": 1_800_000_000_000, "via": "window"},
+                          {"cmd": "altx", "at": 1_800_000_000_500, "via": "window"}], err)
         self.assertLess(took, PRESS_TO_WINDOW_MS, f"a press took {took:.1f} ms to reach the window")
+        self.assertTrue(K._key_window, "set up once and kept")
 
     def test_a_window_without_a_page_says_so(self):
         process = self.serve("refuse", 1)
