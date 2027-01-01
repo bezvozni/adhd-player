@@ -1,0 +1,4 @@
+/* Applied to every picture the visual tests compare (playwright.config.mjs). The algorithm panel's numbers that the
+   page measured itself at the listener's key (data-live, #538) differ by milliseconds from one run to the next: the
+   picture leaves them out, keeping their room, and the page tests (tests/page/test_player.cjs) check them. */
+[data-live] { visibility: hidden !important; }

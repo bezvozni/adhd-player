@@ -1839,6 +1839,7 @@ async function testCommittedFIFO(){
 }
 
 // M73 (The owner 2026-12-08): the normal window (no ?dev) shows how the player picks, from data the backend already returns.
+// #538 (the owner, 2027-01-01): in Russian, and about how the picks probe the listener by sound and hold time.
 async function testAlgorithmPanel(){
   assert(html.includes('id="algo-panel"'),'The panel is part of the player window markup');
   // #382: in the docked playlist the panel fills the room under the current track's cover, and gives it up to the
@@ -1848,69 +1849,148 @@ async function testAlgorithmPanel(){
   page.run(`
     var statsReplies=[];
     api=async(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/stats')?statsReplies.shift():[] };
-    cur={queue_id:'q-now',videoId:'sp:now',title:'Midnight City',artists:'M83',platform:'spotify',bet_score:.24,bet_mood:'energy_high',
-      bet_contributions:{experience:.18,game:-.07,similarity:.11,novelty:0},
+    cur={queue_id:'q-now',videoId:'sp:now',title:'Midnight City',artists:'M83',platform:'spotify',bet_score:.24,keep_chance:.12,
+      bet_contributions:{experience:.18,game:-.07,similarity:.11,novelty:0},why_pick:'по источникам +0.30: новый источник',
+      sound_near:{held:.4,left:.3},
       sources:[{platform:'spotify',kind:'playlist',key:'x',title:'Spotify: плейлист Night drive'}]};
+    exploration=[{videoId:'o1',title:'Near',keep_chance:.3,sound_near:{held:.5}},{videoId:'o2',title:'Far',keep_chance:.1},
+      {queue_id:'q-played',videoId:'o3',title:'Played already',keep_chance:.9},{videoId:'sp:now',title:'On show',keep_chance:.9}];
+    picked.add('q-played');
+    moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:.4,ms:2450,at:Date.now()-1,kind:'early'},
+                       {track:{queue_id:'q-left',videoId:'left',title:'Left fast'},weight:-.6,ms:420,at:Date.now(),kind:'early'});
+    previewNext={anchor:'q-now',videoId:'o1'};
     selection={selection_trust:62,selection_depth:3,single_next:true,exploration:[{},{}],skip_burst:0,
-      selection_metrics:{catalog_size:540,listened_percent:58.3,bet_accuracy_percent:71.2,bet_count:42}};
+      selection_metrics:{catalog_size:59101,listened_percent:58.3,bet_accuracy_percent:71.2,bet_count:42}};
     blocks['algo-panel'].reset(); renderAlgoPanel();
   `);
   const text=id=>page.dom.get(id).innerHTML;
   assert.equal(page.dom.get('algo-panel').hidden,false,'Shown without ?dev');
   const summary=page.dom.get('algo-summary').textContent;
-  assert(summary.includes('Proven picks · 3 planned ahead · trust 62/100 · 2 ready options'),summary);
-  assert(summary.includes('Catalog 540')&&summary.includes('bets 71% accurate (42)'),summary);
-  assert(text('algo-current').includes('Bet 62 of 100'));
-  assert(text('algo-current').includes('mood energy high'));
-  const order=['experience','similarity','game'].map(k=>text('algo-current').indexOf('data-signal="'+k+'"'));
+  assert(summary.includes('Уверенный подбор · на 3 трека вперёд · наготове 2 варианта · доверие 62 из 100'),summary);
+  assert(summary.includes('в каталоге 59 тыс.')&&summary.includes('слушаешь в среднем 58% трека'),summary);
+  assert(!/[A-Za-z]{4,}/.test(summary),'The summary is in Russian: '+summary);
+  assert(!summary.includes('accurate')&&!summary.includes('71%'),'The bet "accuracy" that every bet scored high on is gone');
+  const now=text('algo-current');
+  assert(now.includes('Шанс дослушать 12%'),'The chance to keep it, as on the timeline');
+  // Which recent play it sounds like, the strongest pull first (weight × likeness: .4×.4 over −.6×.3).
+  assert(now.indexOf('Звучит как «Left fast», пропущенный за <span data-live>420 мс</span>')>0,now);
+  assert(now.indexOf('Звучит как «Held long», который звучал <span data-live>2,4 с</span>')>now.indexOf('Left fast'),now);
+  const order=['experience','similarity','game'].map(k=>now.indexOf('data-signal="'+k+'"'));
   assert(order.every(i=>i>=0)&&order[0]<order[1]&&order[1]<order[2],'Signals ordered by strength');
-  assert(!text('algo-current').includes('data-signal="novelty"'),'A zero signal is not listed');
-  assert(text('algo-current').includes('+9.0')&&text('algo-current').includes('−3.5'),'Contributions in points of 100');
-  assert(text('algo-current').includes('Spotify playlist: Night drive'),'Where the track came from');
-  assert(text('algo-recent').includes('Loading'),'Before the first stats read');
+  assert(!now.includes('data-signal="novelty"'),'A zero signal is not listed');
+  assert(now.includes('Долгий опыт')&&now.includes('+9.0')&&now.includes('−3.5'),'Contributions in points of 100');
+  assert(now.includes('Расчёт: по источникам +0.30'),'The worker\'s own reason');
+  assert(now.includes('Откуда: Spotify · плейлист Night drive'),'Where the track came from: '+now);
+  // What the page saw at the key shows at once, before the first stats read and before the worker has recorded it.
+  assert(text('algo-recent').includes('Left fast')&&text('algo-recent').includes('Held long'),text('algo-recent'));
+  const sound=text('algo-sound');
+  assert(sound.includes('Звучание известно у 1 из 2 вариантов'),sound);
+  assert(sound.includes('<span data-live>Тянет к «Held long» · 2,4 с</span>')&&!sound.includes('звук не измерен'),'Both sounds are known: the track on show carries its likeness to the skipped one: '+sound);
+  assert(sound.includes('<span data-live>Уводит от «Left fast» · 420 мс</span>'),sound);
+  assert(sound.indexOf('Left fast')<sound.indexOf('Held long'),'Newest first');
+  assert(sound.indexOf('▸ Near')>0&&sound.indexOf('▸ Near')<sound.indexOf('Far'),'Options ranked by the page\'s own score, its choice marked: '+sound);
+  assert(sound.includes('30%'),'Each option\'s chance');
+  assert(!sound.includes('Played already')&&!sound.includes('On show'),'Only options the page can still choose: '+sound);
+  page.run("previewNext={anchor:'q-earlier',videoId:'o1'}; renderAlgoPanel()");
+  assert(!text('algo-sound').includes('▸'),'A choice made for another track is not marked');
+  page.run("previewNext={anchor:'q-now',videoId:'o1'}; renderAlgoPanel()");
 
   // Stats: read on a track change, once more after the server cache expires, then every 15 s; a bad reply keeps the old.
   page.run(`var clockNow=1e6; Date.now=()=>clockNow;
-    statsReplies=[{health:{state:'struggling',recent:-.4,before:-.3,fast_skips:.7},counts:{pool:540,liked:3,disliked:1},
-      bet_history:[{title:'Old',bet_score:.8,reward:-.9},{title:'Newest',bet_score:.2,reward:.3}],
-      sources:[{platform:'soundcloud',source:'SoundCloud: похожие на Burial',ready:2,liked:0,skipped:1,played:4},
-               {platform:'youtube',source:'YouTube Music: радио Bonobo',ready:9,liked:2,skipped:0,played:1},
-               {platform:'spotify',source:'Spotify: каталог Idle',ready:0,liked:0,skipped:0,played:0}]}];`);
+    statsReplies=[{health:{state:'struggling',recent:-.4,before:-.3,fast_skips:.7},counts:{pool:540,liked:3,disliked:1},sound:{measured:23104},
+      bet_history:[{title:'Old',bet_score:.8,reward:-.9}],
+      listening:[{queue_id:'q-held',videoId:'held',title:'Held long',outcome:'early',dwell_s:2.4,length_s:200,reaction_ms:2450,reward:-.5},
+        {queue_id:'q-done',videoId:'done',title:'Whole',outcome:'done',dwell_s:200,length_s:200,reward:1},
+        {queue_id:'q-none',videoId:'none',title:'Silent',outcome:'unheard',dwell_s:0,length_s:180,reward:null},
+        {queue_id:'q-old',videoId:'old',title:'Older skip',outcome:'alt_x',dwell_s:1.1,length_s:180,reaction_ms:1100,reward:-.8}],
+      sources:[]}];`);
   const statsCalls=()=>page.run("calls.filter(c=>c.url.startsWith('/api/stats')).length");
   await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),1);
-  assert(page.dom.get('algo-summary').textContent.includes('⚠ Skips are not improving picks'));
+  assert(page.dom.get('algo-summary').textContent.includes('⚠ пропуски пока не улучшают подбор · быстрых пропусков 70%'));
   assert.equal(page.dom.get('algo-summary').dataset.health,'struggling');
   const recent=text('algo-recent');
-  assert(recent.indexOf('Newest')<recent.indexOf('Old'),'Latest bet first');
-  assert(/Old<\/td><td>90<\/td><td class="algo-miss">5<\/td>/.test(recent),recent);
-  assert(/Newest<\/td><td>60<\/td><td class="algo-hit">65<\/td>/.test(recent),recent);
-  const sources=text('algo-sources');
-  assert(sources.indexOf('YouTube Music radio: Bonobo')<sources.indexOf('SoundCloud related to Burial'),'Most ready tracks first');
-  assert(!sources.includes('Idle'),'A source with nothing to offer is left out');
+  assert(recent.indexOf('Left fast')<recent.indexOf('Held long')&&recent.indexOf('Held long')<recent.indexOf('Whole'),'Newest first, the unrecorded skip on top: '+recent);
+  assert.equal((recent.match(/Held long/g)||[]).length,2,'A recorded play is not listed twice (the title attribute and the cell)');
+  // What only the page measured is marked live: the picture tests leave it out, as it differs by milliseconds per run.
+  assert(/Left fast<\/td><td class="algo-miss" data-live>420 мс<\/td><td class="algo-miss" data-live>▼ 60<\/td>/.test(recent),recent);
+  assert(/Held long<\/td><td class="algo-hit">2,4 с<\/td><td class="algo-hit">▲ 40<\/td>/.test(recent),'The page\'s pull, not the worker\'s score, where the page has it: '+recent);
+  assert(/Whole<\/td><td class="algo-hit">целиком<\/td><td class="algo-hit">▲ 100<\/td>/.test(recent),recent);
+  assert(/Silent<\/td><td class="algo-miss">не звучал<\/td><td>·<\/td>/.test(recent),recent);
+  assert(/Older skip<\/td><td class="algo-miss">1,1 с<\/td><td class="algo-miss">▼ 80<\/td>/.test(recent),recent);
+  assert(recent.includes('Обычно пропускаешь через 1,7 с · дослушано 1 из 5'),'The usual skip is the median hold of the recorded skips: '+recent);
+  assert(recent.includes('Шанс дослушать сейчас в среднем 17%'),'The chance on show beside what was really kept: '+recent);
+  assert(text('algo-sound').includes('Подбор знает звучание 23 тыс. треков'));
   await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),1,'Same track, too soon: no new read');
   page.run('clockNow+=6000; statsReplies=[[]]'); await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),2,'One more read once the server cache has expired');
-  assert(text('algo-recent').includes('Newest'),'A malformed reply keeps the last numbers');
+  assert(text('algo-recent').includes('Whole'),'A malformed reply keeps the last numbers');
   page.run('clockNow+=6000'); await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),2);
-  page.run('clockNow+=15000; statsReplies=[{bet_history:[],sources:[]}]'); await page.run('refreshAlgoStats()');
+  page.run('clockNow+=15000; statsReplies=[{bet_history:[],listening:[],sources:[]}]'); await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),3,'Periodic read');
-  page.run("cur={...cur,queue_id:'q-next',videoId:'next',bet_score:undefined,bet_contributions:undefined,bet_components:undefined}; statsReplies=[{bet_history:[],sources:[]}]");
+  page.run("cur={...cur,queue_id:'q-next',videoId:'next',bet_score:undefined,keep_chance:undefined,sound_near:undefined,bet_contributions:undefined,bet_components:undefined}; statsReplies=[{bet_history:[],sources:[]}]");
   await page.run('refreshAlgoStats()');
   assert.equal(statsCalls(),4,'A new track reads at once');
-  assert(text('algo-current').includes('No bet: an exploration pick'));
+  assert(text('algo-current').includes('Пробный трек, без ставки'));
+  assert(text('algo-current').includes('Звучание этого трека не измерено'));
   page.run('started=true; X.audio.paused=false; like()');
   assert(page.run("blocks['algo-panel'].state().recheckAt")>0,'A like asks for a fresh read');
   assert.equal(page.run('selection.selection_trust'),62,'The panel only reads: the selection is untouched');
-  // #423: every rated play the worker sends (at most 15) and up to 20 sources; the window keeps the rows that fit.
-  page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{
-    bet_history:Array.from({length:18},(_,i)=>({title:'Bet '+i,bet_score:.1,reward:.2})),
-    sources:Array.from({length:25},(_,i)=>({platform:'youtube',source:'YouTube Music: радио '+i,ready:1}))}}); blocks['algo-panel'].render()`);
-  assert.equal((text('algo-recent').match(/<tr>/g)||[]).length,15,'The 15 newest bets');
+  // #423: every play the worker sends (at most 15); the window keeps the rows that fit. A worker older than #538 sends
+  // no listening: the rated plays stand in, with their score as the pull.
+  page.run(`moodReactions.length=0; blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{
+    bet_history:Array.from({length:18},(_,i)=>({title:'Bet '+i,bet_score:.1,reward:.2})),sources:[]}}); blocks['algo-panel'].render()`);
+  assert.equal((text('algo-recent').match(/<tr>/g)||[]).length,15,'The 15 newest plays');
   assert(text('algo-recent').includes('Bet 17')&&!text('algo-recent').includes('>Bet 2<'),'Newest first, the oldest left out');
-  assert.equal((text('algo-sources').match(/<tr>/g)||[]).length,20,'Up to 20 sources');
+  assert(text('algo-recent').includes('<td>—</td><td class="algo-hit">▲ 20</td>'),text('algo-recent'));
+  // A page older than this block hands over no options or reactions: the panel draws without them.
+  assert.doesNotThrow(()=>page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
+    options:undefined,reactions:undefined,moodScore:undefined,nextChoice:undefined}); blocks['algo-panel'].render()`));
+  assert(text('algo-sound').includes('В этой сессии ещё нет пропусков и дослушанных'));
+
+  // A reaction that a full record of 15 plays lacks and that is older than its oldest play was pushed out by unheard
+  // skips (which leave no reaction): it does not come back on top as if new. One made after that play is not
+  // recorded yet, however old the stats snapshot or slow the worker (review of #538). plays.at is UTC.
+  page.run(`var base=Date.parse('2027-01-01T12:00:00Z'); moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-old-r',videoId:'oldr',title:'Pushed out'},weight:-.5,ms:300,at:base-60000,kind:'early'},
+                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:1,at:base+1000,kind:'like'},
+                       {track:{queue_id:'q-new-r',videoId:'newr',title:'Just skipped'},weight:-.5,ms:300,at:base+1500,kind:'early'});
+    blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{sources:[],
+      listening:Array.from({length:15},(_,i)=>({queue_id:'u'+i,videoId:'u'+i,title:'Unheard '+i,outcome:'unheard',dwell_s:0,reward:null,
+        at:'2027-01-01 12:00:'+String(14-i).padStart(2,'0')}))}});
+    blocks['algo-panel'].render()`);
+  assert(!text('algo-recent').includes('Pushed out'),text('algo-recent'));
+  assert.equal((text('algo-recent').match(/>Just skipped</g)||[]).length,1,'A reaction after the oldest recorded play is still new, one row per track: '+text('algo-recent'));
+  assert(/Just skipped<\/td><td[^>]*>300 мс/.test(text('algo-recent')),'The row is the newest reaction, the skip: '+text('algo-recent'));
+  // One older than a reaction whose play is recorded is settled too: its event went out first (recorded and pushed
+  // out, or lost when the worker restarted).
+  page.run(`moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-lost',videoId:'lost',title:'Lost event'},weight:-.5,ms:300,at:base-3000,kind:'early'},
+                       {track:{queue_id:'u1',videoId:'u1',title:'Unheard 1'},weight:-.5,ms:200,at:base-2000,kind:'early'});
+    blocks['algo-panel']=playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{sources:[],
+      listening:[{queue_id:'u1',videoId:'u1',title:'Unheard 1',outcome:'early',dwell_s:.2,reaction_ms:200,reward:-.8,at:'2027-01-01 11:59:58'}]}});
+    blocks['algo-panel'].render()`);
+  assert(!text('algo-recent').includes('Lost event'),text('algo-recent'));
+  // «Звучит как» names a recent track once, by its newest reaction: a like, then a skip of the same track.
+  page.run(`moodReactions.length=0;
+    moodReactions.push({track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:1,at:base,kind:'like'},
+                       {track:{queue_id:'q-held',videoId:'held',title:'Held long'},weight:-.6,ms:420,at:base+5000,kind:'early'});
+    cur={...cur,videoId:'sp:now',sound_near:{held:.4}}; blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  assert.equal((text('algo-current').match(/Звучит как «Held long»/g)||[]).length,1,text('algo-current'));
+  assert(text('algo-current').includes('«Held long», пропущенный за'),text('algo-current'));
+  // An option whose file failed to load is not one the page can choose.
+  page.run(`exploration=[{videoId:'bad',title:'Broken file'},{videoId:'ok',title:'Good file'}];
+    B.local.files.set('bad',{preloadFailed:true}); blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  assert(!text('algo-sound').includes('Broken file')&&text('algo-sound').includes('Good file'),text('algo-sound'));
+  page.run(`B.local.files.delete('bad')`);
+  // Titles are the platforms' text: escaped wherever they go.
+  page.run(`moodReactions.length=0; exploration=[{videoId:'x1',title:'<img src=x onerror=alert(1)>"'}];
+    cur={...cur,title:'<b>"bold"</b>',why_pick:'<i>why</i>',sources:[{platform:'youtube',kind:'radio',title:'<s>src</s>'}]};
+    blocks['algo-panel'].reset(); renderAlgoPanel()`);
+  for(const id of ['algo-current','algo-sound']) assert(!/<(img|b|i|s)[ >]/.test(text(id)),id+': '+text(id));
 
   const guest=gestureHarness('?guest');
   guest.run('renderAlgoPanel()');
@@ -1944,7 +2024,7 @@ async function testBetContributionsWorkedOutOnce(){
   // replaced): the panel draws without a breakdown instead of throwing.
   assert.doesNotThrow(()=>page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
     betContributions:undefined}); blocks['algo-panel'].render()`));
-  assert(page.dom.get('algo-current').innerHTML.includes('No signal breakdown recorded'));
+  assert(!page.dom.get('algo-current').innerHTML.includes('data-signal'),'No breakdown, and no line saying so (#538)');
 }
 
 // The stats read must not pile onto a busy worker: the wait between reads counts from the end of the previous one,
@@ -2016,7 +2096,7 @@ async function testAlgorithmPanelStatsCadence(){
   await cold.run('refreshAlgoStats()');
   assert.equal(cold.run("calls.filter(c=>c.url.startsWith('/api/stats')).length"),1);
   assert.equal(cold.run("blocks['algo-panel'].state().stats"),null);
-  assert(cold.dom.get('algo-recent').innerHTML.includes('Loading'));
+  assert(cold.dom.get('algo-recent').innerHTML.includes('Загружаю'));
 }
 
 async function testDiagnosticsRequests(){

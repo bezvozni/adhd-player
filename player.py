@@ -1129,7 +1129,15 @@ def _collect_stats():
                        reader.execute('select queue_id,videoId,title,bet_score,reward from plays '
                                       'where bet_score is not null and reward is not null order by id desc limit 15')]
             history.reverse()
-        return {"bet_history": history, "queued": queued, **plan, **profile, "discovery_workload": discovery, "jev": jev,
+            # #538: the latest plays as the listener made them, unheard skips included, with how long each was held
+            # (reaction_ms: audible milliseconds up to the skip key), for the algorithm panel. Keyed by id: no scan.
+            listening = [dict(zip(('queue_id', 'videoId', 'title', 'artists', 'outcome', 'dwell_s', 'length_s',
+                                   'reaction_ms', 'reward', 'at'), row)) for row in
+                         reader.execute('select queue_id,videoId,title,artists,outcome,dwell_s,length_s,reaction_ms,reward,at '
+                                        "from plays where coalesce(outcome, '') <> 'like' order by id desc limit 15")]
+            # A like writes a row of its own beside the play it was given in: not a play of its own.
+        return {"bet_history": history, "listening": listening,
+                "sound": {"measured": retention.sound_measured(con)}, "queued": queued, **plan, **profile, "discovery_workload": discovery, "jev": jev,
                 "counts": counts, "candidates": len(qualified), "ready": len(ready), "plays_24h": plays,
                 "sources": source_rows, "worker_log": tail, **files,
                 "reserve_target": max(profile['selection_depth'], play_queue.WARM_RESERVE, plan['discovery_reserve']),

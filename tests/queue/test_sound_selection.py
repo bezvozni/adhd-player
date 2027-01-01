@@ -291,6 +291,19 @@ class SoundPickTests(unittest.TestCase):
         self.assertEqual(len(archive), 126, 'every measured track, read in chunks')
         self.assertIn('likeKept001', archive)
 
+    def test_the_panel_counts_the_sound_the_picks_know_without_reading_it(self):
+        # #538: the algorithm panel shows how many tracks' sound the picks know; asking reads nothing and starts nothing.
+        with patch.object(retention, 'SOUND_ASYNC', True), patch.dict(retention._sound, clear=True), \
+             patch.object(retention, 'SOUND_ARCHIVE_PAUSE_S', 0):
+            self.assertIsNone(retention.sound_measured(self.con))
+            self.assertEqual(retention._sound, {}, 'no memory and no thread for a count')
+            retention.sound_archive(self.con)
+            known = retention._sound[retention._database(self.con)]
+            deadline = time.time() + 30
+            while known.get('archive_thread') is not None and time.time() < deadline:
+                time.sleep(.02)
+            self.assertEqual(retention.sound_measured(self.con), 126)
+
     def test_a_longer_hold_pulls_drive_toward_its_sound(self):
         # Every second counts: two skips, the one held longer (a higher reward) decides what is fetched first.
         self.play('keptTrack01', -0.7, 3)   # left after a few seconds

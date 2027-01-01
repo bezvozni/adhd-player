@@ -383,6 +383,15 @@ def _sound_scan(path):
             con.close()
 
 
+def sound_measured(con):
+    """How many tracks' sound the picks know in memory (sound_known, sound_archive fill it), for the algorithm panel
+    (#538); None while nothing was read for this database yet. Reads no database and starts no thread."""
+    path = _database(con)
+    with _sound_lock:
+        known = _sound.get(path) if path else None
+        return len(known['vectors']) if known else None
+
+
 def _unit(blob):
     vec = np.frombuffer(blob, dtype='<f2').astype(np.float32)
     norm = float(np.linalg.norm(vec)) if vec.size and np.all(np.isfinite(vec)) else 0.0

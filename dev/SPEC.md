@@ -1129,9 +1129,18 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   page at `http://127.0.0.1` (error 150). It is the only page another origin may frame, and only this machine's pages.
 - Page flip on a natural advance and a manual skip; undo turns it back; reduced motion shows none.
 
-### 11.6 Algorithm panel (M73, draft PR #42)
+### 11.6 Algorithm panel (M73, #538)
 
-- Not on main yet. Planned: a live panel under the timeline showing how the next track is chosen.
+- `ui/algo-panel.js`, under the timeline; hidden for guests and in the docked playlist while media screens show. It
+  only reads: `/api/stats` (`listening`: the latest 15 plays with how long each was held, `sound.measured`: how many
+  tracks' sound the picks know) and, through its host, the page's options, its latest skips and holds with the pull
+  each gives (`rememberMood`), the score it ranks options by (`recentMoodScore`) and its chosen option.
+- Every line is Russian (the owner, 2027-01-01, #538). Three columns: why the track on show (chance to keep it,
+  which recent play it sounds like, the bet breakdown when there is one, the worker's reason, where it came from);
+  how the listener listened (held time against their usual skip, the pull toward or away from its sound, kept count
+  beside the chance on show); the sound (coverage, what pulls and pushes, the options in the page's order).
+- A worker older than #538 sends no `listening`: the rated plays (`bet_history`) stand in. Rows that do not fit whole
+  are left out (`fitRows`, #384, #423). Tested in `testAlgorithmPanel` (`tests/page/test_player.cjs`).
 
 ---
 
