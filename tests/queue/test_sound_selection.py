@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+import audio_features
 import music
 import player
 import retention
@@ -29,16 +30,29 @@ def blob(v):
     return np.asarray(v, dtype='<f2').tobytes()
 
 
+REFERENCE = np.full(DIM, 0.05, dtype=np.float32)   # the archive's usual sound: nothing in particular
+
+
 class SoundPullTests(unittest.TestCase):
     """The pure part: likeness to kept plays pulls, likeness to skipped plays pushes."""
 
     def unit(self, v):
         return v / np.linalg.norm(v)
 
+    def test_the_recipe_is_the_one_audio_features_stores(self):
+        self.assertEqual(retention.SOUND_RECIPE, audio_features.RECIPE)
+
+    def test_a_lone_candidate_that_sounds_like_the_kept_plays_is_pulled(self):
+        # Review of #174: centred on the candidates and plays, a single candidate always pointed away from them.
+        vectors = {k: self.unit(v) for k, v in dict(kept1=vec(0), kept2=vec(0, 5), like=vec(0, 2)).items()}
+        pull = retention.sound_pull([('kept1', 1.0), ('kept2', 1.0)], vectors, ['like'], REFERENCE)
+        self.assertGreater(pull['like'], 0.3)
+
     def test_a_kept_sound_pulls_and_a_skipped_sound_pushes(self):
         vectors = {k: self.unit(v) for k, v in dict(kept=vec(0), skipped=vec(1), likeKept=vec(0, 2),
                                                      likeSkipped=vec(1, 2), other=vec(3)).items()}
-        pull = retention.sound_pull([('kept', 1.0), ('skipped', -1.0)], vectors, ['likeKept', 'likeSkipped', 'other'])
+        pull = retention.sound_pull([('kept', 1.0), ('skipped', -1.0)], vectors, ['likeKept', 'likeSkipped', 'other'],
+                                     REFERENCE)
         self.assertGreater(pull['likeKept'], 0.1)
         self.assertLess(pull['likeSkipped'], -0.1)
         self.assertGreater(pull['likeKept'], pull['other'])
@@ -48,14 +62,15 @@ class SoundPullTests(unittest.TestCase):
         vectors = {k: self.unit(v) for k, v in dict(a=vec(0), b=vec(1), likeA=vec(0, 2), likeB=vec(1, 2),
                                                      other=vec(3)).items()}
         # newest first: a was kept just now, b was kept before it
-        pull = retention.sound_pull([('a', 1.0), ('b', 1.0)], vectors, ['likeA', 'likeB', 'other'])
+        pull = retention.sound_pull([('a', 1.0), ('b', 1.0)], vectors, ['likeA', 'likeB', 'other'], REFERENCE)
         self.assertGreater(pull['likeA'], pull['likeB'])
 
     def test_no_measured_sound_gives_no_pull(self):
         vectors = {'kept': self.unit(vec(0))}
-        self.assertEqual(retention.sound_pull([('kept', 1.0)], vectors, ['unmeasured']), {})
-        self.assertEqual(retention.sound_pull([('unmeasured', 1.0)], vectors, ['kept']), {})
-        self.assertEqual(retention.sound_pull([], vectors, ['kept']), {})
+        self.assertEqual(retention.sound_pull([('kept', 1.0)], vectors, ['unmeasured'], REFERENCE), {})
+        self.assertEqual(retention.sound_pull([('unmeasured', 1.0)], vectors, ['kept'], REFERENCE), {})
+        self.assertEqual(retention.sound_pull([], vectors, ['kept'], REFERENCE), {})
+        self.assertEqual(retention.sound_pull([('kept', 1.0)], vectors, ['kept'], None), {}, 'no usual sound yet')
 
 
 class SoundPickTests(unittest.TestCase):
@@ -83,7 +98,15 @@ class SoundPickTests(unittest.TestCase):
             source_graph.link(self.con, vid, sid)
             self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
                              (vid, retention.SOUND_RECIPE, blob(v)))
+        # the rest of the archive: no sound in particular, around the usual one
+        rng = np.random.default_rng(7)
+        for i in range(120):
+            self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
+                             (f'{i:02d}archive{i:03d}', retention.SOUND_RECIPE, blob(0.5 + 0.1 * rng.normal(size=DIM))))
         self.con.commit()
+        retention._sound_reference_memo.clear()
+        self.addCleanup(retention._sound_reference_memo.clear)
+        self.enterContext(patch.object(retention, 'SOUND_ASYNC', False))   # read at once; one test below waits instead
 
     def play(self, vid, reward, minutes_ago):
         at = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(time.time() - 60 * minutes_ago))
@@ -107,6 +130,58 @@ class SoundPickTests(unittest.TestCase):
         self.assertGreater(out[0]['bet_contributions']['sound'], 0)
         self.assertLess(out[-1]['bet_contributions']['sound'], 0)
         self.assertIn('sound', out[0]['bet_components'])
+
+    def test_a_lone_committed_track_like_the_kept_plays_is_not_called_skipped(self):
+        # player.py reprices the committed queue with one or two tracks (review of #174).
+        self.play('keptTrack01', 1.0, minutes_ago=3)
+        self.play('likeKept001', 1.0, minutes_ago=1)
+        out = self.pick('otherSound2')
+        self.assertNotIn('пропущенное', out[0]['why_pick'])
+        out = self.pick('skipTrack01')
+        self.assertNotIn('пропущенное', out[0]['why_pick'])
+
+    def test_a_pause_between_two_plays_ends_the_session_there(self):
+        self.play('skipTrack01', -1.0, minutes_ago=retention.SOUND_GAP_S / 60 + 10)
+        self.play('keptTrack01', 1.0, minutes_ago=1)
+        self.assertEqual(retention.session_plays(self.con), [('keptTrack01', 1.0)])
+
+    def test_too_few_measured_tracks_give_no_usual_sound_and_no_pull(self):
+        self.con.execute("delete from audio_features where videoId like '%archive%'")
+        self.con.commit()
+        self.play('keptTrack01', 1.0, minutes_ago=1)
+        out = self.pick('likeSkip001', 'otherSound1', 'likeKept001')
+        self.assertFalse(any('sound' in t['bet_contributions'] for t in out))
+
+    def test_the_live_worker_reads_sound_in_the_background_and_the_next_pick_has_it(self):
+        self.play('skipTrack01', -1.0, minutes_ago=4)
+        self.play('keptTrack01', 1.0, minutes_ago=1)
+        with patch.object(retention, 'SOUND_ASYNC', True), patch.dict(retention._sound, clear=True):
+            first = self.pick('likeSkip001', 'otherSound1', 'likeKept001')
+            self.assertFalse(any('sound' in t['bet_contributions'] for t in first), 'nothing read under the lock')
+            self.wait_for_fill()
+            out = self.pick('likeSkip001', 'otherSound1', 'likeKept001')
+        self.assertEqual([t['videoId'] for t in out], ['likeKept001', 'otherSound1', 'likeSkip001'])
+
+    def wait_for_fill(self):
+        known = retention._sound[retention._database(self.con)]
+        deadline = time.time() + 30
+        while known['thread'] is not None and time.time() < deadline:
+            time.sleep(.02)
+        self.assertIsNone(known['thread'], 'the background lookup ended')
+
+    def test_a_track_asked_for_while_the_lookup_runs_is_looked_up_too(self):
+        # Review of #174: an id asked for while the fill read the usual sound stayed pending for 30 minutes.
+        real = retention.sound_reference
+        def slow_reference(con, now=None):
+            retention.sound_known(self.con, ['likeKept001'])   # a pick asks for a new track meanwhile
+            return real(con, now)
+        with patch.object(retention, 'SOUND_ASYNC', True), patch.dict(retention._sound, clear=True), \
+             patch.object(retention, 'sound_reference', side_effect=slow_reference):
+            retention.sound_known(self.con, [])
+            self.wait_for_fill()
+            vectors, reference = retention.sound_known(self.con, ['likeKept001'])
+        self.assertIn('likeKept001', vectors)
+        self.assertIsNotNone(reference)
 
     def test_a_pause_ends_the_session_and_its_sound_no_longer_steers(self):
         self.play('keptTrack01', 1.0, minutes_ago=retention.SOUND_GAP_S / 60 + 5)

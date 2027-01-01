@@ -150,7 +150,7 @@ _GENERIC_SOURCES = {"", "youtube_recommendations"}
 
 # Issue #174: the sound of whole tracks (the CLAP embedding audio_features.py stores) pulls the picks toward what
 # sounds like the tracks the listener just kept and away from what sounds like the tracks just skipped. Two tracks
-# count as alike when their vectors, centred on the mean of the candidates and the recent plays, point the same way:
+# count as alike when their vectors, centred on the archive's usual sound (sound_reference), point the same way:
 # every piece of music is somewhat like every other, and only the difference from the usual says something.
 SOUND_RECIPE = 'panns-cnn14+clap-htsat-unfused:v1'   # audio_features.RECIPE, read here without loading the models
 SOUND_WEIGHT = 0.5      # a fully alike, fully kept session adds half a point to a source score of -1..1
@@ -159,6 +159,9 @@ SOUND_WINDOW = 50       # plays rows looked at for them, by id (unheard skips an
 SOUND_DECAY = 0.7       # each older play counts this much of the one after it
 SOUND_GAP_S = 30 * 60   # a pause this long ends the session: older plays no longer steer
 SOUND_SAID = 0.03       # smallest effect on the score that why_pick names
+SOUND_REFERENCE_READS = 20    # keyed reads of 50 vectors each for the archive's usual sound
+SOUND_REFERENCE_MIN = 50      # fewer vectors than this: no usual sound yet, no sound in the picks
+SOUND_REFERENCE_S = 30 * 60   # the usual sound is sampled again after this long
 
 
 def _played_at(text):
@@ -193,25 +196,132 @@ def sound_vectors(con, ids):
     for vid, blob in con.execute(
             "select videoId, clap_whole from audio_features where recipe=? and clap_whole is not null "
             "and videoId in (select value from json_each(?))", (SOUND_RECIPE, json.dumps(sorted(set(ids))))):
-        vec = np.frombuffer(blob, dtype='<f2').astype(np.float32)
-        norm = float(np.linalg.norm(vec))
-        if vec.size and np.all(np.isfinite(vec)) and norm > 1e-6:
-            out[vid] = vec / norm
+        vec = _unit(blob)
+        if vec is not None:
+            out[vid] = vec
     return out
 
 
-def sound_pull(session, vectors, ids):
+_ID_CHARS = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz'
+_sound_reference_memo = {}   # database path -> (time, mean vector or None)
+
+
+def sound_reference(con, now=None):
+    """The mean CLAP vector of the measured archive, the "usual" sound that likeness is measured from. It comes from
+    a sample of keyed reads at random points of the videoId order (ids are random, so the sample is spread over the
+    archive), never from the candidates: centred on a short list, a lone candidate always pointed away from the
+    session (#174 review). Kept SOUND_REFERENCE_S per database; None with fewer than SOUND_REFERENCE_MIN vectors."""
+    now = time.time() if now is None else now
+    path = _database(con)
+    memo = _sound_reference_memo.get(path) if path else None
+    if memo and now - memo[0] < SOUND_REFERENCE_S:
+        return memo[1]
+    rng = random.Random(int(now))
+    seen = {}
+    for _ in range(SOUND_REFERENCE_READS):
+        start = rng.choice(_ID_CHARS) + rng.choice(_ID_CHARS)
+        for vid, blob in con.execute(
+                "select videoId, clap_whole from audio_features where videoId >= ? and recipe=? "
+                "and clap_whole is not null order by videoId limit 50", (start, SOUND_RECIPE)):
+            seen[vid] = blob
+    vectors = [v for v in (_unit(blob) for blob in seen.values()) if v is not None]
+    mean = np.mean(np.stack(vectors), axis=0) if len(vectors) >= SOUND_REFERENCE_MIN else None
+    if path:
+        _sound_reference_memo[path] = (now, mean)
+    return mean
+
+
+SOUND_ASYNC = True           # off: look vectors up on the caller's connection at once (tests)
+SOUND_RETRY_S = 10 * 60      # a track without a vector is looked up again after this long (the backfill adds some)
+_sound_lock = threading.Lock()   # guards _sound; never held during a query
+_sound = {}                  # database file -> what is known of its sound (sound_known)
+
+
+def sound_known(con, ids, now=None):
+    """(vectors, usual sound) for ids, without reading the database on the caller's connection: each keyed read of
+    audio_features took about 30 ms on the owner's PC (14 GB database, fat rows), 400 of them 11 s, far too long
+    under the selection lock. What is not known yet is looked up by a background thread on a read-only connection of
+    its own, and the next pick has it. A database in memory, or SOUND_ASYNC off, is read at once."""
+    path = _database(con)
+    if not path or not SOUND_ASYNC:
+        vectors = sound_vectors(con, ids)
+        return vectors, (sound_reference(con, now) if vectors else None)
+    if not con.execute("select 1 from sqlite_master where type='table' and name='audio_features'").fetchone():
+        return {}, None   # nothing measured yet: no thread, no connection of its own
+    now = time.time() if now is None else now
+    with _sound_lock:
+        known = _sound.setdefault(path, dict(vectors={}, absent={}, reference=None, reference_at=None,
+                                             pending=set(), thread=None))
+        vectors = {vid: known['vectors'][vid].astype(np.float32) for vid in ids if vid in known['vectors']}
+        wanted = {vid for vid in ids if vid and vid not in known['vectors'] and vid not in known['pending']
+                  and now - known['absent'].get(vid, float('-inf')) > SOUND_RETRY_S}
+        stale = known['reference_at'] is None or now - known['reference_at'] > SOUND_REFERENCE_S
+        known['pending'] |= wanted
+        if (known['pending'] or stale) and known['thread'] is None:   # a running fill takes what is pending
+            known['thread'] = threading.Thread(target=_sound_fill, args=(path,), name='sound-vectors', daemon=True)
+            known['thread'].start()
+        return vectors, known['reference']
+
+
+def _sound_fill(path):
+    """The background half of sound_known: the usual sound when it is due, then what the picks asked for, until
+    nothing is pending. It ends only under _sound_lock with nothing pending, so an id asked for meanwhile is never
+    left behind (review of #174)."""
+    known = _sound[path]
+    con = None
+    try:
+        con = sqlite3.connect(path, timeout=120)
+        con.execute('pragma query_only = 1')
+        with _sound_lock:
+            stale = known['reference_at'] is None or time.time() - known['reference_at'] > SOUND_REFERENCE_S
+        if stale:
+            _sound_reference_memo.pop(path, None)
+            reference = sound_reference(con)
+            with _sound_lock:
+                known['reference'], known['reference_at'] = reference, time.time()
+        while True:
+            with _sound_lock:
+                batch = sorted(known['pending'])[:100]
+                if not batch:
+                    known['thread'] = None
+                    return
+            found = sound_vectors(con, batch)
+            with _sound_lock:
+                known['vectors'].update({vid: vec.astype(np.float16) for vid, vec in found.items()})   # half the memory
+                known['absent'].update({vid: time.time() for vid in batch if vid not in found})
+                known['pending'].difference_update(batch)
+    except Exception as e:
+        _log_once('sound-fill', f"selection: sound lookup failed, picks go on without it ({type(e).__name__})")
+        with _sound_lock:
+            known['absent'].update(dict.fromkeys(known['pending'], time.time()))
+            known['pending'].clear()
+            if known['reference_at'] is None:
+                known['reference_at'] = time.time()   # tried: not again before SOUND_REFERENCE_S
+            known['thread'] = None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _unit(blob):
+    vec = np.frombuffer(blob, dtype='<f2').astype(np.float32)
+    norm = float(np.linalg.norm(vec)) if vec.size and np.all(np.isfinite(vec)) else 0.0
+    return vec / norm if norm > 1e-6 else None
+
+
+def sound_pull(session, vectors, ids, reference):
     """{videoId: -1..1} for the candidates with a measured sound: the recency-weighted mean of each recent play's
-    score times its likeness to the candidate. Kept plays pull toward their sound, skipped plays push away."""
+    score times its likeness to the candidate. Kept plays pull toward their sound, skipped plays push away.
+    Likeness is the cosine of the vectors centred on `reference`, the archive's usual sound."""
     heard = [(vid, reward) for vid, reward in session if vid in vectors]
     cands = [vid for vid in ids if vid in vectors]
-    if not heard or not cands:
+    if not heard or not cands or reference is None:
         return {}
     used = list(dict.fromkeys(cands + [vid for vid, _ in heard]))
-    if len(used) < 3:
-        return {}
     matrix = np.stack([vectors[vid] for vid in used])
-    centred = matrix - matrix.mean(axis=0)
+    if reference.shape != matrix.shape[1:]:
+        return {}
+    centred = matrix - reference
     norms = np.linalg.norm(centred, axis=1, keepdims=True)
     centred = np.divide(centred, norms, out=np.zeros_like(centred), where=norms > 1e-6)
     row = {vid: i for i, vid in enumerate(used)}
@@ -576,7 +686,8 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             _log_once('vocal', f"selection: vocal evidence unreadable, picks ignore it ({type(e).__name__})")
         try:   # an unreadable sound record never stops a pick either: the tracks are then ranked without it
             session = session_plays(con)
-            sound = sound_pull(session, sound_vectors(con, ids + [vid for vid, _ in session]), ids)
+            vectors, reference = sound_known(con, ids + [vid for vid, _ in session]) if session else ({}, None)
+            sound = sound_pull(session, vectors, ids, reference)
         except Exception as e:
             sound = {}
             _log_once('sound', f"selection: sound unreadable, picks ignore it ({type(e).__name__})")
