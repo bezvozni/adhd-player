@@ -793,8 +793,10 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
                         (time.time(), vid))
             con.commit()
         # #174: the selection compares the sound of the tracks; queued while the bytes are in memory, never blocks,
-        # and does nothing where the models are missing.
-        audio_features.submit(vid, data)
+        # and does nothing where the models are missing. The archive fills at most half the analysis queue, so the
+        # files being prepared for the live queue still get in (the rest is left to `audio_features.py backfill`).
+        if audio_features._jobs.qsize() < audio_features.QUEUE_LIMIT // 2:
+            audio_features.submit(vid, data)
         if controller is not None:
             controller.note_success()
         return dict(videoId=vid, bytes=cloud['size'], sha256=cloud['sha256'])
