@@ -597,7 +597,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 ### 4.8 Audio features (audio_features.py)
 
 - Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
-  its staging copy is removed. Submission never blocks and counts dropped work. Missing models disable the module
+  its staging copy is removed, and so is every recording the recommendation archive stores on Drive, while its bytes
+  are in memory (#174; `test_recommendation_archive.py`). The selection reads the CLAP vectors (6). Submission never blocks and counts dropped work. Missing models disable the module
   without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
   at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
 
@@ -640,6 +641,16 @@ database starts with two tracks (README "Постоянная очередь"; `
   A whole read in the background, at most every 5 minutes, brings in what changes without a play: a played track's
   new source links or shelves, its pool row, a source's title. An emptied or replaced `plays` table is read whole
   again. The picks are those a whole read gives (`test_source_selection.py`).
+- **Sound of the session (#174):** on top of the sources, the whole-track CLAP vector (4.8) of each candidate is
+  compared with the session's latest plays (up to 10, back to a pause of 30 min, unheard skips left out). Vectors are
+  centred on the mean of the candidates and those plays, so likeness means closer than usual. Each play pulls toward
+  its sound by its score (a kept track pulls, a skipped one pushes), the newest counting most (×0.7 per older play);
+  the result, at most ±0.5, is added to the source score, and `why_pick` says «звучит как дослушанное» or «звучит как
+  пропущенное» from ±0.03. A track or session without measured sound, or an unreadable record, gets nothing
+  (`test_sound_selection.py`). On the owner's 1381 plays (2027-01-01) the bench (`selection/bench.py`, models
+  `clap_session`, `source+clap_session`) found: on 590 plays with measured sound, the sources alone ranked kept
+  above skipped with AUC 0.73 (0.56 within a session), sources with the session's sound 0.79 (0.61), with the
+  sound learning about half the sources' weight.
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
