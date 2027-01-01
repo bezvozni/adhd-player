@@ -1663,7 +1663,7 @@ const NOT_READY='Next track is not ready yet';
 function handOff(kind){
   audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
   handoff={track:cur,audio:X.audio,kind};
-  if(kind!=='end') windUp(X.audio);   // a skip, not an end started early (#452)
+  if(kind!=='end') try{ windUp(X.audio) }catch{}   // a skip, not an end started early (#452); the effect never stops the skip
   return play();
 }
 // While a skip waits for the next track, the listener hears what the skip leaves behind in winds, like a tape being

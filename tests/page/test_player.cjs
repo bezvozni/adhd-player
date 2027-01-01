@@ -4104,7 +4104,7 @@ async function testTracksPlayFromMemory(){
   assert.equal(enh.run('endLeadMs()'),1000);
 
   // (13) While a skip waits for the next track, the track left winds forward like a tape (#503): a wind of 500 ms
-  // (speed and pitch up and back, at 0.6 of the gain), then a held track left jumps ahead and plays 1.5 s as it is.
+  // (speed and pitch up and back, at half the gain), then a held track left jumps ahead and plays 1.5 s as it is.
   const wf=ending();
   await wf.run('play()'); await drain(); await wf.answer('b'); await wf.answer('c'); await wf.answer('d');
   wf.run("command({cmd:'next'})"); await settle(); wf.tick(300);
@@ -4166,6 +4166,8 @@ async function testTracksPlayFromMemory(){
   assert.ok(Math.abs(we.run('windShape(250,{duration:100,currentTime:10},0.5).rate')-2.55)<0.01,'half of it: faster');
   assert.equal(we.run('windShape(250,{duration:100,currentTime:98},1).rate'),1,'Within 3 s of its end it does not wind');
   assert.equal(we.run('nextComing(null)'),1,'A held next track has come');
+  we.run('var nearEnd={held:true,duration:100,currentTime:94}; windJump(nearEnd); var farOff={held:true,duration:100,currentTime:10}; windJump(farOff)');
+  assert.deepEqual(JSON.parse(we.run('JSON.stringify([nearEnd.currentTime,farOff.currentTime])')),[94,32.5],'A jump never lands in its last seconds');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
