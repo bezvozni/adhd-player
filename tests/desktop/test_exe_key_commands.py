@@ -139,17 +139,26 @@ class Compiled(unittest.TestCase):
         self.assertEqual(lines[2:], ["null"], "a pause is the worker's to map, not the window's")
 
     def test_a_skip_from_keys_py_reaches_the_window_within_the_budget(self):
-        process = self.serve("take", 1)
+        process = self.serve("take", 2)
         self.assertFalse(K.tell_window({"cmd": "volup"}),
                          "a command the window is not for is refused, and the worker's copy alone goes out")
+        # The first skip through a fresh window is timed too: the window loads its JSON reader as it starts (#573).
         began = time.perf_counter()
-        told = K.tell_window({"cmd": "altx", "at": 1_800_000_000_000})
+        self.assertTrue(K.tell_window({"cmd": "altx", "at": 1_800_000_000_000}),
+                        "the window took the skip and handed it to the page")
+        first = (time.perf_counter() - began) * 1000
+        began = time.perf_counter()
+        told = K.tell_window({"cmd": "altx", "at": 1_800_000_000_500})
         took = (time.perf_counter() - began) * 1000
-        self.assertTrue(told, "the window took the skip and handed it to the page")
+        self.assertTrue(told)
         out, err = process.communicate(timeout=30)
         self.assertEqual([json.loads(line[4:]) for line in out.splitlines() if line.startswith("got ")],
-                         [{"cmd": "altx", "at": 1_800_000_000_000, "via": "window"}], err)
+                         [{"cmd": "altx", "at": 1_800_000_000_000, "via": "window"},
+                          {"cmd": "altx", "at": 1_800_000_000_500, "via": "window"}], err)
+        print(f"key window: first skip {first:.1f} ms, the next {took:.1f} ms")   # for the job log
+        self.assertLess(first, PRESS_TO_WINDOW_MS, f"the first skip took {first:.1f} ms to reach the window")
         self.assertLess(took, PRESS_TO_WINDOW_MS, f"a press took {took:.1f} ms to reach the window")
+        self.assertTrue(K._key_window, "set up once and kept")
 
     def test_a_window_without_a_page_says_so(self):
         process = self.serve("refuse", 1)
