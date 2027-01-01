@@ -453,6 +453,84 @@ def sound_pull(session, vectors, ids, reference):
     return {vid: float(value) for vid, value in zip(cands, pull)}
 
 
+# Issue #570: the listener's taste from their whole record, not only this session. While they skim, the session is
+# nearly all skips, so sound_pull learns only what to avoid. Measured on the live plays since the skim began
+# (2026-12-31 19:00 UTC, 246 first plays of measured tracks): a track whose 5 nearest kept tracks sound closer than
+# its 5 nearest skipped ones was kept 19% of the time in the top quarter against 5% in the bottom one (AUC 0.68;
+# the latest 30 kept tracks alone gave 0.57, so the whole record is used). A raise of the volume while a track plays
+# is a like (the listener, 2027-01-01): such a track counts as kept and never as skipped, which lifted the AUC from
+# 0.62 to 0.64 since Dec 20.
+TASTE_WINDOW = 5000      # latest plays rows, by id, that the record is read from (#83: no read scans the table)
+TASTE_RECORD = 1000      # latest kept and latest skipped tracks, each, that the taste compares with
+TASTE_NEAREST = 5        # nearest tracks of each side that are averaged
+TASTE_MIN_KEPT = 20      # fewer measured kept tracks: no taste yet
+TASTE_SCALE = 0.03       # a difference this large counts fully (about the 95th percentile on the live plays)
+TASTE_WEIGHT = 0.25      # a fully matching taste adds a quarter point to a source score of -1..1
+TASTE_SAID = 0.03        # smallest effect on the score that why_pick names
+_taste_memo = {}         # database path -> (latest play id, likes count, kept ids, skipped ids)
+
+
+def taste_record(con):
+    """(kept, skipped): the videoIds of the latest TASTE_RECORD tracks the listener kept and skipped, newest last, by
+    their latest verdict; a track whose volume the listener raised is kept. Memoised per database until a new play."""
+    path = _database(con)
+    latest = con.execute("select coalesce(max(id), 0) from plays").fetchone()[0]
+    has_likes = con.execute("select 1 from sqlite_master where type='table' and name='volume_changes'").fetchone()
+    liked = {vid for (vid,) in con.execute(
+        "select distinct videoId from volume_changes where direction = 'up' and coalesce(videoId, '') <> ''")} \
+        if has_likes else set()
+    memo = _taste_memo.get(path) if path else None
+    if memo and memo[0] == latest and memo[1] == len(liked):
+        return memo[2], memo[3]
+    verdict = {}
+    for vid, reward in con.execute(
+            "select videoId, reward from plays where id > ? - ? and reward is not null "
+            "and coalesce(outcome, '') <> 'unheard' order by id", (latest, TASTE_WINDOW)):
+        if vid:
+            verdict.pop(vid, None)
+            verdict[vid] = float(reward) >= 1.0 or vid in liked
+    kept = [vid for vid, good in verdict.items() if good]
+    kept += [vid for vid in liked if vid not in verdict]
+    skipped = [vid for vid, good in verdict.items() if not good]
+    kept, skipped = kept[-TASTE_RECORD:], skipped[-TASTE_RECORD:]
+    if path:
+        _taste_memo[path] = (latest, len(liked), kept, skipped)
+    return kept, skipped
+
+
+def taste(kept, skipped, vectors, ids):
+    """{videoId: -1..1} for the measured ids: how much closer their TASTE_NEAREST nearest kept tracks sound than their
+    nearest skipped ones, over TASTE_SCALE. A track is never compared with itself. Vectors are unit CLAP vectors."""
+    kept = [vid for vid in kept if vid in vectors]
+    skipped = [vid for vid in skipped if vid in vectors]
+    cands = [vid for vid in dict.fromkeys(ids) if vid in vectors]
+    if len(kept) < TASTE_MIN_KEPT or len(skipped) < TASTE_NEAREST or not cands:
+        return {}
+    matrix = np.stack([vectors[vid] for vid in cands])
+
+    def nearest(side):
+        likeness = matrix @ np.stack([vectors[vid] for vid in side]).T
+        where = {vid: j for j, vid in enumerate(side)}
+        for i, vid in enumerate(cands):
+            if vid in where:
+                likeness[i, where[vid]] = -np.inf
+        k = min(TASTE_NEAREST, len(side) - 1)
+        top = np.partition(likeness, -k, axis=1)[:, -k:]
+        return top.mean(axis=1)
+
+    score = np.clip((nearest(kept) - nearest(skipped)) / TASTE_SCALE, -1.0, 1.0)
+    return {vid: float(value) for vid, value in zip(cands, score) if math.isfinite(value)}
+
+
+def taste_known(con, ids):
+    """taste() for ids with vectors from memory (sound_known): what is not known yet is read in the background."""
+    kept, skipped = taste_record(con)
+    if len(kept) < TASTE_MIN_KEPT:
+        return {}
+    vectors, _ = sound_known(con, list(ids) + kept + skipped)
+    return taste(kept, skipped, vectors, ids)
+
+
 def _source_history(con):
     """Aggregate play reward history by source_id, (platform, kind), parent shelf, pool.source, and primary artist."""
     source_graph.ensure(con)
@@ -811,6 +889,11 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         except Exception as e:
             sound = {}
             _log_once('sound', f"selection: sound unreadable, picks ignore it ({type(e).__name__})")
+        try:   # nor does an unreadable taste (#570)
+            liking = taste_known(con, ids)
+        except Exception as e:
+            liking = {}
+            _log_once('taste', f"selection: taste unreadable, picks ignore it ({type(e).__name__})")
         cand_sources = {}
         parent_by_child = {}
         if ids:
@@ -916,13 +999,14 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         artist_n, artist_total = by_artist.get(artist) or (0, 0.0)
         sung = vocal.sung(vocal_scores.get(vid)) and not (artist_n and artist_total / artist_n >= vocal.KEEP_ARTIST_MEAN)
         by_sound = SOUND_WEIGHT * sound.get(vid, 0.0)
-        score = base + bonus + by_sound
-        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label, sung, by_sound))
+        by_taste = TASTE_WEIGHT * liking.get(vid, 0.0)
+        score = base + bonus + by_sound + by_taste
+        scored.append((score, rank, c, base, obs_n, best_reason, best_prior_reason, any_label, sung, by_sound, by_taste))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
     scored = [item for item in scored if not item[8]] + [item for item in scored if item[8]]
     out = []
-    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label, sung, by_sound in scored[:n]:
+    for score, _, c, base, obs_n, best_reason, best_prior_reason, any_label, sung, by_sound, by_taste in scored[:n]:
         c["bet_score"] = round(score, 6)
         comps = {"source": round(base, 6), "source_n": obs_n}
         if best_prior_reason:
@@ -930,9 +1014,13 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
         if c["videoId"] in sound:
             comps["sound"] = round(sound[c["videoId"]], 6)
         c["bet_components"] = comps
-        c["bet_contributions"] = {"source": round(score - by_sound, 6)}
+        if c["videoId"] in liking:
+            comps["taste"] = round(liking[c["videoId"]], 6)
+        c["bet_contributions"] = {"source": round(score - by_sound - by_taste, 6)}
         if by_sound:
             c["bet_contributions"]["sound"] = round(by_sound, 6)
+        if by_taste:
+            c["bet_contributions"]["taste"] = round(by_taste, 6)
         if sung:
             c["vocal_last"] = True
         else:
@@ -953,6 +1041,10 @@ def pick_by_source(con, cands, n, lock=None, top=400, exploration=1.0, sampling=
             c["why_pick"] += f" · звучит как дослушанное {by_sound:+.2f}"
         elif by_sound <= -SOUND_SAID:
             c["why_pick"] += f" · звучит как пропущенное {by_sound:+.2f}"
+        if by_taste >= TASTE_SAID:
+            c["why_pick"] += f" · похоже на то, что ты дослушивал {by_taste:+.2f}"
+        elif by_taste <= -TASTE_SAID:
+            c["why_pick"] += f" · похоже на то, что ты пропускал {by_taste:+.2f}"
         if sung:
             c["why_pick"] += " · с вокалом: после всех без вокала"
         out.append(c)
