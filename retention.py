@@ -308,6 +308,79 @@ def _sound_fill(path):
             con.close()
 
 
+SOUND_ARCHIVE_S = 30 * 60    # the whole measured archive is read into memory again after this long (the backfill adds)
+SOUND_ARCHIVE_CHUNK = 500    # vectors per read of that scan, in videoId order, so no read holds the database long
+SOUND_ARCHIVE_PAUSE_S = 0.05  # rest between two reads of the scan: the worker's own reads come first
+
+
+def sound_archive(con, now=None):
+    """{videoId: vector} of every measured track known in memory (#528): the Drive asks choose from the whole archive
+    by sound, not only from the few recordings a walk happens to name. A background thread reads all of audio_features
+    once and again after SOUND_ARCHIVE_S, in keyed chunks on a read-only connection of its own, into the same memory
+    as sound_known (half precision: about 1 KB a track). The caller gets a copy of what is known so far; a database in
+    memory, or SOUND_ASYNC off, is read at once."""
+    path = _database(con)
+    if not path or not SOUND_ASYNC:
+        return _archive_vectors(con)
+    if not con.execute("select 1 from sqlite_master where type='table' and name='audio_features'").fetchone():
+        return {}
+    now = time.time() if now is None else now
+    with _sound_lock:
+        known = _sound.setdefault(path, dict(vectors={}, absent={}, reference=None, reference_at=None,
+                                             pending=set(), thread=None))
+        due = known.get('archive_at') is None or now - known['archive_at'] > SOUND_ARCHIVE_S
+        if due and known.get('archive_thread') is None:
+            known['archive_at'] = now
+            known['archive_thread'] = threading.Thread(target=_sound_scan, args=(path,), name='sound-archive',
+                                                       daemon=True)
+            known['archive_thread'].start()
+        return dict(known['vectors'])
+
+
+def _archive_vectors(con, after='', limit=None):
+    """{videoId: vector} of the measured tracks after `after` in videoId order (all of them without a limit)."""
+    if not con.execute("select 1 from sqlite_master where type='table' and name='audio_features'").fetchone():
+        return {}
+    sql = ("select videoId, clap_whole from audio_features where videoId > ? and recipe=? and clap_whole is not null "
+           "order by videoId" + (" limit ?" if limit else ""))
+    out = {}
+    for vid, blob in con.execute(sql, (after, SOUND_RECIPE, *([limit] if limit else []))):
+        vec = _unit(blob)
+        if vec is not None:
+            out[vid] = vec
+    return out
+
+
+def _sound_scan(path):
+    known = _sound[path]
+    con = None
+    try:
+        con = sqlite3.connect(path, timeout=120)
+        con.execute('pragma query_only = 1')
+        after = ''
+        while True:
+            rows = con.execute("select videoId, clap_whole from audio_features where videoId > ? and recipe=? "
+                               "and clap_whole is not null order by videoId limit ?",
+                               (after, SOUND_RECIPE, SOUND_ARCHIVE_CHUNK)).fetchall()
+            if not rows:
+                break
+            after = rows[-1][0]
+            found = {vid: vec.astype(np.float16) for vid, vec in ((vid, _unit(blob)) for vid, blob in rows)
+                     if vec is not None}
+            with _sound_lock:
+                known['vectors'].update(found)
+                for vid in found:
+                    known['absent'].pop(vid, None)
+            time.sleep(SOUND_ARCHIVE_PAUSE_S)
+    except Exception as e:
+        _log_once('sound-archive', f"selection: sound archive unreadable, Drive asks go without it ({type(e).__name__})")
+    finally:
+        with _sound_lock:
+            known['archive_thread'] = None
+        if con is not None:
+            con.close()
+
+
 def _unit(blob):
     vec = np.frombuffer(blob, dtype='<f2').astype(np.float32)
     norm = float(np.linalg.norm(vec)) if vec.size and np.all(np.isfinite(vec)) else 0.0

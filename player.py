@@ -269,9 +269,9 @@ FAVOURITE_WINDOW = 5000   # only the latest plays rows, by id, so the read never
 FAVOURITE_POOL = 24       # favourites walked per answer, least recently played first
 FAVOURITE_PREFETCH = 2    # uncached kept tracks asked from Drive per answer, before any other recording (#518)
 COLD_PREFETCH = 6         # other uncached recordings asked per answer while Drive is the only store (queue of 8)
-SOUND_COLD_POOL = 200     # uncached recordings of the walk among which the session's sound chooses what to ask (#528);
-                          # each new one costs the background sound lookup a keyed read of about 30 ms; without a
-                          # session only the walk's usual two per chunk are asked, as before
+SOUND_ARCHIVE_POOL = 5000   # uncached measured recordings whose sound is weighed per answer (#528): about 10 MB of math
+SOUND_ASK_MIN = 0.02        # smaller pulls do not move a recording ahead of the walk's usual asks
+SOUND_USUAL_ASKS = 2        # of the COLD_PREFETCH places, these stay with the walk's usual asks, to keep exploring
 
 
 def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
@@ -303,33 +303,46 @@ def _favourite_rows(con, exclude, limit=FAVOURITE_POOL):
     return out
 
 
-def _sound_first(con, cold, behind):
-    """The uncached recordings in the order they are asked from Drive (#528): of the walk's usual asks (cold) and the
-    recordings behind them, those that sound like what held the listener this session come first, most alike first;
-    then the usual asks whose sound is unknown or neutral in the walk's order, and those that sound like what the
-    listener left quickly last. While Drive is the only store only cached
-    recordings are offered, so this is where the session's sound reaches the whole archive: a skim that holds one
-    sound longer fetches more of it. retention.sound_pull weighs each play of the session by its reward, which grows
-    with every second the listener held it, here taken from the session's mean reward. Vectors come from memory (retention.sound_known); without a session, a
-    measured sound or a readable record the order is the walk's, as before."""
-    candidates = list(dict.fromkeys(cold + behind))[:SOUND_COLD_POOL]
+def _sound_first(con, cold, rows, cached, current):
+    """The uncached recordings in the order they are asked from Drive (#528). While Drive is the only store only
+    cached recordings are offered, so this is where the session's sound reaches the whole archive: a skim that holds
+    one sound longer fetches more of it. Among the walkable uncached recordings with a measured sound (rows: the walk's
+    (videoId, title, artists); at most SOUND_ARCHIVE_POOL of them, a sample that changes with the current track), those
+    that sound like what held the listener come first, most alike first, leaving SOUND_USUAL_ASKS places to the walk's
+    usual asks (cold) of unknown or neutral sound; the usual asks that sound like what was left quickly go last.
+    retention.sound_pull weighs each play of the session by its reward, which grows with every second the listener
+    held it, here taken from the session's recency-weighted mean: while the listener skims every play is a skip, and
+    plain rewards would only push away. Vectors come from memory (retention.sound_known, sound_archive); without a
+    session, a measured sound or a readable record the asks are the walk's, as before."""
     try:
         with music._lock:
             session = retention.session_plays(con)
             if not session:
                 return cold
-            vectors, reference = retention.sound_known(con, candidates + [vid for vid, _ in session])
-        # Relative to this session: while the listener skims every play is a skip, and plain rewards would only push
-        # away. Measured from their mean, the skip held a few seconds longer than the others pulls toward its sound.
+            heard_vectors, reference = retention.sound_known(con, cold + [vid for vid, _ in session])
+            archive = retention.sound_archive(con)
+        vectors = {**archive, **heard_vectors}
         heard = [(vid, reward) for vid, reward in session if vid in vectors]
-        mean = sum(reward for _, reward in heard) / len(heard) if len(heard) > 1 else 0.0
+        weights = [retention.SOUND_DECAY ** i for i in range(len(heard))]
+        mean = sum(w * r for w, (_, r) in zip(weights, heard)) / sum(weights) if len(heard) > 1 else 0.0
+        usual = set(cold)
+        titles = {vid: (title, artists) for vid, title, artists in rows}
+        others = [vid for vid in titles if vid in archive and vid not in usual and vid not in cached and vid != current]
+        if len(others) > SOUND_ARCHIVE_POOL:
+            others = random.Random(current).sample(others, SOUND_ARCHIVE_POOL)
+        candidates = [vid for vid in cold if vid in vectors] + others
         pull = retention.sound_pull([(vid, reward - mean) for vid, reward in heard], vectors, candidates, reference)
     except Exception as e:
-        retention._log_once('sound-cold', f"selection: sound unreadable, Drive is asked in the walk's order ({type(e).__name__})")
+        retention._log_once('sound-cold', "selection: sound unreadable, Drive is asked in the walk's order "
+                                          f"({type(e).__name__})")
         return cold
-    toward = sorted((vid for vid in candidates if pull.get(vid, 0.0) > 0), key=lambda vid: -pull[vid])
-    away = sorted((vid for vid in cold if pull.get(vid, 0.0) < 0), key=lambda vid: -pull[vid])
-    return toward + [vid for vid in cold if not pull.get(vid, 0.0)] + away
+    toward = [vid for vid in sorted(candidates, key=lambda vid: -pull.get(vid, 0.0))
+              if pull.get(vid, 0.0) > SOUND_ASK_MIN][:COLD_PREFETCH]
+    toward = [vid for vid in toward if vid in usual or not music.title_rules_fail(*titles.get(vid, ('', '')))]
+    away = sorted((vid for vid in cold if pull.get(vid, 0.0) < -SOUND_ASK_MIN), key=lambda vid: -pull[vid])
+    neutral = [vid for vid in cold if vid not in toward and vid not in away]
+    lead = max(0, COLD_PREFETCH - min(SOUND_USUAL_ASKS, len(neutral)))
+    return toward[:lead] + neutral + toward[lead:] + away
 
 
 def _fetchable_favourites(con, ids):
@@ -420,18 +433,15 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     # While Drive is the only store, a recording can play now only if it is already in RAM or in the disk cache.
     # The request read that once (playable), so the walk needs no database or disk until it has its candidates.
     cached = playable['cloud'] if playable['cloud_primary'] else None
-    options, picked, cold, behind = [], [], [], []
+    options, picked, cold = [], [], []
     for start in range(0, len(combined_rows), pool_target):
         chunk = [dict(videoId=vid, title=title, artists=artists, source='', platform=catalog.player_identity(vid)[0])
                  for vid, title, artists in combined_rows[start:start + pool_target]
                  if not music.title_rules_fail(title, artists or '')]
         if cached is not None:
             picked.extend(t for t in chunk if t['videoId'] in cached)
-            # As before, the first two recordings of each chunk that are not cached yet are asked from Drive; the
-            # others wait behind them, where the session's sound may move them forward (#528).
-            uncached = [t['videoId'] for t in chunk if t['videoId'] not in cached]
-            cold.extend(uncached[:2])
-            behind.extend(uncached[2:max(2, SOUND_COLD_POOL - len(behind))])
+            # As before, the first two recordings of each chunk that are not cached yet are asked from Drive.
+            cold.extend([t['videoId'] for t in chunk if t['videoId'] not in cached][:2])
         elif chunk:
             options.extend(local_audio.ready_tracks(con, chunk))
         if len(options) + len(picked) >= pool_target:
@@ -445,7 +455,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
         # queue holds 8 and drops the rest, so kept ones asked after them seldom became playable. Being first, they
         # take the first place that frees up in each answer; the others are held to COLD_PREFETCH.
         cold = _fetchable_favourites(con, [t['videoId'] for t in favourites if t['videoId'] not in cached]) \
-            + _sound_first(con, cold, behind)[:COLD_PREFETCH]
+            + _sound_first(con, cold, combined_rows, cached, current)[:COLD_PREFETCH]
         favourites = [t for t in favourites if t['videoId'] in cached]
     favourites = local_audio.ready_tracks(con, favourites) if favourites else []
     if cold:

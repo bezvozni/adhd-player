@@ -191,15 +191,54 @@ class SoundPickTests(unittest.TestCase):
         self.play('keptTrack01', 1.0, 1)
         asked = self.drive_asks()
         self.assertEqual(asked[0], 'likeKept001', 'the track that sounds like the held one is fetched first')
-        if 'likeSkip001' in asked:   # only when the walk asks it anyway: then behind every unknown sound
-            self.assertEqual(asked[-1], 'likeSkip001')
+        self.assertNotEqual(asked[1], 'likeSkip001')
+
+    def sound_first(self, cold, walkable, cached=()):
+        rows = [(vid, vid, 'Artist ' + vid) for vid in dict.fromkeys([*cold, *walkable])]
+        return player._sound_first(self.con, cold, rows, set(cached), 'curTrack001')
 
     def test_the_order_of_drive_asks(self):
         self.play('skipTrack01', -0.8, 3)
         self.play('keptTrack01', 1.0, 1)
-        self.assertEqual(player._sound_first(self.con, ['likeSkip001', 'freshTrack1'], ['likeKept001', 'freshTrack2']),
+        self.assertEqual(self.sound_first(['likeSkip001', 'freshTrack1'], ['likeKept001', 'freshTrack2']),
                          ['likeKept001', 'freshTrack1', 'likeSkip001'],
-                         'alike to the held track from behind the walk first, the usual asks next, alike to the skip last')
+                         'alike to the held track from the whole archive first, the usual asks next, '
+                         'alike to the skip last')
+        self.assertEqual(self.sound_first(['freshTrack1'], ['likeKept001'], cached={'likeKept001'}), ['freshTrack1'],
+                         'a cached recording is not asked')
+
+    def test_equal_skips_leave_the_walks_order(self):
+        # Review of #528: equal rewards minus their mean are 1e-16, not 0, and that rounding decided the order.
+        for minutes, vid in ((5, 'keptTrack01'), (3, 'skipTrack01'), (1, 'otherSound2')):
+            self.play(vid, -0.8, minutes)
+        self.assertEqual(self.sound_first(['freshTrack1', 'likeSkip001', 'likeKept001'], ['otherSound1']),
+                         ['freshTrack1', 'likeSkip001', 'likeKept001'])
+
+    def test_the_walks_usual_asks_keep_two_places(self):
+        rng = np.random.default_rng(3)
+        alike = [f'alikeKept{i:02d}' for i in range(10)]
+        for vid in alike:
+            self.con.execute('insert into audio_features(videoId,recipe,clap_whole) values(?,?,?)',
+                             (vid, retention.SOUND_RECIPE, blob(vec(0) + 0.05 * rng.random(DIM))))
+        self.con.commit()
+        self.play('skipTrack01', -0.8, 3)
+        self.play('keptTrack01', 1.0, 1)
+        asked = self.sound_first(['freshTrack1', 'freshTrack2', 'freshTrack3'], alike)[:player.COLD_PREFETCH]
+        self.assertEqual(asked[:4], [vid for vid in asked if vid.startswith('alike')][:4])
+        self.assertEqual(asked[4:], ['freshTrack1', 'freshTrack2'], 'so Drive keeps bringing new sounds too')
+
+    def test_the_live_worker_reads_the_archive_in_the_background(self):
+        with patch.object(retention, 'SOUND_ASYNC', True), patch.dict(retention._sound, clear=True), \
+             patch.object(retention, 'SOUND_ARCHIVE_CHUNK', 7), patch.object(retention, 'SOUND_ARCHIVE_PAUSE_S', 0):
+            retention.sound_archive(self.con)
+            known = retention._sound[retention._database(self.con)]
+            deadline = time.time() + 30
+            while known.get('archive_thread') is not None and time.time() < deadline:
+                time.sleep(.02)
+            archive = retention.sound_archive(self.con)
+            self.assertIsNone(known.get('archive_thread'), 'read once: not again before SOUND_ARCHIVE_S')
+        self.assertEqual(len(archive), 126, 'every measured track, read in chunks')
+        self.assertIn('likeKept001', archive)
 
     def test_a_longer_hold_pulls_drive_toward_its_sound(self):
         # Every second counts: two skips, the one held longer (a higher reward) decides what is fetched first.
