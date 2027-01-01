@@ -2,6 +2,7 @@
 // kinds of fact: what is heard (measured by an analyser, sound.mjs) and what can be read in the window
 // (player.mjs). A claim returns nothing when it holds and one sentence when it does not.
 import { TONE_RMS } from './sound.mjs';
+import { SHARP_CLAIM, stretched } from './sharp.mjs';
 
 const NOT_PLAYING = /waiting|downloading|retrying|pause|could not|permission|another window|no track/i;
 const near = (a, b, slack) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= slack;
@@ -98,6 +99,7 @@ export const CLAIMS = {
   'nothing in the playlist is cut off': ({ shows }) => {
     if (shows.cut?.length) return 'in the playlist ' + shows.cut.map((text) => `"${text}"`).join(', ') + (shows.cut.length > 1 ? ' are' : ' is') + ' cut off';
   },
+  [SHARP_CLAIM]: ({ drawn }) => stretched(drawn),
   'the page fits the window': ({ shows }) => {
     if (shows.overflow.x > 1 || shows.overflow.y > 1) return `the page is ${Math.max(0, shows.overflow.x)} px wider and ${Math.max(0, shows.overflow.y)} px taller than the window`;
   },

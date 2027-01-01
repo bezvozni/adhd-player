@@ -48,8 +48,40 @@ def findings(text):
 
 
 def git(*args):
-    return subprocess.run(("git",) + args, check=True, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace").stdout
+    # core.quotePath=false keeps a non-ASCII file name as it is in the diff headers. The bytes are decoded
+    # here rather than with text=True, so that only "\n" ends a line, as git counts them (issue #251).
+    out = subprocess.run(("git", "-c", "core.quotePath=false") + args, check=True, capture_output=True).stdout
+    return out.decode("utf-8", "replace")
+
+
+C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def header_path(field):
+    """The file a diff's "+++ " header names, or None for /dev/null.
+
+    Git writes a name with a space followed by a tab, and still C-quotes a name with a double quote,
+    a backslash or a control character: "b/say \\"hi\\".md". A tab in a name is always quoted, so a
+    trailing tab is never part of the name.
+    """
+    if field.endswith("\t"):
+        field = field[:-1]
+    if field.startswith('"') and field.endswith('"') and len(field) > 1:
+        raw, chars, i = bytearray(), field[1:-1], 0
+        while i < len(chars):
+            if chars[i] == "\\" and i + 1 < len(chars):
+                octal = re.match(r"[0-7]{3}", chars[i + 1:])
+                if octal:
+                    raw.append(int(octal.group(0), 8) & 0xFF)
+                    i += 4
+                    continue
+                raw.append(C_ESCAPES.get(chars[i + 1], ord("?")))
+                i += 2
+            else:
+                raw += chars[i].encode("utf-8", "replace")
+                i += 1
+        field = raw.decode("utf-8", "replace")
+    return field[2:] if field.startswith("b/") else None
 
 
 def check_commits(base, head):
@@ -68,9 +100,12 @@ def check_commits(base, head):
 
 def check_added_lines(base, head):
     errors = []
-    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", f"{base}...{head}")
+    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+               f"{base}...{head}")
     path, line, added = None, 0, 0
-    for row in diff.splitlines():
+    # Not splitlines(): it also breaks on a form feed, a lone CR or U+2028 inside an added line, and the
+    # text after one would be read as a row without its "+" (issue #251).
+    for row in diff.split("\n"):
         if added and row.startswith("+"):
             # An added line whose text starts with "++ " looks like a "+++ " file header, so inside a
             # hunk the rows are counted from its @@ header instead of judged by their prefix.
@@ -80,7 +115,7 @@ def check_added_lines(base, head):
             line += 1
             added -= 1
         elif row.startswith("+++ "):
-            path = row[6:] if row.startswith("+++ b/") else None
+            path = header_path(row[4:])
         elif row.startswith("@@"):
             hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", row)
             line, added = int(hunk.group(1)), int(hunk.group(2) or 1)

@@ -179,6 +179,44 @@ class SelectionBenchTests(unittest.TestCase):
         self.assertGreater(report["metrics"]["session_affinity"]["auc"], 0.80)
         self.assertGreater(report["metrics"]["session_affinity"]["sess_auc"], 0.80)
 
+    def test_load_history_reads_float16_clap_vectors(self):
+        # audio_features.py stores the whole-track CLAP vector as float16 (#174).
+        rng = np.random.default_rng(5)
+        clap = rng.normal(size=512)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "synthetic.sqlite"
+            con = _make_db(db)
+            con.execute("create table audio_features(videoId text primary key, recipe text, clap_whole blob)")
+            for i, vid in enumerate(("yt000000001", "yt000000002")):
+                con.execute("insert into plays(videoId,title,artists,outcome,at,reward,bet_score) values(?,?,?,?,?,?,?)",
+                            (vid, f"T{i}", "Artist", "done", f"2026-12-01 12:00:0{i}", 1.0, 0.0))
+            con.execute("insert into audio_features values(?,?,?)",
+                        ("yt000000001", "r", clap.astype("<f2").tobytes()))
+            con.commit()
+            con.close()
+            events = {e.video_id: e for e in bench.load_history(db)}
+        self.assertGreater(float(events["yt000000001"].clap @ (clap / np.linalg.norm(clap))), 0.999)
+        self.assertIsNone(events["yt000000002"].clap)
+
+    def test_session_sound_pulls_toward_kept_sound_and_away_from_skipped(self):
+        # Two sounds; the listener keeps A and skips B in session 1 and the reverse in session 2.
+        rng = np.random.default_rng(3)
+        sound = {"a": rng.normal(size=16), "b": rng.normal(size=16)}
+        events = []
+        for session, liked in ((0, "a"), (1, "b")):
+            for i in range(20):
+                which = "a" if i % 2 == 0 else "b"
+                v = sound[which] + 0.3 * rng.normal(size=16)
+                events.append(bench.PlayEvent(
+                    play_id=len(events) + 1, at="", ts=1000.0 + session * 10000 + i * 30,
+                    video_id=f"s{session}_{i}", title="", artist="", platform="youtube",
+                    reward=1.0 if which == liked else -1.0, bet_score=None, clap=v / np.linalg.norm(v),
+                ))
+        signal = bench.SessionVectorSignal("clap_session", lambda e: e.clap)
+        report = bench.evaluate(events, models=[signal], warmup=4)
+        self.assertGreater(report["metrics"]["clap_session"]["auc"], 0.80)
+        self.assertGreater(report["metrics"]["clap_session"]["sess_auc"], 0.80)
+
 
 if __name__ == "__main__":
     unittest.main()

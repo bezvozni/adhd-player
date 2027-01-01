@@ -70,6 +70,14 @@ export function mount(host){
       }catch{return []}
     }))];
   }
+  // The same picture in the largest size its host offers under a known name, or null: YouTube Music gives 60 or 120 px
+  // files in its searches and the same address at 544 px elsewhere. The caller falls back to the stored one.
+  function sharperArtwork(url){
+    const large=url.replace(/^(https:\/\/i\.ytimg\.com\/vi\/[\w-]+\/)(?:\w*default|hq720)\.jpg$/,'$1maxresdefault.jpg')
+      .replace(/^(https:\/\/(?:lh3|yt3)\.(?:googleusercontent|ggpht)\.com\/.+)=w(\d+)-h\2(?=-|$)/,(all,start,size)=>size<544?start+'=w544-h544':all)
+      .replace(/^(https:\/\/i1\.sndcdn\.com\/.+)-(?:large|t300x300|badge|small|tiny|mini)\.(jpg|png)$/,'$1-t500x500.$2');
+    return large===url?null:large;
+  }
   function showTrackArtwork(gallery,urls,width,height){
     const count=width<156||height<220?0:Math.min(3,Math.floor(width/144));
     const density=Math.max(1,window.devicePixelRatio||1);
@@ -82,15 +90,24 @@ export function mount(host){
       const image=document.createElement('img');
       image.setAttribute('alt','');image.setAttribute('decoding','async');
       image.setAttribute('loading','lazy');image.setAttribute('referrerpolicy','no-referrer');
+      let large=sharperArtwork(url);
+      const stored=()=>{ if(!large) return false; large=null; image.setAttribute('src',url); return true };
       image.onerror=()=>{
+        if(stored()) return;
         image.hidden=true;
         gallery.hidden=[...gallery.children].every(child=>child.hidden);
       };
       image.onload=()=>{
+        if(large&&image.naturalWidth<=120&&stored()) return;   // YouTube's grey picture for a still that does not exist
+        // A wide one is cut to 4:3 in the docked playlist, at most as large as its own height allows.
+        if(image.naturalWidth>image.naturalHeight*1.4){
+          image.dataset.wide='';
+          image.style.setProperty?.('--sharp-width',Math.min(image.naturalWidth,image.naturalHeight*4/3)/density+'px');
+        }
         image.style.maxInlineSize=image.naturalWidth/density+'px';
         image.style.maxBlockSize=image.naturalHeight/density+'px';
       };
-      image.setAttribute('src',url);
+      image.setAttribute('src',large||url);
       gallery.appendChild(image);
     }
   }
@@ -132,7 +149,7 @@ export function mount(host){
     card.row.setAttribute('data-platform',trackTheme(track.platform));
     card.row.style.borderLeftColor=border;
     if(card.details) card.details.style.borderLeftColor=border;
-    card.stake.textContent='Bet '+stakeText(track.bet_score);
+    card.stake.textContent=keepPercent(track)===null?'Bet '+stakeText(track.bet_score):'Шанс дослушать '+keepPercent(track)+'%';
     card.reasons.textContent=choiceReasons(track);
     card.components.textContent=trackComponents(track);
     renderTrackMarks(card.platforms,mediaMarks);
@@ -151,7 +168,7 @@ export function mount(host){
     node.name.textContent=track.title||'';
     node.artist.textContent=track.artists||'';
     node.time.textContent=duration==null?'Duration unavailable':formatClock(duration);
-    node.button.textContent=stakeText(track.bet_score)+' · '+(track.title||'Track');
+    node.button.textContent=barText(track)+' · '+(track.title||'Track');
     if(list.children[index]!==node.row) list.insertBefore(node.row,list.children[index]||null);
   }
   function chartDuration(track){
@@ -176,6 +193,25 @@ export function mount(host){
   function orientCard(row,shape){
     if(shape==='row'||shape==='vertical') row.dataset.orient=shape; else delete row.dataset.orient;
   }
+  // #520 (the owner 2027-01-01: «всё должно плавно работать»): at a track change the card slides from its old height to
+  // its new one instead of jumping. Transform only: the card is laid out where it ends from the first frame, so its
+  // sizes and the places of its parts within it (its screens, its rows) are measured as they will stand, and the way
+  // costs no layout. A card that starts lower than it
+  // ends is clipped at the chart's baseline on the way, so it covers nothing under the chart.
+  const GLIDE_MS=300;
+  function glideCard(row,key,top){
+    const last=view.cardPlace; view.cardPlace={key,top,hidden:row.hidden};
+    if(!last||last.key===key||last.hidden||row.hidden||!row.animate) return;
+    // From where the card is drawn: a glide still under way (a quick second skip, an undo) goes on from its place.
+    const progress=view.cardGlide?.playState==='running'?view.cardGlide.effect?.getComputedTiming?.().progress:null;
+    const shift=last.top-top+(Number.isFinite(progress)?view.cardGlideShift*(1-progress):0);
+    view.cardGlide?.cancel(); view.cardGlide=null;
+    if(Math.abs(shift)<3||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    view.cardGlideShift=shift;
+    const from={transform:`translateY(${shift.toFixed(1)}px)`}, to={transform:'translateY(0px)'};
+    if(shift>0){ from.clipPath=`inset(0px 0px ${shift.toFixed(1)}px 0px)`; to.clipPath='inset(0px 0px 0px 0px)' }
+    view.cardGlide=row.animate([from,to],{duration:GLIDE_MS,easing:'cubic-bezier(.2,.7,.3,1)'});
+  }
   function positionTrackInfo(item, py, right, width, baseline, remainingFraction){
     const {n,phase}=item;
     if(phase==='current'){
@@ -185,6 +221,7 @@ export function mount(host){
       orientCard(row,sliver?'vertical':null);
       const top=Math.max(0,py);
       row.hidden=(width<76&&!sliver)||room<26;
+      glideCard(row,item.key,top);
       row.dataset.compact=String(compact);
       row.style.top=top+'px';
       row.style.width=width+'px';
@@ -201,7 +238,7 @@ export function mount(host){
     // Waiting slivers keep their chip below the chart (it opens the full details); only the short-wide row shape is new here.
     const shape=trackCardShape(width,room);
     const inside=shape==='full'||shape==='row';
-    orientCard(row,shape);
+    orientCard(row,inside?shape:null);   // a chip below the chart keeps its one height as its bar widens (#517)
     showTrackArtwork(n.gallery,n.artwork,inside?width:0,room);
     if(n.inside!==inside){
       n.inside=inside;
@@ -240,7 +277,7 @@ export function mount(host){
   // the status lasts. LIST_EDGE_PX keeps under the status the 7 px the title has above it. Where nothing can be
   // measured the floor is two rows: 7 px above + a 23.2 px title line + 3 px margin + a 15.9 px clock row, rounded
   // up to 50, + 7 px below.
-  const LIST_EDGE_PX=7, LIST_SAYS_PX=57;
+  const LIST_EDGE_PX=7, LIST_SAYS_PX=57, ONE_COVER_PX=287;
   function listLayout(){
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
@@ -258,8 +295,21 @@ export function mount(host){
   // The owner 2026-12-08: like the timeline, the current track slides out as it plays: its card loses height in step with the
   // time left, its rows go from the bottom as it shrinks (#112, fitCardRows below), and the cards below move up into
   // the room it frees.
+  // Issue #382: the current track's cover and media screens live in its card on the timeline and under the cards in
+  // the playlist (player.html #list-stage). Moving them reloads a playing video, so only a change of layout moves them.
+  function placeCurrentMedia(list){
+    const stage=$('list-stage'), info=$('track-current')?.querySelector?.('.track-info'), art=$('track-current-artwork'), screens=$('track-screens');
+    if(!stage||!info||!art||!screens) return;
+    if(list&&art.parentNode!==stage){ stage.appendChild(art); stage.appendChild(screens) }
+    else if(!list&&art.parentNode!==info){
+      const anchor=info.querySelector('.track-secondary');
+      info.insertBefore(art,anchor); info.insertBefore(screens,anchor);
+    }
+  }
   function layoutList(items){
     $('player-shell').dataset.layout='list';
+    view.cardPlace=null;   // the docked playlist keeps the card in place: no glide (#520)
+    placeCurrentMedia(true);
     view.listState={items};
     items.forEach(({n,phase})=>{
       const row=phase==='current'?$('track-current'):n.row;
@@ -355,34 +405,82 @@ export function mount(host){
       row.hidden=!shown;
       const px=height+'px';
       if(row.style.height!==px) Object.assign(row.style,{top:'',left:'',width:'',height:px});
-      if(shown&&(artwork||revealed)) showTrackArtwork(phase==='current'?$('track-current-artwork'):n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
+      if(shown&&phase!=='current'&&(artwork||revealed)) showTrackArtwork(n.gallery,n.artwork,320,Math.max(height,LIST_CARD_PX));
       if(shown) shownCards.push([row,height]);
     });
+    // The current track's cover is on the stage under the cards (#382): one picture, no taller than the room from the
+    // stage's top to the bottom of the shell's content (above the volume scale), measured once every card has its
+    // height. ONE_COVER_PX keeps the gallery at one picture.
+    if(current){
+      const node=$('list-stage'), stage=node?.getBoundingClientRect?.(), shell=$('player-shell');
+      const bottom=(shell?.getBoundingClientRect?.().bottom??innerHeight)-(parseFloat(shell&&globalThis.getComputedStyle?.(shell)?.paddingBlockEnd)||0);
+      const room=stage?Math.max(0,Math.floor(bottom-stage.top)):0;
+      node?.style?.setProperty?.('--stage-room',room+'px');
+      showTrackArtwork($('track-current-artwork'),current.n.artwork,stage?Math.min(stage.width,ONE_COVER_PX):320,room);
+    }
     // With no track the card that says so is fitted too: it is the current track's card, and marks left from the end
     // of the last track would otherwise keep its rows hidden.
     if(noTrackRow&&!noTrackRow.hidden) shownCards.push([noTrackRow,noTrackHeight]);
     // Measure every card first, then mark: marking only hides, so it moves nothing that was measured.
     shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }
-  function drawStakeAxis(left,right,baseline,low,high){
+  // #469 (the owner, 2026-12-31): a bar shows the chance that the listener keeps the track (keep_chance, fitted by the
+  // worker on their own plays). The chart is a bar chart against 0 whose height never changes (the owner, 2027-01-01,
+  // #483), and its top is the record: the highest chance any track has shown on screen in this listening session
+  // (the owner, 2027-01-01, #501), so bars compare with the session's best track, not only with each other. A pause of
+  // STAKE_SESSION_GAP_MS without playback ends the session, as in the worker (retention.SOUND_GAP_S). A track without
+  // a chance (an older worker, too few plays) brings back the bet for the whole chart, with a record of its own.
+  // The record lives in localStorage (where the page has it), so a new page version, a reload or a worker restart in
+  // the middle of listening keeps it; view.stakeRecord holds it while the page runs.
+  const STAKE_SESSION_GAP_MS=30*60*1000, STAKE_RECORD_STORE='adhd.stakeRecord', STAKE_RECORD_SAVE_MS=60*1000;
+  function loadStakeRecord(){
+    try{
+      const s=JSON.parse(globalThis.localStorage?.getItem(STAKE_RECORD_STORE)||'null');
+      const value=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):null;
+      // A time ahead of the clock (the clock was set back) is no session to carry on.
+      return s&&typeof s==='object'&&Number.isFinite(s.at)&&s.at<=Date.now()?{keep:value(s.keep),bet:value(s.bet),at:s.at,track:null,played:null,saved:s.at}:null;
+    }catch(e){ return null }
+  }
+  function saveStakeRecord(kept){
+    try{ globalThis.localStorage?.setItem(STAKE_RECORD_STORE,JSON.stringify({keep:kept.keep,bet:kept.bet,at:kept.at})); kept.saved=kept.at }catch(e){}
+  }
+  // kind null only keeps the session alive (the list layout draws no chart).
+  function stakeRecord(kind,stakes,current,played){
+    const now=Date.now();
+    if(!view.stakeRecord) view.stakeRecord=loadStakeRecord();
+    let kept=view.stakeRecord, changed=false;
+    if(!kept||now-kept.at>STAKE_SESSION_GAP_MS||now<kept.at){ kept=view.stakeRecord={keep:null,bet:null,at:now,track:null,played:null,saved:null}; changed=true }
+    // The session goes on while a track plays: the clock moves or another track is current. A paused page does not
+    // keep the record alive.
+    const playing=Boolean(current&&(kept.track!==current||kept.played!==played));
+    if(playing){ kept.at=now; kept.track=current; kept.played=played }
+    if(kind) for(const stake of stakes) if(kept[kind]===null||stake>kept[kind]){ kept[kind]=stake; changed=true }
+    // Only a window that plays writes, so an idle second window never overwrites the playing one's record; the store
+    // is written when the record changes and at most once a minute otherwise.
+    if(playing&&(kept.keep!==null||kept.bet!==null)&&(changed||kept.saved===null||kept.at-kept.saved>=STAKE_RECORD_SAVE_MS)) saveStakeRecord(kept);
+    return kind?kept[kind]:null;
+  }
+  const keepPercent=track=>Number.isFinite(track?.keep_chance)?Math.round(Math.max(0,Math.min(1,track.keep_chance))*100):null;
+  const barText=track=>{const chance=keepPercent(track);return chance===null?stakeText(track.bet_score):chance+'%'};
+  function drawStakeAxis(left,right,baseline,low,high,percent){
     const digits=high>low?Math.max(1,Math.min(5,Math.ceil(-Math.log10(high-low)))):1;
     for(const [line,id,y,value] of [['bet-high','bet-max',0,high],['bet-low','bet-min',baseline,low===high?null:low]]){
       const label=$(id), grid=$(line);
-      label.textContent=value===null?'':String(Number(value.toFixed(digits)));
+      label.textContent=value===null?'':String(Number(value.toFixed(digits)))+(percent&&value?'%':'');
       label.setAttribute('x',2);label.setAttribute('y',y===0?12:y-3);
       for(const [key,coordinate] of Object.entries({x1:left,x2:right,y1:y,y2:y})) grid.setAttribute(key,coordinate);
     }
   }
   function updateChartProgress(){
-    if(!view.chartTimeline) return;
+    if(!view.chartTimeline){
+      const track=host.cur();
+      if(track) stakeRecord(null,[],'q:'+String(queueKey(track)),host.X()?.pos()||0);
+      return;
+    }
     const {left,right,baseline,scale,items}=view.chartTimeline;
     if(items[0]?.phase==='current'&&(!host.cur()||items[0].key!=='q:'+String(queueKey(host.cur())))) return;
     const played=chartPosition(items[0]);
     const finished=items[0]?.phase==='current'&&played>=items[0].seconds;
-    const visible=finished?items.slice(1):items;
-    const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-    const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;
-    drawStakeAxis(left,right,baseline,low,high);
     const current=items[0]?.phase==='current'?items[0]:null;
     // M46: zoom stretches the time axis; the far end of the queue is clipped at the left edge.
     const zoom=view.chartTimeline.zoom||1, zoomed=scale*zoom;
@@ -393,14 +491,27 @@ export function mount(host){
     // Single-next (one track waits): it takes the room the current track frees, as before.
     const waitingSeconds=items.slice(current?1:0).reduce((sum,item)=>sum+item.seconds,0);
     const queuedScale=view.chartTimeline.single&&waitingSeconds?(right-left-currentWidth)/waitingSeconds:zoomed;
+    // Where each bar lands, first with arithmetic only: only a bar on screen can set the session's record, so a track
+    // off the left edge or the finished current track does not count (#483, #501).
     let edge=right;
-    let lastLabel=Infinity;
-    for(const item of items){
-      const {n,seconds,stake,phase}=item;
-      const width=phase==='current'?currentWidth:seconds*queuedScale;
+    const spans=items.map(item=>{
+      const width=item.phase==='current'?currentWidth:item.seconds*queuedScale;
       const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
-      const remaining=finished&&phase==='current'?0:Math.max(0,visibleRight-visibleLeft), x=visibleLeft+remaining/2;
       edge=start;
+      return {visibleLeft,visibleRight,remaining:finished&&item.phase==='current'?0:Math.max(0,visibleRight-visibleLeft)};
+    });
+    const visible=items.filter((item,index)=>spans[index].remaining>0);
+    const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
+    for(const item of items) item.stake=percent?item.keep:item.bet;
+    const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
+    const record=stakeRecord(percent?'keep':'bet',stakes,current?.key,played);
+    const high=stakes.length?record:null, low=high===null?null:0;
+    drawStakeAxis(left,right,baseline,low,high,percent);
+    let lastLabel=Infinity;
+    items.forEach((item,index)=>{
+      const {n,seconds,stake,phase}=item, {visibleLeft,visibleRight,remaining}=spans[index], x=visibleLeft+remaining/2;
+      const label=percent?(item.keep===null?'—':item.keep+'%'):item.betText;
+      if(n.value.textContent!==label) n.value.textContent=label;   // this runs on every progress tick
       n.segment.setAttribute('x',Math.min(right,visibleLeft).toFixed(3));
       n.segment.setAttribute('width',remaining.toFixed(3));
       n.g.setAttribute('visibility',remaining>0?'visible':'hidden');
@@ -410,7 +521,7 @@ export function mount(host){
       const remainingFraction=phase==='current'?1-played/seconds:1;
       const detailsVisible=positionTrackInfo(item,py,visibleRight,columnWidth,baseline,remainingFraction);
       n.bar.setAttribute('height',baseline-py);
-      if(remaining<=0) continue;
+      if(remaining<=0) return;
       n.bar.setAttribute('width',columnWidth.toFixed(3));
       n.bar.setAttribute('x',(remaining/2-columnWidth).toFixed(3));
       const labelX=Math.min(right-11,Math.max(left+11,x));
@@ -421,13 +532,14 @@ export function mount(host){
       if(showLabel) lastLabel=labelX;
       const position='translate('+x.toFixed(2)+'px,'+py.toFixed(2)+'px)';
       if(n.g.style.transform!==position) n.g.style.transform=position;
-    }
+    });
   }
   function renderChart(){
     const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();
     const list=$('track-list'), currentRow=$('track-current');
     if(list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
     if(!host.cur()){
+      view.cardPlace=null;   // the card that says no track is playing: the next track's card appears without a glide (#520)
       currentRow.dataset.key='';
       currentRow.dataset.hide='';
       currentRow.dataset.compact='false';
@@ -464,7 +576,7 @@ export function mount(host){
         n={g,segment,bar,value,title,color};chartNodes.set(t.key,n);
         bands.appendChild(segment);
       }
-      const stake=stakePoints(t.bet_score), known=stake!==null;
+      const chance=keepPercent(t), bet=stakePoints(t.bet_score), known=chance!==null||bet!==null;
       const theme=trackTheme(t.platform);
       n.artwork=trackArtwork(t);
       const full=[t.artists,t.title].filter(Boolean).join(' — '), origins=provenanceText(t);
@@ -473,20 +585,21 @@ export function mount(host){
       n.g.setAttribute('data-platform',theme);n.segment.setAttribute('data-platform',theme);
       n.segment.setAttribute('y',baseline+5);
       n.segment.setAttribute('data-duration',durations[i]==null?'unknown':'known');
-      n.value.textContent=stakeText(t.bet_score);
+      n.value.textContent=barText(t);   // updateChartProgress sets the scale the whole chart shares
       const audio='Audio: '+(t.audio_platform?platformName(t.audio_platform):'Local file')+(t.excerpt?' · Excerpt':'');
       const catalog='Catalog: '+platformName(t.platform);
-      const tooltip=full+' · Bet '+(known?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
+      const tooltip=full+(chance===null?'':' · Шанс дослушать '+chance+'%')+' · Bet '+(bet!==null?stakeText(t.bet_score):'pending')+'\n'+audio+'\n'+catalog+'\n'+origins
         +(durations[i]==null?'\nDuration unavailable':'');
       if(n.title.textContent!==tooltip)n.title.textContent=tooltip;
       n.g.setAttribute('aria-label',n.title.textContent);
       renderTrackRow(t,n,durations[i],audio,i+(host.cur()?0:1));
       if(root.children[i]!==n.g)root.insertBefore(n.g,root.children[i]||null);
-      return {n,key:t.key,phase:t.phase,seconds:durations[i]??placeholder,stake};
+      return {n,key:t.key,phase:t.phase,seconds:durations[i]??placeholder,keep:chance,bet,betText:stakeText(t.bet_score),
+              stake:chance??bet};
     });
     for(const [key,n]of chartNodes){if(!keep.has(key)){n.g.remove();n.segment.remove();n.row?.remove();chartNodes.delete(key)}}
     if(host.listLayout()){ layoutList(items); view.chartTimeline=null; return }
-    delete $('player-shell').dataset.layout; view.listState=null;
+    delete $('player-shell').dataset.layout; view.listState=null; placeCurrentMedia(false);
     const total=items.reduce((sum,item)=>sum+item.seconds,0);
     const previous=view.chartTimeline?.items||[];
     // Fixed seconds-to-pixels, so resizing only shows or hides tracks; scaling starts when one track no longer fits.
@@ -522,6 +635,6 @@ export function mount(host){
     for(const [key,n] of chartNodes){ n.g.remove(); n.segment.remove(); n.row?.remove(); chartNodes.delete(key) }
     view.chartTimeline=null; view.listState=null;
   }
-  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, trackArtwork, trackCardShape, dispose,
+  return {renderChart, updateChartProgress, updateListProgress, zoomTimeline, listLayout, listCurrentHeight, orientCard, showTrackArtwork, sharperArtwork, trackArtwork, trackCardShape, dispose,
     remounted(){ fit() }};   // draw the queue again with the new code
 }

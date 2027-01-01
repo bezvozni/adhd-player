@@ -26,6 +26,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import player_paths
+
 CATALOG = frozenset({
     'tracks', 'artists', 'albums', 'artist_debut', 'catalog_entity', 'catalog_observation', 'catalog_relation',
     'emb', 'temb', 'intro_signature', 'intro_moment', 'intro_onset', 'intro_track', 'section_index', 'track_section',
@@ -44,9 +46,9 @@ PRIVATE = frozenset({
 LOCAL = frozenset({'search_cache', 'q', 'q_pl', 'fq', 'st_q', 'feed_state', 'source_stats', 'unplayable',
                    'drive_audio', 'audio_storage', 'audio_retention'})
 # No current code creates these; older databases may still hold them, so they keep their scope.
-LEGACY = frozenset({'motif_skip', 'volume_burst'})
+LEGACY = frozenset({'motif_skip', 'volume_burst', 'feedback'})
 
-# Personal judgements stored next to musical facts (e.g. a dev-mode tag sets tracks.verdict/reason).
+# Personal judgements stored next to musical facts (e.g. a dev-mode tag set tracks.verdict/reason before #524).
 PERSONAL_COLUMNS = {'tracks': {'verdict', 'reason', 'checked_at'}}
 # Observations of the listener's own account (their library, likes, follows) are private provenance.
 ACCOUNT_SOURCE_MARKS = ('me/', 'library', 'liked', 'saved', 'follow', 'account', 'history')
@@ -147,7 +149,7 @@ def main(argv=None):
     parser.add_argument('--db', default=None, help='database (default: cache/music.sqlite)')
     parser.add_argument('--yes', action='store_true', help='confirm forget-private')
     args = parser.parse_args(argv)
-    db = args.db or str(Path(__file__).resolve().parent / 'cache' / 'music.sqlite')
+    db = args.db or player_paths.DB
     with closing(sqlite3.connect(db)) as con:
         if args.command == 'report':
             result = report(con)

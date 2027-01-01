@@ -875,11 +875,18 @@ def heard_db(windows_db, volume):
     return windows_db + 20 * math.log10(volume) if volume > 0 else float("-inf")
 
 
-def after_tap(heard, level):
-    """Where one volume-key tap takes what is heard (the Alt+C rule, the owner 2026-12-08; R5 of #280): a third of
-    what is left up to the listener's level, in linear terms, and never above it."""
+def after_tap(heard, level, top=0.0):
+    """Where one volume-key tap takes what is heard (R5 of #280; the owner 2026-12-08 and 2026-12-31, #354): a third
+    of what is left up to the listener's level, in linear terms, never above it, and all the way when that third is
+    under 1 dB (TAP_MIN_DB). At the level (within 1 dB of it, TAP_MIN_DB) the tap raises the level itself the same way
+    toward `top`, Windows 100% with the gain at 0 dB; within 0.05 dB of `top` (AT_LEVEL_DB) it raises nothing."""
+    if heard >= level - 1.0:
+        level = top
+        if heard >= top - 0.05:
+            return heard
     r = 10 ** ((heard - level) / 20)
-    return min(level, level + 20 * math.log10(r + (1 - r) / 3))
+    third = min(level, level + 20 * math.log10(r + (1 - r) / 3))
+    return level if third - heard < 1.0 else third
 
 
 class Timeline:
@@ -1084,9 +1091,9 @@ def runs(segments, excess, shortest=0.0):
 
 DRAIN_STEP_DB = -20 * math.log10(0.995)     # 0.0435 dB: the most the drain takes, once every 10 s (R2 of #280)
 DRAIN_EVERY_S = 10
-DIP_DB = 0.55                               # one step of the return (0.5 dB), and the drain if it falls in the step
-DIP_S = 1.0                                 # how long a step's dip may last before it counts as quieter for good
-STEP_S = 2.0                                # the return to 50% takes one step every 2 s (R4 of #280)
+DIP_DB = 0.55                               # a dip deeper than this is a problem even when it is short
+DIP_S = 1.0                                 # how long a shallower dip may last before it counts as quieter for good
+PERIOD_S = 2.0                              # the stretch of sound before a check that says where it starts from
 LEVEL_GAP_S = 0.5                           # two reads of the level this close: it may have changed at any moment
                                             # between them (twice Ear.READ_EVERY_S, for a slow read)
 
@@ -1108,11 +1115,11 @@ def known_share(segments, silences=()):
     return known / total if total > 0 else 0.0
 
 
-def steady_before(segments, since, period=STEP_S):
-    """What was heard before `since`, where the return check starts from: the highest level that what was heard
-    reached or passed for at least half of the known time in the `period` s before `since`. A step's dip (a few
-    hundred ms of a step period) cannot lower it, as one sample taken inside the dip would; and a louder moment of a
-    wrong order (tens of ms) cannot raise it and so hide the same fault later. A drain step in the period makes it
+def steady_before(segments, since, period=PERIOD_S):
+    """What was heard before `since`, where the steady check starts from: the highest level that what was heard
+    reached or passed for at least half of the known time in the `period` s before `since`. A short dip (a few
+    hundred ms) cannot lower it, as one sample taken inside the dip would; and a louder moment of a wrong order (tens
+    of ms) cannot raise it and so hide the same fault later. A drain step in the period makes it
     at most DRAIN_STEP_DB higher, which only makes the check more lenient. None when what was heard is known for less
     than half of the period."""
     spans = [(max(start, since - period), min(end, since), heard) for start, end, heard in segments
@@ -1127,14 +1134,14 @@ def steady_before(segments, since, period=STEP_S):
             return heard
 
 
-def return_problems(segments, first, since, shortest):
-    """What is wrong with what was heard while Windows went back toward 50% (R4 of #280: every step compensated by
-    the gain, so only the drain is heard), from `since`, when what was heard was `first` dB. A list of sentences,
-    empty when it kept steady:
+def steady_problems(segments, first, since, shortest):
+    """What is wrong with what was heard while nobody touched anything, from `since`, when what was heard was
+    `first` dB: only the drain may be heard (R2 of #280), and the player never moves Windows by itself (R4, #442). A
+    list of sentences, empty when it kept steady:
     - louder: it rose above `first` + 0.05 dB for `shortest` s or more;
     - a deep dip: it fell more than DIP_DB below `first` minus the drain so far minus 0.1 dB;
-    - quieter for good: it stayed below `first` minus the drain so far minus 0.1 dB for DIP_S or more. A step's dip
-      (Windows first, then the gain; or the gain first, then Windows) is allowed while it is short.
+    - quieter for good: it stayed below `first` minus the drain so far minus 0.1 dB for DIP_S or more. A dip of a
+      wrong order (Windows read before the gain the page plays, or the other way round) is allowed while it is short.
     The drain so far is DRAIN_STEP_DB for every DRAIN_EVERY_S begun, at the end of the stretch (the drain may take a
     step at any moment, the first one at once)."""
     def floor(t):
@@ -1145,7 +1152,7 @@ def return_problems(segments, first, since, shortest):
         problems.append(f"louder: {most + 0.05:+.2f} dB above where it started for {(end - start) * 1000:.0f} ms, "
                         f"{start - since:.3f} s in")
     for start, end, most in runs(segments, lambda a, b, heard: floor(b) - DIP_DB - heard, shortest):
-        problems.append(f"a dip deeper than a step: {most + DIP_DB:.2f} dB below where it should be for "
+        problems.append(f"a deep dip: {most + DIP_DB:.2f} dB below where it should be for "
                         f"{(end - start) * 1000:.0f} ms, {start - since:.3f} s in")
     for start, end, most in runs(segments, lambda a, b, heard: floor(b) - heard, DIP_S):
         problems.append(f"quieter for good: {most:.2f} dB below where it should be for {end - start:.2f} s, "

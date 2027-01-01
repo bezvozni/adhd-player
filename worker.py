@@ -10,18 +10,36 @@ tracks with rules/, release types, style fingerprints), each pass yielding while
 Started as `music.py worker` (Task Scheduler, the exe, updates.py) or `music.py ensure-worker`; `music.py player`
 starts it in the background when it is not running.
 """
+import json
 import os
+import sqlite3
+from contextlib import closing
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import player_paths
 import desktop
 import music
 
-LOCK = os.path.join(music.HERE, "cache", "worker.lock")
+LOCK = player_paths.WORKER_LOCK
 PASS_PAUSE_S = 10   # between two upkeep passes
 KEYS_CHECK_S = 30   # between two checks that the keys run; on Windows each check lists every process
+
+
+# The interpreter hands the GIL to a waiting thread after this long (Python's default is 5 ms). The HTTP thread waits
+# for it after every system call, so with a dozen busy threads a key press waited 1-3 s for its answer; at 1 ms the
+# answer came in about a fifth of that on Linux, for about a fifth less background throughput (#429). On Windows a
+# wait ends on the 15.6 ms system tick unless the process asks for a fine timer, so it asks. The full fix, the
+# background work in its own process, is #370.
+SWITCH_INTERVAL_S = 0.001
+
+
+def share_the_interpreter():
+    if not desktop.fine_timer():
+        music.log("worker: the system refused a 1 ms timer; waits end on its own tick")
+    sys.setswitchinterval(SWITCH_INTERVAL_S)
 
 
 def _prepare_process():
@@ -34,6 +52,7 @@ def _prepare_process():
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "2")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    share_the_interpreter()
     if sys.stdout is None or sys.stderr is None:
         err = open(os.path.join(music.HERE, "cache", "worker.err"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or err
@@ -101,6 +120,7 @@ def _start_background_jobs(started):
     _thread(jev_mood.maintain, 'music-jev-mood')
     _thread(sources.maintain, name='music-source-feeds')
     _thread(recommendation_archive.maintain, 'music-recommendation-archive')
+    _thread(maintain_vocal_labels, 'music-vocal-labels')   # issue #447: runs while the page is open too
 
 
 def _warm_up_style_model(check_keys):
@@ -179,7 +199,7 @@ def run():
         music.log("worker already running")
         return
     import updates
-    updates.watch()   # the title bar shows when main is ahead; auto-update follows state/update-settings.json
+    updates.watch()   # updates install themselves, following state/update-settings.json (#486)
     preparing = time.monotonic()
     _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
     prepared_s = time.monotonic() - preparing
@@ -235,23 +255,127 @@ def fill_vtypes(con, limit=150):
     return len(res)
 
 
+_reassess_after = [0]   # pool rowid reassess_pool has passed; back to 0 after the last row (#254)
+
+
 def reassess_pool(con, limit=60):
     """Pool tracks judged before rules/modernity + rules/vocal existed: run the two modules on them.
-    Tracks music.verdict already settled without the modules (disliked, ugc, farm) are left out, so they do not
-    hold back the tracks behind them pass after pass."""
+    Tracks music.verdict already settled without the modules (disliked, ugc, farm) are left out, and so are calm and
+    cover tracks, which pool_ready leaves out whatever the modules say. The walk goes on in pool row order from where
+    the last pass stopped, so rows verdict() leaves unsettled (its 'unknown' answers, TikTok sounds with no reference)
+    do not hold back the tracks behind them pass after pass (#254); after the last row it starts again."""
     with music._lock:
-        rows = con.execute("select p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
-                           "on t.videoId=p.videoId where t.modern_score is null "
-                           "and coalesce(t.verdict,'') not in ('ugc','farm','disliked') limit ?", (limit,)).fetchall()
+        rows = con.execute("select p.rowid, p.videoId, p.title, p.artists, t.vtype, p.source from pool p join tracks t "
+                           "on t.videoId=p.videoId where p.rowid > ? and t.modern_score is null "
+                           "and coalesce(t.verdict,'') not in ('ugc','farm','disliked','calm','cover') "
+                           "order by p.rowid limit ?", (_reassess_after[0], limit)).fetchall()
     count = 0
-    for vid, title, arts, vt, src in rows:
+    for row in rows:
         if not music.preparation_allowed():
-            break
+            return count   # yielded to an open page: the next pass goes on from the last row judged
+        rowid, vid, title, arts, vt, src = row
         t = {"videoId": vid, "title": title, "videoType": vt,
              "artists": [{"name": a.strip()} for a in (arts or "").split(",") if a.strip()]}
         music.verdict(con, t, src or "")
+        _reassess_after[0] = rowid
         count += 1
+    if len(rows) < limit:
+        _reassess_after[0] = 0   # reached the last row; the next pass starts again from the first
     return count
+
+
+# Issue #447: the picks leave out tracks whose vocals are known (retention.pick_by_source), from stored evidence only.
+# This job stores it: the lyrics length YouTube Music has for recently played tracks first, then for the recordings
+# held locally, then the rest of the playable archive (#474), walked in local_audio row order a chunk at a time so no
+# read covers the whole table. Unlike the metadata upkeep it runs while the page is open (the page
+# is almost always open), gently: one lookup (two light requests) every VOCAL_LABEL_PACE_S. A track whose lookup
+# fails waits a day and the next one goes on; several failures in a row pause the job.
+VOCAL_LABEL_PACE_S = 6.0        # about ten YouTube Music lookups a minute, so the source feeds keep their share
+VOCAL_LABEL_ROUND = 20
+VOCAL_LABEL_IDLE_S = 300.0      # nothing left to label, or YouTube Music refused: look again this much later
+VOCAL_LABEL_PLAYS = 500
+VOCAL_LABEL_LOG_EVERY_S = 600.0
+VOCAL_LABEL_FAILS = 3           # failures in a row that pause the round
+VOCAL_RETRY_S = 24 * 3600
+_vocal_waiting = {}             # videoId -> time.monotonic() after which a failed lookup is tried again
+VOCAL_ARCHIVE_CHUNK = 200       # archive rows read per step
+VOCAL_ARCHIVE_STEPS = 10        # steps per round at most, so one round reads at most 2,000 archive rows
+_vocal_archive_after = [0]      # local_audio rowid the archive walk has passed; back to 0 after the last row
+
+
+def vocal_label_ids(con, held, limit=VOCAL_LABEL_ROUND):
+    """Tracks still without a stored lyrics length, recently played ones first, then the held ones (`held`: ids read
+    beforehand, outside the lock), then the next ones of the playable archive, without those waiting after a failure.
+    The caller holds music._lock."""
+    from rules import vocal
+    now = time.monotonic()
+    played = json.loads(con.execute("select json_group_array(videoId) from (select videoId from plays "
+                                    "order by id desc limit ?)", (VOCAL_LABEL_PLAYS,)).fetchone()[0] or "[]")
+    for vid in [v for v, until in _vocal_waiting.items() if until <= now]:
+        del _vocal_waiting[vid]
+    ids = [v for v in played + list(held) if v not in _vocal_waiting]
+    todo = vocal.unlabelled(con, ids, limit)
+    for _ in range(VOCAL_ARCHIVE_STEPS):
+        if len(todo) >= limit:
+            break
+        try:
+            rows = json.loads(con.execute(
+                "select json_group_array(json_array(rowid, videoId, state)) from (select rowid, videoId, state "
+                "from local_audio where rowid > ? order by rowid limit ?)",   # one chunk read, however few are ready
+                (_vocal_archive_after[0], VOCAL_ARCHIVE_CHUNK)).fetchone()[0] or "[]")
+        except sqlite3.OperationalError:   # no archive table yet
+            break
+        if not rows:
+            _vocal_archive_after[0] = 0   # walked it all; the next round starts again from the first row
+            break
+        fresh = (set(vocal.unlabelled(con, [vid for _, vid, state in rows if state == 'ready']))
+                 - _vocal_waiting.keys() - set(todo))
+        for rowid, vid, _ in rows:
+            if len(todo) >= limit:
+                break
+            _vocal_archive_after[0] = rowid
+            if vid in fresh:
+                todo.append(vid)
+    return todo
+
+
+def label_vocals(con, *, sleep=time.sleep, lyrics=None, limit=VOCAL_LABEL_ROUND):
+    """One round: (labelled, with lyrics, paused) for up to `limit` tracks."""
+    import drive_audio
+    from rules import vocal
+    held = list(drive_audio.cached_recordings(con, drive_audio.local_copies()))   # the folder listing, unlocked
+    with music._lock:
+        todo = vocal_label_ids(con, held, limit)
+    done = sung = fails = 0
+    for vid in todo:
+        try:
+            sung += vocal.label(con, vid, lyrics=lyrics) >= 300
+            done, fails = done + 1, 0
+        except Exception as e:
+            _vocal_waiting[vid] = time.monotonic() + VOCAL_RETRY_S
+            fails += 1
+            if fails >= VOCAL_LABEL_FAILS:
+                music.log(f"worker: vocal labels paused: {type(e).__name__}")
+                return done, sung, True
+        sleep(VOCAL_LABEL_PACE_S)
+    return done, sung, False
+
+
+def maintain_vocal_labels():  # pragma: no cover - a daemon thread in the worker
+    totals, logged = [0, 0], time.monotonic()
+    while True:
+        done, paused = 0, True
+        try:
+            with closing(music.db()) as con:
+                done, sung, paused = label_vocals(con)
+            totals[0] += done
+            totals[1] += sung
+        except Exception as e:
+            music.log(f"worker: vocal labels failed: {type(e).__name__}")
+        if totals[0] and time.monotonic() - logged >= VOCAL_LABEL_LOG_EVERY_S:
+            music.log(f"worker: vocal labels: {totals[0]} tracks looked up, {totals[1]} with song lyrics")
+            totals, logged = [0, 0], time.monotonic()
+        time.sleep(VOCAL_LABEL_IDLE_S if paused or not done else 1.0)
 
 
 def alive():

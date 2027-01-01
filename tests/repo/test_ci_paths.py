@@ -50,6 +50,8 @@ KNOWN_GAPS = {
     "ui/": "the page's script blocks that player.html loads (ui/README.md); the exe's window shows them",
     "track_media/": "the worker's per-track media (music video, live performance, lyrics, Genius notes, #274)",
     "jev_recording_v1.json": "the default task that jev_tasks.py (shipped, matched by *.py) reads",
+    "updater/": "the update module (docs/adr/0011, #330): shipped Python; nothing imports it until the switch (step 19 "
+                "of #330), and step 26 (the exe batch) adds updater/** to the filters",
 }
 
 # Units of the payload that no filter matches and that do not change what the exe runs: build.py packs them into the
@@ -69,10 +71,10 @@ NOT_NEEDED = {
     "requirements.txt": "the packages of a developer checkout and of CI; the exe installs its own from "
                         "desktop/windows/runtime-lock.json (docs/adr/0005), which desktop/** covers",
     "dev/": "the spec, notes and scripts a developer runs by hand (checks, model trials, the Vite live editor); the "
-            "worker and the exe import nothing from it, and updates.py needs_restart() treats it as outside the worker",
+            "worker and the exe import nothing from it, and updates.py classify() puts it in no class that restarts",
     "docs/": "decision records and notes; nothing the exe runs reads them",
     "experiments/": "experiment write-ups, offline benches and lab scripts run by hand; nothing the worker or the exe "
-                    "imports them, and updates.py needs_restart() treats them as outside the worker",
+                    "imports them, and updates.py classify() puts them in no class that restarts",
 }
 
 # What the live tests (tests/exe/, run by exe-live.yml) exercise directly, so a pull request that changes it must run
@@ -87,7 +89,8 @@ LIVE_REQUIRED = {
     "page_bus.py": "which page is active and the keys' commands to it; test_volume_e2e_live waits on /api/alive for it",
     "volume_events.py": "Windows' volume and its change events behind /api/volume and /api/volume-wait "
                         "(test_volume_live)",
-    "updates.py": "the worker starts updates.watch(); e2e.py relies on the runner's worker never applying a new main",
+    "updates.py": "the worker starts updates.watch(); e2e.py relies on the runner's worker never applying a new main; "
+                  "test_update_restart_live runs its restart helper in the exe's folder (#406)",
     "ffmpeg_tool.py": "live.no_install() relies on it honouring MUSIC_NO_INSTALL, so the exe the tests start never "
                       "installs ffmpeg on the runner",
     "player.html": "the page that test_volume_e2e_live plays in Edge, with its volume flow",
@@ -99,11 +102,10 @@ LIVE_REQUIRED = {
 
 # Entries of LIVE_REQUIRED that exe-live.yml's pull_request paths do not cover today. When a filter for one lands in
 # exe-live.yml (push paths too), delete its line. For a new entry prefer adding the filter: exe-live.yml publishes
-# nothing, unlike windows-exe.yml. Closing the three below is #345.
+# nothing, unlike windows-exe.yml. Closing the two below is #345 (updates.py got its filter with #406).
 # "volume/**" and "player.html" are not listed: exe-live.yml on main has had both since #297.
 LIVE_KNOWN_GAPS = {
     "music.py": "no *.py or music.py filter in exe-live.yml",
-    "updates.py": "no *.py or updates.py filter in exe-live.yml",
     "ffmpeg_tool.py": "no *.py or ffmpeg_tool.py filter in exe-live.yml",
 }
 

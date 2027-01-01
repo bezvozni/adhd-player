@@ -3,7 +3,8 @@
 // baseline. `known` marks a claim that does not hold today and names its issue: the test then fails when the
 // claim starts to hold, so the mark goes away in the same change that fixes the page.
 import { test, expect, TRACKS } from './support/player.mjs';
-import { MEDIA } from './support/standin.mjs';
+import { MEDIA, SHAPES } from './support/standin.mjs';
+import { measureDrawn, stretched } from './support/sharp.mjs';
 import { judge } from './support/truth.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
@@ -186,6 +187,53 @@ test.describe('sound', () => {
     await player.check('after-a-skip', { hold: 42 });
   });
 
+  // #520: at a skip the card does not jump to the new track's height; it slides there in 0.3 s, transform only.
+  for (const reduced of [false, true]) {
+    test(reduced ? 'with reduced motion the card takes its new height at once' : 'at a skip the card slides to its new height', async ({ player, standin, page }) => {
+      if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await player.open();
+      await player.untilHeard('amber');
+      await player.untilDrawn();
+      test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist keeps the card in place');
+      await page.evaluate(() => {
+        const card = document.getElementById('track-current'), seen = window.__glide = [];
+        const tick = () => { seen.push({ key: card.dataset.key, top: parseFloat(card.style.top), shift: new DOMMatrix(getComputedStyle(card).transform).f }); requestAnimationFrame(tick) };
+        requestAnimationFrame(tick);
+      });
+      await expect.poll(() => page.evaluate(() => window.__glide.length), { message: 'frames are watched' }).toBeGreaterThan(0);
+      const before = await page.evaluate(() => window.__glide.at(-1));
+      await standin.press('altx');
+      await player.untilHeard('basalt');
+      await page.waitForTimeout(600);
+      const after = (await page.evaluate(() => window.__glide)).filter((frame) => frame.key !== before.key);
+      expect(Math.abs(after[0].top - before.top), 'the new track\'s card stands at another height').toBeGreaterThan(30);
+      if (reduced) expect(after.map((frame) => frame.shift).filter((shift) => shift !== 0), 'no frame is moved').toEqual([]);
+      else {
+        const moved = after[0].top - before.top;
+        expect(-after[0].shift / moved, 'the first frame of the new track shows its card near the old height').toBeGreaterThan(0.5);
+        expect(after.at(-1).shift, 'the card has arrived').toBe(0);
+      }
+    });
+  }
+
+  // #517: the next track's bar starts at 0 px after each track change and widens as the track plays; its chip under
+  // the timeline keeps one height all along, so nothing under the chart moves.
+  test('the next track\'s chip under the timeline keeps its height as its bar widens', async ({ player, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist has no timeline');
+    const bar = () => page.evaluate(() => Number(document.querySelector('.bet-bar:not([data-phase="current"]) .bet-column')?.getAttribute('width') ?? -1));
+    const chip = page.locator('#track-list > .track-row:not(#track-current)').first();
+    await page.evaluate(() => window.__ear.jump(0));   // back to the start, where the next track's bar is a sliver
+    await expect.poll(async () => { const width = await bar(); return width > 0 && width < 16 && await chip.isVisible() },
+      { message: 'the next track\'s bar is a sliver at the start, with its chip shown' }).toBe(true);
+    const before = (await chip.boundingBox()).height;   // the first chip is the next track's: the bars' order
+    await expect.poll(bar, { message: 'the next track\'s bar widened', timeout: 15_000 }).toBeGreaterThan(24);
+    expect(await bar(), 'the bar is still too narrow for a card inside the chart').toBeLessThan(126);
+    expect((await chip.boundingBox()).height, 'the chip kept its height').toBe(before);
+  });
+
   test('a track ends and the next one starts by itself', async ({ player, page }) => {
     await player.open();
     await player.untilHeard('amber');
@@ -239,15 +287,46 @@ test.describe('media screens', () => {
     await player.untilDrawn();
     await page.evaluate((seconds) => window.__ear.jump(seconds), at);
     await expect.poll(() => standin.asked.get('/api/track-media') ?? 0, { message: 'the page asked for the media' }).toBeGreaterThan(0);
-    const docked = info.project.name === 'docked';
-    await expect(page.locator('.track-screen')).toHaveCount(docked ? 0 : 4);
-    if (docked) return;
+    // The docked playlist shows them too, in one column under the cards (#382).
+    await expect(page.locator('.track-screen')).toHaveCount(4);
     await expect(page.locator(`.track-screen[data-screen="${large}"]`)).toHaveAttribute('data-focus', 'true');
     await expect(page.locator('.track-screen[data-playing]'), 'both videos play').toHaveCount(2);
     const videos = page.frames().filter((frame) => frame.url().includes('/embed/'));
     expect(videos).toHaveLength(2);
     for (const video of videos) expect(await video.evaluate(() => commands), 'the video is muted').toContain('mute');
   };
+
+  // #497: the worker log gets one line per video: how long it took to be shown in the window, or how it went.
+  test('each video tells the worker how long it took to be shown', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'clip', 42);
+    const videos = () => standin.otherRecords.filter((r) => r.kind === 'video');
+    await expect.poll(() => videos().map((r) => r.screen + ' ' + r.ended).sort(), { message: 'a line per video' }).toEqual(['clip shown', 'live shown']);
+    for (const r of videos()) {
+      expect(r.v).toBe('amber');
+      expect(r.at_s, 'where in the song the screens were built').toBeLessThanOrEqual(42);
+      expect(r.ready_ms).toBeGreaterThanOrEqual(0);
+      expect(r.playing_ms).toBeGreaterThanOrEqual(r.ready_ms);
+      expect(r.end_ms, 'shown after it played').toBeGreaterThanOrEqual(r.playing_ms);
+      expect(r.frame).toBe(1);
+      expect(r.lines).toBeGreaterThanOrEqual(360);
+    }
+    // Shown once is one line: later glides and sharper streams add none.
+    await page.waitForTimeout(1500);
+    expect(videos()).toHaveLength(2);
+  });
+  test('a video the track left before it was shown says so', async ({ player, standin, page }, info) => {
+    const late = { slow: 8000 };   // its stills come late, and a video waits up to 5 s for its measurement before it is shown
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, ...late }, live: { ...MEDIA.live, ...late } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(42));
+    await expect(page.locator('.track-screen .screen-frame')).toHaveCount(2);
+    expect(await page.locator('.track-screen[data-playing]').count(), 'not shown yet').toBe(0);
+    await standin.press('altx');
+    await expect.poll(() => standin.otherRecords.filter((r) => r.kind === 'video').map((r) => r.screen + ' ' + r.ended).sort(),
+      { message: 'a line per video that went' }).toEqual(['clip left', 'live left']);
+    for (const r of standin.otherRecords.filter((r) => r.kind === 'video')) expect(r.end_ms, 'how long it had').toBeGreaterThanOrEqual(0);
+  });
 
   test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'lyrics', 4);
@@ -264,6 +343,155 @@ test.describe('media screens', () => {
     await player.check('media-live', { hold: 76 });
   });
 
+  // The owner 2026-12-31: a video never shows black bars, whatever its shape and wherever its file has bars. Read from
+  // the picture: no edge of a video's screen is black, for the video and for its still, settled and half-way a glide.
+  // The stills come late here: a video waits for its measurement before it is shown. Without stills it counts as 16:9.
+  for (const [name, video] of [...Object.keys(SHAPES).map((shape) => [shape, { shape, slow: 2500 }]), ['without stills', { stills: false }]]) {
+    test('no black bars: ' + name, async ({ player, standin, page }, info) => {
+      if (video.stills === false) player.expectError(/Failed to load resource.* 404/);
+      const media = { ...MEDIA, clip: { ...MEDIA.clip, ...video }, live: { ...MEDIA.live, ...video } };
+      await show({ player, standin, page }, info, 'live', 83, media);
+      await page.addStyleTag({ content: `.screen-label,.screen-caption{visibility:hidden!important}.track-screen{outline:0!important;border-radius:0!important}
+        .screen-body{opacity:1!important}` });
+      const blackEdges = async (what) => {
+        const found = [];
+        for (const name of ['clip', 'live']) {
+          const picture = (await page.locator(`.track-screen[data-screen="${name}"]`).screenshot()).toString('base64');
+          found.push(...await page.evaluate(async ([data, name]) => {
+            const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+            const canvas = document.createElement('canvas'), w = canvas.width = image.width, h = canvas.height = image.height;
+            const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+            const { data: px } = context.getImageData(0, 0, w, h), black = (x, y) => Math.max(...px.slice((y * w + x) * 4, (y * w + x) * 4 + 3)) <= 16;
+            const share = (n, at) => Array.from({ length: n }, (_, i) => black(...at(i))).filter(Boolean).length / n;
+            // 2 px in from the edge: the screen's own edge may fall between two pixels of the picture.
+            return Object.entries({ top: share(w, (i) => [i, 2]), bottom: share(w, (i) => [i, h - 3]), left: share(h, (i) => [2, i]), right: share(h, (i) => [w - 3, i]) })
+              .filter(([, dark]) => dark > 0.5).map(([side]) => name + ' ' + side);
+          }, [picture, name]));
+        }
+        expect(found, what).toEqual([]);
+      };
+      const settled = () => page.evaluate(() => Promise.all(document.querySelector('#track-screens').getAnimations({ subtree: true }).map((a) => a.finished)));
+      await settled();
+      await blackEdges('the videos');
+      // Half-way a glide: the next slot makes the clip large and the live video small.
+      await page.evaluate(() => {
+        const real = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+          const made = real.apply(this, args);
+          if (this.closest('#track-screens')) { made.pause(); made.currentTime = args[1].duration / 2 }
+          return made;
+        };
+      });
+      // Held there, or the card would grow narrower under the frozen glide.
+      await player.holdAt(84.5);
+      await expect(page.locator('.track-screen[data-screen="clip"]')).toHaveAttribute('data-focus', 'true');
+      await blackEdges('the videos half-way a glide');
+      await page.addStyleTag({ content: '.screen-frame{visibility:hidden!important}' });
+      await blackEdges('the still pictures half-way a glide');
+      await page.evaluate(() => document.querySelector('#track-screens').getAnimations({ subtree: true }).forEach((a) => a.finish()));
+      await blackEdges('the still pictures');
+    });
+  }
+
+  // The owner 2026-12-31: no pixelated media. What is drawn is measured against its source by the claim of check() and
+  // of layout.spec.mjs; here are the sources that are poor, late or unknown.
+  const drawnNow = async ({ player, standin, page }) => { await player.settle(); return measureDrawn(page, standin) };
+  const settled = (page) => page.evaluate(() => Promise.all(document.querySelector('#track-screens').getAnimations({ subtree: true }).map((a) => a.finished)));
+  const screenOf = (page, name) => page.locator(`.track-screen[data-screen="${name}"]`);
+
+  test('an old video of 240 lines is shown in its own size', async ({ player, standin, page }, info) => {
+    test.setTimeout(60_000);
+    player.expectError(/Failed to load resource.* 404/);
+    const old = { shape: 'old', lines: 240, quality: 'small' };
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, ...old }, live: { ...MEDIA.live, ...old } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    await expect(screenOf(page, 'clip')).toHaveAttribute('data-focus', 'true');
+    await expect(screenOf(page, 'clip').locator('.screen-poster'), 'its still, before the video plays').toBeVisible();
+    await settled(page);
+    expect(stretched(await drawnNow({ player, standin, page }))).toBeUndefined();
+    await expect(screenOf(page, 'clip'), 'it never gets sharper and is shown all the same').toHaveAttribute('data-playing', /.*/, { timeout: 15_000 });
+    await settled(page);
+    const drawn = await drawnNow({ player, standin, page }), box = await screenOf(page, 'clip').boundingBox();
+    expect(stretched(drawn)).toBeUndefined();
+    expect(box.width, 'close to its own 320×240').toBeGreaterThan(290);
+    expect(box.height).toBeLessThanOrEqual(240);
+    expect(drawn.some((each) => each.video === MEDIA.clip.id)).toBe(true);
+  });
+
+  test('a video waits until its stream is sharp, and gives way to the still when it drops', async ({ player, standin, page }) => {
+    test.setTimeout(60_000);
+    const quality = [[0, 'tiny'], [2500, 'hd1080'], [6000, 'tiny'], [9000, 'medium']];
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, quality } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    const clip = screenOf(page, 'clip'), frame = () => page.frames().find((each) => each.url().includes('/embed/' + MEDIA.clip.id));
+    await expect.poll(() => frame()?.evaluate(() => window.quality)).toBe('tiny');
+    await expect(screenOf(page, 'live')).toHaveAttribute('data-playing', /.*/);
+    expect(await frame().evaluate(() => window.quality)).toBe('tiny');
+    await expect(clip, 'too low for its screen: the sharp still stays').not.toHaveAttribute('data-playing', /.*/);
+    await expect(clip.locator('.screen-poster')).toBeVisible();
+    await expect(clip).toHaveAttribute('data-playing', /.*/);
+    expect(await frame().evaluate(() => window.quality)).toBe('hd1080');
+    await expect(clip, 'the stream dropped').not.toHaveAttribute('data-playing', /.*/, { timeout: 10_000 });
+    await expect(clip.locator('.screen-poster')).toBeVisible();
+    for (let i = 0; i < 12; i++) {   // on the way as well
+      expect(stretched(await drawnNow({ player, standin, page }))).toBeUndefined();
+      await page.waitForTimeout(250);
+    }
+  });
+
+  test('a video that never names its quality is shown as one of 360 lines', async ({ player, standin, page }) => {
+    test.setTimeout(60_000);
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, quality: null } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    await expect(screenOf(page, 'clip')).toHaveAttribute('data-playing', /.*/, { timeout: 15_000 });
+    await settled(page);
+    const box = await screenOf(page, 'clip').boundingBox();
+    expect(box.width).toBeLessThanOrEqual(640);
+    expect(box.height).toBeLessThanOrEqual(360);
+  });
+
+  test('YouTube is asked for a sharp stream: its player is large and stays so', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'clip', 45);
+    const sizes = async () => (await drawnNow({ player, standin, page })).filter((each) => each.video).map((each) => [each.video, each.laidOut]).sort();
+    await settled(page);
+    const before = await sizes();
+    expect(before).toHaveLength(2);
+    for (const [, width] of before) expect(width).toBeGreaterThanOrEqual(1280);
+    await expect(screenOf(page, 'clip'), 'the next screen is large').toHaveAttribute('data-focus', 'false');
+    await settled(page);
+    expect(await sizes(), 'a change of the large screen does not resize it').toEqual(before);
+  });
+
+  // A small wide cover without a large file: the docked playlist cuts it to 4:3, and must not stretch it for that.
+  for (const size of [[320, 180], [400, 225], [120, 90]]) {
+    test('a cover of ' + size.join('×') + ' is not stretched', async ({ player, standin, page }) => {
+      standin.largeCovers = false; standin.coverSize = size;
+      player.expectError(/Failed to load resource.* 404/);
+      await player.open();
+      await player.untilHeard('amber');
+      if (!await page.locator('#track-current-artwork').isVisible()) return;
+      await expect.poll(() => page.locator('#track-current-artwork img').first().evaluate((img) => img.naturalWidth)).toBe(size[0]);
+      expect(stretched(await drawnNow({ player, standin, page }))).toBeUndefined();
+    });
+  }
+
+  test('a cover without a large file falls back to the one the worker names', async ({ player, standin, page }) => {
+    standin.largeCovers = false;
+    player.expectError(/Failed to load resource.* 404/);
+    await player.open();
+    await player.untilHeard('amber');
+    const cover = page.locator('#track-current-artwork img').first();
+    if (!await page.locator('#track-current-artwork').isVisible()) return;   // the small window has no room for a cover
+    await expect(cover).toHaveAttribute('src', /hqdefault/);
+    expect(stretched(await drawnNow({ player, standin, page }))).toBeUndefined();
+  });
+
   test('a Genius note is large while its line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'genius', 64);
     await player.check('media-genius', { hold: 64 });
@@ -273,7 +501,9 @@ test.describe('media screens', () => {
     const ru = 'Поезд идёт на север, и каждая остановка кажется домом, пока он снова не трогается. '.repeat(14).trim();
     const notes = MEDIA.genius.notes.map((note) => ({ ...note, ru }));
     await show({ player, standin, page }, info, 'genius', 64, { ...MEDIA, genius: { ...MEDIA.genius, notes } });
-    if (info.project.name !== 'docked') {
+    {
+      // Measured once the screens have glided into their places (0.6 s).
+      await page.evaluate(() => Promise.all(document.querySelector('#track-screens').getAnimations({ subtree: true }).map((a) => a.finished)));
       const inside = await page.locator('.track-screen[data-screen="genius"]').evaluate((screen) => {
         const box = screen.getBoundingClientRect(), note = screen.querySelector('.genius-note'), quote = screen.querySelector('.genius-fragment');
         return { bottom: note.getBoundingClientRect().bottom <= box.bottom, top: quote.getBoundingClientRect().top >= box.top,
@@ -287,15 +517,97 @@ test.describe('media screens', () => {
   });
 });
 
+// A low window has room for one screen: a video whose stream would leave most of it empty keeps its sharp still, and the
+// card does not go back and forth between the video and a text.
+test.describe('one screen', () => {
+  test.use({ viewport: { width: 1700, height: 480 } });
+  test('a video of 360 lines keeps its still and its player', async ({ player, standin, page }) => {
+    test.setTimeout(60_000);
+    // A silent stretch and no notes: only the video has the turn.
+    const lyrics = { ...MEDIA.lyrics, lines: MEDIA.lyrics.lines.slice(-1) };
+    standin.findMedia('amber', { ...MEDIA, live: null, genius: null, lyrics, clip: { ...MEDIA.clip, quality: 'medium' } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(12));
+    await expect(page.locator('.track-screen')).toHaveCount(1);
+    await expect(page.locator('.screen-frame')).toHaveCount(1);
+    await page.evaluate(() => { window.focuses = []; document.querySelector('.screen-frame').dataset.kept = '';
+      setInterval(() => window.focuses.push([...document.querySelectorAll('.track-screen')].map((s) => s.dataset.screen).join() + (document.querySelector('.screen-frame[data-kept]') ? '' : ' anew')), 20) });
+    await page.waitForTimeout(12_000);
+    expect(await page.evaluate(() => [...new Set(window.focuses)])).toEqual(['clip']);
+    await expect(page.locator('.screen-poster')).toBeVisible();
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+  });
+});
+
+// A display with two pixels for every CSS pixel needs sources twice as large (#408).
+test.describe('a dense display', () => {
+  test.use({ deviceScaleFactor: 2 });
+  for (const [large, at] of [['clip', 42], ['live', 76], ['lyrics', 4]]) {
+    test('nothing is stretched while the ' + large + ' screen is large', async ({ player, standin, page }) => {
+      standin.findMedia('amber', MEDIA);
+      await player.open();
+      await player.untilHeard('amber');
+      await page.evaluate((seconds) => window.__ear.jump(seconds), at);
+      await expect(page.locator(`.track-screen[data-screen="${large}"]`)).toHaveAttribute('data-focus', 'true');
+      await expect(page.locator('.track-screen[data-playing]')).toHaveCount(2);
+      await page.evaluate(() => Promise.all(document.querySelector('#track-screens').getAnimations({ subtree: true }).map((a) => a.finished)));
+      await player.settle();
+      const drawn = await measureDrawn(page, standin);
+      expect(drawn.filter((each) => each.video)).toHaveLength(2);
+      expect(stretched(drawn)).toBeUndefined();
+    });
+  }
+  // An upright video with only the usual still: too small for a screen here, but the video itself is sharp.
+  test('a video with a poor still is shown once it plays', async ({ player, standin, page }) => {
+    player.expectError(/Failed to load resource.* 404/);
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, shape: 'upright', stills: false } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    const clip = page.locator('.track-screen[data-screen="clip"]');
+    await expect(clip).toHaveAttribute('data-playing', /.*/, { timeout: 10_000 });
+    await page.waitForTimeout(1500);
+    await expect(clip, 'and stays').toHaveAttribute('data-playing', /.*/);
+    await player.settle();
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+    expect((await clip.boundingBox()).width, 'at a size its stream can fill').toBeGreaterThan(200);
+  });
+  // Neither the still nor the stream can fill the smallest screen: the video leaves, once and for all.
+  test('a video that is poor in every way leaves its room to the others', async ({ player, standin, page }) => {
+    test.setTimeout(60_000);
+    player.expectError(/Failed to load resource.* 404/);
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, shape: 'upright', stills: false, quality: 'tiny' } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(37));
+    await expect(page.locator('.track-screen')).toHaveCount(4);
+    await expect(page.locator('.track-screen')).toHaveCount(3, { timeout: 15_000 });
+    await page.waitForTimeout(2000);
+    await expect(page.locator('.track-screen')).toHaveCount(3);
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+  });
+  test('nothing is stretched while a track without media plays', async ({ player, standin, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.settle();
+    expect(stretched(await measureDrawn(page, standin))).toBeUndefined();
+  });
+});
+
 // The card's background is the track's own cover (#264): its grey text (#aaa) stays readable on the brightest covers,
-// wherever in the card it stands.
-for (const fill of ['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots']) {
-  test('the card text is readable over a cover of ' + fill, async ({ player, standin, page }) => {
+// wherever in the card it stands. A cover whose host refuses CORS cannot be read, and is darkened by a filter drawn into
+// its copy (#491): both are a canvas drawn once, with no CSS filter.
+for (const [fill, readable] of [...['#ffffff', '#ffff00', '#00ffff', '#ff2020', '#2040ff', 'spots'].map((fill) => [fill, true]),
+  ['#ffffff', false], ['spots', false]]) {
+  test('the card text is readable over a cover of ' + fill + (readable ? '' : ' that cannot be read'), async ({ player, standin, page }) => {
     standin.coverFill = fill;
+    if (!readable) { standin.coversReadable = false; player.expectError(/Failed to load resource.* 404/) }
     await player.open();
     await player.untilHeard('amber');
     await expect(page.locator('#track-ambient')).toHaveAttribute('data-cover', 'shown');
     await expect(page.locator('.track-ambient-image')).toHaveCSS('opacity', '0.9');
+    expect(await page.locator('.track-ambient-image').evaluate((el) => [el.tagName, getComputedStyle(el).filter]), 'a copy drawn once').toEqual(['CANVAS', 'none']);
     await page.addStyleTag({ content: '#track-current .track-info{visibility:hidden}' });
     const picture = (await page.locator('#track-current').screenshot({ animations: 'disabled' })).toString('base64');
     const { brightest, contrast } = await page.evaluate(async (data) => {

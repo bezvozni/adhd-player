@@ -6,6 +6,13 @@ against it, and at least one of them must fail. The tests are the pinned example
 invariant walks written from the contract alone (test_flow_invariants.py). The unmutated source must pass them all, so
 a surviving mutant means the tests miss that rule. When flow.py changes so that a mutant no longer applies, update the
 mutant, never drop it without a replacement that breaks the same rule.
+
+#442 took out the return of Windows to 50% (docs/adr/0013), and the mutants of its steps went with it. Ten more went
+because no input can tell them from the flow any more: they changed how heard is kept while the flow's own SetWindows
+went through unseen, which only differs from the last Windows known when what the flow planned sits over the level, and
+only a return step could leave it there (a tap under the level ends at or under it, and a tap at the level raises the
+level to what it made heard). The walks of test_flow_invariants.py found none of them either. The code they edited
+stays as it is; #464 decides whether to simplify it.
 """
 
 import importlib.util
@@ -51,57 +58,43 @@ MUTANTS = [
     ('R3 a smaller raise is a like', 'RAISE_DB = 0.5 ', 'RAISE_DB = 0.45 '),
     ('R3 RAISE_DB applied to lowerings', "if record['net_db'] <= -LOWER_DB:", "if record['net_db'] <= -RAISE_DB:"),
     ('R3 a raise lowers the level after the drain (no max)',
-     'return heard if level is None else max(level, heard)', 'return heard'),
+     'level = heard if level is None else max(level, heard)', 'level = heard'),
     ('R3 a gesture counts without sound', 'heard_now = self.sounding and not muted', 'heard_now = not muted'),
     ('R3 sound later in the gesture does not count', '            if heard_now:\n',
      '            if heard_now and opened:\n'),
     ('R3 a hundredth is a gesture threshold of 0.05', 'abs(db - self.windows_db) > EPS_DB',
      'abs(db - self.windows_db) > 0.05'),
-    ('R4 the down step is not made up by the gain',
-     'self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, self.gain_db + rise))',
-     'self.gain_db = max(GAIN_FLOOR_DB, min(GAIN_CEIL_DB, self.gain_db))'),
-    ('R4 skip the wait for the page (up step)',
-     "if pending['ready_at'] is None and self.applied_db <= pending['target_gain'] + EPS_DB:",
-     "if pending['ready_at'] is None:"),
-    ('R4 no margin after the page answers', 'ACK_MARGIN_MS = 150', 'ACK_MARGIN_MS = 0'),
-    ('R4 a longer wait for the page', 'ACK_TIMEOUT_MS = 2_000', 'ACK_TIMEOUT_MS = 2_500'),
-    ('R4 no rest', 'REST_MS = 30_000', 'REST_MS = 0'),
-    ('R4 the down step does not wait for the page',
-     "self.pending = {'kind': 'down', 'phase': 'await_apply'", "self.pending = None and {'kind': 'down'"),
-    ('R4 the up step keeps the gain Windows did not give',
-     'self.gain_db = min(GAIN_CEIL_DB, self.gain_db + min(want, max(0.0, want - gave)))', 'pass'),
-    ('R4 no overshoot correction on an up step',
-     '# Overshoot: Windows gave more than asked, so the gain drops by the excess (R1).\n'
-     '                self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)', 'pass'),
-    ('R4 a step that did not move does not grow the next',
-     'self.stuck = min(MAX_STUCK, self.stuck + 1) if gave < EPS_DB else 0', 'self.stuck = 0'),
-    ('R4 steps grow without a cap', 'MAX_STUCK = 5', 'MAX_STUCK = 6'),
-    ('R4 steps ignore the endpoint increment', 'return math.floor(db / inc + 1e-9) * inc', 'return db'),
-    ('R4 return on a coarse endpoint', ' or inc > MAX_INC_FOR_RETURN_DB:', ':'),
-    ('R4 return when the audio is elsewhere', 'if not (self.lead and self.audible and self.routed)',
-     'if not (self.lead and self.audible)'),
-    ('R4 more than one step every 2 s', 'MOVE_EVERY_MS = 2_000', 'MOVE_EVERY_MS = 1_000'),
-    ('R4 a wider home band', 'HOME_BAND_PCT = 1.0', 'HOME_BAND_PCT = 2.0'),
-    # The cap the contract once had (want + one increment): rounding further down was not made up, and the music
-    # sank with nobody touching anything (the review of #282).
-    ("R4 a down step's rounding beyond one increment is not made up",
-     '_rounding_db(basis, after_db, after_pct)) if readback else gave\n',
-     '_rounding_db(basis, after_db, after_pct)) if readback else min(gave, want + max(self.inc_db, EPS_DB))\n'),
-    ('R4 a down step read back higher is not taken off the gain',
-     '_rounding_db(basis, after_db, after_pct)) if readback else gave\n',
-     '_rounding_db(basis, after_db, after_pct)) if readback else max(gave, 0.0)\n'),
-    ('R4 a changed step_up keeps its lowered gain',
-     "            if kind == 'step_up':\n                self._restore_up_gain()\n            if kind in STEPS:\n"
-     "                self.pending = None\n            self._windows_read",
-     "            if kind in STEPS:\n                self.pending = None\n            self._windows_read"),
-    ('R4 a listener change does not cancel an up step waiting for the page',
-     "if self.pending is not None and self.pending['phase'] == 'await_page':\n"
-     "                # The listener comes first",
-     "if False:\n                # The listener comes first"),
+    ("R5 a tap's Windows part ignores the endpoint increment", 'return math.floor(db / inc + 1e-9) * inc', 'return db'),
     ('R5 a half instead of a third', '(1 - r) / 3', '(1 - r) / 2'),
-    ('R5 the gain takes everything', 'to_gain = min(up, -gain)', 'to_gain = up'),
+    ('R5 the gain takes everything', 'to_gain = max(0.0, -gain if up >= -gain - 1e-9 else up)', 'to_gain = up'),
     ('R5 a tap near the level still raises', 'AT_LEVEL_DB = 0.05', 'AT_LEVEL_DB = 0.0'),
-    ('R5 Windows rises at 100%', 'if not self.routed or self.windows_pct >= 100 or', 'if not self.routed or'),
+    ('R5 a tap at the level plans Windows past 100%', 'room = self._top_db() - windows', 'room = math.inf'),
+    ('R5 a third under TAP_MIN_DB is taken as it is', 'return top - heard if third < TAP_MIN_DB else third',
+     'return third'),
+    ('R5 at the level a tap does nothing', '        over = to_gain + to_windows < TAP_MIN_DB - EPS_DB\n',
+     '        over = False\n'),
+    ('R5 a plan the increments cut below TAP_MIN_DB stays under the level',
+     '        over = to_gain + to_windows < TAP_MIN_DB - EPS_DB\n', '        over = to_gain + to_windows <= EPS_DB\n'),
+    ('R5 a tap at the level whose set went unseen raises nothing at the next reading',
+     "            if landed > EPS_DB:\n                self._tap_level(tap, tap['windows'] + landed + tap['gain'], out)",
+     "            pass"),
+    ('R5 a tap at the level raises the level by its plan, not by what landed',
+     "        if tap['over'] and landed > EPS_DB:\n            self._tap_level(tap, windows + tap['gain'], out)",
+     "        pass"),
+    ('R5 a lowering after a tap at the level inside a gesture keeps the tap\'s level',
+     "            if later is not None and later['heard_db'] <= tapped - LOWER_DB:",
+     "            if False:"),
+    ('R5 a change after a tap at the level inside a gesture is judged from the gesture\'s start',
+     "                if self.gesture['tap_level'] is not None:\n                    self.gesture['tap_after'] = 'heard'",
+     "                if self.gesture['tap_level'] is not None:\n                    self.gesture['tap_level'] = None"),
+    ('R5 increments that cut the third below TAP_MIN_DB send the tap over the level',
+     "                if need <= min(limit - to_gain, room) + 1e-9:", "                if False:"),
+    ('R5 the least increments may end past the level',
+     "                if need <= min(limit - to_gain, room) + 1e-9:", "                if need <= room + 1e-9:"),
+    ('R5 follow() drops a tap at the level whose set waits',
+     "                             'follow': True, 'tap': over}", "                             'follow': True, 'tap': None}"),
+    ('R5 a tap\'s level raised while following is lost at the next lead entry',
+     "                self._follow_level = {'key': self._key, 'was': was, 'level': heard}", "                pass"),
     ('R5 the tap publishes its gain after the Set', 'isinstance(action, (SetWindows, SetWindowsPct, Like))]',
      'isinstance(action, Like)]'),
     ('R5 a tap while silent', "        if not self.audible:\n            # Windows unknown",
@@ -113,8 +106,8 @@ MUTANTS = [
      "'windows_unknown' if unknown else 'silent'"),
     ("R5 the tap's Windows move counts as the hand", "self.gesture['start_db'] += moved", 'pass'),
     ('R5 no overshoot correction on a tap',
-     "# A tap's Windows part overshot: the gain drops by the excess, so the tap lands where it was planned.\n"
-     '                self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)', 'pass'),
+     '        if excess > EPS_DB:\n            self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)\n        if self.gesture',
+     '        if self.gesture'),
     ('R6 holds faster than every 75 ms', 'HOLD_EVERY_MS = 75', 'HOLD_EVERY_MS = 0'),
     ('R6 the hold outlives its lease', 'HOLD_LEASE_MS = 150', 'HOLD_LEASE_MS = 1_000'),
     ('R6 a hold lowers 3 points', 'HOLD_STEP_PCT = 2.0', 'HOLD_STEP_PCT = 3.0'),
@@ -137,22 +130,6 @@ MUTANTS = [
      '{str(k): float(v) for k, v in stored.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}'),
     ('the like moment does not move on', "round(moment['pos'] + (now - self._moment_at) / 1000, 3)",
      "round(moment['pos'], 3)"),
-    # Found by the independent invariant suite (test_flow_invariants.py) in the cross-check of #282.
-    ("R1 an up step's overshoot beyond one increment is the listener's", 'excess = gave - want',
-     'excess = min(gave, want + max(self.inc_db, EPS_DB)) - want'),
-    ('R4 the up step raises Windows while the music is silent',
-     'if self.audible and self.routed and self.readback is None:', 'if self.routed and self.readback is None:'),
-    ('R4 the up step raises Windows while the audio plays elsewhere',
-     'if self.audible and self.routed and self.readback is None:', 'if self.audible and self.readback is None:'),
-    ('R4 an up step waits for the music forever',
-     "elif now >= pending['deadline']:\n                    # R4 moves Windows only while audible",
-     "elif False:\n                    # R4 moves Windows only while audible"),
-    ('R4 an up step starts while the page still plays an older gain',
-     'if self.applied_db is None or abs(self.applied_db - self.gain_db) > EPS_DB:\n                return',
-     'if self.applied_db is None:\n                return'),
-    ('R4 a refused step does not space the next one',
-     "if kind in STEPS:\n            # R4: one step at most every MOVE_EVERY_MS",
-     "if kind in STEPS and outcome == 'moved':\n            # R4: one step at most every MOVE_EVERY_MS"),
     ('R2 raise times from a restarted clock slow the drain', 'if _finite(t) and t <= now]', 'if _finite(t)]'),
     ('R9 lead entry leaves the unknown device level behind',
      "        self._move_unknown_device_level()\n        if _finite(store.get('ceilingDb')):",
@@ -178,12 +155,6 @@ MUTANTS = [
      "            out.append(Log('readback', {'kind': action.kind, 'windows_db'"),
     ("unknown: a hold step's read-back is booked as a hand, not the held key",
      'if action is not None and _finite(db):', "if action is not None and _finite(db) and action.kind != 'hold':"),
-    ('unknown: another step while a set waits for its read-back',
-     '        if self.readback is not None:\n            return                       # a set still waits',
-     '        if False:\n            return                       # a set still waits'),
-    # The third review of #282 replaced the read-back split with the re-baseline rule: a read-back gives no gain back.
-    ('unknown: the read-back of an up step gives back what Windows did not give', '            elif not readback:\n',
-     '            else:\n'),
     ('unknown: a hold step while a set waits for its read-back',
      'or self.windows_pct <= 0 or self.readback is not None:', 'or self.windows_pct <= 0:'),
     # Spec additions of step 1 that had no test (the review of #282).
@@ -192,81 +163,29 @@ MUTANTS = [
     ("follow keeps the old page's sounding report",
      "        self._page_sounding = self._reported = False\n        out.append(Log('follow'",
      "        self._reported = False\n        out.append(Log('follow'"),
-    ("R4 a drain ends a down step's wait in a rest",
-     "self.pending['target_gain'] = min(self.pending['target_gain'], self.gain_db)", 'pass'),
-    ('R4 a step that moved part of the way still grows the next', 'if gave < EPS_DB else 0', 'if gave < 0.2 else 0'),
     # The second review of #282: the 'unknown' paths it found untested (its extra mutants that survived).
     ('unknown: a tap has a Windows part while a set waits for its read-back',
-     'if not self.routed or self.windows_pct >= 100 or self.readback is not None:',
-     'if not self.routed or self.windows_pct >= 100:'),
+     'if not self.routed or self.windows_pct >= 100 or self.readback is not None:\n            return to_gain',
+     'if not self.routed or self.windows_pct >= 100:\n            return to_gain'),
     ('unknown: follow does not end the wait for a read-back',
-     '        self.lead = False\n        self.gain_db = self.applied_db = None\n'
-     '        self.gesture = self.pending = self.hold = self.readback = None',
-     '        self.lead = False\n        self.gain_db = self.applied_db = None\n'
-     '        self.gesture = self.pending = self.hold = None'),
-    ("unknown: an up step's read-back beyond its target is not taken off the gain",
-     '            if excess > EPS_DB:\n                # Overshoot: Windows gave more than asked',
-     '            if excess > EPS_DB and not readback:\n                # Overshoot: Windows gave more than asked'),
-    ('R4 a step that moved the wrong way counts as moved', 'if gave < EPS_DB else 0', 'if abs(gave) < EPS_DB else 0'),
+     "        self.gain_db = self.applied_db = None\n        self.gesture = self.hold = self.readback = None\n        # The page",
+     "        self.gain_db = self.applied_db = None\n        self.gesture = self.hold = None\n        # The page"),
     ("unknown: a tap's read-back beyond its target is not taken off the gain",
-     "            if excess > EPS_DB:\n                # A tap's Windows part overshot",
-     "            if excess > EPS_DB and not readback:\n                # A tap's Windows part overshot"),
+     '        if excess > EPS_DB:\n            self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)',
+     '        if excess > EPS_DB and not readback:\n            self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - excess)'),
     # The second review of #282: the fixes of its findings.
     ('R5 a tap during an open gesture plans against the old level', 'level = self._gesture_level(self.gesture)\n'
      '        if level is None:\n            return [], \'no_level\'', 'level = self.level_db\n'
      '        if level is None:\n            return [], \'no_level\''),
     ('R5 a tap plans from Windows read before a raise that waits for its read-back',
      'return max(self.windows_db, action.target_db)', 'return self.windows_db'),
-    ("unknown: a down step's read-back is the flow's in full, a lowering the listener made included",
-     'rise = min(gave, want + self._rounding_db(basis, after_db, after_pct)) if readback else gave',
-     'rise = gave'),
     ("unknown: a raise read back short of its target is booked as the listener's lowering",
      '            self._moved(action, float(db), pct, now, out, readback=True)\n',
      "            self._moved(action, float(db) if action.kind == 'hold' else action.target_db, pct, now, out,"
      " readback=True)\n            self._windows_read(db, pct, muted, now, 'hand', out)\n"),
-    ("unknown: a down step's partial move is made up in full (louder)",
-     'rise = min(gave, want + self._rounding_db(basis, after_db, after_pct)) if readback else gave',
-     'rise = max(want, min(gave, want + self._rounding_db(basis, after_db, after_pct))) if readback else gave'),
-    ("unknown: a down step's read-back above where it started is not taken off the gain",
-     'rise = min(gave, want + self._rounding_db(basis, after_db, after_pct)) if readback else gave',
-     'rise = min(max(gave, 0.0), want + self._rounding_db(basis, after_db, after_pct)) if readback else gave'),
-    ("unknown: a down step's read-back makes up no rounding", 'want + self._rounding_db(basis, after_db, after_pct)',
-     'want + 0.0'),
-    ('unknown: the rounding is not measured in percent points',
-     'return MAX_INC_FOR_RETURN_DB if point is None else point', 'return MAX_INC_FOR_RETURN_DB'),
-    ('unknown: with no percent the rounding is nothing',
-     'return MAX_INC_FOR_RETURN_DB if point is None else point', 'return 0.0 if point is None else point'),
-    ("R4 the return never learns the endpoint's step",
-     '                    self.eff_inc_db, self.eff_at_db = point, float(after_db)\n', '                    pass\n'),
-    ("R4 the return's steps ignore the step the endpoint was seen to take",
-     'inc = max(self.inc_db, self._eff_here())\n        if not (self.lead',
-     'inc = self.inc_db\n        if not (self.lead'),
-    ('R4 return on an endpoint seen to step more than 1 dB', 'or inc > MAX_INC_FOR_RETURN_DB:',
-     'or self.inc_db > MAX_INC_FOR_RETURN_DB:'),
-    ("R4 the endpoint's step is learned from a read-back",
-     'if not readback and (gave > want + EPS_DB or self._eff_here() > 0):',
-     'if gave > want + EPS_DB or self._eff_here() > 0:'),
-    ("R4 a new endpoint keeps the old one's step",
-     '        self.eff_inc_db, self.eff_at_db = 0.0, None     # a new endpoint', '        pass     # a new endpoint'),
     ('R3 lead entry drops a level follow just settled for an older store',
      "                self.levels[key] = kept['level']\n", '                pass\n'),
     ("R3 lead entry keeps follow's level over a newer store", "if self.levels.get(key) == kept['was']:", 'if True:'),
-    # The third review of #282.
-    ("R4 the endpoint's step is kept as the largest seen (it ratchets up and stops the return)",
-     'self.eff_inc_db, self.eff_at_db = point, float(after_db)',
-     'self.eff_inc_db, self.eff_at_db = max(point, self.eff_inc_db), float(after_db)'),
-    ("R4 the endpoint's step is a step's whole move, not one point", 'point = self._point_db(basis, after_db, after_pct)',
-     'point = gave'),
-    ("R4 the endpoint's step is measured only when a step moved more than it asked",
-     'if not readback and (gave > want + EPS_DB or self._eff_here() > 0):',
-     'if not readback and gave > want + EPS_DB:'),
-    ("R4 the endpoint's step counts wherever Windows is",
-     'or abs(self.windows_db - self.eff_at_db) > EPS_DB:', ':'),
-    ('R4 an up step asks whole learned steps',
-     'want = self._snap(min(max(size, self.inc_db), self.gain_db - GAIN_FLOOR_DB))',
-     'want = self._snap(min(max(size, inc), self.gain_db - GAIN_FLOOR_DB), inc)'),
-    ("R4 a tap teaches the endpoint's step", '        if kind in STEPS:\n            self.stuck = min',
-     '        if True:\n            self.stuck = min'),
     ('R3 a second follow() forgets the level the first one settled',
      '        before, out = self.state(), []\n        if self.lead:\n            # R3: the lead ends',
      '        before, out = self.state(), []\n        self._follow_level = None\n        if self.lead:\n'
@@ -277,39 +196,12 @@ MUTANTS = [
      '            self.windows_db = self.windows_pct = None\n        self.lead = False',
      '            pass\n        self.lead = False'),
     ("R5 a tap plans from Windows read before a tap's Windows part that waits for its read-back",
-     "action.kind in ('step_up', 'tap')", "action.kind in ('step_up',)"),
+     "if isinstance(action, SetWindows) and action.kind == 'tap':\n            return max(", "if False:\n            return max("),
     ("R3 'changed' judges the change with the mute state from before it",
      'self.muted if muted is None else muted', 'self.muted'),
-    # The third review's extra mutants that still apply to the code of this round.
-    ("unknown: a down step's read-back ignores the increment the endpoint reports",
-     '        if self.inc_db > 0:\n            return self.inc_db\n', '        if False:\n            return self.inc_db\n'),
-    ('R4 a down step ignores the step the endpoint was seen to take',
-     'want = self._snap(min(max(size, inc), -self.gain_db), inc)', 'want = self._snap(min(max(size, inc), -self.gain_db))'),
-    ('R4 a down step asks less than one learned step',
-     'want = self._snap(min(max(size, inc), -self.gain_db), inc)', 'want = self._snap(min(size, -self.gain_db), inc)'),
-    ("R4 a step that moved within EPS_DB of its ask teaches the endpoint's step",
-     'if not readback and (gave > want + EPS_DB or self._eff_here() > 0):',
-     'if not readback and (gave > want or self._eff_here() > 0):'),
-    ('R4 an up step asks less than one reported increment',
-     'want = self._snap(min(max(size, self.inc_db), self.gain_db - GAIN_FLOOR_DB))',
-     'want = self._snap(min(size, self.gain_db - GAIN_FLOOR_DB))'),
-    ("R4 a down step's rounding beyond the gain's room is not logged",
-     '            if gave > self.gain_db - gain_was + EPS_DB:\n', '            if False:\n'),
     ('follow makes Windows unknown even when no set waits',
      "        if self.readback is not None:\n            # R5: nobody saw where a tap's Windows part landed",
      "        if True:\n            # R5: nobody saw where a tap's Windows part landed"),
-    ("R4 the endpoint's step is measured from the wrong reading",
-     'return abs(db - basis_db) / abs(pct - self.windows_pct)',
-     'return abs(db - self.windows_db) / abs(pct - self.windows_pct) + 0.01'),
-    # The fourth review of #282.
-    ("R4 an up step that landed below its basis gives back more than it took (above 0 dB, the lowering undone)",
-     'self.gain_db = min(GAIN_CEIL_DB, self.gain_db + min(want, max(0.0, want - gave)))',
-     'self.gain_db += max(0.0, want - gave)'),
-    ("R4 an up step that landed below its basis gives back more than it took, capped at 0 dB",
-     'self.gain_db + min(want, max(0.0, want - gave)))', 'self.gain_db + max(0.0, want - gave))'),
-    ("R4 an up step's gain goes a hair below the floor",
-     'self.gain_db = max(GAIN_FLOOR_DB, self.gain_db - want)      # no float noise',
-     'self.gain_db = self.gain_db - want      # no float noise'),
     ('R7 no clamp when Windows becomes known again while leading',
      "                self._clamp('windows known', out, kept=kept)\n                return\n", '                return\n'),
     ("R3 lead entry takes follow's level before the store's ceilingDb and '' level fill the device",
@@ -320,15 +212,15 @@ MUTANTS = [
     ("R9 a level follow() settled before the device was known is not the device's", "key = kept['key'] or self._key",
      "key = kept['key']"),
     ("R5 a tap's read-back does not shift an open gesture's start",
-     "            if self.gesture is not None:\n                # The tap's own Windows move",
-     "            if self.gesture is not None and not readback:\n                # The tap's own Windows move"),
+     "        if self.gesture is not None:\n            # The tap's own Windows move",
+     "        if self.gesture is not None and not readback:\n            # The tap's own Windows move"),
     ("R5 a tap's read-back shifts an open gesture's start only by what the tap asked",
-     "                self.gesture['start_db'] += moved\n",
-     "                self.gesture['start_db'] += (action.target_db - basis) if readback else moved\n"),
+     "            self.gesture['start_db'] += moved\n",
+     "            self.gesture['start_db'] += (action.target_db - action.basis_db) if readback else moved\n"),
     # The fifth review of #282: a failed read inside a hand gesture must not take back what the listener set.
     ('R3 a failed read drops an open gesture (the old behaviour)',
-     '            self.pending = self.readback = None\n            return\n        db = float(db)',
-     '            self.gesture = self.pending = self.readback = None\n            return\n        db = float(db)'),
+     '            self.windows_db = self.windows_pct = None\n            self.readback = None\n            return\n        db = float(db)',
+     '            self.windows_db = self.windows_pct = None\n            self.gesture = self.readback = None\n            return\n        db = float(db)'),
     ("R3 after a plain failed read the change is shifted out of the gesture, and the clamp takes it back",
      "if self.gesture is not None and gap is not None and not gap['own']:", 'if False:'),
     ("R3 the flow's own set that went through unseen counts as the listener's change",
@@ -392,12 +284,6 @@ MUTANTS = [
     ('R3 a re-adopt does not settle the open gesture while Windows is unknown',
      "            self._settle(now, out, why='adopt')\n",
      "            if self.windows_db is not None:\n                self._settle(now, out, why='adopt')\n"),
-    ("R7 the first known reading keeps heard as planned only after a plain failed read, not the flow's own unseen set",
-     "        if gap is not None and self.gain_db is not None:\n            kept =",
-     "        if gap is not None and self.gain_db is not None and not gap['own']:\n            kept ="),
-    ("R7 the first known reading plans the flow's own unseen set from the last Windows known, not from its target",
-     "            kept = (gap['db'] if gap['target'] is None else gap['target']) + self.gain_db",
-     "            kept = gap['db'] + self.gain_db"),
     ('R7 a second failed read clamps while the music may sound (heard)', FAILED_READ_CLAMP,
      FAILED_READ_CLAMP.replace('last_known=not self.sounding or self.muted', 'last_known=True')),
     ('R7 lead entry after follow() takes older excess off while the music may sound',
@@ -436,10 +322,6 @@ MUTANTS = [
     ('R7 a re-adopt while Windows is unknown keeps nothing (no last Windows known)',
      "if self.windows_db is not None else self._heard_last_known()\n", "if self.windows_db is not None else None\n"),
     # The eleventh review of #282 (probe11b): heard before a re-adopt measured as the clamp measures Windows.
-    ("R7 a re-adopt while a down step's set waits for its read-back takes older excess off (heard before it by the "
-     "set's target, the clamp by Windows as read)",
-     "heard_before = self.heard_db if self.windows_db is not None else self._heard_last_known()\n",
-     "heard_before = self._heard_last_known()\n"),
     ('R7 a re-adopt during a page swap does not keep what it kept until the swap ends',
      "                self._swap = max(self._swap, heard_before)\n", "                pass\n"),
     # A change made during a page swap waits for the new page's first report.
@@ -498,9 +380,6 @@ MUTANTS = [
      "leaves no last Windows known)",
      "            if self.windows_db is not None:\n                own = isinstance(self.readback, SetWindows)\n",
      "            if False:\n                own = isinstance(self.readback, SetWindows)\n"),
-    ("R7 a read-back after a page swap's lead entry keeps heard as planned while Windows is muted",
-     "                if gap is not None and gap.get('follow') and not self._may_sound():\n"
-     "                    kept = None\n", ''),
     # The new page's hello right at its lead entry leaves no change waiting for a report.
     ('R3 a change during a page swap waits for the first report although a report already says the music sounds',
      '            if heard_now:\n', '            if heard_now and self._swap is None:\n'),
@@ -513,25 +392,8 @@ MUTANTS = [
     ("R7 a clamp while Windows is unknown takes the last Windows known, not the target of the flow's own unseen set",
      "        if windows is None and last_known:\n            windows = self._planned_windows()\n",
      "        if windows is None and last_known:\n            windows = (self._gap or {}).get('db')\n"),
-    ("R7 a page swap's heard while Windows is unknown takes the last Windows known, not the target of the flow's own "
-     "unseen set",
-     "        windows = self._planned_windows()\n        return None if windows is None",
-     "        windows = self.windows_db if self.windows_db is not None else (self._gap or {}).get('db')\n"
-     "        windows = self.readback.target_db if isinstance(self.readback, SetWindows) else windows\n"
-     "        return None if windows is None"),
     ("R7 a page swap's heard while a set waits for its read-back takes the set's start, not its target",
      "        if isinstance(self.readback, SetWindows):\n            return self.readback.target_db\n", ''),
-    ("R7 lead entry after follow() ended a set's wait clamps nothing (no Windows to clamp with)",
-     "        if windows is None and last_known:\n            windows = self._planned_windows()\n",
-     "        if windows is None and last_known and not (self._gap or {}).get('follow'):\n"
-     "            windows = self._planned_windows()\n"),
-    ("R7 the read-back after follow() keeps heard as planned only while the swap's heard holds (a report right after "
-     "the lead entry ends it)",
-     "if gap is not None and gap.get('follow') and not self._may_sound():",
-     "if gap is not None and gap.get('follow') and self._swap_kept() is None:"),
-    ("R4 follow() takes off an up step's lowering that the old page has not played yet",
-     "                self._restore_up_gain()\n            # R7: the page may swap itself in place",
-     "                pass\n            # R7: the page may swap itself in place"),
     # A restart under a sounding page keeps heard as the page last played it (the second review of #285).
     ("R7 a restart's lead entry takes older excess off while the music sounds",
      "        if (restarted and not reentry and", "        if (False and not reentry and"),
@@ -592,32 +454,28 @@ MUTANTS = [
     ("R5 an earlier tap's set result changes a later tap's answer", "        if tap['last']:", "        if True:"),
     ("R5 key_up leaves tap_said as it was", "        self.tap_said = said\n        return actions, said",
      "        return actions, said"),
-    # The eleventh review of #282 (probe11 T2): a tap plans from the gain a page that has not played an up step's lower
-    # gain may still play.
-    ("R5 a tap while an up step waits for the page plans from the lowered gain the page has not played",
-     "        restore = (pending is not None and", "        restore = False and (pending is not None and"),
-    ("R5 a tap gives an up step's gain back although the page plays the lower gain",
-     "pending['phase'] == 'await_page'\n                   and pending['ready_at'] is None)",
-     "pending['phase'] == 'await_page')"),
-    ("R5 a tap with nothing to raise gives a waiting up step's gain back",
-     "with no like.\n            return [], 'no_room'", "with no like.\n            self._restore_up_gain()\n"
-     "            return [], 'no_room'"),
-    ("R5 a tap with nothing to raise clears a pending step",
-     "with no like.\n            return [], 'no_room'", "with no like.\n            self.pending = None\n"
-     "            return [], 'no_room'"),
     ("R5 a Windows part of a hundredth or less is still sent",
-     "        if to_windows <= EPS_DB:\n            to_windows = 0.0\n",
-     "        if to_windows <= 0:\n            to_windows = 0.0\n"),
+     "(to_windows if to_windows > EPS_DB else 0.0)", "(to_windows if to_windows > 0 else 0.0)"),
     # The eleventh review of #282 (probe11 R1): a Windows raise made in silence is clamped at its reading.
     ("R7 a Windows raise made in silence waits for the next tick's clamp (a restart right after it keeps it)",
      "        elif rose and self.lead and not self.audible:\n", "        elif False:\n"),
     # The eleventh review of #282: the four points its own mutants found untested.
     ("R7 a re-adopt counts restarted (heard as the page last played it kept at a re-adopt)",
      "        if (restarted and not reentry and", "        if (restarted and"),
-    ("R7 a read-back after follow() keeps heard as planned while the hello says the music is paused (only a mute "
-     "counts as silent)",
-     "if gap is not None and gap.get('follow') and not self._may_sound():",
-     "if gap is not None and gap.get('follow') and self.muted:"),
+    # R4 (#442, docs/adr/0013): the flow never moves Windows by itself; only a tap at key_up and a held key do.
+    ('R4 the drain lowers Windows too (an automatic Windows move)',
+     '        self._drain(now, out)\n        return self._finish(before, out)',
+     "        self._drain(now, out)\n        if (self.lead and self.audible and self.windows_db is not None and self.readback is None\n"
+     "                and not self._has_set(out) and self.windows_pct > 50):\n"
+     "            out.append(SetWindows(self.windows_db - 0.5, self.windows_db, 'step_down'))\n"
+     "        return self._finish(before, out)"),
+    ('R4 a tick raises Windows under the level by itself, as a tap',
+     '        self._first_look(out)\n        self._drain(now, out)',
+     "        self._first_look(out)\n        if (self.lead and self.audible and self.windows_db is not None and self.readback is None\n"
+     "                and not self._has_set(out) and self.gain_db >= -EPS_DB and self.level_db is not None\n"
+     "                and self.heard_db < self.level_db - 1.0 and self.windows_pct < 99):\n"
+     "            out.append(SetWindows(self.windows_db + 0.5, self.windows_db, 'tap'))\n"
+     "        self._drain(now, out)"),
 ]
 
 
@@ -733,7 +591,9 @@ class MutationGate(unittest.TestCase):
         for rule, old, new in MUTANTS:
             with self.subTest(rule):
                 self.assertEqual(source.count(old), 1, 'the mutant no longer applies to flow.py: update it')
-                first = sorted(killers, key=lambda key: times.get(key, 0.0))
+                # A slow killer (the random walks, which run all their seeds before they report) goes with the rest,
+                # by its time: first it would cost every later mutant its full run (#354, 750 s instead of 50).
+                first = sorted((key for key in killers if times.get(key, 0.0) < 1.0), key=lambda key: times.get(key, 0.0))
                 result = run_suites(source.replace(old, new), first=first, times=times)
                 self.assertTrue(result.failures, 'no test assertion fails when this rule is broken'
                                 + (f' (only errors: {result.errors[0][0].id()})' if result.errors else ''))

@@ -156,7 +156,7 @@ class SelfUpdateSource(unittest.TestCase):
             self.assertIn(wanted, check)
 
     def test_an_exe_that_does_not_start_gives_the_name_back(self):
-        start = self.apply.index('Process.Start(new ProcessStartInfo(exe, "--replace")')
+        start = self.apply.index('Process.Start(new ProcessStartInfo(exe, "--replace" + again)')
         away = self.apply.index("File.Move(exe, part);", start)
         back = self.apply.index("File.Move(old, exe);", away)
         self.assertLess(back, self.apply.index("quit();", start))

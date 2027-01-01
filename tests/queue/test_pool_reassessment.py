@@ -1,4 +1,5 @@
-"""Issue #160: verdict() stores its early decisions, so the pool reassessment moves on to the tracks behind them."""
+"""Issue #160: verdict() stores its early decisions, so the pool reassessment moves on to the tracks behind them.
+Issue #254: rows verdict() leaves unsettled do not stop it either: the walk resumes after the last row judged."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ class PoolReassessmentTests(unittest.TestCase):
                 (music, "_dis_cache", dict(at=0.0, ids=set(), titles=set(), pairs=set())),
                 (music, "AUDIO", False),
                 (music, "preparation_allowed", lambda: True),
+                (worker, "_reassess_after", [0]),
                 (modernity, "assess", lambda con, t: self.assessed.append(t["videoId"]) or Assessment(.9, ["fixture modern"])),
                 (vocal, "assess", lambda con, t, source="": Assessment(.1, ["fixture instrumental"]))):
             p = patch.object(target, name, value)
@@ -60,6 +62,42 @@ class PoolReassessmentTests(unittest.TestCase):
                                           "artists": [{"name": "Someone"}]})
         self.assertEqual(out, "ugc")
         self.assertEqual(self.stored("yt-cover")[0], "cover")
+
+    def pool(self, rows):
+        for vid, title, artists, vtype, stored in rows:
+            self.con.execute("insert into tracks(videoId,title,artists,vtype,verdict) values(?,?,?,?,?)",
+                             (vid, title, artists, vtype, stored))
+            self.con.execute("insert into pool(videoId,title,artists,added_at,source) values(?,?,?,datetime('now'),'fixture')",
+                             (vid, title, artists))
+        self.con.commit()
+
+    def test_reassessment_reaches_a_track_behind_sixty_rows_it_cannot_settle(self):
+        # TikTok sounds with no stored reference: verdict() answers 'unknown' and stores nothing, every time
+        self.pool([(f"tt:{i:02d}", f"Sound {i}", "Someone", "TIKTOK", None) for i in range(60)]
+                  + [("zz-official", "Official Release", "Someone", ATV, None)])
+        self.assertEqual(worker.reassess_pool(self.con), 60)
+        self.assertEqual(self.assessed, [])
+        self.assertEqual(worker.reassess_pool(self.con), 1)
+        self.assertEqual(self.assessed, ["zz-official"])
+        self.assertEqual(self.stored("zz-official")[2], .9)
+        self.assertEqual(worker.reassess_pool(self.con), 60)   # after the last row the walk starts again
+        self.assertEqual(self.assessed, ["zz-official"])
+
+    def test_a_walk_paused_for_the_page_goes_on_from_the_last_row_judged(self):
+        self.pool([(f"tt:{i:02d}", f"Sound {i}", "Someone", "TIKTOK", None) for i in range(3)]
+                  + [("zz-official", "Official Release", "Someone", ATV, None)])
+        with patch.object(music, "preparation_allowed", side_effect=[True, True, False]):
+            self.assertEqual(worker.reassess_pool(self.con), 2)
+        self.assertEqual(worker.reassess_pool(self.con, limit=2), 2)
+        self.assertEqual(self.assessed, ["zz-official"])
+
+    def test_calm_and_cover_tracks_are_not_judged_again(self):
+        self.pool([(f"pool-{i:02d}", f"Track {i}", "Someone", UGC, ("calm", "cover")[i % 2]) for i in range(60)]
+                  + [("zz-official", "Official Release", "Someone", ATV, None)])
+        with patch.object(music, "verdict", wraps=music.verdict) as judge:
+            self.assertEqual(worker.reassess_pool(self.con), 1)
+        self.assertEqual([c.args[1]["videoId"] for c in judge.call_args_list], ["zz-official"])
+        self.assertEqual(self.stored("pool-00")[0], "calm")
 
     def test_reassessment_reaches_a_track_behind_sixty_early_decisions(self):
         rows = []

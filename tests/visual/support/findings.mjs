@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { CLAIMS } from './truth.mjs';
+import { LAYOUT_CLAIMS } from './layout.mjs';
 
 export const LABEL = 'visual-finding';
 // A new issue also carries the label that the agents' task loop takes work from, so a finding reaches an agent that
@@ -16,13 +17,14 @@ export const AGENT_LABEL = 'agent-ready';
 export const NEW_ISSUES_PER_RUN = 5;
 const mark = (key) => `<!-- visual-finding: ${key} -->`;
 const plain = (text) => (text ?? '').replace(/\u001b\[[0-9;]*m/g, '');
-const claimOf = (line) => Object.keys(CLAIMS).find((claim) => line.startsWith(claim + ': '));
+const claimOf = (line) => [...Object.keys(CLAIMS), ...Object.keys(LAYOUT_CLAIMS)].find((claim) => line.startsWith(claim + ': '));
 
 // The failed claims of one error, as they are listed in the difference that expect() prints.
 function claimsIn(text) {
   return [...text.matchAll(/^\+\s+"(.*)",?$/gm)].map((m) => m[1].replace(/\\"/g, '"')).flatMap((line) => {
     const claim = claimOf(line);
-    return claim ? [{ claim, why: line.slice(claim.length + 2) }] : [];
+    // A marked claim that holds now is a fix that kept its mark: the pull request's own check shows it, no issue.
+    return claim && !line.startsWith(claim + ': holds now, so issue #') ? [{ claim, why: line.slice(claim.length + 2) }] : [];
   });
 }
 
@@ -35,6 +37,9 @@ function read(text, title) {
     return claimsIn(text).map(({ claim, why }) => ({ key: `walk|${claim}`, kind: 'walk', claim, why,
       seed: Number(walk[1]), after: walk[2], seen: walk[3], steps: walk[4].split('\n').map((line) => line.trim()), repeat: walk[5].trim() }));
   }
+  // layout.spec.mjs (#378): one finding for a state and a claim, whatever window sizes show it.
+  const layout = /the layout of "([^"]+)" in a window of (\d+×\d+ on \d+×\d+(?: at [\d.]+×)?) \((\w+)\) uses its room well \(([^\n]*)\)/.exec(text);
+  if (layout) return claimsIn(text).map(({ claim, why }) => ({ key: `layout:${layout[1]}|${claim}`, kind: 'layout', name: layout[1], claim, why, size: layout[2], seen: `${layout[2]} window: ${layout[4]}` }));
   const picture = /the picture of the state "([^"]+)"/.exec(text);
   if (picture) return [{ key: `picture:${picture[1]}`, kind: 'picture', name: picture[1], why: /(\d+ pixels[^\n]*different)/.exec(text)?.[1] ?? 'the picture differs from its baseline' }];
   return [{ key: `test:${title}`, kind: 'test', name: title, why: text.split('\n').find((line) => line.trim())?.replace(/^Error: /, '') ?? 'failed' }];
@@ -51,7 +56,8 @@ export function findingsFrom(report) {
           for (const finding of read(plain(error.message), spec.title)) {
             const known = found.get(finding.key) ?? { ...finding, windows: [], sightings: [] };
             if (!known.windows.includes(test.projectName)) known.windows.push(test.projectName);
-            known.sightings.push({ window: test.projectName, test: spec.title, why: finding.why, seen: finding.seen, steps: finding.steps, repeat: finding.repeat });
+            known.sightings.push({ window: test.projectName, test: spec.title, why: finding.why, seen: finding.seen, steps: finding.steps, repeat: finding.repeat, size: finding.size, suite: suite.title });
+            if (finding.size && !known.sizes?.includes(finding.size)) known.sizes = [...(known.sizes ?? []), finding.size];
             found.set(finding.key, known);
           }
         }
@@ -64,6 +70,7 @@ export function findingsFrom(report) {
 
 const titleOf = (f) => ({
   state: `Visual tests: in the state "${f.name}" this does not hold: ${f.claim}`,
+  layout: `Window layout: "${f.claim}" fails while ${f.name}`,
   walk: `Visual tests: a walk through the player breaks this: ${f.claim}`,
   picture: `Visual tests: the picture of the state "${f.name}" differs from its baseline`,
   test: `Visual tests: "${f.name}" fails`,
@@ -71,10 +78,17 @@ const titleOf = (f) => ({
 
 function told(f, run) {
   const first = f.sightings[0], lines = [];
-  lines.push(`Seen in ${run ? `[this run](${run})` : 'a run'} of the visual tests, window${f.windows.length > 1 ? 's' : ''}: ${f.windows.join(', ')}.`, '');
+  if (f.kind === 'layout') lines.push(`Seen in ${run ? `[this run](${run})` : 'a run'} of the layout measure (#378), window size${f.sizes.length > 1 ? 's' : ''}: ${f.sizes.join(', ')}.`, '');
+  else lines.push(`Seen in ${run ? `[this run](${run})` : 'a run'} of the visual tests, window${f.windows.length > 1 ? 's' : ''}: ${f.windows.join(', ')}.`, '');
   lines.push('**What is wrong:** ' + first.why, '');
   if (first.seen) lines.push('**Heard and shown:** ' + first.seen, '');
-  if (f.kind === 'walk') lines.push(`**The walk** (seed ${f.seed}), wrong after ${f.after}:`, '', ...first.steps, '', 'Repeat it: `cd tests/visual && ' + first.repeat + '`', '');
+  if (f.kind === 'layout') {
+    const drawn = /\(drawn: ([^)]+)\)/.exec(first.suite ?? '')?.[1];
+    lines.push('Repeat it: `cd tests/visual && ' + (drawn ? drawn + ' ' : '') + 'npx playwright test layout -g "' + first.size + '"`', '',
+      'The `visual-report` artifact of the run has the picture and the measures (`layout.json`). A fix makes the window use its room better at these sizes; it must not trade the claim for another one.', '');
+  } else if (f.kind === 'walk') lines.push(`**The walk** (seed ${f.seed}), wrong after ${f.after}:`, '', ...first.steps, '', 'Repeat it: `cd tests/visual && ' + first.repeat + '`', '');
+  else if (first.window === 'frames') lines.push('Repeat it, alone on the machine: `cd tests/visual && FRAMES=1 npx playwright test -g "' + first.test.replace(/"/g, '\\"') + '" --project=frames --workers=1`', '',
+    'The `visual-report` artifact of the run has `frames.json`: the late frames and the scripts of the long ones (#491).', '');
   else lines.push('Repeat it: `cd tests/visual && npx playwright test -g "' + first.test.replace(/"/g, '\\"') + '" --project=' + first.window + '`', '');
   if (f.kind === 'picture') lines.push('The expected, actual and difference pictures are in the `visual-report` artifact of the run. If the new look is right, record the baseline again (tests/visual/README.md).', '');
   return lines.join('\n');

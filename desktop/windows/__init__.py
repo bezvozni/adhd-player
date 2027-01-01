@@ -18,7 +18,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]                                  # the player checkout
 TOOLS = Path(os.environ.get("MUSIC_TOOLS") or ROOT.parents[1] / "tools")  # shared tools; the .exe sets MUSIC_TOOLS
 KEYS_SCRIPT = HERE / "hotkeys" / "keys.py"
-KEYS_CODE = (KEYS_SCRIPT, HERE / "volume.py")             # the code the keys process runs (keys.py imports volume.py)
+KEYS_CODE = (KEYS_SCRIPT, HERE / "volume.py")             # the code the keys stamp (keys.py loaded volume.py
+                                                          # until #443)
 KEYS_STAMP = ROOT / "cache" / "keys-code.json"          # the keys write here which code they started with (#339)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -37,6 +38,16 @@ def hide_child_consoles():
         original(self, *a, **kw)
     subprocess.Popen.__init__ = quiet_init
     subprocess.Popen._music_quiet = True
+
+
+def fine_timer():
+    """Waits of this process end within about 1 ms instead of on the 15.6 ms system tick. Since Windows 10 2004 the
+    setting is per process. Without it the worker's 1 ms GIL switch interval rounds up to a tick (#429)."""
+    try:
+        import ctypes
+        return ctypes.WinDLL("winmm").timeBeginPeriod(1) == 0
+    except (OSError, AttributeError):
+        return False
 
 
 def single_instance(path):
@@ -153,8 +164,9 @@ def keys_code_time():
 
 
 def keys_code_id(paths=None):
-    """What the keys' code says, not when its files were written: an update writes every file anew (updates.write_tree),
-    so a file time moves while the code stays the same (#339). keys.py code_id() reads the same files the same way."""
+    """What the keys' code says, not when its files were written: a new exe's unpack writes every file anew (and
+    updates.write_tree did until #397), so a file time moves while the code stays the same (#339). keys.py code_id()
+    reads the same files the same way."""
     digest = hashlib.sha256()
     for path in KEYS_CODE if paths is None else paths:
         try:

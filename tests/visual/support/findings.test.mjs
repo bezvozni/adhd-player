@@ -65,3 +65,44 @@ test('one run opens a few issues at most and leaves the rest for the next run', 
 test('a report without failures has no findings', () => {
   assert.deepEqual(findingsFrom({ suites: [{ specs: [{ title: 'a track plays', tests: [{ projectName: 'wide', status: 'expected', results: [{ errors: [] }] }] }] }] }), []);
 });
+
+// The layout measure (layout.spec.mjs, #378): a claim that fails in one state at several window sizes is one finding,
+// and its issue says the sizes and how to repeat the size, also a drawn one.
+test('a layout claim failing at several sizes is one finding that names the sizes', () => {
+  const failure = (size, suite) => ({
+    title: suite,
+    specs: [{ title: 'a track plays', tests: [{ projectName: 'layout', status: 'unexpected', results: [{ errors: [{ message:
+      `Error: the layout of "a track plays" in a window of ${size} on 1920×1080 (list) uses its room well (list · empty 76.9% (all empty 80.1%) · overlaps 0 · cut 0)\n\n` +
+      'expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n' +
+      '+   "the window has no large empty area: an empty area of 400×800 px at (0, 212) covers 76.9% of the window, more than 12.0%",\n+ ]' }] }] }] }],
+  });
+  const layout = findingsFrom({ suites: [{ title: 'layout.spec.mjs', suites: [failure('400×1040', '400×1040 on 1920×1080'), failure('350×824', '350×824 on 1920×1080 (drawn: LAYOUT_SEED=11 LAYOUT_SIZES=6)')] }] });
+  assert.equal(layout.length, 1);
+  assert.equal(layout[0].key, 'layout:a track plays|the window has no large empty area');
+  assert.deepEqual(layout[0].sizes, ['400×1040 on 1920×1080', '350×824 on 1920×1080']);
+  const [action] = plan(layout, []);
+  assert.equal(action.title, 'Window layout: "the window has no large empty area" fails while a track plays');
+  assert.match(action.body, /window sizes: 400×1040 on 1920×1080, 350×824 on 1920×1080/);
+  assert.match(action.body, /Repeat it: `cd tests\/visual && npx playwright test layout -g "400×1040 on 1920×1080"`/);
+  assert.match(action.body, /covers 76\.9% of the window/);
+  const drawn = plan([{ ...layout[0], sightings: layout[0].sightings.slice(1) }], [])[0];
+  assert.match(drawn.body, /LAYOUT_SEED=11 LAYOUT_SIZES=6 npx playwright test layout -g "350×824 on 1920×1080"/);
+});
+
+test('a marked claim that holds now opens no issue: the pull request that fixed it shows it', () => {
+  const report = { suites: [{ title: '400×1040 on 1920×1080', specs: [{ title: 'a track plays', tests: [{ projectName: 'layout', status: 'unexpected', results: [{ errors: [{ message:
+    'Error: the layout of "a track plays" in a window of 400×1040 on 1920×1080 (list) uses its room well (list · empty 5.0%)\n\n- Array []\n+ Array [\n' +
+    '+   "the window has no large empty area: holds now, so issue #382 looks fixed. Remove its mark from layout.spec.mjs.",\n+ ]' }] }] }] }] }] };
+  assert.deepEqual(findingsFrom(report), []);
+});
+
+// #407: a dense screen is part of the size, so its finding says how to repeat it at that density.
+test('a layout finding on a dense screen names its density', () => {
+  const report = { suites: [{ title: '1920×1040 on 1920×1080 at 2×', specs: [{ title: 'the music video is large', tests: [{ projectName: 'layout', status: 'unexpected', results: [{ errors: [{ message:
+    'Error: the layout of "the music video is large" in a window of 1920×1040 on 1920×1080 at 2× (timeline) uses its room well (timeline · empty 6.2%)\n\n- Array []\n+ Array [\n' +
+    '+   "no picture or video is drawn larger than its source: screen-poster (hqdefault) is drawn 3.48 times larger than its source, 480 px wide",\n+ ]' }] }] }] }] }] };
+  const [finding] = findingsFrom(report);
+  assert.equal(finding.key, 'layout:the music video is large|no picture or video is drawn larger than its source');
+  assert.deepEqual(finding.sizes, ['1920×1040 on 1920×1080 at 2×']);
+  assert.match(plan([finding], [])[0].body, /npx playwright test layout -g "1920×1040 on 1920×1080 at 2×"/);
+});

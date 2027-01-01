@@ -40,7 +40,7 @@ class LocalApi(unittest.TestCase):
                         mock.patch.object(page_bus, "forget"),
                         mock.patch.object(volume_events, "set_volume", return_value={"volume": 100}),
                         mock.patch.object(updates, "apply", return_value={"applied": True}),
-                        mock.patch.object(player, "recent_feedback", return_value=[]),
+                        mock.patch.object(page_bus, "alive", return_value={"active": None, "pages": 0}),
                         # /api/rate holds player.on_rate itself, so the route is replaced rather than the function.
                         mock.patch.dict(server.POST_ROUTES, {"/api/rate": self.rate})):
             patcher.start()
@@ -117,17 +117,17 @@ class ForeignPages(LocalApi):
 
     def test_a_page_whose_name_points_here_cannot_use_the_api(self):
         # DNS rebinding: the browser thinks it talks to the attacker's own site, so it sends that Host and no Origin.
-        self.assertRefused("GET", "/api/feedback", {"Host": f"rebind.attacker.example:{self.port}"})
+        self.assertRefused("GET", "/api/alive", {"Host": f"rebind.attacker.example:{self.port}"})
         self.assertRefused("POST", "/api/cmd", {"Host": f"attacker.example:{self.port}",
                                                 "Content-Type": "application/json"}, SKIP)
-        player.recent_feedback.assert_not_called()
+        page_bus.alive.assert_not_called()
         page_bus.send.assert_not_called()
 
     def test_a_cross_site_get_cannot_open_a_phantom_page_or_frame_the_player(self):
         # An <img> or no-cors fetch sends no Origin on a GET, only Sec-Fetch-Site.
         self.assertRefused("GET", "/api/cmd?pid=phantom", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors",
                                                             "Sec-Fetch-Dest": "image"})
-        self.assertRefused("GET", "/api/feedback", {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors",
+        self.assertRefused("GET", "/api/alive", {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors",
                                                     "Sec-Fetch-Dest": "empty"})
         self.assertRefused("GET", "/", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
                                         "Sec-Fetch-Dest": "iframe"})
@@ -148,7 +148,7 @@ class ForeignPages(LocalApi):
         self.assertEqual(response.read(), server.VIDEO_PAGE.read_bytes())   # fixed: nothing from the request in it
         self.assertRefused("GET", "/video", dict(frame, Host=f"attacker.example:{self.port}"))
         self.assertRefused("GET", "/video", dict(frame, **{"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}))
-        self.assertRefused("GET", "/api/feedback", frame)
+        self.assertRefused("GET", "/api/alive", frame)
 
 
 class PlayerCallers(LocalApi):
@@ -168,11 +168,12 @@ class PlayerCallers(LocalApi):
         page_bus.forget.assert_called_once_with("p1")
         poll = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
         self.assertEqual(self.ask("GET", "/api/cmd?pid=p1", poll)[0], 200)
-        page_bus.poll_command.assert_called_once_with("p1")
+        page_bus.poll_command.assert_called_once_with("p1", sounds=False)
         page_bus.sounding.assert_not_called()
         # Issue #108: a page whose music sounds says so in its poll, and a pressed update waits for the end of the track.
         self.assertEqual(self.ask("GET", "/api/cmd?pid=p1&playing=1", poll)[0], 200)
         page_bus.sounding.assert_called_once_with("p1")
+        page_bus.poll_command.assert_called_with("p1", sounds=True)   # and takes the keys from a page that only polled (#521)
         self.assertEqual(page_bus.poll_command.call_count, 2)
         # A new page's first poll went out before its first track sounded: the track's start says so too.
         self.assertEqual(self.ask("POST", "/api/event", self.page(), json.dumps({"kind": "start", "pid": "p2"}))[0], 200)
@@ -191,12 +192,20 @@ class PlayerCallers(LocalApi):
         # keys.py and tests/exe/live.py use urllib, the exe's tray and title bar use WebClient: Host and nothing else.
         plain = {"Content-Type": "application/json"}
         self.assertEqual(self.ask("POST", "/api/cmd", plain, SKIP)[0], 200)
-        page_bus.send.assert_called_once_with("next")
+        page_bus.send.assert_called_once()
+        self.assertEqual(page_bus.send.call_args.args[0], "next")
         status, text = self.ask("POST", "/api/update", plain, json.dumps({"action": "apply"}))
         self.assertEqual((status, json.loads(text)), (200, {"applied": True}))
-        self.assertEqual(self.ask("GET", "/api/feedback")[0], 200)
+        self.assertEqual(self.ask("GET", "/api/alive")[0], 200)
         for host in ("127.0.0.1", "localhost", "[::1]", "LOCALHOST"):
-            self.assertEqual(self.ask("GET", "/api/feedback", {"Host": f"{host}:{self.port}"})[0], 200, host)
+            self.assertEqual(self.ask("GET", "/api/alive", {"Host": f"{host}:{self.port}"})[0], 200, host)
+
+    def test_the_retired_feedback_routes_are_gone(self):
+        # #524: the page stopped asking for feedback notes in #193 and no exe or keys ever called them, so neither
+        # GET nor POST /api/feedback is answered any more.
+        self.assertEqual(self.ask("GET", "/api/feedback")[0], 404)
+        self.assertEqual(self.ask("POST", "/api/feedback", self.page(), json.dumps({"tags": ["vocal"]}))[0], 404)
+        self.assertFalse(hasattr(player, "on_feedback") or hasattr(player, "recent_feedback"))
 
     def test_a_dev_worker_on_another_port_and_the_default_port_both_count_as_the_page(self):
         # The Vite proxy rewrites Origin and Host to the worker it forwards to, which may run on any port.

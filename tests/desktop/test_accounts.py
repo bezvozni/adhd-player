@@ -55,6 +55,22 @@ class TrayLoad(unittest.TestCase):
         with patch.object(server.resource_usage, "snapshot", return_value=None):
             self.assertIsNone(server.account_states()["cpu"])
 
+    def test_the_exe_names_itself_on_its_poll(self):
+        # #253: Accounts.cs polls "api/accounts?exe=<pid>&webview=<exe folder>\\player"; the route hands both on, so
+        # the load counts the exe and its window. An older exe polls with no query and changes nothing.
+        from unittest.mock import patch
+        import server
+        with patch.object(server.resource_usage, "exe_reported") as reported, \
+             patch.object(server.resource_usage, "snapshot", return_value=None):
+            server.GET_ROUTES["/api/accounts"](SimpleNamespace(_json=lambda value: value), {})
+            reported.assert_not_called()
+            query = {"exe": ["4321"], "webview": ["D:\\Apps\\ADHD\\player"]}
+            answer = server.GET_ROUTES["/api/accounts"](SimpleNamespace(_json=lambda value: value), query)
+            reported.assert_called_once_with("4321", "D:\\Apps\\ADHD\\player")
+            self.assertIn("cpu", answer)
+            server.account_states({"exe": ["4321"]})
+            reported.assert_called_with("4321", "")
+
 
 if __name__ == "__main__":
     unittest.main()

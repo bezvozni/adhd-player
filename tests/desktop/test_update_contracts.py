@@ -133,10 +133,12 @@ class TheRestartCommand(unittest.TestCase):
         with mock.patch.object(updates.subprocess, "Popen", side_effect=lambda cmd, **k: started.append(cmd)), \
                 mock.patch.object(updates.os, "_exit", side_effect=SystemExit), \
                 mock.patch.object(updates.time, "sleep"), \
-                mock.patch.object(updates, "_retire_volume_owner"):
+                mock.patch.object(updates, "_retire_volume_owner"), \
+                mock.patch.object(updates, "record") as record:   # not into this checkout's cache/update/history.jsonl
             with self.assertRaises(SystemExit):
                 updates.restart_worker(ROOT)
         self.assertEqual(len(started), 1)
+        record.assert_called_once_with("exit", ROOT, pid=updates.os.getpid())   # the history's exit_at (#401)
         self.assertEqual(started[0][-3:], [str(ROOT / "updates.py"), "restart", str(updates.os.getpid())])
 
 

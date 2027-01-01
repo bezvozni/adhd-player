@@ -36,8 +36,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 import catalog
+import player_paths
 
-HERE = Path(__file__).resolve().parent
+HERE = player_paths.ROOT
 PRIVATE = HERE / 'state' / 'drive'
 CONFIG = PRIVATE / 'rclone.conf'        # the login: client and token, in the format rclone wrote (the name stays)
 STATUS = PRIVATE / 'connection.json'
@@ -608,6 +609,14 @@ def prefetch(facts):
         if _worker is None or not _worker.is_alive():
             _worker = threading.Thread(target=_prefetch_worker, name='drive-audio-prefetch', daemon=True)
             _worker.start()
+
+
+def fetchable(facts):
+    """A prefetch of this recording could succeed now: it fits a RAM buffer and is not barred after a failure."""
+    if not 0 < (facts.get('size') or 0) <= min(MAX_TRACK_BYTES, RAM.budget):
+        return False
+    with _prefetch_lock:
+        return _failed_until.get(facts['file_id'], 0) <= time.monotonic()
 
 
 def available(facts):

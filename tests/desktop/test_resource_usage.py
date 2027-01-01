@@ -70,6 +70,52 @@ class ResourceTests(unittest.TestCase):
             usage = resource_usage.Sampler("D:/fixture/player", 11).sample(10)
         self.assertEqual(usage, {"cpu_percent": None, "cpu_peak": None, "ram_mib": 80, "processes": 4})
 
+    def test_the_exe_that_names_itself_counts_with_its_window_when_the_worker_runs_elsewhere(self):
+        # #253: the worker runs from a checkout (--root or ADHD_PLAYER_ROOT), while the exe's WebView2 profiles stay
+        # in <exe folder>/player. The exe names its pid and that folder on its /api/accounts poll.
+        exe = process(10, 0, "ADHDPlayer.exe")
+        worker = process(11, 10, "pythonw.exe")
+        window = process(12, 10, "msedgewebview2.exe",
+                         ["msedgewebview2.exe", "--user-data-dir=D:\\Apps\\ADHD\\player\\webview\\EBWebView"])
+        renderer = process(13, 12, "msedgewebview2.exe", ["msedgewebview2.exe", "--type=renderer"])
+        # A WebView2 of the exe folder whose parent is not the exe (a broker, a parent that quit) counts by its profile.
+        signin = process(14, 0, "msedgewebview2.exe",
+                         ["msedgewebview2.exe", "--user-data-dir=D:/apps/adhd/player/webview-signin/EBWebView"])
+        other_app = process(15, 0, "msedgewebview2.exe", ["msedgewebview2.exe", "--user-data-dir=D:/other/EBWebView"])
+        tasks = [exe, worker, window, renderer, signin, other_app]
+        with (patch.object(resource_usage, "_exe", None),
+              patch.object(resource_usage.psutil, "process_iter", return_value=tasks),
+              patch.object(resource_usage.psutil, "Process",
+                           side_effect=lambda pid: SimpleNamespace(create_time=lambda: 200 + pid))):
+            sampler = resource_usage.Sampler("D:/src/adhd-player", 11)
+            # An older exe names nothing: only the worker counts, as before.
+            self.assertEqual(sampler.sample(10)["processes"], 1)
+            resource_usage.exe_reported("10", "D:\\Apps\\ADHD\\player")
+            self.assertEqual(sampler.sample(12), {"cpu_percent": 0, "cpu_peak": 0, "ram_mib": 100, "processes": 5})
+
+    def test_an_exe_pid_that_windows_gave_to_another_program_is_not_counted(self):
+        exe = process(10, 0, "ADHDPlayer.exe")
+        worker = process(11, 0, "pythonw.exe")
+        with (patch.object(resource_usage, "_exe", None),
+              patch.object(resource_usage.psutil, "process_iter", return_value=[exe, worker]),
+              patch.object(resource_usage.psutil, "Process",
+                           side_effect=lambda pid: SimpleNamespace(create_time=lambda: 200 + pid))):
+            resource_usage.exe_reported("10")
+            sampler = resource_usage.Sampler("D:/fixture/player", 11)
+            self.assertEqual(sampler.sample(10)["processes"], 2)
+            # The exe quit and pid 10 now belongs to a process started later.
+            exe.as_dict = lambda attrs: {"name": "notepad.exe", "ppid": 0, "create_time": 999}
+            self.assertEqual(sampler.sample(12)["processes"], 1)
+
+    def test_a_bad_or_vanished_exe_pid_is_ignored(self):
+        def gone(pid):
+            raise resource_usage.psutil.NoSuchProcess(pid)
+        with (patch.object(resource_usage, "_exe", None),
+              patch.object(resource_usage.psutil, "Process", side_effect=gone)):
+            for pid in ("", "x", None, "12"):
+                resource_usage.exe_reported(pid, "D:/apps")
+                self.assertIsNone(resource_usage._exe)
+
     def test_disappearing_or_inaccessible_process_does_not_end_sampling(self):
         worker = process(1, 0, 'pythonw.exe')
         vanished = process(2, 1, 'ffmpeg.exe')

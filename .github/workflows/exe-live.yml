@@ -12,6 +12,7 @@ on:
       - "page_bus.py"
       - "volume_events.py"
       - "worker.py"
+      - "updates.py"
       - "volume/**"
       - "player.html"
       - "tests/exe/**"
@@ -24,6 +25,7 @@ on:
       - "page_bus.py"
       - "volume_events.py"
       - "worker.py"
+      - "updates.py"
       - "volume/**"
       - "player.html"
       - "tests/exe/**"
@@ -62,7 +64,7 @@ jobs:
         run: python desktop/windows/exe/build.py
       # A Windows runner has no sound card; this installs a virtual one, so the volume has something to move.
       - name: A sound card
-        uses: LABSN/sound-ci-helpers@v1
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1
       - name: Unpack the exe
         shell: pwsh
         run: |
@@ -104,8 +106,8 @@ jobs:
           Get-ChildItem exe-report -Filter *.log | ForEach-Object { "::group::$($_.Name)"; Get-Content $_.FullName -Tail 80; "::endgroup::" }
           # That tail holds the last few cases of the end-to-end volume test, so every case's own checks follow, one
           # line each, under the case they belong to: how its page opened (which side held a slow one) and what was
-          # heard (the whole case, the return to 50%).
-          if (Test-Path exe-report/e2e.log) { "::group::e2e.log, every case's checks"; Select-String -Path exe-report/e2e.log -Pattern '"case": "|"what": "(page|whole case|return)"' -Raw; "::endgroup::" }
+          # heard (the whole case, and Windows left where it was).
+          if (Test-Path exe-report/e2e.log) { "::group::e2e.log, every case's checks"; Select-String -Path exe-report/e2e.log -Pattern '"case": "|"what": "(page|whole case|steady)"' -Raw; "::endgroup::" }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

@@ -8,6 +8,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -18,7 +19,9 @@ try:
 except ImportError:
     psutil = None
 
+import player_paths
 import catalog
+import audio_features
 import audio_staging
 import drive_audio
 import ffmpeg_tool
@@ -367,7 +370,7 @@ def preparing():
     if 'player' in sys.modules:
         return music.preparation_allowed()
     try:
-        with urlopen('http://127.0.0.1:8791/api/alive', timeout=3) as response:
+        with urlopen(player_paths.PLAYER_URL + 'api/alive', timeout=3) as response:
             return json.load(response)['pages'] == 0
     except (OSError, ValueError, KeyError):
         return False
@@ -375,6 +378,73 @@ def preparing():
 
 def client():
     return route_gateway.RouteClient(settings().get('route_api_url', route_gateway.DEFAULT_URL))
+
+
+# Issue #430: from 2026-12-08 every archive attempt ended in RouteAcquisitionUnknown for three weeks, and nothing said
+# so: the Drive row kept its large count while the picks grew stale. stall() tells the window (/api/jev-usage) and
+# note_stall() tells worker.log, once an hour, when no new recording reached Drive for a day while recordings wait.
+STALL_AFTER_S = 24 * 3600
+STALL_LOG_EVERY_S = 3600
+STALL_KEEP_S = 60.0          # stall() is read on every usage poll; its two reads are kept this long
+_last_failure = None         # (time, error name) of the latest failed archive attempt in this worker
+_stall_memo = None           # (monotonic time, answer)
+_stall_logged = 0.0
+_stall_lock = threading.Lock()   # the archive threads share the hourly line
+
+
+def _note_failure(error, now=None):
+    global _last_failure
+    _last_failure = (time.time() if now is None else now, type(error).__name__)
+
+
+def stall(con, now=None):
+    """None while new recordings arrive (or nothing waits); else {'days', 'since', 'error'}: whole days since the
+    newest recording on Drive, its time, and the latest failure's name (or None). Read-only, two cheap reads."""
+    global _stall_memo
+    clock = time.monotonic()
+    memo = now is None          # an answer for a given moment (tests, the hourly line) is not kept for the polls
+    if memo and _stall_memo and clock - _stall_memo[0] < STALL_KEEP_S:
+        return _stall_memo[1]
+    now = time.time() if now is None else now
+    tables = {r[0] for r in con.execute("select name from sqlite_master where type='table' "
+                                        "and name in ('recommendation_audio','drive_audio')")}
+    answer = None
+    if tables == {'recommendation_audio', 'drive_audio'} and _archivable(con):
+        newest = con.execute('select max(verified_at) from drive_audio').fetchone()[0]
+        if newest is not None and now - float(newest) >= STALL_AFTER_S:
+            answer = dict(days=int((now - float(newest)) // 86400), since=float(newest),
+                          error=_last_failure[1] if _last_failure else None)
+    if memo:
+        _stall_memo = (clock, answer)
+    return answer
+
+
+def _archivable(con):
+    """Does a recording wait that archive_one would take (its priority and platform filters, any retry time)? Deep
+    album and artist rows (priority 4) and rows of switched-off platforms wait for good by design: they are no stall."""
+    max_priority = 4 if settings().get('archive_deep_sources') else MAX_AUDIO_PRIORITY
+    platforms_sql, platforms = _active_platform_sql()
+    return con.execute("select 1 from recommendation_audio where state<>'archived' "
+                       f'and priority<=? and {platforms_sql} limit 1', (max_priority, *platforms)).fetchone() is not None
+
+
+def note_stall(con, now=None):
+    """One worker.log line an hour while stall() holds."""
+    global _stall_logged
+    now = time.time() if now is None else now
+    with _stall_lock:
+        if now - _stall_logged < STALL_LOG_EVERY_S:
+            return None
+        _stall_logged = now
+    try:
+        found = stall(con, now=now)
+    except Exception as error:  # the alarm never stops the archive, and never fails unsaid
+        music.log('recommendations: stall check failed', type(error).__name__)
+        return None
+    if found:
+        music.log(f"recommendations: no new recording for {found['days']} d while recordings wait"
+                  f" (last error {found['error'] or 'unknown'})")
+    return found
 
 
 def ensure(con):
@@ -722,10 +792,16 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
             con.execute("update recommendation_audio set state='archived',error=null,request_id=null,updated=? where videoId=?",
                         (time.time(), vid))
             con.commit()
+        # #174: the selection compares the sound of the tracks; queued while the bytes are in memory, never blocks,
+        # and does nothing where the models are missing. The archive fills at most half the analysis queue, so the
+        # files being prepared for the live queue still get in (the rest is left to `audio_features.py backfill`).
+        if audio_features._jobs.qsize() < audio_features.QUEUE_LIMIT // 2:
+            audio_features.submit(vid, data)
         if controller is not None:
             controller.note_success()
         return dict(videoId=vid, bytes=cloud['size'], sha256=cloud['sha256'])
     except Exception as error:
+        _note_failure(error)
         if controller is not None:
             if isinstance(error, drive_audio.DriveError) and str(error) == 'rate_limited':
                 controller.note_congestion('drive_rate_limited')
@@ -825,9 +901,10 @@ def maintain(stop=None, workers=None, controller=None):
                         result = archive_one(con, controller=controller, stop=stop, _slot=slot, selector=selector)
                     else:
                         result = archive_one(con)
-                if result:
-                    music.log('recommendations: archived', result['videoId'])
-                    continue
+                    if result:
+                        music.log('recommendations: archived', result['videoId'])
+                        continue
+                    note_stall(con)
             except Exception as error:
                 if isinstance(error, drive_audio.DriveError) and str(error) == 'rate_limited':
                     controller.note_congestion('drive_rate_limited')

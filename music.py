@@ -22,14 +22,31 @@ warnings.filterwarnings("ignore")
 if sys.stdout:  # None under pythonw (hidden worker)
     sys.stdout.reconfigure(encoding="utf-8")
 
+import player_paths  # noqa: E402  the player folder, the database path and the port
+
+# A swap of an update that the last run left half done (a shutdown, a crash) is finished or undone before anything
+# else of the player loads (U13 of the update module plan, #330). Only a worker start does this, whenever a swap
+# journal exists (a finished swap leaves its journal), and it never stops the start: updater/boot.py logs a failure,
+# and a failure to load updater/ itself (a swap cut off inside updater/) is logged here.
+if __name__ == "__main__" and sys.argv[1:2] in (["worker"], ["ensure-worker"]) and os.path.exists(
+        os.path.join(player_paths.CACHE, "update", "journal.json")):
+    try:
+        from updater import boot as _update_boot  # noqa: E402
+        _update_boot.recover_at_start(player_paths.HERE)
+    except Exception as _error:
+        try:
+            with open(os.path.join(player_paths.CACHE, "update", "boot.log"), "a", encoding="utf-8") as _log:
+                _log.write(f"recover could not load: {type(_error).__name__}: {_error}\n")
+        except OSError:
+            pass
 import desktop  # noqa: E402  everything OS-specific: keys, volume, window, autostart, process flags
 import voice_audio  # noqa: E402  listening to a whole track (PANNs)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = player_paths.HERE
 # MUSIC_TOOLS: the Windows .exe points this at its tools folder (a separate copy of ffmpeg when there is one:
 # ffmpeg_tool.py); a checkout keeps the shared tools folder next to the workspace.
 TOOLS = os.environ.get("MUSIC_TOOLS") or os.path.abspath(os.path.join(HERE, "..", "..", "tools"))
-DB = os.path.join(HERE, "cache", "music.sqlite")
+DB = player_paths.DB
 
 MODERN_FROM = 2022            # The owner: modern = earliest known release 2022+; any earlier evidence -> out
 # Any lyrics text on YT Music = vocals.
@@ -431,8 +448,10 @@ def taste_sets(con, y=None):
         if not AUDIO:  # only Alt+C 👍 tracks stay taste tracks (The owner 2026-10-24); none is listened to now
             likes = {r[0] for r in con.execute("select videoId from liked")}
             dis = set()
-        # a 👍 on Spotify / SoundCloud is listened to through its YouTube Music twin (same song, found when it was
-        # checked); a track with no twin has no audio we listen to, so it does not enter the sound taste
+        # a 👍 on Spotify / SoundCloud / TikTok enters the sound taste under the id of its YouTube twin (tracks.yt_twin,
+        # stored by the source's own check or by local_audio; older rows may not be exact), so it meets a fingerprint
+        # made of that twin; a track with no twin has no fingerprint to meet and stays out. Only ids are mapped here: with AUDIO off
+        # nothing is listened to (see AUDIO above), and which audio plays is local_audio's rule (dev/SPEC.md 8.1)
         twin = dict(con.execute("select videoId, yt_twin from tracks where videoId like '%:%' and yt_twin is not null"))
         likes = {twin.get(v, v) for v in likes if ":" not in v or v in twin}
         dis = {twin.get(v, v) for v in dis if ":" not in v or v in twin}

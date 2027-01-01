@@ -307,7 +307,6 @@ class Owner:
         self._parked = []                 # boxes of taps that wait: an in-place swap, or where the music plays
         self._grace_at = None             # when the music started sounding, or the output changed while it sounded
         #                                   (ROUTED_GRACE_MS)
-        self._ready_ticked = None         # the up step's ready time the owner already ticked for
         self._tick_at = now
         self._sanity_at = now + SANITY_MS
         self._browser_at = None
@@ -494,23 +493,12 @@ class Owner:
         if self.endpoint is not None:
             due.append(self._sanity_at)
         leaving_end = None if self._leaving_at is None else self._leaving_at + SWAP_PARK_MS
-        for at in (self._browser_at, self._device_at, self._reacquire_at, self._endpoint_retry_at, self._step_ready(),
-                   leaving_end):
+        for at in (self._browser_at, self._device_at, self._reacquire_at, self._endpoint_retry_at, leaving_end):
             if at is not None:
                 due.append(at)
         if self._parked:
             due.append(self._parked[0].at + SWAP_PARK_MS)
         return min(due)
-
-    def _step_ready(self):
-        """When an up step the page has acknowledged may set Windows (the flow's ready_at), if the owner has not
-        ticked for it yet: the tick comes then, not up to TICK_MS later, so the gain's dip is no longer than it has
-        to be (R4)."""
-        pending = getattr(self.flow, 'pending', None)
-        if not isinstance(pending, dict) or pending.get('phase') != 'await_page':
-            return None
-        ready = pending.get('ready_at')
-        return None if ready is None or ready == self._ready_ticked else ready
 
     def pump(self, now, first=()):
         """Handle every queued item in order, then the timed duties. Public so a test can drive the owner with a fake
@@ -614,19 +602,16 @@ class Owner:
     # ---- timed duties ----
 
     def _due(self, now):
-        # Where the page's audio plays is asked before the tick, so the first tick of the music already knows it (R4).
+        # Where the page's audio plays is asked before the tick, so the first tick of the music already knows it (R5).
         self._browser_check(now)
-        ready = self._step_ready()
         leaving_over = self._leaving_at is not None and now - self._leaving_at >= SWAP_PARK_MS
-        if now >= self._tick_at or (ready is not None and now >= ready) or leaving_over:
-            self._ready_ticked = ready if ready is not None and now >= ready else self._ready_ticked
+        if now >= self._tick_at or leaving_over:
             self._tick_at = now + TICK_MS
             if self._leaving_at is not None:
                 # The swap wait (_wait_swap): the lead first, which follows once the wait is over. No tick while it
-                # still waits: a return step there would lower Windows with a make-up gain that no code plays until
-                # the new generation runs (the music dips for that gap), or never (an older page, whose own flow would
-                # then take the step for the listener's lowering). A gesture that would settle meanwhile settles at
-                # the follow().
+                # still waits: a gain the flow published then would reach no page until the new generation runs, or
+                # never (an older page runs its own flow). A gesture that would settle meanwhile settles at the
+                # follow().
                 self._evaluate_lead(now)
             if self._leaving_at is None:
                 self._input('tick', now)
@@ -659,9 +644,9 @@ class Owner:
     def _browser_check(self, now, force=False):
         """Whether the page's audio plays on the controlled endpoint (routed), asked as soon as the music sounds, then
         every BROWSER_MS, and BROWSER_RECHECK_MS after an answer that it plays elsewhere; a device switch and a tap ask
-        again at once (force). One False is enough: until the flow knows, every return step would lower an endpoint
-        the music does not use and raise the gain it does use (R4), and a False that comes from a session restarting
-        at a track change only pauses the return until the next answer. The browser's session becomes active a little
+        again at once (force). One False is enough: until the flow knows, a tap's Windows part would raise an endpoint
+        the music does not use (R5), and a False that comes from a session restarting at a track change only keeps
+        taps to the gain until the next answer. The browser's session becomes active a little
         after the music starts (up to a second on the Windows runner), so within ROUTED_GRACE_MS of a start a False is
         asked again after BROWSER_START_MS, and a tap waits for that answer (see _on_cmd); a switch of the output device
         while the music sounds starts that grace again, as the stream moves to the new device. An unreadable answer
@@ -754,7 +739,7 @@ class Owner:
     def _send_device(self, new, reading, now):
         if new != self._device_id:
             # Where the page's audio plays was asked of the old device: the next pump asks again before its tick, so
-            # no return step lowers the new device while the music stays on the old one (R4). The browser's stream
+            # no tap raises the new device while the music stays on the old one (R5). The browser's stream
             # moves to the new default output, and its session there may not be active at once: the routed grace
             # starts again, as at the start of the music, so a tap waits for the answer rather than lose its Windows
             # part.
@@ -765,9 +750,11 @@ class Owner:
         if new is None:
             self._input('device', now, None, None, None, False, 0.0)
         elif reading is not None:
-            self._input('device', now, new, reading[0], reading[1], reading[2], self.endpoint.inc_db)
+            self._input('device', now, new, reading[0], reading[1], reading[2], self.endpoint.inc_db,
+                        top_db=self.endpoint.top_db)
         else:
-            self._input('device', now, new, None, None, False, self.endpoint.inc_db)
+            self._input('device', now, new, None, None, False, self.endpoint.inc_db,
+                        top_db=self.endpoint.top_db)
 
     def _read(self, now, why):
         """One read() into flow.reading(); the volume events since the last read are answered by it."""
@@ -936,7 +923,7 @@ class Owner:
             'windowsPct': state['windowsPct'] if system else None,
             'muted': state['muted'], 'deviceId': state['deviceId'] if system else None,
             'sounding': state['sounding'], 'audible': state['audible'], 'routed': state['routed'],
-            'gesture': state['gesture'], 'pending': state['pending'], 'system': system,
+            'gesture': state['gesture'], 'system': system,
         }
         with self._cond:
             self._token_n += 1
@@ -1103,17 +1090,11 @@ class Owner:
           state), except a page from before the owner (see _older_code). A level follow() itself settles is kept by
           the flow (R3), from these levels as the store's view.
         - The gain the flow last published, while Windows is known. The new generation plays the gain the old one
-          played, which lags the published one by the page's latency: a return step's make-up, or a tap's gain,
-          published just before the swap would be lost for good, and the music would stay that much quieter. An up
-          step still waiting for the page never moved Windows, so its lowered gain goes back, as at its deadline
-          (R4)."""
+          played, which lags the published one by the page's latency: a tap's gain published just before the swap
+          would be lost for good, and the music would stay that much quieter."""
         flow = self.flow
         gain = flow.gain_db
-        if gain is not None and flow.windows_db is not None:
-            pending = flow.pending
-            if pending and pending.get('kind') == 'up' and pending.get('phase') == 'await_page':
-                gain = min(F.GAIN_CEIL_DB, gain + pending['want'])
-        else:
+        if flow.windows_db is None:
             gain = None
         return {'kind': kind, 'pid': pid, 'at': now, 'levels': dict(flow.levels), 'raise_times': list(flow.raise_times),
                 'last_drain_at': flow.last_drain_at, 'gain': gain, 'windows_db': flow.windows_db,
@@ -1362,7 +1343,7 @@ class Owner:
     def _digest(self):
         state = self.flow.state()
         return {k: _round(state[k]) for k in ('lead', 'gainDb', 'levelDb', 'windowsDb', 'windowsPct', 'sounding',
-                                              'audible', 'routed', 'gesture', 'pending')}
+                                              'audible', 'routed', 'gesture')}
 
     def _log(self, kind, **fields):
         line = {'t': self._wall(), 'm': self._clock(), 'kind': kind}
@@ -1414,7 +1395,7 @@ def _jsonable(value):
 
 
 def _summary(action):
-    """One action in a few characters: set:step_up -10.3->-9.8, publish, like:key 2.1dB, log:drain."""
+    """One action in a few characters: set:tap -10.3->-9.8, publish, like:key 2.1dB, log:drain."""
     if isinstance(action, F.SetWindows):
         return f'set:{action.kind} {action.basis_db:.3f}->{action.target_db:.3f}'
     if isinstance(action, F.SetWindowsPct):

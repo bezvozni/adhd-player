@@ -68,6 +68,11 @@ namespace AdhdPlayer
                 showSignal.Set();   // a second launch only brings the running window forward
                 return 0;
             }
+            // A new exe downloaded quietly while the player ran and not swapped in at the last quit (a shutdown) takes this
+            // exe's place now, before anything opens (#485): the new one starts and waits for this one to exit.
+            SelfUpdate.Forward = SelfUpdate.Quoted(args);
+            if (!Has(args, "--extract-only") && !Has(args, "--prepare") && !Has(args, "--no-window") && SelfUpdate.SwapStaged(true))
+                return 0;
             try
             {
                 Unpack.IfNeeded(Path.Combine(Home, "player"));
@@ -348,6 +353,7 @@ namespace AdhdPlayer
         readonly Control invoker = new Control();
         FramedWindow window;
         WebView2 page;
+        VolumeStrip volume;
         bool quitting;
 
         public Shell(bool background)
@@ -436,10 +442,10 @@ namespace AdhdPlayer
             }
             menu.Items.Add(new ToolStripSeparator());
 
-            var updates = new ToolStripMenuItem(Updates.Feed.Number("behind") > 0 || SelfUpdate.Available ? "Обновления · есть новое" : "Обновления");
+            var updates = new ToolStripMenuItem("Обновления");   // updates install themselves: no "есть новое" (#486)
             var sub = updates.DropDown as ToolStripDropDownMenu;
             if (sub != null) { sub.ShowCheckMargin = true; sub.ShowImageMargin = false; }
-            Updates.Fill(updates.DropDownItems, null);
+            Updates.Fill(updates.DropDownItems);
             menu.Items.Add(updates);
 
             var autostart = new ToolStripMenuItem("Запускать вместе с Windows");
@@ -478,8 +484,14 @@ namespace AdhdPlayer
             if (Accounts.Text("youtube") == "False") text += "\nYouTube Music: нужен вход";
             if (Accounts.Text("ffmpeg") == "question" || Accounts.Text("ffmpeg") == "missing") text += "\nffmpeg: нужен ответ";
             if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
-            else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || SelfUpdate.Available)) text += "\nЕсть обновление";
-            // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
+            // Only an update the listener chose to see (#486): «Агрессивные обновления» swaps the exe while it plays.
+            if (SelfUpdate.Busy && !SelfUpdate.Quiet)
+            {
+                string got = Download.Megabytes();
+                text += got == "" ? "\nОбновляю exe…" : "\nОбновляю exe · " + got;
+            }
+            // What the player costs the computer: the worker's, this exe's and the window's processes and what they
+            // started (resource_usage.py; refreshed with the sign-ins, every 30 s).
             if (Accounts.Text("cpu") != "")
                 text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +
                     (Accounts.Text("cpu_peak") != "" ? " (пик " + Accounts.Text("cpu_peak") + "%)" : "") +
@@ -556,20 +568,26 @@ namespace AdhdPlayer
             // First launch: a narrow full-height column at the right edge, like a compact desktop music player.
             // After that the window opens where it was left.
             window.Restore(WindowFile);
+            // The volume strip at the bottom is the exe's own (#425): the page is told below not to draw its own.
+            volume = new VolumeStrip(Look.Bar, Look.Seam);
+            volume.Dock = DockStyle.Bottom;
+            window.Controls.Add(volume);
             page = new WebView2();
             page.Dock = DockStyle.Fill;
             page.DefaultBackgroundColor = Color.FromArgb(10, 10, 10);
             window.Controls.Add(page);
-            page.BringToFront();   // docked last, so it fills what the title bar leaves
+            page.BringToFront();   // docked last, so it fills what the title bar and the volume strip leave
             // Closing the window hides it: the music keeps playing. Quit is in the tray menu.
             window.FormClosing += delegate(object s, FormClosingEventArgs e)
             {
                 window.Save(WindowFile);
                 if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; window.Hide(); }
             };
-            window.Shown += delegate { OpenPage(); };
+            window.Shown += delegate { volume.Start(); OpenPage(); };
             window.CreateControl();
         }
+
+        public const string NativeVolumeScript = "window.ADHD_NATIVE_VOLUME = true;";
 
         static string WindowFile { get { return Path.Combine(Path.Combine(Program.Home, "player"), "window.txt"); } }
 
@@ -584,6 +602,9 @@ namespace AdhdPlayer
                 await page.EnsureCoreWebView2Async(env);
                 var core = page.CoreWebView2;
                 core.Settings.IsStatusBarEnabled = false;
+                // Before any page script runs: this exe draws the volume strip itself, so the page keeps its own hidden
+                // (player.html renderVolume, #425). An older exe does not say it, and its page draws the strip as before.
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeVolumeScript);
                 // The bar shows the page's title: the track that plays.
                 core.DocumentTitleChanged += delegate
                 {
@@ -680,6 +701,9 @@ namespace AdhdPlayer
                 SelfUpdate.Cancel();
                 for (int waited = 0; waited < 30 && SelfUpdate.Busy; waited++) Thread.Sleep(100);
             }
+            // A new exe downloaded quietly takes this one's place now, so the next start is the new one (#485). After a
+            // swap by the menu or by aggressive updates (which quits through here) there is nothing left to swap.
+            SelfUpdate.SwapStaged(false);
             tray.Visible = false;
             if (window != null) window.Close();
             Context.ExitThread();

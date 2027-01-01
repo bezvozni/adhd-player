@@ -58,6 +58,37 @@ class BadRequestTests(ServerCase):
                 self.assertIn("error", answer)
         self.route.assert_not_called()
 
+    def test_a_huge_content_length_gets_413_without_reading_the_body(self):
+        # No body is sent: a server that tried to read n bytes would wait for them (or fail to allocate) instead (#248).
+        for length in (str(server.MAX_POST_BYTES + 1), str(10 ** 12)):
+            with self.subTest(length=length):
+                status, answer = self.send("POST", "/api/cmd", length=length)
+                self.assertEqual(status, 413)
+                self.assertIn("error", answer)
+        self.route.assert_not_called()
+        body = b'{"cmd":"next","pad":"' + b"x" * (server.MAX_POST_BYTES - 30) + b'"}'
+        self.assertLessEqual(len(body), server.MAX_POST_BYTES)
+        self.assertEqual(self.send("POST", "/api/cmd", body), (200, {"ok": True}))
+
+    def test_an_event_without_a_kind_gets_400_and_writes_nothing(self):
+        # player.on_event would fail half way on kind.startswith or write a junk row into plays (issue #248).
+        with patch.object(server.player, "on_event") as record, patch.object(server, "page_bus") as bus:
+            for name, body in {"no kind": {"videoId": "trackid0001", "pid": "p1"}, "empty": {"kind": ""},
+                               "blank": {"kind": "  "}, "null": {"kind": None}, "number": {"kind": 7},
+                               "list": {"kind": ["start"]}, "object": {"kind": {"start": 1}}}.items():
+                with self.subTest(body=name):
+                    status, answer = self.send("POST", "/api/event", json.dumps(body).encode())
+                    self.assertEqual(status, 400)
+                    self.assertIn("error", answer)
+            record.assert_not_called()
+            self.assertEqual(bus.mock_calls, [])
+            # Every kind the page sends still reaches the player (player.html: ev(...) and eventData(...)).
+            kinds = ["start", "end", "early", "alt_x", "like", "stalled", "unplayable:150"]
+            for kind in kinds:
+                event = {"pid": "p1", "queue_id": 3, "videoId": "trackid0001", "kind": kind, "pos": 1.5, "dur": 200}
+                self.assertEqual(self.send("POST", "/api/event", json.dumps(event).encode()), (200, {"ok": True}))
+            self.assertEqual([c.args[0]["kind"] for c in record.call_args_list], kinds)
+
     def test_a_json_object_or_an_empty_body_still_reaches_the_route(self):
         self.assertEqual(self.send("POST", "/api/cmd", b'{"cmd":"next"}'), (200, {"ok": True}))
         self.assertEqual(self.send("POST", "/api/cmd", b""), (200, {"ok": True}))
@@ -75,6 +106,17 @@ class BadRequestTests(ServerCase):
             pick.assert_not_called()
             self.assertEqual(self.send("GET", "/api/next?n=2"), (200, []))
             self.assertEqual(pick.call_args.args, (2,))
+            self.assertEqual(pick.call_args.kwargs['recent'], [])
+
+    def test_next_passes_the_tracks_the_page_played_last(self):
+        # The page's own ids, comma separated; empty parts and overlong ones are left out, and at most 50 pass (#392).
+        with patch.object(server.player, "next_tracks", return_value=[]) as pick, \
+                patch.object(server.player, "first_pick_answered"):
+            long = "x" * 129
+            self.send("GET", "/api/next?view=1&explore=1&v=c&recent=a,,b," + long + ",sc%3A1")
+            self.assertEqual(pick.call_args.kwargs['recent'], ["a", "b", "sc:1"])
+            self.send("GET", "/api/next?recent=" + ",".join(str(i) for i in range(80)))
+            self.assertEqual(len(pick.call_args.kwargs['recent']), 50)
 
 
 class VolumeCommandRequests(ServerCase):

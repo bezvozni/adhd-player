@@ -17,12 +17,13 @@ import subprocess
 import threading
 import time
 
+import player_paths
 import desktop
 import ffmpeg_tool
 
 # music.py imports this module at load time, so it must not import music back here (when music.py runs as the
 # script, that would load a second copy of it); paths come from this file's folder, the log from music at call time.
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = player_paths.HERE
 PANNS_CKPT = os.path.join(HERE, "models", "Cnn14_mAP=0.431.pth")  # zenodo.org/record/3987831 (authors' release)
 RATE = 32000                 # what PANNs expects
 WINDOW_S = 5

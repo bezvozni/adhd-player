@@ -4,8 +4,8 @@
 Two ways in, for two kinds of caller:
 
 - The old functions (system_volume, set_system_volume, system_volume_db, set_system_volume_db, wait_volume_event)
-  work from any thread and any process: the player keys (desktop/windows/hotkeys/keys.py), the worker's HTTP
-  threads and the live tests (tests/exe). Each returns a value or None and never raises. Their sets carry no event
+  work from any thread and any process: the player keys older than #443 (desktop/windows/hotkeys/keys.py; the keys
+  set no volume since), the worker's HTTP threads and the live tests (tests/exe). Each returns a value or None and never raises. Their sets carry no event
   context (NULL), so Windows' change events report them as somebody else's change.
 - `Endpoint` (#284, step 3 of the volume module #280) is for the one thread that will own the Windows volume. It
   opens the default output device once, tells its own changes from everybody else's by a per-set event id, never
@@ -279,8 +279,8 @@ class Endpoint:
 
     The device rule. After every reacquire(), for any reason, the owner compares device_id() with the id it had
     just before that call (a failure does not change device_id(); only reacquire() and close() do). If they differ,
-    it sends flow.device(device_id(), db, pct, muted, inc_db, now) with reacquire()'s reading, or with None, None,
-    False when there is none, and never flow.reading(). The "device" event for that switch may never come: a
+    it sends flow.device(device_id(), db, pct, muted, inc_db, now, top_db=top_db) with reacquire()'s reading, or
+    with None, None, False when there is none, and never flow.reading(). The "device" event for that switch may never come: a
     reacquire after a failure makes a new device enumerator, and Windows can still deliver the switch to the old
     one, whose callback then puts nothing on the queue. If the ids are the same, the reading goes to
     flow.reading(db, pct, muted, now) like any reading, as None, None, False when there is none.
@@ -425,6 +425,11 @@ class Endpoint:
         return self.range_db[2] if self.range_db and self.range_db[2] > 0 else 0.0
 
     @property
+    def top_db(self):
+        """The device's 100% in dB (the top of GetVolumeRange), None when unknown."""
+        return self.range_db[1] if self.range_db else None
+
+    @property
     def hardware_volume(self):
         """Whether the device sets its volume in hardware (in steps of the increment)."""
         return bool(self.hardware is not None and self.hardware & HARDWARE_VOLUME)
@@ -544,12 +549,10 @@ class Endpoint:
                flow.reading(None, None, False, now) when reacquire() gave no reading.
             Either call ends the set's wait for its read-back, and so does flow.follow(). From a flow.reading()
             read-back the flow re-baselines: it never opens or extends a gesture, never likes and never changes a
-            level from it. After a raise (step_up or tap), whatever Windows went above the planned target comes off
-            the gain (down to -40 dB), so the music is never louder than planned; when Windows landed short of the
-            target or did not move, the gain is not raised to make up for it, and the music is that much quieter
-            until the next return step or tap. After a down step (step_down), the gain makes up the move, at most
-            what was asked plus one rounding allowance and never above what was heard before the step; anything
-            beyond is not booked as the listener's and only makes the music quieter.
+            level from it. After a tap's raise (the flow's only SetWindows, #442), whatever Windows went above the
+            planned target comes off the gain (down to -40 dB), so the music is never louder than planned; when
+            Windows landed short of the target or did not move, the gain is not raised to make up for it, and the
+            music is that much quieter until the next tap.
             The exception is a hold step (set_pct): its read-back is the held key's lowering, the listener's own, as
             it is for a hold step that came back 'moved'. It opens or extends the hold's gesture and settles like
             one, and the gain does not make it up, because that would undo the listener's lowering.
