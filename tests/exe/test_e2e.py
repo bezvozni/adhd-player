@@ -25,6 +25,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -424,6 +425,25 @@ class Timelines(unittest.TestCase):
         segments = e2e.heard_timeline(windows, log, linked(), T0, T0 + 30)
         self.assertAlmostEqual(segments[-1][2], -15.0 - 3 * e2e.DRAIN_STEP_DB, places=6)
         self.assertEqual(e2e.steady_problems(segments, -15.0, T0, 0.006), [])
+
+    def test_a_loud_stretch_may_drain_every_two_and_a_half_seconds(self):
+        # R2 (#583): heard 3 dB under Windows' 100% drains every 2.5 s, seven steps by 17.5 s (0.3 dB). The allowance
+        # follows the flow's curve, so it passes; with the quiet interval of 20 s it would be quieter for good.
+        windows, log = walk(0, 1.0, 0.0, 0.0, lag=0, windows=0.0, gain=-3.0)
+        log = with_drain(log, [2.5 * k for k in range(1, 8)])
+        segments = e2e.heard_timeline(windows, log, linked(), T0, T0 + 20)
+        self.assertAlmostEqual(segments[-1][2], -3.0 - 7 * e2e.DRAIN_STEP_DB, places=6)
+        self.assertEqual(e2e.drain_every_s(-3.0), 2.5)
+        self.assertEqual(e2e.steady_problems(segments, -3.0, T0, 0.006), [])
+        self.assertEqual(e2e.drain_every_s(-30.0), 20.0)
+        # An endpoint whose 100% is -6 dB drains twice as often at the same heard level; one whose 100% is higher
+        # is taken as 0 dB, which only makes the check more lenient.
+        self.assertEqual(e2e.drain_every_s(-10.0, -6.0), 2.5)
+        self.assertEqual(e2e.drain_every_s(-10.0), 5.0)
+        self.assertEqual(e2e.drain_every_s(-10.0, 6.0), 5.0)
+        with unittest.mock.patch.object(e2e, "drain_every_s", lambda heard, top=None: 20.0):
+            problems = e2e.steady_problems(segments, -3.0, T0, 0.006)
+        self.assertTrue(any(p.startswith("quieter for good") for p in problems), problems)
 
     def test_a_dip_that_lasts_is_quieter_for_good(self):
         # Windows steps down and the gain makes up only 1.5 s later, every time.

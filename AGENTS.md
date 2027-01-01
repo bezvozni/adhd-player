@@ -424,7 +424,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   `player.html` (ADR-0009). Every automatic change is inaudible, and the player is never louder than the listener's
   level (2026-12-04); the one audible effect is the skip's wind, which only lowers the track left (2027-01-01, #503,
   dev/SPEC.md 2.1). The player never moves the Windows volume by itself (2026-12-31, #442, ADR-0013): the Windows
-  volume is the listener's maximum, the gain stays at or under 0 dB, and the only Windows sets are a tap's raise that
+  volume is the listener's maximum, the gain stays at or under 0 dB (it drains unheard, faster the louder the music is
+  heard and slower the quieter, 2027-01-01, #583), and the only Windows sets are a tap's raise that
   needs Windows and, for keys older than #443, a held key's step. The worker's owner thread (`volume/owner.py`) is the
   only writer of the Windows volume: the keys only send it commands and never set Windows themselves (#443); the page
   applies the gain it publishes and reports what sounds, and `tests/volume/test_one_writer.py` fails on a second writer
@@ -458,7 +459,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and a mutation gate. Put a new
   update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change to a moment goes into both,
   and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
-  worker starts (`updater/boot.py`, #435).
+  worker starts (`updater/boot.py`, #435), and in the restart helper started with a stage
+  (`updates.py restart <pid> --stage <dir>`, `updater/helper.py`, #581: it writes the stage after the old worker exits,
+  checks the new worker's health and rolls back; nothing starts it before the switch).
 - **Moments.** `moments/` (#542). The owner wants to skim as fast as they like and recognize each track in a glance
   (2027-01-01): every recording keeps its start and its signature moments (the passages that surely identify it: a
   chorus, a hook, a riff), and the finder of those moments is a module of its own that keeps being improved.

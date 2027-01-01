@@ -48,8 +48,19 @@ STALL_LINE = ("stall_ms", "ended", "at_ms", "after_ms", "held", "up_s", "v")
 # 100; shown: whether the window was visible.
 FRAMES_CAUSES = ("skip", "end", "first", "restore", "other")
 FRAMES_LINE = ("cause", "span_ms", "frames", "late", "worst_ms", "first_ms", "press_ms", "busy_ms", "script_ms",
-               "layout_ms", "top", "size", "dpr", "shown", "up_s", "v")
+               "layout_ms", "top", "long", "loads", "size", "dpr", "shown", "up_s", "v")
 SIZE = re.compile(r"\d{1,5}x\d{1,5}")
+# #587: the change's long frames, <offset>+<ms>r<rendering ms>s<scripts>b<blocking ms>, and what it loaded, f (a frame)
+# or i (a picture) <offset>[+<ms> to its load's end, when that came inside the watch], each a comma-separated list;
+# "none" when the page looked and found nothing.
+LONG_FRAMES = re.compile(r"-?\d{1,6}\+\d{1,6}r-?\d{1,6}s\d{1,4}b\d{1,6}(,-?\d{1,6}\+\d{1,6}r-?\d{1,6}s\d{1,4}b\d{1,6}){0,3}")
+LOADS = re.compile(r"[fi]-?\d{1,6}(\+\d{1,6})?(,[fi]-?\d{1,6}(\+\d{1,6})?){0,7}")
+
+
+def _listed(value, pattern):
+    if value == "":
+        return "none"
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 # A video of the track card (issue #497): the page sends one record per /video frame it made, when the video is first
 # shown or when the frame goes before that. screen: which video; ended: 'shown', 'left' (the track, the screen or the
@@ -215,7 +226,8 @@ def frames(body, up_s=None):
     values = {key: _number(body.get(key)) for key in ("span_ms", "frames", "late", "worst_ms", "first_ms", "press_ms",
                                                       "busy_ms", "script_ms", "layout_ms", "dpr")}
     size = body.get("size")
-    values.update(cause=cause, top=_token(body.get("top"), 60),
+    values.update(cause=cause, top=_token(body.get("top"), 60), long=_listed(body.get("long"), LONG_FRAMES),
+                  loads=_listed(body.get("loads"), LOADS),
                   size=size if isinstance(size, str) and SIZE.fullmatch(size) else None, shown=_flag(body.get("shown")),
                   up_s=int(up_s) if isinstance(up_s, (int, float)) and math.isfinite(up_s) else None,
                   v=_token(body.get("v"), 40))

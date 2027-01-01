@@ -4,11 +4,11 @@
                             before anything of the player loads; while a writer is still at work (its heartbeat is
                             fresh) it waits for it. One start at a time recovers or swaps: it holds the folder
                             cache/update/recover.lock and beats the heartbeat. Every other writer of a swap (the
-                            helper of step 14, the worker after the switch) must do the same, or a second worker
-                            start would undo a swap in progress. music.py calls it first thing for `worker`
-                            and `ensure-worker` whenever a journal exists (a finished swap leaves its journal, so after
-                            the first swap that is every start). It never raises: a failure is logged and the worker
-                            starts.
+                            helper of step 14, updater/helper.py, and the worker after the switch) does the same, or
+                            a second worker start would undo a swap in progress. music.py calls it first thing for
+                            `worker` and `ensure-worker` whenever a journal exists (a finished swap leaves its journal,
+                            so after the first swap that is every start). It never raises: a failure is logged and the
+                            worker starts.
     boot(root)              the player always starts on the newest main (owner, 2026-12-31): checks GitHub with a
                             short timeout, downloads and checks anything newer than what the folder holds (a stage
                             already made while music played is used as it is) and swaps it in before the worker

@@ -212,6 +212,11 @@ class VolumeRules(unittest.TestCase):
             self.timeline.note(check, late=str(late), clock=self.ear.describe_clocks())
             raise AssertionError(f"{late}. " + self.why()) from None
 
+    def endpoint_top(self):
+        """Windows' 100% in dB, the top of the endpoint's range as the observer read it; None when it did not say."""
+        span = (getattr(self.observer, "start", None) or {}).get("range")
+        return span[1] if isinstance(span, (list, tuple)) and len(span) > 1 and span[1] is not None else None
+
     def why(self):
         """The case so far, for a failure message: the harness's readings, Windows' audio sessions, events and
         re-reads, and how well the page's clock is linked to the test's."""
@@ -439,7 +444,7 @@ class VolumeRules(unittest.TestCase):
         segments = self.ear.segments(since)
         shortest = self.shortest("steady")
         share = e2e.known_share(segments)
-        problems = e2e.steady_problems(segments, first, since, shortest)
+        problems = e2e.steady_problems(segments, first, since, shortest, self.endpoint_top())
         moves = self.observer.events(since, e2e.clock())
         self.timeline.note("steady", first=round(first, 3), changes=len(segments), known=round(share, 3),
                            problems=problems, windows_moves=len(moves), clock=self.ear.describe_clocks())
@@ -540,7 +545,7 @@ class VolumeRules(unittest.TestCase):
         now = self.level()
         self.assertAlmostEqual(now, raised, delta=0.15, msg="after the page swap the raise by hand is not the "
                                "listener's level. " + self.why())
-        drain = e2e.DRAIN_STEP_DB * (1 + math.ceil((e2e.clock() - begin) / e2e.DRAIN_EVERY_S))
+        drain = e2e.DRAIN_STEP_DB * (1 + math.ceil((e2e.clock() - begin) / e2e.drain_every_s(raised, self.endpoint_top())))
         floor = raised - 0.1 - drain
         dips = e2e.runs(self.ear.segments(since), lambda a, b, value: floor - value, self.shortest("page swap"))
         most = max([m for _, _, m in dips] or [0]) + 0.1 + drain

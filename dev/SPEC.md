@@ -266,14 +266,17 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   came first), `frames` drawn and the `late` ones (over 25 ms after the one before), the `worst_ms` gap, `first_ms` to
   the first frame after the change and `press_ms` from the skip key's press to it, the main thread's time in Long
   Animation Frames (frames over 50 ms, `busy_ms`) with its `script_ms` (scripts of 5 ms or more) and `layout_ms`
-  (rendering: rAF callbacks, style, layout and paint) and the longest script (`top`), the window's `size` in CSS
+  (rendering: rAF callbacks, style, layout and paint) and the longest script (`top`); each of those frames of 50 ms
+  or more (`long`, up to four, `<ms after the change>+<ms>r<rendering ms>s<scripts>b<blocking ms>`) and the frames
+  (`f`) and pictures (`i`) put into the page or loaded outside it (`loads`, up to eight, `<kind><ms after the
+  change>`, then `+<ms>` until its load ended when that came inside the 2 s; #587, `none` when there were none); the window's `size` in CSS
   pixels, its pixel density `dpr` (x100) and whether it was `shown`. Only a change of the track on show counts: a page
   swapped in place, or an undo of a skip that never reached the screen, sends none. These are main-thread frames:
   animations the compositor runs alone (the page flip, the queue's slide) can drop frames they do not see. The CI
   checks measure the test browser; these lines are the owner's window: `grep -h 'player: frames ' worker.log*`.
 
   ```
-  player: frames cause= span_ms= frames= late= worst_ms= first_ms= press_ms= busy_ms= script_ms= layout_ms= top= size= dpr= shown= up_s= v=
+  player: frames cause= span_ms= frames= late= worst_ms= first_ms= press_ms= busy_ms= script_ms= layout_ms= top= long= loads= size= dpr= shown= up_s= v=
   ```
 - When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
   available: "Playing from your library · New tracks are downloading". The page never switches to an
@@ -488,6 +491,17 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
+- Only measured tracks are offered (#567, the owner, 2027-01-01): an exploration answer's options, kept tracks
+  included, leave out every track whose whole-track sound (`audio_features` CLAP vector) the picks do not know yet, so
+  the sound-based picks (#507, #528, #570) work on every option. Nothing is deleted: a track is offered once the
+  backfill has measured it. While fewer measured new options are playable than one answer's reserve and its
+  `SPARE_OPTIONS`, every track is offered as before, and a broken sound record changes nothing (`_measured_only`,
+  `MEASURED_ONLY`; `test_measured_only.py`). Only new options count: the backfill measures played tracks first, and
+  measured kept tracks alone would leave an answer of replays. The Drive asks stay as they were (measured recordings
+  first, `_sound_first`). While the rule applies, the backfill's "last options first" list holds measured tracks
+  only, so it measures in its base order. Right after a worker start the vectors are still
+  being read into memory, so the first answers may offer every track. Known songs count as measured tracks like any
+  other; they still go after the others (#447).
 - Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again
   (`_blocked`), yet a repeat of a kept track was kept 66% of the time against 44% for a first play. So a third of an
   exploration answer's options, rounded up (`FAVOURITE_SHARE`: 2 of the usual 4), are tracks the listener held through
@@ -535,7 +549,9 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   before, and the options and their order are the same as without spares (`test_next_availability.py`,
   `test_player.cjs` `testSkipBurstTakesASpare`, the playback guard's burst of four presses). A first ask answered from
   `cache/last-options.json` carries the spares kept with it, checked as its options are (#578): a window opened twice in
-  a row had used up the options left, and its first skip waited 24 s for a selection. The owner's rule (2026-12-31): a skip may wait for the connection, and
+  a row had used up the options left, and its first skip waited 24 s for a selection. When fewer than 4 playable tracks
+  are left of it, tracks the listener kept fill it up to 6 (`player._kept_fill`, #580), read without the worker's lock
+  and checked the same way; the real selection runs on the page's next ask. The owner's rule (2026-12-31): a skip may wait for the connection, and
   for nothing else. The spares are there so that a listener who skips past every option of the last answer waits for
   the download of the next track on show, not for the worker's choice; only when the kept spares run out too does a
   skip wait for the worker. Spares are a pool, not a promise: only the track on show as next is sure to play (H1).
@@ -949,7 +965,7 @@ publishes the gain, which the page it leads plays.
 
 | Rule | Behaviour | Constants |
 |------|-----------|-----------|
-| V1 Drain | The gain falls by 0.04 dB (×0.995) per step, only while the music is audible. A step every 10 s, plus 10 s for each raise in the last 10 min, at most every 2 min (R2). | `DRAIN_DB`, `DRAIN_MIN_MS`, `DRAIN_MAX_MS`, `RAISE_WINDOW_MS` |
+| V1 Drain | The gain falls by 0.04 dB (×0.995) per step, only while the music is audible. How often follows how loud the music is heard (the owner 2027-01-01, #583: a loud volume comes down fast, the quieter the slower): a step every 10 s at 16 dB under Windows' 100% with the gain at 0 dB, twice as often for every 6 dB louder and half as often for every 6 dB quieter, between every 2.5 s (about 1 dB a minute) and every 20 s; every 10 s while the Windows volume is unknown. Each raise in the last 10 min adds that interval again, at most every 2 min (R2). | `DRAIN_DB`, `DRAIN_MIN_MS`, `DRAIN_MAX_MS`, `DRAIN_REF_BELOW_DB`, `DRAIN_HALVES_DB`, `DRAIN_FAST_MS`, `DRAIN_SLOW_MS`, `RAISE_WINDOW_MS` |
 | V2 Listener's level | A hand change of Windows settles 4 s after its last change, and counts only if the music sounded during it. A net raise of ≥ 0.5 dB is a like and makes the level the higher of the old level and what is heard (a raise never lowers it); a net lowering of ≥ 0.05 dB sets the level to what is heard. A change in silence only moves Windows: the gain comes down by it before the music sounds again, so it never comes back louder. One level per output device (R3, R7, R9). | `SETTLE_MS`, `RAISE_DB`, `LOWER_DB` |
 | V3 No automatic Windows move | The player never moves the Windows volume by itself (the owner 2026-12-31, #442, ADR-0013): the Windows volume is the listener's maximum, and the gain stays at or under 0 dB. The only Windows sets are a tap's raise that needs Windows (V4) and, from keys older than #443 only, a held key's step (V5). Until #442 Windows returned to 50 % by 0.5 dB steps every 2 s, each made up by the gain (R4). | `tests/volume/test_flow_invariants.py` (R4) |
 | V4 Volume key | The level is the most the listener wants to hear (the owner 2026-12-31, #354). Under it each tap adds a third of what is left up to it: `heard' = heard + (level − heard)/3` in linear terms, never past it, and all the way when that third is under 1 dB (`TAP_MIN_DB`), too little to hear. Within 1 dB of the level counts as at it. With a sound card whose steps are coarse, a tap under the level takes the fewest whole steps that make 1 dB if they still end at or under the level, and otherwise counts as at the level. At the level a tap raises the level itself the same way toward the system's top, Windows 100% at full gain, and what it made heard is the new level: the gain's part at once, the Windows part once its set landed. The gain rises first; Windows takes only what the gain cannot. A tap is a like of what really rose (the gain's part and the Windows part as far as its set landed). While nothing sounds it does nothing. With nothing to raise (the gain at 0 dB and Windows at 100% or out of reach), or when its Windows set did not land (or was never seen to land) and nothing else rose, it answers `no_room` and records no like; a set nobody saw land may still have raised Windows by about the part asked, or by up to one rounding of the sound card more, and none of it is liked; under the level whatever that puts over the level comes off at the next known reading (R7), and at the level that reading raises the level by what rose. While the music sounds but the owner cannot read the Windows volume (a failed read not read again yet, an earlier set nobody saw land, no Endpoint), it raises nothing and answers `windows_unknown`, never `silent`, unless Windows was last known muted: a failed read keeps the last mute state known, so a tap while muted or paused answers `silent`, also after an unmute whose read failed, until a reading comes. The owner answers a tap once its set's result is in (R5). | `AT_LEVEL_DB`, `TAP_MIN_DB`, `Flow.key_up`, `Flow.tap_said` |
