@@ -2463,6 +2463,9 @@ async function testColoredTrackList(){
   assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlists',title:'Imported playlist'}]})"),'Spotify · Плейлист · Imported playlist');
   assert.equal(all.run("provenanceText({platform:'spotify',sources:[{platform:'spotify',kind:'playlist',title:'Spotify: плейлист Моя музыка'}]})"),'Spotify · Плейлист · Моя музыка');
   assert(all.run("provenanceText({platform:'soundcloud',sources:[{platform:'soundcloud',kind:'historical',title:'Actual legacy'}]})").includes('Другой источник · старая запись'));
+  // #555: the components use short forms of the panel's signal names, on the card and the track line.
+  assert.equal(all.run("componentText({bet_components:{experience:.2,game:.1,similarity:0,account:-.4}})"),
+    'Опыт 60 · Сессия 55 · Похожие 50 · Библиотека 30');
   // #555: a source title loses its platform, and its kind word only where the label names the same kind.
   for(const [source,label] of [
     [{platform:'youtube',kind:'radio',title:'YouTube Music: радио Bonobo'},'YouTube Music · Рекомендации · Радио · Bonobo'],
