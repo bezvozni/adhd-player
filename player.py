@@ -440,6 +440,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=origins.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
+    near = _sound_near(con, chosen + spares, current)
     by_id = {t['videoId']: t for t in chosen + spares}
     with music._lock:
         artwork = catalog.artwork_urls(con, by_id)
@@ -448,8 +449,25 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                      distances={} if spare else distances[t['videoId']], sources=source_graph.sources_for(con, t['videoId']),
                      start_fraction=_start_fraction(t, plan['rapid_skipping']),
                      excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
+                     **({'sound_near': near[t['videoId']]} if t['videoId'] in near else {}),
                      **({'spare': True} if spare else {}))
                 for spare, group in ((False, chosen), (True, spares)) for t in group]
+
+
+def _sound_near(con, options, current):
+    """{videoId: {other: likeness}} of the options against the session's latest plays, the current track and each
+    other (retention.sound_near, #507). Vectors come from memory (retention.sound_known: no read of audio_features
+    here); a broken sound record gives none, and the page then chooses as before."""
+    try:
+        ids = [t['videoId'] for t in options]
+        with music._lock:
+            session = [vid for vid, _ in retention.session_plays(con)]
+            against = list(dict.fromkeys([*session, *([current] if current else []), *ids]))
+            vectors, reference = retention.sound_known(con, against)
+        return retention.sound_near(vectors, ids, against, reference)
+    except Exception as e:
+        retention._log_once('sound-near', f"selection: sound likeness unreadable, the page chooses without it ({type(e).__name__})")
+        return {}
 
 
 def _eligible_committed(con, committed, current, unavailable):
