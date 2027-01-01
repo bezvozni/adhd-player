@@ -3566,6 +3566,26 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   order2.run(`command({cmd:'altx',at:${order2.at()},got:${order2.at()}})`);
   assert.equal(order2.cur(),'c','A tap right after a late hold is a skip of its own, never an undo');
 
+  // A step that throws still leaves the skim its end, and with it page swaps (#544).
+  const thrown=await harness();
+  thrown.run(`command({cmd:'skimstart',at:${thrown.at()-600},got:${thrown.at()}})`);
+  thrown.run("var realAltx=altx; altx=()=>{ throw new Error('step failed') }");
+  try{ thrown.tick(1700) }catch(e){ assert.equal(e.message,'step failed') }
+  thrown.run('altx=realAltx');
+  thrown.tick(31000);
+  assert.ok(!thrown.run('skim'),'A skim whose step threw ends by itself');
+
+  // Another window starts playing: a skim here ends and this window gives way.
+  const yielded=await harness();
+  yielded.run(`command({cmd:'skimstart',at:${yielded.at()-600},got:${yielded.at()}})`);
+  yielded.tick(300);
+  yielded.run("api=async url=>url==='/api/alive'?{active:'another-page'}:[]");
+  const gave=await yielded.run('yieldIfAnotherPlays()');
+  assert.equal(gave,true,'This window gives way');
+  assert.ok(!yielded.run('skim'),'...and its skim ends');
+  yielded.tick(5000);
+  assert.ok(yielded.run('X.audio.paused'),'Nothing steps on in the window that gave way');
+
   const paused=await harness();
   paused.run('emergencyPause()');
   paused.run(`command({cmd:'skimstart',at:${paused.at()},got:${paused.at()}})`);

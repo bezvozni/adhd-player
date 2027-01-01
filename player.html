@@ -2012,7 +2012,8 @@ function altx(c={}){
   notice('');
   const snapshot={cur,q:[...q],picked:new Set(picked),backend:X,audio:X?.audio,audibleTime,
     pos:X?.pos()||0,dur:X?.dur()||0,dwell,maxPos,lastPos,halfskip,started,started_,why:W,previewNext};
-  altxGesture={snapshot,oldEvent,mood,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null};
+  altxGesture={snapshot,oldEvent,mood,previewStart:null,previewTrack:null,timer:null,at:Number.isFinite(c.at)?c.at:null,
+    skim:!!c.skimStep};   // a skim's step (#544), also one kept for a track that had not sounded (laterSkips)
   altxGesture.timer=setTimeout(commitAltx,ALTX_AGAIN_MS);
   keyRecord(c,'skip');
   beginAltxTransition();
@@ -2062,8 +2063,7 @@ function skimStep(own=false){
   commitAltx();   // a tap still open is a skip of its own, never undone by a step that follows it
   const now=Date.now();
   altx({cmd:'skimstep',at:now,got:now,skimStep:true});
-  const g=altxGesture, mine=g&&g.at===now;
-  if(mine) g.skim=true;   // a skim's step, never a tap, also when the hold was over before it began
+  const g=altxGesture, mine=g&&g.at===now;   // altx marks it a skim's step: never a tap
   if(!skim){ if(mine) g.own=true; return }
   skim.stepAt=performance.now();
   if(mine){ clearTimeout(g.timer); g.own=own; g.since=performance.now(); g.timer=setTimeout(()=>skimKeep(g),SKIM_UNDO_MS) }
