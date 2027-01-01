@@ -199,7 +199,8 @@ async function run(media, seed) {
       // The worker's late copy of a press the exe's window already handed over (#540) is no press of its own.
       if (c?.cmd === 'altx' && Number.isFinite(c.at) && KEY_TWINS.has(c.cmd + ':' + c.at)) return real.apply(this, arguments);
       if (c?.cmd === 'altx') window.__guard.push({ k: 'press', t: performance.now() });
-      if (c?.cmd === 'altx' || c?.cmd === 'next') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
+      // A hold's skimstart skips too (#544): its own skip, or, while a track waits to sound, that track.
+      if (c?.cmd === 'altx' || c?.cmd === 'next' || c?.cmd === 'skimstart') window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1 });
       window.__inCommand = true;
       try { return real.apply(this, arguments) } finally { window.__inCommand = false }
     };

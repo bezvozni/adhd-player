@@ -1082,6 +1082,7 @@ const B={};
 let emergencyPaused=false, emergencyResume=false;
 $('startbtn').onclick=()=>resumePlayback();
 function emergencyPause(){
+  skimEnd(null);   // a pause ends a skim (#544)
   emergencyPaused=true;
   ++playVersion; stopRetry(); clearTimeout(gate); dropHandoff(); takeOverTrackWait(); closeSilence('paused');
   X?.pause();
@@ -1985,7 +1986,9 @@ function altx(c={}){
   if(altxGesture){
     const first=altxGesture.at;
     // abs: the keys send each press on its own thread, so the earlier press may reach the page second
-    const again=Number.isFinite(c.at)&&Number.isFinite(first)?Math.abs(c.at-first)<ALTX_AGAIN_MS:!Number.isFinite(c.got);
+    // A skim's step (#544) is no tap: a press near it is a skip of its own, and a step never undoes a press.
+    const again=!altxGesture.skim&&!c.skimStep&&(Number.isFinite(c.at)&&Number.isFinite(first)?
+      Math.abs(c.at-first)<ALTX_AGAIN_MS:!Number.isFinite(c.got));
     if(again){ keyRecord(c,'restore'); restoreAltx(); return }
     commitAltx();   // a later press is a skip of its own
   }
@@ -2026,12 +2029,13 @@ function altx(c={}){
    pause, keeps the old meaning: the hold pauses or resumes.
    Commands may come out of order (each press on its own thread, a busy worker). A skimstop that overtook its
    skimstart ends the hold before it began: one skip. A tap after the hold ends the skim at once. A skim ends by
-   itself after SKIM_MAX_MS, short, because each step teaches the picks a skip. A step starts only once the track
-   before it has sounded SKIM_DWELL_MS, so a track slow to sound is never passed over unheard; a hold that starts while
-   a skip still waits for its track to sound takes that skip as its own and steps only after the dwell. Each step
-   keeps its skip open for SKIM_UNDO_MS after its track sounds (at most SKIM_WAIT_MS for the sound): a release pressed
-   before the latest step, or while the listener still heard the track left, takes that step back (the listener stays
-   on the track they let go on, where it was); after that the release stays where it is. */
+   itself after SKIM_MAX_MS, short, because each step teaches the picks a skip; so does a pause or a window that gives
+   way. A step starts only once the track before it has sounded SKIM_DWELL_MS since it last began to sound, so a track
+   slow to sound is never passed over unheard; a hold that starts while a track still waits to sound takes that wait as
+   its own skip and steps only after the dwell. Each later step keeps its skip open until its track sounds, at least
+   SKIM_UNDO_MS and at most SKIM_WAIT_MS: a release pressed before that step, or while the listener still heard the
+   track left, takes it back (the listener stays on the track they let go on, where it was). The hold's first step is
+   the press's own skip, which a release never takes back. */
 const SKIM_DWELL_MS=1500, SKIM_UNDO_MS=1000, SKIM_WAIT_MS=5000, SKIM_TICK_MS=50, SKIM_MAX_MS=30000;
 const SKIM_COMMANDS=new Set(['skimstart','skimstop']);
 let skim=null;            // {at: the press, began, stepAt (performance clock), timer}
@@ -2047,17 +2051,21 @@ function skimStart(c){
   const early=skimEarlyStop; skimEarlyStop=null;
   if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); return skimStep() }
   keyRecord(c,'skim');
-  skim={at,began:performance.now(),stepAt:-Infinity,timer:null};
-  if(!handoff) skimStep();   // during a hand-off the skip that waits is the press's own (2.1)
+  skim={at,began:performance.now(),stepAt:performance.now(),timer:null};
+  // The press's own skip, unless a track still waits to sound: then that wait is the press's skip (2.1), and the
+  // skim steps on once the track has sounded the dwell.
+  if(!handoff&&started) skimStep(true);
   if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
 }
-function skimStep(){
+// own: the hold's first step, the skip the press itself makes; a release never takes it back.
+function skimStep(own=false){
+  commitAltx();   // a tap still open is a skip of its own, never undone by a step that follows it
   const now=Date.now();
   altx({cmd:'skimstep',at:now,got:now,skimStep:true});
   if(!skim) return;
   skim.stepAt=performance.now();
   const g=altxGesture;
-  if(g&&g.at===now){ clearTimeout(g.timer); g.skim=true; g.since=performance.now(); g.timer=setTimeout(()=>skimKeep(g),SKIM_UNDO_MS) }
+  if(g&&g.at===now){ clearTimeout(g.timer); g.skim=true; g.own=own; g.since=performance.now(); g.timer=setTimeout(()=>skimKeep(g),SKIM_UNDO_MS) }
 }
 // A step stays open while its track has not sounded (the listener still hears the track left), up to SKIM_WAIT_MS.
 function skimKeep(g){
@@ -2072,7 +2080,7 @@ function skimTick(){
   const now=performance.now();
   if(now-skim.began>SKIM_MAX_MS) return skimEnd(null);
   const a=X?.audio;
-  if(!handoff&&!trackWait&&!emergencyPaused&&!altxGesture&&a&&!a.paused&&begunAt>=skim.stepAt&&
+  if(!handoff&&!trackWait&&!emergencyPaused&&!altxGesture&&started&&a&&!a.paused&&begunAt>=skim.stepAt&&
     now-begunAt>=SKIM_DWELL_MS) skimStep();
   if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
 }
@@ -2088,7 +2096,7 @@ function skimEnd(at){
   clearTimeout(skim.timer); skim=null;
   const g=altxGesture;
   if(!g?.skim) return;
-  if(at!==null&&(skimLeftHeard(g)||Number.isFinite(g.at)&&g.at>at)) restoreAltx(); else commitAltx();
+  if(at!==null&&!g.own&&(skimLeftHeard(g)||Number.isFinite(g.at)&&g.at>at)) restoreAltx(); else commitAltx();
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft||handoff) return;   // no track is on show, or it is the one just skipped (#100): nothing starts
@@ -2129,6 +2137,7 @@ async function yieldIfAnotherPlays(){
   const {active}=await api('/api/alive');
   if(!LIVE.alive()) return;
   if(!active||active===PID||generation!==B.local.generation||version!==playVersion||(!wasPlaying&&started)) return;
+  skimEnd(null);   // this window gives way: its skim ends, and the release may go to the other page (#544)
   ++playVersion; stopRetry(); clearTimeout(gate); dropHandoff(); takeOverTrackWait(); closeSilence('yielded');
   X?.pause();
   $('startbtn').hidden=!X?.audio;

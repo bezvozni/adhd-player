@@ -3487,16 +3487,18 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   // A step whose track is slow to sound (#100: the track left plays on meanwhile) waits, and a release in that time
   // stays on the track the listener still hears.
   const slow=await harness();
-  slow.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' yet
   slow.run(`command({cmd:'skimstart',at:${slow.at()-600},got:${slow.at()}})`);
-  assert.ok(slow.run('!!handoff'),'The step waits for its track to sound, the track left still heard');
+  assert.equal(slow.cur(),'b');
+  slow.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' yet
+  slow.tick(1600);
+  assert.equal(slow.run('handoff?.track.videoId'),'b','The step to c waits for c to sound, b still heard');
   slow.tick(4000);
-  assert.equal(slow.run('handoff.track.videoId'),'a','No step while the track on show has not sounded');
+  assert.equal(slow.run('handoff?.track.videoId'),'b','No further step while the track on show has not sounded');
   slow.run(`command({cmd:'skimstop',at:${slow.at()-30},got:${slow.at()}})`);
-  assert.equal(slow.cur(),'a','A release while the track left is heard stays on it');
+  assert.equal(slow.cur(),'b','A release while the track left is heard stays on it');
   assert.ok(!slow.run('handoff'));
-  slow.tick(3000);
-  assert.equal(slow.events().filter(e=>e.kind==='early').length,0,'...and sends no skip');
+  slow.tick(3000); await settle();
+  assert.deepEqual(slow.events().filter(e=>e.kind==='early').map(e=>e.videoId),['a'],'...and the step to c sends no skip');
 
   // A hold that begins while a skip waits for its track: that skip is the press's own, and the skim steps on only
   // once the track has sounded the dwell.
@@ -3528,6 +3530,33 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   lost.tick(1000); await settle();
   assert.deepEqual(lost.events().filter(e=>e.kind==='early').map(e=>e.videoId),['a','b'],'a and b each left once');
   assert.deepEqual(lost.keys().map(k=>k.did),['skim','skim']);
+
+  // A short hold whose skimstart reached the page after the release (a busy worker): the press's own skip stays.
+  const lateStart=await harness();
+  const l0=lateStart.at();
+  lateStart.run(`command({cmd:'skimstart',at:${l0-900},got:${l0}})`);
+  lateStart.run(`command({cmd:'skimstop',at:${l0-50},got:${l0+5}})`);
+  lateStart.tick(3000); await settle();
+  assert.equal(lateStart.cur(),'b','A hold whose release came before its first step still skips once');
+  assert.equal(lateStart.events().filter(e=>e.kind==='early').length,1);
+
+  // The track left stops while the next still waits to sound: the hold steps past no unheard track.
+  const waiting=await harness();
+  waiting.run("var realPlay=Audio.prototype.play; Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");
+  waiting.run(`command({cmd:'altx',at:${waiting.at()},got:${waiting.at()}})`); waiting.tick(300);
+  waiting.run(`command({cmd:'skimstart',at:${waiting.at()-600},got:${waiting.at()}})`);
+  waiting.run('leftStopped()');
+  waiting.tick(4000);
+  assert.equal(waiting.cur(),'b','No step past a track that has not sounded');
+  waiting.run('Audio.prototype.play=realPlay');
+
+  // A tap pressed after the release, then the hold's late start: two skips, never a skip and an undo.
+  const order=await harness();
+  const o0=order.at();
+  order.run(`command({cmd:'skimstop',at:${o0-300},got:${o0}})`);
+  order.run(`command({cmd:'altx',at:${o0-100},got:${o0}})`);
+  order.run(`command({cmd:'skimstart',at:${o0-1000},got:${o0+20}})`);
+  assert.equal(order.cur(),'c','The tap and the hold each skip once');
 
   const paused=await harness();
   paused.run('emergencyPause()');
