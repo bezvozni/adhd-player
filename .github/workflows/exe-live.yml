@@ -64,7 +64,7 @@ jobs:
         run: python desktop/windows/exe/build.py
       # A Windows runner has no sound card; this installs a virtual one, so the volume has something to move.
       - name: A sound card
-        uses: LABSN/sound-ci-helpers@v1
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1
       - name: Unpack the exe
         shell: pwsh
         run: |
