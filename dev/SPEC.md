@@ -598,7 +598,8 @@ database starts with two tracks (README "Постоянная очередь"; `
 
 - Every freshly prepared file is analysed (PANNs tags and embedding, CLAP embedding, whole and first 30 s) before
   its staging copy is removed, and so is every recording the recommendation archive stores on Drive, while its bytes
-  are in memory (#174; `test_recommendation_archive.py`). The selection reads the CLAP vectors (6). Submission never blocks and counts dropped work. Missing models disable the module
+  are in memory (#174; `test_recommendation_archive.py`), while the analysis queue is less than half full. The selection reads the
+  CLAP vectors (6). Submission never blocks and counts dropped work. Missing models disable the module
   without errors (`test_audio_features.py`). `audio_features.py backfill` processes the Drive archive and keeps
   at most workers*2 downloads ahead of the slower analysis, so its memory stays bounded.
 
@@ -643,7 +644,11 @@ database starts with two tracks (README "Постоянная очередь"; `
   again. The picks are those a whole read gives (`test_source_selection.py`).
 - **Sound of the session (#174):** on top of the sources, the whole-track CLAP vector (4.8) of each candidate is
   compared with the session's latest plays (up to 10, back to a pause of 30 min, unheard skips left out). Vectors are
-  centred on the mean of the candidates and those plays, so likeness means closer than usual. Each play pulls toward
+  centred on the archive's usual sound (the mean of about 1000 vectors read at random points of the videoId order,
+  sampled again every 30 min; none below 50), so likeness means closer than usual, also for a lone committed track.
+  The vectors are read by a background thread on its own read-only connection, never under the selection lock (a
+  keyed read took about 30 ms on the owner's 14 GB database); a pick uses what is known, the next one has the rest.
+  A database in memory is read at once. Each play pulls toward
   its sound by its score (a kept track pulls, a skipped one pushes), the newest counting most (×0.7 per older play);
   the result, at most ±0.5, is added to the source score, and `why_pick` says «звучит как дослушанное» or «звучит как
   пропущенное» from ±0.03. A track or session without measured sound, or an unreadable record, gets nothing
