@@ -534,13 +534,15 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   worker while the track left plays on (#441). While the answer has options left, the page chooses among them as
   before, and the options and their order are the same as without spares (`test_next_availability.py`,
   `test_player.cjs` `testSkipBurstTakesASpare`, the playback guard's burst of four presses). A first ask answered from
-  `cache/last-options.json` carries no spares. The owner's rule (2026-12-31): a skip may wait for the connection, and
+  `cache/last-options.json` carries the spares kept with it, checked as its options are (#578): a window opened twice
+  in a row had used up the options left, and its first skip waited 24 s for a selection. The owner's rule (2026-12-31): a skip may wait for the connection, and
   for nothing else. The spares are there so that a listener who skips past every option of the last answer waits for
   the download of the next track on show, not for the worker's choice; only when the kept spares run out too does a
   skip wait for the worker. Spares are a pool, not a promise: only the track on show as next is sure to play (H1).
 - A page's first ask (no current track) is answered from the options the worker offered last, kept in
   `cache/last-options.json` beside the database, without what was served or played since (`_blocked`), what started
-  meanwhile and what has no audio any more. Nothing of a skip burst carries over (no start part way in, the usual
+  meanwhile and what has no audio any more; its spares pass the same checks, and when no option is left one spare
+  becomes the track to start with. Nothing of a skip burst carries over (no start part way in, the usual
   reserve), options get fresh ids, and a named track whose queue entry is gone becomes an option. What the listener
   rejected since (Alt+X) or what cannot play is left out as the committed view leaves it out. In single-track mode
   nothing is committed, so the quick view had nothing to serve, and the first track after the player opened waited

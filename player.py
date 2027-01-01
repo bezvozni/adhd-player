@@ -611,7 +611,8 @@ def _options_file():
 
 
 def _remember_options(answer):
-    offered = [t for t in answer.get('tracks', []) + answer.get('exploration', []) if t.get('audio_url')]
+    offered = [t for t in answer.get('tracks', []) + answer.get('exploration', []) + answer.get('spare', [])
+               if t.get('audio_url')]
     try:
         path = _options_file()
         if not offered:   # an answer without audio leaves nothing to start from: the next first ask selects
@@ -626,19 +627,21 @@ def _remember_options(answer):
 
 
 def _remembered_options():
-    """The options offered last, without what was served or played since, what started meanwhile and what has no
-    audio any more; None when nothing is left."""
+    """The options offered last, and their spares, without what was served or played since, what started meanwhile
+    and what has no audio any more; None when nothing is left."""
     try:
         saved = json.loads(_options_file().read_text(encoding='utf-8'))
         answer = saved['answer']
         planned, options = list(answer['tracks']), list(answer['exploration'])
+        spares = list(answer.get('spare') or ())
     except (OSError, ValueError, KeyError, TypeError):
         return None
     uri = Path(music.DB).resolve().as_uri() + '?mode=ro'
     try:
         # Only the rows of the tracks offered (#428): right after a start every row fetched waited for busy threads,
         # and reading every Drive recording took 11 s.
-        ids = [t['videoId'] for t in planned + options if isinstance(t, dict) and isinstance(t.get('videoId'), str)]
+        ids = [t['videoId'] for t in planned + options + spares
+               if isinstance(t, dict) and isinstance(t.get('videoId'), str)]
         keyed = json.dumps(ids)
         with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
             con.execute('begin')
@@ -663,8 +666,8 @@ def _remembered_options():
                     return drive_audio.available(cloud[vid])
                 return not cloud_primary and vid in files and local_audio.complete_path(files[vid]) is not None
 
-            planned, options = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
-                                for part in (planned, options))
+            planned, options, spares = (_not_started([t for t in part if isinstance(t, dict) and playable(t)])
+                                        for part in (planned, options, spares))
     except (sqlite3.Error, TypeError, AttributeError, KeyError, ValueError):
         return None   # a damaged file: the selection runs, and its answer replaces the file
     # A committed track names its queue entry: one that has left the queue would drop the start, so it is offered
@@ -675,10 +678,16 @@ def _remembered_options():
     fresh = lambda t, **more: dict(t, start_fraction=0, **more)
     planned = [fresh(t) for t in planned]
     options = [fresh(t, queue_id=-(secrets.randbits(52) or 1)) for t in options]
+    # The spares come along, checked as the options are (#578): a window opened twice in a row had used up the options
+    # left, and its first skip then waited 24 s for a selection on a busy worker.
+    taken = {t['videoId'] for t in planned + options}
+    spares = [fresh(t, queue_id=-(secrets.randbits(52) or 1), spare=True) for t in spares if t['videoId'] not in taken]
     if not planned and not options:
-        return None
-    # Spares are not carried over: what played since is checked above for the options only (#441).
-    return {**answer, 'tracks': planned, 'exploration': options, 'spare': [], 'single_next': True, 'skip_burst': 0,
+        if not spares:
+            return None
+        options, spares = spares[:1], spares[1:]   # one spare becomes the track to start with
+        options[0].pop('spare', None)
+    return {**answer, 'tracks': planned, 'exploration': options, 'spare': spares, 'single_next': True, 'skip_burst': 0,
             'discovery_reserve': play_queue.DISCOVERY_RESERVE}
 
 
