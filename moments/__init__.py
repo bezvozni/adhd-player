@@ -3,8 +3,8 @@
 The owner, 2027-01-01 (#542): the listener skims as fast as they like and must recognize a track in a glance, so
 every archived recording keeps a few seconds of its start and of the passages that surely identify it (the player
 keeps them as snippets, #543). The owner wants the finder as a module of its own that keeps being improved: this
-package is that module. One call, find(), turns a recording into ranked moments; each moment says which sources put it there, so an
-improvement adds or reweighs a source, bumps VERSION, and the archive is measured again. moments/eval.py scores a
+package is that module. One call, find(), turns a recording into ranked moments; each moment says which sources put
+it there, so an improvement adds or reweighs a source, bumps VERSION, and the archive is measured again. moments/eval.py scores a
 version against evidence from outside the audio (YouTube's "most replayed" curve), so each change is measured.
 
 Sources today:

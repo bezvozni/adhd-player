@@ -119,7 +119,6 @@ class HeatmapTest(unittest.TestCase):
         self.assertAlmostEqual(found[1]['start_s'], last, delta=2.0)
         self.assertIn('heatmap', found[1]['sources'])
 
-
     def test_eval_ranks_a_moment_in_the_hot_part(self):
         curve = self.curve(200, 120)
         found = {'v': {'moments': [dict(kind='head', start_s=0.), dict(kind='moment', start_s=121.),

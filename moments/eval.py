@@ -95,7 +95,8 @@ def heat_percentiles(found, heat):
         curve = (heat.get(vid) or {}).get('heatmap')
         if not curve:
             continue
-        duration = answer.get('duration') or max((b.get('end_time') or 0) for b in curve if isinstance(b, dict))
+        duration = answer.get('duration') or max((b['end_time'] for b in curve if isinstance(b, dict) and
+                                                  isinstance(b.get('end_time'), (int, float))), default=0)
         if not duration:
             continue
         starts = np.arange(0, max(0., duration - moments.LENGTH_S), .5)
