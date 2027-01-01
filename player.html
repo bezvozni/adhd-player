@@ -1707,12 +1707,14 @@ function windStep(){
   const w=wind; if(!w) return;
   const a=w.audio;
   if(!LIVE.alive()||handoff?.audio!==a||a.paused) return unwind();
-  const now=performance.now();
-  if(w.phase==='wind'&&now-w.at>=WIND_MS){ w.phase='play'; w.at=now; windJump(a) }
-  else if(w.phase==='play'&&now-w.at>=WIND_PLAY_MS){ w.phase='wind'; w.at=now }
-  const {rate,fade}=w.phase==='wind'?windShape(now-w.at,a,nextComing(a)):{rate:1,fade:1};
-  if(!(Math.abs((a.playbackRate||1)-rate)<0.01)) a.playbackRate=rate;
-  w.fade=fade; a.volume=gainLinear()*fade;
+  try{
+    const now=performance.now();
+    if(w.phase==='wind'&&now-w.at>=WIND_MS){ w.phase='play'; w.at=now; windJump(a) }
+    else if(w.phase==='play'&&now-w.at>=WIND_PLAY_MS){ w.phase='wind'; w.at=now }
+    const {rate,fade}=w.phase==='wind'?windShape(now-w.at,a,nextComing(a)):{rate:1,fade:1};
+    if(!(Math.abs((a.playbackRate||1)-rate)<0.01)) a.playbackRate=rate;
+    w.fade=fade; a.volume=gainLinear()*fade;
+  }catch{ return unwind() }   // a wind that fails leaves the track left as it was, never wound up
   w.timer=setTimeout(windStep,WIND_STEP_MS);
 }
 // The track left is back at its own speed, pitch and gain: stopped, or back on show after an undo.

@@ -4166,8 +4166,8 @@ async function testTracksPlayFromMemory(){
   assert.ok(Math.abs(we.run('windShape(250,{duration:100,currentTime:10},0.5).rate')-2.55)<0.01,'half of it: faster');
   assert.equal(we.run('windShape(250,{duration:100,currentTime:98},1).rate'),1,'Within 3 s of its end it does not wind');
   assert.equal(we.run('nextComing(null)'),1,'A held next track has come');
-  we.run('var nearEnd={held:true,duration:100,currentTime:94}; windJump(nearEnd); var farOff={held:true,duration:100,currentTime:10}; windJump(farOff)');
-  assert.deepEqual(JSON.parse(we.run('JSON.stringify([nearEnd.currentTime,farOff.currentTime])')),[94,32.5],'A jump never lands in its last seconds');
+  we.run('var nearEnd={held:true,duration:100,currentTime:88}; windJump(nearEnd); var farOff={held:true,duration:100,currentTime:10}; windJump(farOff)');
+  assert.deepEqual(JSON.parse(we.run('JSON.stringify([nearEnd.currentTime,farOff.currentTime])')),[88,32.5],'A jump never lands in its last seconds');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
