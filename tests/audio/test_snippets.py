@@ -88,6 +88,27 @@ class StoreTest(unittest.TestCase):
         self.assertIn('concat=n=3', graph)
         self.assertIn('libopus', calls[0])
 
+    def test_a_part_cut_short_by_the_end_moves_the_next_ones_up(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            Path(cmd[-1]).write_bytes(b'webm')
+            return subprocess.CompletedProcess(cmd, 0)
+        with patch.object(snippets.subprocess, 'run', side_effect=run):
+            _, parts = snippets.cut(b'audio', [('head', 0.0), ('late', 99.0), ('after', 5.0)], 'ff', 100.0)
+        self.assertEqual([p['from_s'] for p in parts], [0.0, 3.0, 4.0])
+        graph = calls[0][calls[0].index('-filter_complex') + 1]
+        self.assertIn('duration=1.000', graph)
+        self.assertIn('afade=t=out:st=0.980', graph)
+
+    @unittest.skipUnless(has_libopus(), 'needs ffmpeg with libopus')
+    def test_preflight_passes_with_a_working_ffmpeg(self):
+        self.assertIsNone(snippets.preflight(FFMPEG))
+
+    def test_preflight_names_what_is_missing(self):
+        self.assertIn('FileNotFoundError', snippets.preflight('/no/such/ffmpeg'))
+
     @unittest.skipUnless(has_libopus(), 'needs ffmpeg with libopus')
     def test_a_real_snippet_plays_its_parts_one_after_another(self):
         x, where = moments_eval.song('ACBC', seed=1, silence_s=1.0)
@@ -131,6 +152,8 @@ class BackfillTest(unittest.TestCase):
                              'values(?,?,?,?,?,?,?)', rows)
         self.con.commit()
         self.cut = []
+        ready = patch.object(snippets, 'preflight', return_value=None)   # no ffmpeg needed: snippet() is patched
+        ready.start(); self.addCleanup(ready.stop)
 
     def snippet(self, data):
         self.cut.append(data)
@@ -187,6 +210,57 @@ class BackfillTest(unittest.TestCase):
         con = snippets.connect(self.snip_path)
         self.assertEqual(snippets.have(con, audio_features.SNIPPET_RECIPE), {'v0', 'v2', 'v3'})
         con.close()
+
+    def test_a_run_of_failed_snippets_stops_the_snippets_only_pass_and_says_why(self):
+        logged = []
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: self.data[f'v{name[0]}']), \
+                patch.object(audio_features, 'snippet', side_effect=subprocess.CalledProcessError(1, 'ffmpeg')), \
+                patch.object(audio_features, 'FAILED_IN_A_ROW', 2), \
+                patch.object(music, 'log', side_effect=lambda *a: logged.append(a)), redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0, snippets_only=True, snippets_path=self.snip_path,
+                                    wanted=lambda con: [])
+        self.assertIn(('audio features: snippet failed', 'v0', 'CalledProcessError'), logged)
+        self.assertEqual(sum(a[0] == 'audio features: snippet failed' for a in logged), 2)   # stopped after two
+
+    def test_an_ffmpeg_that_cannot_cut_stops_the_pass_before_any_download(self):
+        with patch.object(snippets, 'preflight', return_value='no libopus'), \
+                patch.object(drive_audio, 'remote_bytes', side_effect=AssertionError('no download')), \
+                patch.object(music, 'log'), redirect_stdout(io.StringIO()) as out:
+            audio_features.backfill(workers=1, processes=0, snippets_only=True, snippets_path=self.snip_path,
+                                    wanted=lambda con: [])
+        self.assertIn('no libopus', out.getvalue())
+
+    def features(self):
+        models = patch.dict(audio_features._models, {'device': 'cpu', 'processor': object(), 'panns': object()})
+        models.start(); self.addCleanup(models.stop)
+        return dict(duration_s=180., device='cpu', **{c: np.ones(4, np.float32) for c in audio_features.COLUMNS})
+
+    def test_the_features_go_on_when_snippets_keep_failing(self):
+        row = self.features()
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: self.data[f'v{name[0]}']), \
+                patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: {}), \
+                patch.object(audio_features, 'embed', return_value=row), \
+                patch.object(audio_features, 'snippet', side_effect=subprocess.CalledProcessError(1, 'ffmpeg')) as cut, \
+                patch.object(audio_features, 'FAILED_IN_A_ROW', 2), \
+                patch.object(music, 'log'), redirect_stdout(io.StringIO()) as out:
+            audio_features.backfill(workers=1, processes=0, snippets_too=True, snippets_path=self.snip_path,
+                                    wanted=lambda con: [])
+        self.assertEqual(len(audio_features.load(self.con, list(self.data))), 4)   # every recording measured
+        self.assertIn('snippets stopped', out.getvalue())
+        self.assertLess(cut.call_count, 4)   # no more cutting once stopped (downloads ahead may still carry one)
+
+    def test_a_broken_ffmpeg_leaves_the_features_backfill_without_snippets(self):
+        row = self.features()
+        with patch.object(snippets, 'preflight', return_value='no libopus'), \
+                patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: self.data[f'v{name[0]}']), \
+                patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: {}), \
+                patch.object(audio_features, 'embed', return_value=row), \
+                patch.object(audio_features, 'snippet', side_effect=self.snippet), \
+                patch.object(music, 'log'), redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0, snippets_too=True, snippets_path=self.snip_path,
+                                    wanted=lambda con: [])
+        self.assertEqual(self.cut, [])
+        self.assertEqual(len(audio_features.load(self.con, list(self.data))), 4)
 
     def test_the_features_backfill_cuts_snippets_from_the_same_download(self):
         models = patch.dict(audio_features._models, {'device': 'cpu', 'processor': object(), 'panns': object()})

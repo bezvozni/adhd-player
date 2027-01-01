@@ -295,8 +295,7 @@ def _prep_here(data, panns, snip=False):
 
 
 def _snip_one(data):
-    """A CPU process of the snippets-only pass: no models, only the snippet."""
-    lower_priority()
+    """A CPU process of the snippets-only pass (lower_priority is its initializer): no models, only the snippet."""
     return None, _snippet_or_none(data)
 
 
@@ -318,12 +317,13 @@ def snippet(data, ffmpeg=None):
 
 
 def _snippet_or_none(data):
-    """A snippet, or None when it cannot be made: a snippet is optional, the features are not."""
+    """(blob, parts); None when the recording is too short for one; {'failed': error type} when it could not be
+    made. A snippet is optional, the features are not: the caller counts failures and stops cutting after a run."""
     try:
         blob, parts = snippet(data)
         return (blob, parts) if blob else None
-    except Exception:   # ffmpeg failed or the audio is odd: no snippet for this one, the run goes on
-        return None
+    except Exception as e:   # ffmpeg failed or the audio is odd
+        return {'failed': type(e).__name__}
 
 
 def lower_priority():
@@ -472,7 +472,18 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
         print('disabled:', _state['disabled'])
         return
     panns = not snippets_only and _models['panns'] is not None
+    if snippets_only:
+        snippets_too = False   # --snippets-only is the snippets alone; --snippets with it adds nothing
+    if snippets_too or snippets_only:
+        why = snippets.preflight(ffmpeg_tool.ffmpeg())
+        if why:
+            music.log('audio features: snippets cannot be cut', why)
+            print('snippets cannot be cut:', why, flush=True)
+            if snippets_only:
+                return
+            snippets_too = False   # the features go on without them
     snip_con = snippets.connect(snippets_path) if snippets_too or snippets_only else None
+    snip_state = {'on': snippets_too, 'failed_in_a_row': 0}
     con = music.db()
     ensure(con)
     # A row stored without PANNs (--clap-only-ok) is measured again once the PANNs checkpoint is there.
@@ -495,17 +506,17 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
         for name in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
             os.environ[name] = '1'
         if snippets_only:
-            prep = ProcessPoolExecutor(processes)
+            prep = ProcessPoolExecutor(processes, initializer=lower_priority)
             run = lambda vid, data: prep.submit(_snip_one, data)
         else:
             prep = ProcessPoolExecutor(processes, initializer=_prep_init)
-            run = lambda vid, data: prep.submit(_prep_one, data, panns, snippets_too and vid not in have)
+            run = lambda vid, data: prep.submit(_prep_one, data, panns, snip_state['on'] and vid not in have)
     else:
         prep = ThreadPoolExecutor(1)
         if snippets_only:
             run = lambda vid, data: prep.submit(lambda: (None, _snippet_or_none(data)))
         else:
-            run = lambda vid, data: prep.submit(_prep_here, data, panns, snippets_too and vid not in have)
+            run = lambda vid, data: prep.submit(_prep_here, data, panns, snip_state['on'] and vid not in have)
 
     def read(r):
         """The recording's bytes: for snippets alone, the disk cache's copy when it has one (checked), else Drive."""
@@ -536,6 +547,20 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
                 if isinstance(prepared, Exception):
                     raise prepared
                 prepared, snip = prepared.result()
+                if isinstance(snip, dict):   # the snippet failed
+                    music.log('audio features: snippet failed', vid, snip['failed'])
+                    report['snippets_failed'] = report.get('snippets_failed', 0) + 1
+                    if snippets_only:
+                        raise RuntimeError(f"snippet failed: {snip['failed']}")   # counted and stopped below
+                    snip_state['failed_in_a_row'] += 1
+                    if snip_state['failed_in_a_row'] >= FAILED_IN_A_ROW and snip_state['on']:
+                        snip_state['on'] = False
+                        report['snippets_stopped'] = f"{FAILED_IN_A_ROW} failed in a row, last {snip['failed']}"
+                        music.log('audio features: snippets stopped', report['snippets_stopped'])
+                        print('snippets stopped:', report['snippets_stopped'], flush=True)
+                    snip = None
+                elif snip is not None:
+                    snip_state['failed_in_a_row'] = 0
                 if snip_con is not None and snip is not None:
                     snippets.store(snip_con, vid, SNIPPET_RECIPE, *snip)
                     report['snippets'] += 1
@@ -592,7 +617,8 @@ def main(argv=None):
     parser.add_argument('--snippets', action='store_true',
                         help='also cut each downloaded recording\'s snippet (its start and signature moments, #543)')
     parser.add_argument('--snippets-only', action='store_true',
-                        help='no models: cut the snippets of the recordings that have none (disk cache, else Drive)')
+                        help='no models: cut the snippets of the recordings that have none (disk cache, else '
+                             'Drive); --snippets adds nothing to it')
     args = parser.parse_args(argv)
     if args.command != 'backfill':
         print(__doc__)

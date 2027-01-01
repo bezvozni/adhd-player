@@ -30,35 +30,58 @@ def cut(data, parts, ffmpeg, duration_s=None):
     """(one Opus/WebM file of the parts one after another, [{kind, at_s, from_s}]); (None, []) without parts.
 
     parts: [(kind, start_s)] in the order they are to sound. A part that would start within half a second of the end
-    is left out."""
+    is left out; one cut short by the end keeps its real length, and the parts after it move up (from_s)."""
     if duration_s:
         parts = [(k, t) for k, t in parts if 0 <= t < duration_s - .5]
     if not parts:
         return None, []
-    chains, labels = [], []
-    for i, (_, t) in enumerate(parts):
-        chains.append(f'[0:a]atrim=start={t:.3f}:duration={SNIPPET_S},asetpts=PTS-STARTPTS,aresample=48000,'
-                      f'aformat=channel_layouts=stereo,afade=t=in:d={FADE_S},'
-                      f'afade=t=out:st={SNIPPET_S - FADE_S:.3f}:d={FADE_S}[p{i}]')
+    chains, labels, placed, at = [], [], [], 0.
+    for i, (kind, t) in enumerate(parts):
+        length = min(SNIPPET_S, duration_s - t) if duration_s else SNIPPET_S
+        # Timestamps from zero first: atrim counts on the stream's clock, moments on the samples.
+        chains.append(f'[0:a]asetpts=PTS-STARTPTS,atrim=start={t:.3f}:duration={length:.3f},asetpts=PTS-STARTPTS,'
+                      f'aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d={FADE_S},'
+                      f'afade=t=out:st={max(0., length - FADE_S):.3f}:d={FADE_S}[p{i}]')
         labels.append(f'[p{i}]')
+        placed.append(dict(kind=kind, at_s=round(t, 3), from_s=round(at, 3)))
+        at += length
     graph = ';'.join(chains) + f";{''.join(labels)}concat=n={len(parts)}:v=0:a=1[out]"
-    with tempfile.TemporaryDirectory() as folder:
+    # ignore_cleanup_errors: on Windows a virus scanner may still hold the output when the folder goes
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         src, out = Path(folder, 'in'), Path(folder, 'out.webm')
-        src.write_bytes(data)   # a file, not a pipe: ffmpeg reads each part's start by seeking
+        src.write_bytes(data)   # a file, not a pipe: an .m4a may keep its index at the end, which a pipe cannot reach
         subprocess.run([str(ffmpeg), '-nostdin', '-v', 'error', '-i', str(src), '-vn', '-filter_complex', graph,
                         '-map', '[out]', '-c:a', 'libopus', '-b:a', BITRATE, '-f', 'webm', str(out)],
                        capture_output=True, timeout=120, check=True,
                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         blob = out.read_bytes()
-    # A part shorter than SNIPPET_S (the recording ended) still takes its place; from_s assumes whole parts, so only
-    # the last part may be short.
-    return blob, [dict(kind=k, at_s=round(t, 3), from_s=round(i * SNIPPET_S, 3)) for i, (k, t) in enumerate(parts)]
+    return blob, placed
+
+
+def preflight(ffmpeg):
+    """None when this ffmpeg can cut snippets (libopus among them), else why not: a pass over the archive checks this
+    once, rather than downloading every recording to fail on each."""
+    import io
+    import math
+    import struct
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(i / 8))) for i in range(8000 * 4)))
+    try:
+        blob, _ = cut(buf.getvalue(), [('head', 0.0)], ffmpeg, 4.0)
+        return None if blob else 'no output'
+    except Exception as e:   # no ffmpeg, no libopus, a filter this build lacks
+        detail = getattr(e, 'stderr', b'') or b''
+        return f'{type(e).__name__}: {detail.decode("utf-8", "replace").strip()[:200]}'.strip(': ')
 
 
 def connect(path=None, readonly=False):
     if readonly:
-        con = sqlite3.connect(f'file:{Path(path or player_paths.SNIPPETS).as_posix()}?mode=ro', uri=True, timeout=5)
-        return con
+        return sqlite3.connect(Path(path or player_paths.SNIPPETS).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     con = sqlite3.connect(path or player_paths.SNIPPETS, timeout=30)
     con.execute('pragma journal_mode=wal')
     ensure(con)
