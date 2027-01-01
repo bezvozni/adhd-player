@@ -4426,8 +4426,13 @@ async function testGiveUpOnAudioThatNeverStarts(){
   assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'b','A much stronger option wins over a far weak one');
   stake.run('exploration[0].bet_score=.55; exploration[1].bet_score=.5');
   assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'c','Among close bets the farther option still wins');
-  stake.run('delete exploration[0].bet_score; exploration[1].bet_score=.5');
+  stake.run('exploration[0].bet_score=.55; delete exploration[1].bet_score');
   assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'c','An option without a bet counts as the usual one');
+  stake.run(`exploration[0].bet_score=.4; exploration[0].distances={a:.3};
+    exploration[1].bet_score=.9; exploration[1].distances={a:.2}`);
+  assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'c','A near strong option wins');
+  stake.run('exploration[1].vocal_last=true');
+  assert.equal(stake.run('previewNext=null; exploratoryChoice(cur).videoId'),'b','A song\'s high bet does not pull it ahead');
 }
 
 // #507 (the owner, 2027-01-01): each next track probes the listener. A track held longer than his usual skip pulls

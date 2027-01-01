@@ -605,7 +605,9 @@ database starts with two tracks (README "Постоянная очередь"; `
   `trust_uses_catalog_listened_fraction_and_forecast_accuracy`).
 - Trust ≤ 50: the page shows one planned next track. The next track is chosen from the ready reserve by being
   most different from the current one, with the stake weighed in (#593, 2027-01-01: `CHOICE_BET_WEIGHT`, a bet 0.1
-  higher outweighs a distance 0.2 larger; an option without a bet counts as the others' mean). Before, the stake was
+  higher balances a distance 0.2 larger, so across the live spread of bets the stake usually decides; an option
+  without a bet counts as the others' mean, and a song (`vocal_last`) as the lowest of them). The stake also weighs
+  in beside the mood when the queue is visible outside a skip burst. Before, the stake was
   ignored, and since few tracks were kept trust stayed low, so the probing happened among weak options as often as
   strong ones while the top half by bet was kept two to three times as often. No head is committed
   (`exploration_offers_ready_files_without_committing_a_head`; `test_player.cjs` "Among close bets the immediate
