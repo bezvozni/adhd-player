@@ -424,12 +424,6 @@ export function mount(host){
     if(items[0]?.phase==='current'&&(!host.cur()||items[0].key!=='q:'+String(queueKey(host.cur())))) return;
     const played=chartPosition(items[0]);
     const finished=items[0]?.phase==='current'&&played>=items[0].seconds;
-    const visible=finished?items.slice(1):items;
-    const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
-    for(const item of items) item.stake=percent?item.keep:item.bet;
-    const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-    const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;   // the tallest visible bar is the top (#483)
-    drawStakeAxis(left,right,baseline,low,high,percent);
     const current=items[0]?.phase==='current'?items[0]:null;
     // M46: zoom stretches the time axis; the far end of the queue is clipped at the left edge.
     const zoom=view.chartTimeline.zoom||1, zoomed=scale*zoom;
@@ -440,16 +434,26 @@ export function mount(host){
     // Single-next (one track waits): it takes the room the current track frees, as before.
     const waitingSeconds=items.slice(current?1:0).reduce((sum,item)=>sum+item.seconds,0);
     const queuedScale=view.chartTimeline.single&&waitingSeconds?(right-left-currentWidth)/waitingSeconds:zoomed;
+    // Where each bar lands, first with arithmetic only: the top of the chart is the tallest bar on screen, so a track
+    // off the left edge or the finished current track does not count (#483).
     let edge=right;
+    const spans=items.map(item=>{
+      const width=item.phase==='current'?currentWidth:item.seconds*queuedScale;
+      const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
+      edge=start;
+      return {visibleLeft,visibleRight,remaining:finished&&item.phase==='current'?0:Math.max(0,visibleRight-visibleLeft)};
+    });
+    const visible=items.filter((item,index)=>spans[index].remaining>0);
+    const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
+    for(const item of items) item.stake=percent?item.keep:item.bet;
+    const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
+    const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;
+    drawStakeAxis(left,right,baseline,low,high,percent);
     let lastLabel=Infinity;
-    for(const item of items){
-      const {n,seconds,stake,phase}=item;
+    items.forEach((item,index)=>{
+      const {n,seconds,stake,phase}=item, {visibleLeft,visibleRight,remaining}=spans[index], x=visibleLeft+remaining/2;
       const label=percent?(item.keep===null?'—':item.keep+'%'):item.betText;
       if(n.value.textContent!==label) n.value.textContent=label;   // this runs on every progress tick
-      const width=phase==='current'?currentWidth:seconds*queuedScale;
-      const start=edge-width, visibleLeft=Math.max(left,start), visibleRight=Math.min(right,edge);
-      const remaining=finished&&phase==='current'?0:Math.max(0,visibleRight-visibleLeft), x=visibleLeft+remaining/2;
-      edge=start;
       n.segment.setAttribute('x',Math.min(right,visibleLeft).toFixed(3));
       n.segment.setAttribute('width',remaining.toFixed(3));
       n.g.setAttribute('visibility',remaining>0?'visible':'hidden');
@@ -459,7 +463,7 @@ export function mount(host){
       const remainingFraction=phase==='current'?1-played/seconds:1;
       const detailsVisible=positionTrackInfo(item,py,visibleRight,columnWidth,baseline,remainingFraction);
       n.bar.setAttribute('height',baseline-py);
-      if(remaining<=0) continue;
+      if(remaining<=0) return;
       n.bar.setAttribute('width',columnWidth.toFixed(3));
       n.bar.setAttribute('x',(remaining/2-columnWidth).toFixed(3));
       const labelX=Math.min(right-11,Math.max(left+11,x));
@@ -470,7 +474,7 @@ export function mount(host){
       if(showLabel) lastLabel=labelX;
       const position='translate('+x.toFixed(2)+'px,'+py.toFixed(2)+'px)';
       if(n.g.style.transform!==position) n.g.style.transform=position;
-    }
+    });
   }
   function renderChart(){
     const entries=chartEntries(), root=$('bet-bars'), bands=$('bet-segments'), keep=new Set();

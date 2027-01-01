@@ -910,12 +910,13 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   never scrolled. Ctrl+wheel zooms (steps 1, 1.5, 2, 3, 4, 6, 8); a plain wheel does not change the zoom; zoom is
   unavailable with one waiting track (`test_player.cjs`; `dev/check_timeline.py`).
 - The timeline is a bar chart with a fixed pixel height: each track is a bar, and the top of the chart is always the
-  tallest visible bar, the bottom 0 (the owner, restated 2027-01-01, #483). Bar height = the chance that the listener
-  keeps the track (`keep_chance`: heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the
-  bet on the listener's latest plays (`retention.keep_fit`), because the raw bets ran about 20 points above what the
-  tracks then earned. When a visible track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the
-  whole chart falls back to the bet on the same scale; one or equal bars reach the top (`test_player.cjs`
-  `testBarsShowTheChanceToKeepATrack`, `testBetGraphRescalesOnQueueGrowth`).
+  tallest bar on screen (not a track the zoom pushed off the left edge, not the finished current track), the bottom 0
+  (the owner, restated 2027-01-01, #483). Bar height = the chance that the listener keeps the track (`keep_chance`:
+  heard through or liked; the owner, 2026-12-31, #469). The worker fits it from the bet on the listener's latest plays
+  (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned. When a visible
+  track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
+  the same scale; one or equal bars reach the top (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`,
+  `testBetGraphRescalesOnQueueGrowth`).
 - Track colours from a fixed palette of 8 muted colours, unique among visible tracks.
 
 ### 11.3 Playlist

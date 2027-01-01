@@ -2554,6 +2554,15 @@ async function testBarsShowTheChanceToKeepATrack(){
   graph.run('appendQueue([...q,{...tracks[2],bet_score:.6}]); render()');
   assert.deepEqual(labels(),['90','0']);
   assert.equal(bars.children[2].children[1].textContent,'80');
+  // Only bars on screen count: a higher chance pushed off the left edge by the zoom leaves the top to the tallest
+  // bar still shown.
+  graph.run(`cur.keep_chance=.4; q=[{...tracks[1],bet_score:.8,keep_chance:.3},{...tracks[2],bet_score:.9,keep_chance:.95}]; render()`);
+  assert.deepEqual(labels(),['95%','0']);
+  graph.run('for(let i=0;i<4;i++) zoomTimeline(1)');
+  assert.equal(bars.children[2].getAttribute('visibility'),'hidden','The zoom pushes the third track off the left edge');
+  assert.equal(bars.children[1].getAttribute('visibility'),'visible');
+  assert.deepEqual(labels(),['40%','0']);
+  assert.equal(heights()[0],baseline,'The tallest bar on screen reaches the top');
 }
 
 async function testBetGraphRescalesOnQueueGrowth(){
