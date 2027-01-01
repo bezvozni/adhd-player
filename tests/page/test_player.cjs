@@ -1670,6 +1670,21 @@ async function testSkipIsMeasuredUpToTheKeyPress(){
   page.tick(200); await page.run('eventDelivery');
   assert.equal(page.events().find(e=>e.kind==='early').press_late_ms,1200,'The worker gets the measure up to the press');
 
+  // The track stalled right after the press: nothing sounded after it, so nothing heard before it is cut.
+  const stalled=gestureHarness();
+  stalled.run('Date.now=()=>1e12+performance.now()');
+  await stalled.run('play()'); await settle();
+  stalled.tick(100); stalled.run("X.audio.currentTime=.1; X.audio.listeners.timeupdate()");
+  stalled.tick(5000); stalled.run("X.audio.currentTime=5.1; X.audio.listeners.timeupdate()");
+  stalled.tick(200); stalled.run("X.audio.currentTime=5.3; X.audio.listeners.waiting()");
+  const heard=JSON.parse(stalled.run("JSON.stringify(eventData('early',true))"));
+  stalled.tick(1000); stalled.run("altx({at:Date.now()-1200,got:Date.now()-5})");   // pressed 0.2 s before the stall
+  const kept=stalled.run('altxGesture.oldEvent');
+  assert.equal(kept.press_late_ms,1200);
+  assert(Math.abs(kept.dwell-(heard.dwell-.2))<.002,'Only the 0.2 s that sounded after the press leave: '+kept.dwell+' vs '+heard.dwell);
+  assert(Math.abs(kept.pos-5.1)<.002,'The position at the press: '+kept.pos);
+  assert(Math.abs(kept.reaction_ms-(heard.reaction_ms-200))<=2,'The reaction loses only what sounded after the press');
+
   for(const press of ['{}','{at:Date.now()-60000,got:Date.now()}','{at:Date.now()+500,got:Date.now()}']){
     const plain=gestureHarness();
     plain.run('Date.now=()=>1e12+performance.now()');

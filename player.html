@@ -1202,7 +1202,7 @@ function stallEnded(a,videoId,ended){
 // One clock per track occurrence. Count only intervals in which both clocks advance
 // during unmuted playback. A media-position jump cannot add the skipped material.
 class AudibleTime {
-  constructor(audio){ this.audio=audio; this.total=0; this.since=null; this.running=false; this.observed=false; this.covered=[] }
+  constructor(audio){ this.audio=audio; this.total=0; this.since=null; this.running=false; this.observed=false; this.covered=[]; this.spans=[] }
   resume(){
     const a=this.audio;
     if(!this.running||a.paused||a.seeking||a.muted||a.volume===0||this.since!==null) return;
@@ -1236,12 +1236,27 @@ class AudibleTime {
     if(!seeking){
       const now=performance.now(), range=this.segment(now), last=this.covered.at(-1);
       this.total=this.milliseconds(now);
+      // When each stretch was heard, on the page's clock, so a skip can leave out what sounded after its key press.
+      if(range){ this.spans.push({from:this.since,to:now,seconds:range[1]-range[0],rate:this.rate}); if(this.spans.length>20) this.spans.shift() }
       if(range){
         if(last&&range[0]>=last[0]&&range[0]<=last[1]) last[1]=Math.max(last[1],range[1]);
         else this.covered.push(range);
       }
     }
     this.since=null;
+  }
+  // What sounded after `from` (performance.now() time): {seconds} of the track and {milliseconds} of listening (#506).
+  // A stall, pause or mute after that moment sounded nothing, so it leaves nothing out.
+  heardSince(from){
+    const now=performance.now(), current=this.segment(now);
+    const spans=current?[...this.spans,{from:this.since,to:now,seconds:current[1]-current[0],rate:this.rate}]:this.spans;
+    let seconds=0, milliseconds=0;
+    for(const span of spans){
+      if(span.to<=from||span.seconds<=0) continue;
+      const part=span.seconds*Math.min(1,(span.to-Math.max(span.from,from))/Math.max(1e-9,span.to-span.from));
+      seconds+=part; milliseconds+=part*1000/span.rate;
+    }
+    return {seconds,milliseconds};
   }
   checkpoint(){
     if(this.since===null||this.audio.seeking) return;
@@ -1494,7 +1509,7 @@ function listenedSeconds(played=X?.played?.()||[]){
   return X===B.local||played.length?played.reduce((seconds,[start,end])=>seconds+Math.max(0,end-start),0):dwell;
 }
 // #506 (the owner, 2027-01-01: every millisecond matters): a skip is measured up to the key press, not up to the moment
-// its command reached the page. The last `lateMs` of listening came after the press, so they leave the played ranges,
+// its command reached the page. What sounded in the last `lateMs` came after the press, so it leaves the played ranges,
 // the heard time, the reaction and the position.
 const PRESS_LATE_MAX_MS=10000;   // a press stamp further back is a clock that moved, not a slow relay
 function pressLateMs(c){
@@ -1512,14 +1527,16 @@ function beforePress(played,lateSeconds){
   }
   return out;
 }
-function eventData(kind,manualSwitch=false,lateMs=0){ if(!cur) return null; const late=Math.max(0,lateMs)/1000;
-  const pos=Math.max(0,(X?X.pos():0)-late), dur=X?X.dur():0;
-  const played=beforePress(X?.played?.()||[],late);
+function eventData(kind,manualSwitch=false,lateMs=0){ if(!cur) return null;
+  // What sounded after the press, measured on the audio's own clock: a stall or pause after the press cuts nothing.
+  const after=lateMs>0&&audibleTime&&audibleTime.audio===X?.audio?audibleTime.heardSince(performance.now()-lateMs):{seconds:0,milliseconds:0};
+  const pos=Math.max(0,(X?X.pos():0)-after.seconds), dur=X?X.dur():0;
+  const played=beforePress(X?.played?.()||[],after.seconds);
   const reaction=manualSwitch&&X===B.local?audibleTime?.milliseconds():undefined;
-  const listened=X===B.local||played.length?listenedSeconds(played):Math.max(0,dwell-late);
-  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:late?pos:Math.max(pos,maxPos),dur,
-    reaction_ms:Number.isFinite(reaction)?Math.max(0,Math.round(reaction-lateMs)):undefined,
-    dwell:Math.round(listened*1000)/1000, halfskip, played, exploratory:cur.exploratory,
+  const reacted=Number.isFinite(reaction)?reaction-after.milliseconds:NaN;
+  return {pid:PID,queue_id:cur.queue_id,queue_size:selection?.single_next?visibleQueue().length:q.length,bet_score:Number.isFinite(cur.bet_score)?cur.bet_score:undefined,videoId:cur.videoId,title:cur.title,artists:cur.artists,kind,pos:lateMs>0?pos:Math.max(pos,maxPos),dur,
+    reaction_ms:Number.isFinite(reacted)&&(reacted>0||!lateMs)?Math.round(reacted):undefined,   // a press before any sound gives no sample
+    dwell:Math.round(listenedSeconds(played)*1000)/1000, halfskip, played, exploratory:cur.exploratory,
     ...(lateMs>0?{press_late_ms:Math.round(lateMs)}:{}),
     start_moment:cur.start_fraction>0?cur.start_moment:undefined} }
 let eventDelivery=null;
