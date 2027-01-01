@@ -495,8 +495,51 @@ class Transaction(Folder):
         world = World(self, starts=[{"answer_at": 2, "exit_at": 5, "code": 0}])
         child_ended = lambda: world.children and world.children[0].poll() == 0
         world.held = lambda: bool(child_ended()) and self.clock() - world.children[0].born >= 5 + 10
+        ping = world.ping
+        successor = {"ok": True, "root": str(self.root), "pid": 5000, "loaded_sha": SHA[:7]}
+        world.ping = lambda: successor if child_ended() and self.clock() - world.children[0].born >= 5 + 120 else ping()
         self.assertEqual(self.run_helper(world)["result"], "other")
         self.assert_new()
+
+    def test_a_successor_that_holds_the_lock_and_crashes_is_rolled_back(self):
+        # The exe's own start won the lock after the write, and the new commit crashes in it before it answers.
+        world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}, {"answer_at": 1}])
+        err = self.root / helper.WORKER_ERR
+        crashed = []
+
+        def held():
+            child = world.children[0]
+            if self.clock() - child.born < 100:
+                return child.poll() == 0
+            if not crashed:
+                crashed.append(1)
+                err.parent.mkdir(parents=True, exist_ok=True)
+                with open(err, "a", encoding="utf-8") as out:
+                    out.write("Traceback (most recent call last):\n  File \"worker.py\"\nImportError: x\n")
+            return False
+        world.held = held
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["reason"], result["started"]), ("rolled_back", "traceback", True))
+        self.assertEqual(helper.read_quarantine(self.root)["reason"], "traceback")
+        self.assert_old()
+
+    def test_a_successor_that_vanishes_without_a_trace_is_rolled_back(self):
+        # A lock that lingers after the child's own exit, then nobody: not "other".
+        world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}, {"answer_at": 1}])
+        world.held = lambda: world.children[0].poll() == 0 and self.clock() - world.children[0].born < 20
+        result = self.run_helper(world)
+        self.assertEqual((result["result"], result["reason"]), ("rolled_back", "ended"))
+        self.assertIsNone(helper.read_quarantine(self.root))
+        self.assert_old()
+
+    def test_a_lock_held_for_ever_without_an_answer_times_out(self):
+        world = World(self, starts=[{"answer_at": None, "exit_at": 1, "code": 0}, {"answer_at": 1}])
+        world.held = lambda: world.children[0].poll() == 0
+        real, calls = world.take_lock, []
+        world.take_lock = lambda: calls.append(1) or (real() if len(calls) == 1 or not world.held() else None)
+        result = self.run_helper(world)
+        self.assertEqual(result["reason"], "timeout")
+        self.assertGreaterEqual(self.clock() - world.children[0].born, 1 + rules.give_up_after())
 
     def test_a_worker_that_ended_without_an_error_and_left_nobody_is_rolled_back(self):
         # ensure-worker ended at once (a false "another worker runs", or a bug of the new commit): silence otherwise.

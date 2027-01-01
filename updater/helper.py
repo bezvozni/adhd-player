@@ -49,7 +49,8 @@ class Host:
 
     old_gone()          True once the old worker's process has ended and its lock is free (or the wait is over)
     take_lock()         the worker lock, held: returns a release callable, or None while a worker holds it
-    locked()            someone holds the worker lock now (a look that takes nothing; True when it cannot tell)
+    locked()            someone holds the worker lock now (a look that takes nothing; True when it cannot tell,
+                        which only makes the helper wait longer)
     packages()          the packages step, as the helper ran it before this transaction
     start()             starts music.py ensure-worker; returns the child (pid, poll()) or None when it did not start
     ping()              the worker's /api/ping answer, or None
@@ -152,11 +153,12 @@ def _start(host):
 
 
 def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
-    """rules.health until a verdict: ("healthy", ""), ("rollback", reason), or ("other", "") when the child ended
-    without an error and, within OTHER_WAIT, a worker of this folder answers or anyone holds the worker lock: it found
-    another worker running (which may prepare its database for minutes before it answers), or it ended itself and its
-    restart is under way. The lock is only looked at, never taken, or that worker would end too. Ended without an error,
-    with the lock free and nobody answering for all of OTHER_WAIT: ("rollback", "ended"). err_at:
+    """rules.health until a verdict: ("healthy", ""), ("rollback", reason), or ("other", ""). A child that ended
+    without an error found another worker running, or ended itself for its own restart: "other" once a worker of this
+    folder answers. While anyone holds the worker lock (a worker preparing its database for minutes, a restart under
+    way) the wait goes on, up to rules.give_up_after ("timeout"); a traceback meanwhile is a crash ("traceback"); the
+    lock free with nobody answering for OTHER_WAIT in a row is ("rollback", "ended"). The lock only extends the wait,
+    never ends it, so a successor that crashes is still rolled back; it is looked at, never taken. err_at:
     cache/worker.err's size before the start. Measured on the monotonic clock, so a clock step judges nothing."""
     began, answered = monotonic(), None
     while True:
@@ -166,17 +168,30 @@ def _watch(root, old_pid, sha, child, host, monotonic, sleep, err_at, p90=None):
             host.log(f"restart: the new worker {child.pid} answers with {sha[:12]}")
         code = child.poll()
         if code == 0:
-            end = monotonic() + OTHER_WAIT
-            while True:
-                if _here(host.ping(), root) or _locked(host):
-                    return "other", ""
-                if monotonic() >= end:
-                    return "rollback", "ended"   # no crash seen: no quarantine (rules.quarantines)
-                sleep(LOOK_EVERY)
+            return _after_a_clean_exit(root, host, monotonic, sleep, err_at, p90)
         traceback = answered is None and _traceback_since(root, err_at)
         verdict, reason = rules.health(monotonic(), began, answered, code is not None, traceback, p90)
         if verdict in ("healthy", "rollback"):
             return verdict, reason
+        sleep(LOOK_EVERY)
+
+
+def _after_a_clean_exit(root, host, monotonic, sleep, err_at, p90):
+    ended, free_since = monotonic(), None
+    while True:
+        if _here(host.ping(), root):
+            return "other", ""
+        now = monotonic()
+        if _traceback_since(root, err_at):
+            return "rollback", "traceback"
+        if _locked(host):
+            free_since = None
+        elif free_since is None:
+            free_since = now
+        if free_since is not None and now - free_since >= OTHER_WAIT:
+            return "rollback", "ended"   # no crash seen: no quarantine (rules.quarantines)
+        if now - ended >= rules.give_up_after(p90):
+            return "rollback", "timeout"
         sleep(LOOK_EVERY)
 
 
