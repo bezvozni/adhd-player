@@ -66,6 +66,16 @@ class KeepFitTests(unittest.TestCase):
         self.assertGreater(retention.keep_chance(retention.keep_fit(settled), 0.5), 0.3,
                            'and up again within a few dozen plays heard through')
 
+    def test_with_little_known_about_a_track_the_chance_is_even(self):
+        # The owner, 2027-01-01 (#537): much uncertainty means 50/50, not the listener's usual share.
+        fit = retention.keep_fit(plays(300, lambda bet: 0.05))
+        self.assertEqual(retention.keep_chance(fit, 0.5, evidence=0), 0.5)
+        few, some, many = (retention.keep_chance(fit, 0.5, evidence=n) for n in (5, 20, 400))
+        self.assertGreater(few, some)
+        self.assertAlmostEqual(some, (0.5 + retention.keep_chance(fit, 0.5)) / 2, delta=0.001, msg='halfway at 20 plays')
+        self.assertLess(many, 0.1, 'a well-known source shows the fitted chance')
+        self.assertEqual(retention.keep_chance(fit, 0.5, evidence=None), retention.keep_chance(fit, 0.5))
+
     def test_odd_rows_are_skipped_not_fatal(self):
         pairs = plays(40, lambda bet: 0.5) + [(None, 1.0), ('x', 1.0), (float('nan'), 1.0), (0.5, None)]
         self.assertIsNotNone(retention.keep_fit(pairs))
@@ -107,8 +117,15 @@ class KeepChancePickTests(unittest.TestCase):
         self.add_plays([(0.7, 1.0 if i % 2 else -0.4) for i in range(60)])
         out = retention.pick(self.con, self.cands(), 2, sampling=False, mode='source_only')
         for t in out:
-            self.assertEqual(t['keep_chance'], retention.keep_chance(retention.keep_calibration(self.con), t['bet_score']))
+            self.assertEqual(t['keep_chance'], retention.keep_chance(retention.keep_calibration(self.con), t['bet_score'],
+                                                                     t['bet_components']['source_n']))
             self.assertTrue(0.0 < t['keep_chance'] < 1.0)
+
+    def test_a_track_from_an_unheard_source_shows_even_odds(self):
+        self.add_plays(plays(60, lambda bet: 0.05))   # past plays of another track, whose source these do not share
+        out = retention.pick(self.con, self.cands(), 2, sampling=False, mode='source_only')
+        self.assertEqual([t['bet_components']['source_n'] for t in out], [0, 0])
+        self.assertEqual([t['keep_chance'] for t in out], [0.5, 0.5])
 
     def test_the_full_scorer_carries_it_too(self):
         self.add_plays(plays(60, lambda bet: 0.5))

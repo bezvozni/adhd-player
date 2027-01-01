@@ -959,6 +959,7 @@ KEEP_MIN_PLAYS = 30         # fewer: no chance is given
 KEEP_WINDOW = 3000          # only the latest plays rows are looked at, by id, so no read scans the whole table (#83)
 KEEP_FLOOR = 0.02           # never a sure 0% or 100%: a few hundred plays cannot promise that
 KEEP_RIDGE = 1.0            # pulls the slope toward 0 (every track at the plain keep rate) while data is thin
+KEEP_EVIDENCE = 20          # plays behind a track's bet at which its shown chance is halfway from 50/50 to the fit
 KEEP_HALF_LIFE = 15         # plays: for the level, each play counts half as much as the play 15 plays newer (#537)
 _keep_memo = {}             # database path -> (latest play id, (intercept, slope))
 
@@ -1030,11 +1031,17 @@ def keep_calibration(con):
     return fit
 
 
-def keep_chance(fit, bet):
+def keep_chance(fit, bet, evidence=None):
+    """The shown chance to keep a track. evidence: how many of the listener's plays the track's bet rests on (its
+    source, artist and pool, `source_n`); with none it is 50/50, and the fitted chance takes over as plays add up
+    (KEEP_EVIDENCE, the owner, 2027-01-01, #537: much uncertainty means even odds). None: the fitted chance as it is."""
     if not fit or not isinstance(bet, (int, float)) or not math.isfinite(bet):
         return None
     a, b = fit
     chance = 1.0 / (1.0 + math.exp(-(a + b * max(-1.0, min(1.0, bet)))))
+    if isinstance(evidence, (int, float)) and math.isfinite(evidence):
+        known = max(0.0, float(evidence)) / (max(0.0, float(evidence)) + KEEP_EVIDENCE)
+        chance = 0.5 + (chance - 0.5) * known
     return round(max(KEEP_FLOOR, min(1.0 - KEEP_FLOOR, chance)), 3)
 
 
@@ -1055,7 +1062,7 @@ def pick(con, cands, n, lock=None, top=400, extra=None, exploration=1.0, samplin
         fit = None
         _log_once('keep', f"selection: keep chance unavailable ({type(e).__name__})")
     for c in out:
-        chance = keep_chance(fit, c.get("bet_score"))
+        chance = keep_chance(fit, c.get("bet_score"), (c.get("bet_components") or {}).get("source_n"))
         if chance is None:
             c.pop("keep_chance", None)
         else:

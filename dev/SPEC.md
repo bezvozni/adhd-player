@@ -1029,7 +1029,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   (`retention.keep_fit`), because the raw bets ran about 20 points above what the tracks then earned: the slope from the
   latest 300 plays alike, the level from the latest ones, each weighing half as much as the play 15 plays newer
   (`KEEP_HALF_LIFE`, #537), so a skim that keeps almost nothing shows single digits within a few dozen plays instead of
-  the share of the day before (`test_keep_chance.py`). When a visible
+  the share of the day before (`test_keep_chance.py`). A track whose bet rests on few of the listener's plays (its
+  source, artist and pool: `source_n`) shows nearly even odds: 50% with none, halfway to the fitted chance at
+  `KEEP_EVIDENCE` (20) plays (the owner, 2027-01-01, #537: much uncertainty means 50/50). When a visible
   track has no chance (an older worker, fewer than `KEEP_MIN_PLAYS` plays), the whole chart falls back to the bet on
   the same scale, with a record of its own; at the start of a session one or equal bars reach the top
   (`test_player.cjs` `testBarsShowTheChanceToKeepATrack`, `testTimelineTopIsTheSessionRecord`,
