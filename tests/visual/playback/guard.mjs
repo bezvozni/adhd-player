@@ -207,7 +207,7 @@ async function run(media, seed) {
     const record = keyRecord;
     // A kept press skips later, outside any command: that skip is timed from when it is taken, as a skip of its own.
     keyRecord = function (c, did) {
-      window.__guard.push({ k: 'key', did, t: performance.now() });
+      if (!c?.skimStep) window.__guard.push({ k: 'key', did, t: performance.now() });   // a skim's step is no press (#544)
       if (did === 'skip' && !window.__inCommand) window.__cmds.push({ t: performance.now(), from: cur?.videoId, n: 1, kept: true });
       return record.apply(this, arguments);
     };

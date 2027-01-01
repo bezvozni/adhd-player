@@ -3481,8 +3481,53 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   const forgotten=await harness();
   forgotten.run(`command({cmd:'skimstart',at:${forgotten.at()},got:${forgotten.at()}})`);
   forgotten.run("q=[]; refill=()=>{}");   // nothing more to skim to: the skim waits
-  forgotten.tick(121000);
+  forgotten.tick(31000);
   assert.ok(!forgotten.run('skim'),'A skim whose release never came ends by itself');
+
+  // A step whose track is slow to sound (#100: the track left plays on meanwhile) waits, and a release in that time
+  // stays on the track the listener still hears.
+  const slow=await harness();
+  slow.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' yet
+  slow.run(`command({cmd:'skimstart',at:${slow.at()-600},got:${slow.at()}})`);
+  assert.ok(slow.run('!!handoff'),'The step waits for its track to sound, the track left still heard');
+  slow.tick(4000);
+  assert.equal(slow.run('handoff.track.videoId'),'a','No step while the track on show has not sounded');
+  slow.run(`command({cmd:'skimstop',at:${slow.at()-30},got:${slow.at()}})`);
+  assert.equal(slow.cur(),'a','A release while the track left is heard stays on it');
+  assert.ok(!slow.run('handoff'));
+  slow.tick(3000);
+  assert.equal(slow.events().filter(e=>e.kind==='early').length,0,'...and sends no skip');
+
+  // A hold that begins while a skip waits for its track: that skip is the press's own, and the skim steps on only
+  // once the track has sounded the dwell.
+  const during=await harness();
+  during.run("var realPlay=Audio.prototype.play; Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");
+  during.run(`command({cmd:'altx',at:${during.at()},got:${during.at()}})`);
+  during.tick(300);
+  during.run(`command({cmd:'skimstart',at:${during.at()-600},got:${during.at()}})`);
+  assert.ok(during.run('!!skim'));
+  assert.equal(during.run('laterSkips.length'),0,'No press is kept to skip the awaited track the moment it sounds');
+  during.tick(2000);
+  during.run('Audio.prototype.play=realPlay; X.audio.listeners.playing()');   // b sounds now
+  assert.ok(!during.run('handoff'));
+  assert.equal(during.cur(),'b');
+  during.tick(1400);
+  assert.equal(during.cur(),'b','b sounds its dwell first');
+  during.tick(200);
+  assert.equal(during.cur(),'c');
+  assert.equal(during.run('LIVE.handover()'),null,'A page swap waits for the skim to end');
+  during.run(`command({cmd:'skimstop',at:${during.at()},got:${during.at()}})`);
+  assert.ok(!during.run('skim'),'The release ends the skim, and with it the wait of a page swap');
+
+  // A hold whose release was lost: the next hold ends it and skims anew.
+  const lost=await harness();
+  lost.run(`command({cmd:'skimstart',at:${lost.at()-600},got:${lost.at()}})`); lost.tick(1700);
+  assert.equal(lost.cur(),'c');
+  lost.run(`command({cmd:'skimstart',at:${lost.at()-600},got:${lost.at()}})`);
+  assert.equal(lost.cur(),'c','The new hold\'s press came before the last step: it is taken back to b, and the new hold skips b');
+  lost.tick(1000); await settle();
+  assert.deepEqual(lost.events().filter(e=>e.kind==='early').map(e=>e.videoId),['a','b'],'a and b each left once');
+  assert.deepEqual(lost.keys().map(k=>k.did),['skim','skim']);
 
   const paused=await harness();
   paused.run('emergencyPause()');

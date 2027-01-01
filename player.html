@@ -1110,6 +1110,7 @@ function resumePlayback(){
 }
 function begun(){
   if(emergencyPaused){ X?.pause(); return }
+  begunAt=performance.now();   // this play of the current track sounds from now (a skim's dwell, #544)
   if(handoff) switchOver();
   if(laterSkips.length) setTimeout(takeLaterSkip,0);
   clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Waiting for audio…') status('');
@@ -2025,24 +2026,29 @@ function altx(c={}){
    pause, keeps the old meaning: the hold pauses or resumes.
    Commands may come out of order (each press on its own thread, a busy worker). A skimstop that overtook its
    skimstart ends the hold before it began: one skip. A tap after the hold ends the skim at once. A skim ends by
-   itself after SKIM_MAX_MS. A step starts only once the track before it has sounded SKIM_DWELL_MS, so a track slow to
-   sound is never passed over unheard. Each step keeps its skip open for SKIM_UNDO_MS: a release pressed before the
-   latest step takes that step back (the listener stays on the track they let go on, where it was), and after that
-   the release stays where it is. */
-const SKIM_DWELL_MS=1500, SKIM_UNDO_MS=1000, SKIM_TICK_MS=50, SKIM_MAX_MS=120000;
+   itself after SKIM_MAX_MS, short, because each step teaches the picks a skip. A step starts only once the track
+   before it has sounded SKIM_DWELL_MS, so a track slow to sound is never passed over unheard; a hold that starts while
+   a skip still waits for its track to sound takes that skip as its own and steps only after the dwell. Each step
+   keeps its skip open for SKIM_UNDO_MS after its track sounds (at most SKIM_WAIT_MS for the sound): a release pressed
+   before the latest step, or while the listener still heard the track left, takes that step back (the listener stays
+   on the track they let go on, where it was); after that the release stays where it is. */
+const SKIM_DWELL_MS=1500, SKIM_UNDO_MS=1000, SKIM_WAIT_MS=5000, SKIM_TICK_MS=50, SKIM_MAX_MS=30000;
 const SKIM_COMMANDS=new Set(['skimstart','skimstop']);
 let skim=null;            // {at: the press, began, stepAt (performance clock), timer}
+let begunAt=-Infinity;    // when the current track last began to sound (begun)
 let skimEarlyStop=null;   // {at, t}: a release that came before its start
 function skimAsk(){ return '&skim='+(document.visibilityState==='hidden'?'hidden':'shown') }
 function skimStart(c){
   if(emergencyPaused||document.visibilityState==='hidden'){ keyRecord(c,'pause'); return togglePause() }
-  if(skim) return keyRecord(c,'twin');   // one key, one hold at a time
+  const at=Number.isFinite(c.at)?c.at:Date.now();
+  if(skim&&at<=skim.at) return keyRecord(c,'twin');   // one key, one hold at a time
+  if(skim) skimEnd(at);   // a new hold: the earlier one's release was lost
   if(!cur) return keyRecord(c,'empty');
-  const at=Number.isFinite(c.at)?c.at:Date.now(), early=skimEarlyStop; skimEarlyStop=null;
+  const early=skimEarlyStop; skimEarlyStop=null;
   if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); return skimStep() }
   keyRecord(c,'skim');
   skim={at,began:performance.now(),stepAt:-Infinity,timer:null};
-  skimStep();
+  if(!handoff) skimStep();   // during a hand-off the skip that waits is the press's own (2.1)
   if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
 }
 function skimStep(){
@@ -2051,16 +2057,23 @@ function skimStep(){
   if(!skim) return;
   skim.stepAt=performance.now();
   const g=altxGesture;
-  if(g&&g.at===now){ clearTimeout(g.timer); g.skim=true; g.timer=setTimeout(commitAltx,SKIM_UNDO_MS) }
+  if(g&&g.at===now){ clearTimeout(g.timer); g.skim=true; g.since=performance.now(); g.timer=setTimeout(()=>skimKeep(g),SKIM_UNDO_MS) }
 }
+// A step stays open while its track has not sounded (the listener still hears the track left), up to SKIM_WAIT_MS.
+function skimKeep(g){
+  if(altxGesture!==g) return;
+  if(skimLeftHeard(g)&&performance.now()-g.since<SKIM_WAIT_MS){ g.timer=setTimeout(()=>skimKeep(g),SKIM_TICK_MS); return }
+  commitAltx();
+}
+function skimLeftHeard(g){ return !!handoff&&handoff.track===g.snapshot.cur }
 function skimTick(){
   if(!skim) return;
   if(!LIVE.alive()){ skim=null; return }
   const now=performance.now();
   if(now-skim.began>SKIM_MAX_MS) return skimEnd(null);
-  const a=X?.audio, sounded=a?.soundedAt;
-  if(!handoff&&!trackWait&&!emergencyPaused&&!altxGesture&&a&&!a.paused&&Number.isFinite(sounded)&&
-    now-Math.max(skim.stepAt,sounded)>=SKIM_DWELL_MS) skimStep();
+  const a=X?.audio;
+  if(!handoff&&!trackWait&&!emergencyPaused&&!altxGesture&&a&&!a.paused&&begunAt>=skim.stepAt&&
+    now-begunAt>=SKIM_DWELL_MS) skimStep();
   if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
 }
 function skimStop(c){
@@ -2075,7 +2088,7 @@ function skimEnd(at){
   clearTimeout(skim.timer); skim=null;
   const g=altxGesture;
   if(!g?.skim) return;
-  if(at!==null&&Number.isFinite(g.at)&&g.at>at) restoreAltx(); else commitAltx();
+  if(at!==null&&(skimLeftHeard(g)||Number.isFinite(g.at)&&g.at>at)) restoreAltx(); else commitAltx();
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft||handoff) return;   // no track is on show, or it is the one just skipped (#100): nothing starts

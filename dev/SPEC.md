@@ -228,7 +228,8 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   and leaves a second line, `skip`, with its own press time, so its `gap_ms` can be below 0; #479), or why it was
   ignored (`paused`; `empty`; `waiting` only from a page before #479, which dropped such a press);
   for the held key's `skimstart` and `skimstop` (#544): `skim`, `pause` (the window hidden or the music paused),
-  `stop`, `twin`, or `skip` (a hold already over when its start came);
+  `stop` (every `skimstop` but a twin), `twin`, `empty` (no track), or `skip` (a hold already over when its start
+  came);
   `twin` (ignored: the other copy of this press had already come, #540; from the worker, its `to_worker_ms` is how
   long the worker kept it); `via`: `window` (the exe's key window, no worker) or `worker`; `press_ms`: from the press to the
   page, whichever way it came;
@@ -387,16 +388,20 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   each track can be recognised in a glance; letting go stays on the track that sounds. The keys send `skimstart`
   (`at`: the key-down) once the key is held 600 ms, and `skimstop` (`at`: the key-up) as the press ends (section 10,
   #545). Every poll says `skim=shown` or `skim=hidden` (`document.visibilityState`).
-- `skimstart` with the window shown skips at once (the press's own skip), then steps on each time the track on show
-  has sounded 1.5 s (`SKIM_DWELL_MS`; a track slow to sound is never passed unheard). Each step is an ordinary skip
+- `skimstart` with the window shown skips at once (the press's own skip; while a skip still waits for its track to
+  sound, that skip is the press's own), then steps on each time the track on show has sounded 1.5 s
+  (`SKIM_DWELL_MS`, counted from the moment this play began to sound, so a track slow to sound is never passed
+  unheard). Each step is an ordinary skip
   (2.3): it keeps the hand-off (2.1) and the wind (#505), commits its `early` event with the heard time, and leaves no
   key line of its own.
-- `skimstop` ends the skim. Each step stays open for 1 s (`SKIM_UNDO_MS`): a `skimstop` whose `at` is before the
-  latest step takes that step back, to where the track was, so a release that reached the page late still stays on
-  the track the listener let go on. A tap pressed after the hold began ends the skim the same way before it skips.
-  A skim with no `skimstop` ends by itself after 120 s.
-- With the window hidden or the music paused, `skimstart` toggles the emergency pause (2.5) and `skimstop` does
-  nothing. A `skimstop` that came before its `skimstart` makes that start one skip and no skim.
+- `skimstop` ends the skim. Each step stays open for 1 s (`SKIM_UNDO_MS`) after its track sounds (at most 5 s for
+  the sound): a `skimstop` whose `at` is before the latest step, or that comes while the listener still hears the
+  track left, takes that step back, to where the track was, so a release that reached the page late still stays on
+  the track the listener let go on. A tap, or a new hold, pressed after the hold began ends the skim the same way
+  first. A skim with no `skimstop` ends by itself after 30 s (`SKIM_MAX_MS`), short because each step teaches the
+  picks a skip.
+- With the window hidden or the music paused, `skimstart` toggles the emergency pause (2.5) and `skimstop` changes
+  nothing (its key line says `stop`). A `skimstop` that came before its `skimstart` makes that start one skip and no skim.
 - The exe's key window may hand both to the page first (#541); the worker's copy is a twin, dropped by `cmd` and `at`
   like a press (`keyCommandTwin`). A page swap waits for a skim to end (`LIVE.handover`).
 - `player.html` `skimStart`, `skimTick`, `skimStop`, `skimEnd`; `test_player.cjs` `testSkimWhileTheSkipKeyIsHeld`;
