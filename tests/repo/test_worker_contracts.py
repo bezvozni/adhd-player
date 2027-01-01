@@ -192,6 +192,9 @@ SEND_READERS = [
 # have no sender in the player today; tests send four of them, and the page keeps them until an issue removes them.
 COMMANDS = {
     "altx": "keys.py: a tap on the skip key; a second tap within 200 ms restores the previous track (the page)",
+    "skimstart": "keys.py through page_bus (#545): the skip key held 600 ms; the page skims while its window shows, "
+                 "else pauses or resumes (#544)",
+    "skimstop": "keys.py through page_bus (#545): the end of that press; the page stays on the track that sounds",
     "volup": "keys.py: a tap on the volume key, which the volume owner takes (OWNER_COMMANDS); the page raises when "
              "no owner runs, and when the owner hands the tap on while the page leads (volume/owner.py)",
     "pausetoggle": "keys.py: the skip key held 600 ms",

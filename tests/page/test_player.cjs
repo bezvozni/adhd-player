@@ -500,18 +500,18 @@ async function testPollSaysWhetherMusicSounds(){
     poll();
   `);
   const pid=page.run('PID'), last=()=>page.run('polls.at(-1)');
-  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','A page whose music sounds says so in its poll');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1&skim=shown','A page whose music sounds says so in its poll');
   page.run("answerPoll({cmd:'pause'})"); await settle();
   assert.equal(page.run('X.audio.paused'),true);
-  assert.equal(last(),'/api/cmd?pid='+pid,'Paused: the next poll says nothing');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&skim=shown','Paused: the next poll says nothing');
   // A browser reports "playing" a moment after play(): the poll right after the resume must not wait for it.
   page.run("var playingEvent=X.audio.listeners.playing; X.audio.listeners.playing=undefined; answerPoll({cmd:'resume'})");
   await settle();
   assert.equal(page.run('X.audio.paused||started'),false);
-  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1','Resumed: it says so again');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1&skim=shown','Resumed: it says so again');
   page.run('X.audio.listeners.playing=playingEvent; playingEvent()');
   page.run('X.audio.currentTime=X.audio.duration; answerPoll({cmd:null})'); await settle();
-  assert.equal(last(),'/api/cmd?pid='+pid,'A track that has ended sounds no more');
+  assert.equal(last(),'/api/cmd?pid='+pid+'&skim=shown','A track that has ended sounds no more');
   assert.equal(page.run('polls.length'),4);
   const guest=gestureHarness('?guest');
   assert.equal(guest.run('X={audio:{paused:false,ended:false}}; sounding()'),false,
@@ -3403,6 +3403,117 @@ async function testSkipKeyJudgedByPressTimes(){
 // selection (1-2.4 s in the live log) never holds a skip back. The same press still comes through the worker, and the
 // copy that comes second is dropped by its press time: one press is one skip, a quick second tap still restores, and
 // a window whose music does not sound leaves the press to the worker.
+// #544: the skip key held with the window open skims; a hidden window pauses; the release stays on what sounds.
+async function testSkimWhileTheSkipKeyIsHeld(){
+  const harness=async(globals={})=>{
+    const p=gestureHarness('',null,globals);
+    await p.start();
+    p.run(`var keys=[], beacon=navigator.sendBeacon, clock0=1e12;
+      Date.now=()=>clock0+performance.now();
+      navigator.sendBeacon=(url,body)=>{ const b=JSON.parse(body); if(url==='/api/start-timing'&&b.kind==='key') keys.push(b); return beacon(url,body) }`);
+    p.at=()=>p.run('Date.now()');
+    p.keys=()=>JSON.parse(p.run('JSON.stringify(keys)'));
+    p.cur=()=>p.run('cur.videoId');
+    return p;
+  };
+
+  const p=await harness();
+  const press=p.at()-600;   // the hold began 600 ms before keys.py calls it a hold
+  p.run(`command({cmd:'skimstart',at:${press},got:${press+610}})`);
+  assert.equal(p.cur(),'b','A hold skips at once: it is the press\'s own skip');
+  assert.ok(p.run('!!skim'),'...and skims on');
+  p.tick(1000);
+  assert.equal(p.events().filter(e=>e.kind==='early').length,1,'Each step is a skip the worker hears, with its heard time');
+  p.tick(499);
+  assert.equal(p.cur(),'b','A track sounds 1.5 s before the next step, long enough for a glance');
+  p.tick(101);
+  assert.equal(p.cur(),'c');
+  p.tick(1600);
+  assert.equal(p.cur(),'d');
+  p.run(`command({cmd:'skimstop',at:${p.at()-300},got:${p.at()-10}})`);
+  assert.equal(p.cur(),'c','A release pressed before the latest step stays on the track the listener let go on');
+  assert.ok(!p.run('skim'),'The release ends the skim');
+  assert.equal(p.run("$('status').textContent"),'Stayed on the track you let go on');
+  p.tick(5000);
+  assert.equal(p.cur(),'c','Nothing skips after the release');
+  assert.deepEqual(p.keys().map(k=>[k.cmd,k.did]),[['skimstart','skim'],['skimstop','stop']],
+    'The hold leaves two key lines, its steps none');
+  await settle();
+  assert.equal(p.events().filter(e=>e.kind==='early').length,2,'The step taken back sends no skip');
+
+  const inTime=await harness();
+  const at=inTime.at();
+  inTime.run(`command({cmd:'skimstart',at:${at-600},got:${at}})`); inTime.tick(1700);
+  assert.equal(inTime.cur(),'c');
+  inTime.run(`command({cmd:'skimstop',at:${inTime.at()-50},got:${inTime.at()}})`);
+  inTime.tick(3000);
+  assert.equal(inTime.cur(),'c','A release after the latest step stays where it is');
+
+  const hidden=await harness();
+  hidden.run("document.visibilityState='hidden'");
+  hidden.run(`command({cmd:'skimstart',at:${hidden.at()},got:${hidden.at()}})`);
+  assert.ok(hidden.run('emergencyPaused'),'With the window hidden a hold pauses, as it always did');
+  assert.equal(hidden.cur(),'a');
+  hidden.run(`command({cmd:'skimstop',at:${hidden.at()+400},got:${hidden.at()+400}})`);
+  assert.ok(hidden.run('emergencyPaused'),'...and its release changes nothing');
+  hidden.run(`command({cmd:'skimstart',at:${hidden.at()+5000},got:${hidden.at()+5000}})`);
+  assert.ok(!hidden.run('emergencyPaused'),'The next hold resumes');
+
+  const overtaken=await harness();   // a busy worker: the release came before the start
+  const held=overtaken.at()-2000;
+  overtaken.run(`command({cmd:'skimstop',at:${held+900},got:${held+900}})`);
+  overtaken.run(`command({cmd:'skimstart',at:${held},got:${held+4500}})`);
+  assert.equal(overtaken.cur(),'b','A hold already over skips once');
+  overtaken.tick(5000);
+  assert.equal(overtaken.cur(),'b','...and never skims');
+
+  const tapped=await harness();   // a tap after the hold overtook the hold's release
+  const t0=tapped.at();
+  tapped.run(`command({cmd:'skimstart',at:${t0-600},got:${t0}})`); tapped.tick(1700);
+  assert.equal(tapped.cur(),'c');
+  tapped.run(`command({cmd:'altx',at:${tapped.at()-20},got:${tapped.at()}})`);
+  assert.equal(tapped.cur(),'d','The tap skips');
+  assert.ok(!tapped.run('skim'),'...and ends the skim');
+  tapped.run(`command({cmd:'skimstop',at:${tapped.at()-100},got:${tapped.at()}})`);
+  tapped.tick(5000);
+  assert.equal(tapped.cur(),'d','The late release changes nothing');
+
+  const forgotten=await harness();
+  forgotten.run(`command({cmd:'skimstart',at:${forgotten.at()},got:${forgotten.at()}})`);
+  forgotten.run("q=[]; refill=()=>{}");   // nothing more to skim to: the skim waits
+  forgotten.tick(121000);
+  assert.ok(!forgotten.run('skim'),'A skim whose release never came ends by itself');
+
+  const paused=await harness();
+  paused.run('emergencyPause()');
+  paused.run(`command({cmd:'skimstart',at:${paused.at()},got:${paused.at()}})`);
+  assert.ok(!paused.run('emergencyPaused'),'A hold on a paused player resumes it, the window shown or not');
+
+  // The exe's key window hands the hold to the page first (#541); the worker's copy is a twin.
+  const listeners=[];
+  const win=await harness({chrome:{webview:{addEventListener(kind,fn){ if(kind==='message') listeners.push(fn) }}}});
+  const send=data=>listeners.forEach(fn=>fn({data}));
+  const w0=win.at();
+  send({cmd:'skimstart',at:w0-600,via:'window'});
+  assert.equal(win.cur(),'b');
+  win.run(`command({cmd:'skimstart',at:${w0-600},got:${w0+900}})`);
+  win.tick(1700);
+  assert.equal(win.cur(),'c','The worker\'s copy of the hold starts no second skim');
+  send({cmd:'skimstop',at:win.at()-20,via:'window'});
+  win.run(`command({cmd:'skimstop',at:${win.at()-20},got:${win.at()+800}})`);
+  win.tick(3000);
+  assert.equal(win.cur(),'c');
+  assert.deepEqual(win.keys().map(k=>[k.cmd,k.did,k.via]),
+    [['skimstart','skim','window'],['skimstart','twin','worker'],['skimstop','stop','window'],['skimstop','twin','worker']]);
+
+  // Every poll says whether this window can skim.
+  const asks=await harness();
+  asks.run("var asked=[], answer; api=url=>{ asked.push(url); return new Promise(r=>{ answer=r }) }; poll()");
+  await settle();
+  asks.run("document.visibilityState='hidden'; answer({})"); await settle();
+  const urls=JSON.parse(asks.run('JSON.stringify(asked)'));
+  assert.ok(urls[0].includes('&skim=shown')&&urls[1].includes('&skim=hidden'),urls.join(' '));
+}
 async function testSkipThroughTheExeWindow(){
   const harness=async()=>{
     const listeners=[];
@@ -4826,6 +4937,7 @@ return vm.runInContext('pendingRefill',context);
   await testStallAfterStartIsRecorded();
   await testSkipKeyJudgedByPressTimes();
   await testSkipThroughTheExeWindow();
+  await testSkimWhileTheSkipKeyIsHeld();
   await testQuickSkipUsesTheAnswerOnItsWay();
   await testGiveUpOnAudioThatNeverStarts();
   await testSkipKeepsTheTrackUntilTheNextSounds();

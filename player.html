@@ -1938,7 +1938,7 @@ function restoreAltx(){
   previewNext=s.previewNext;
   if(!exploration||queueVisible()) appendQueue([preview?.queue_id<0?null:preview,...tail]);
   dwell=s.dwell; halfskip=going?s.halfskip:true; lastPos=null;
-  const target=s.pos+0.3*Math.max(0,s.dur-s.pos);
+  const target=g.skim?s.pos:s.pos+0.3*Math.max(0,s.dur-s.pos);   // a skim's step goes back where it was (#544)
   maxPos=going?s.maxPos:Math.max(s.maxPos,target); started=s.started; started_=s.started_;
   W=s.why; if(!handoff) showTrack(true);
   primeQueue(); showQueue();
@@ -1952,7 +1952,7 @@ function restoreAltx(){
   nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
   if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
-  status('Previous track restored · Jumped ahead 30% of the remaining time');
+  status(g.skim?'Stayed on the track you let go on':'Previous track restored · Jumped ahead 30% of the remaining time');
 }
 // A quick second tap of the skip key restores the track just left. Quick is judged by when the keys were pressed (at,
 // ms since the epoch, from keys.py), never by when the commands reach the page: a busy worker can hand two presses
@@ -1971,10 +1971,11 @@ function takeLaterSkip(){
 }
 let lastKeyAt=null;
 function keyRecord(c,did){
+  if(c?.skimStep) return;   // a step of a skim (#544) is no press: the hold's skimstart and skimstop lines tell it
   const at=Number.isFinite(c?.at)?c.at:null, gap=at!==null&&lastKeyAt!==null?at-lastKeyAt:null;
   if(at!==null) lastKeyAt=lastKeyAt===null?at:Math.max(lastKeyAt,at);   // the latest press, also when one came late
   if(GUEST||PREVIEW||!LIVE.alive()) return;
-  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:'altx',did,at,
+  navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'key',cmd:SKIM_COMMANDS.has(c?.cmd)?c.cmd:'altx',did,at,
     got:Number.isFinite(c?.got)?c.got:null,page:Date.now(),gap_ms:gap,v:cur?.videoId||'',
     via:c?.via==='window'?'window':'worker'}));
 }
@@ -2012,6 +2013,69 @@ function altx(c={}){
   keyRecord(c,'skip');
   beginAltxTransition();
   return nextTrack('early',true);
+}
+/* ---- skim (#544) ----
+   The owner, 2027-01-01: holding the skip key with the window open means "skim": the player moves on through the
+   tracks as fast as it can, yet each one sounds long enough, with its card, for the listener to get a glance of it,
+   and letting go stays on the track that sounds. Every step is an ordinary skip with its heard time (commitAltx sends
+   it), so how long each track held the listener still steers the picks.
+   keys.py sends skimstart (at: the press) once the skip key is held 600 ms, in place of the old pause, and skimstop
+   (at: the press, when it ends); this page says on every poll whether its window shows (skim=shown|hidden), and the
+   worker turns skimstart into pausetoggle for a page that does not say so (#545). A hidden window, or the emergency
+   pause, keeps the old meaning: the hold pauses or resumes.
+   Commands may come out of order (each press on its own thread, a busy worker). A skimstop that overtook its
+   skimstart ends the hold before it began: one skip. A tap after the hold ends the skim at once. A skim ends by
+   itself after SKIM_MAX_MS. A step starts only once the track before it has sounded SKIM_DWELL_MS, so a track slow to
+   sound is never passed over unheard. Each step keeps its skip open for SKIM_UNDO_MS: a release pressed before the
+   latest step takes that step back (the listener stays on the track they let go on, where it was), and after that
+   the release stays where it is. */
+const SKIM_DWELL_MS=1500, SKIM_UNDO_MS=1000, SKIM_TICK_MS=50, SKIM_MAX_MS=120000;
+const SKIM_COMMANDS=new Set(['skimstart','skimstop']);
+let skim=null;            // {at: the press, began, stepAt (performance clock), timer}
+let skimEarlyStop=null;   // {at, t}: a release that came before its start
+function skimAsk(){ return '&skim='+(document.visibilityState==='hidden'?'hidden':'shown') }
+function skimStart(c){
+  if(emergencyPaused||document.visibilityState==='hidden'){ keyRecord(c,'pause'); return togglePause() }
+  if(skim) return keyRecord(c,'twin');   // one key, one hold at a time
+  if(!cur) return keyRecord(c,'empty');
+  const at=Number.isFinite(c.at)?c.at:Date.now(), early=skimEarlyStop; skimEarlyStop=null;
+  if(early&&early.at>=at&&performance.now()-early.t<SKIM_MAX_MS){ keyRecord(c,'skip'); return skimStep() }
+  keyRecord(c,'skim');
+  skim={at,began:performance.now(),stepAt:-Infinity,timer:null};
+  skimStep();
+  if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
+}
+function skimStep(){
+  const now=Date.now();
+  altx({cmd:'skimstep',at:now,got:now,skimStep:true});
+  if(!skim) return;
+  skim.stepAt=performance.now();
+  const g=altxGesture;
+  if(g&&g.at===now){ clearTimeout(g.timer); g.skim=true; g.timer=setTimeout(commitAltx,SKIM_UNDO_MS) }
+}
+function skimTick(){
+  if(!skim) return;
+  if(!LIVE.alive()){ skim=null; return }
+  const now=performance.now();
+  if(now-skim.began>SKIM_MAX_MS) return skimEnd(null);
+  const a=X?.audio, sounded=a?.soundedAt;
+  if(!handoff&&!trackWait&&!emergencyPaused&&!altxGesture&&a&&!a.paused&&Number.isFinite(sounded)&&
+    now-Math.max(skim.stepAt,sounded)>=SKIM_DWELL_MS) skimStep();
+  if(skim) skim.timer=setTimeout(skimTick,SKIM_TICK_MS);
+}
+function skimStop(c){
+  const at=Number.isFinite(c.at)?c.at:Date.now();
+  if(!skim||at<skim.at){ skimEarlyStop={at,t:performance.now()}; return keyRecord(c,'stop') }
+  keyRecord(c,'stop');
+  skimEnd(at);
+}
+// at: when the press that ended the hold was made (its release or a later press), or null: the skim ran out.
+function skimEnd(at){
+  if(!skim) return;
+  clearTimeout(skim.timer); skim=null;
+  const g=altxGesture;
+  if(!g?.skim) return;
+  if(at!==null&&Number.isFinite(g.at)&&g.at>at) restoreAltx(); else commitAltx();
 }
 function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!cur) return;
   if(trackWait||trackLeft||handoff) return;   // no track is on show, or it is the one just skipped (#100): nothing starts
@@ -2068,6 +2132,8 @@ async function yieldIfAnotherPlays(){
 // 200 ms of a press the window left to the worker goes to the worker too, else a quick second tap could skip twice.
 const KEY_TWINS=globalThis.adhdKeyTwins??=new Map();   // 'cmd:at' -> when taken; the window's, so kept across page swaps
 const KEY_TWIN_MS=60000;
+// A tap pressed after a hold began ends its skim: the hold was over by then, its skimstop only slower (#544).
+function skimEndedBy(c){ if(skim&&Number.isFinite(c?.at)&&c.at>skim.at) skimEnd(c.at) }
 function keyCommandTwin(c){
   if(!Number.isFinite(c?.at)) return false;   // an older keys.py: no press time, and no window copy either
   const key=c.cmd+':'+c.at, now=performance.now();
@@ -2079,7 +2145,13 @@ function keyCommandTwin(c){
 let windowLeftAt=globalThis.adhdWindowLeftAt??null;
 function windowCommand(e){
   const c=e?.data;
-  if(!LIVE.alive()||!c||c.via!=='window'||c.cmd!=='altx') return;
+  if(!LIVE.alive()||!c||c.via!=='window') return;
+  // A hold (#544): this window takes it while it would take a press; else the worker hands it to the page that plays.
+  if(SKIM_COMMANDS.has(c.cmd)){
+    if(!yielding&&(c.cmd==='skimstop'?!!skim:sounding()||handoff||altxGesture)) command(c);
+    return;
+  }
+  if(c.cmd!=='altx') return;
   const near=Number.isFinite(c.at)&&windowLeftAt!==null&&Math.abs(c.at-windowLeftAt)<ALTX_AGAIN_MS;
   // yielding: another page is taking the keys over, and the worker gives the press to whichever page holds them
   if(near||(yielding&&!altxGesture)||!(sounding()||handoff||altxGesture)){
@@ -2091,7 +2163,10 @@ function windowCommand(e){
 globalThis.chrome?.webview?.addEventListener?.('message',windowCommand);
 function command(c){ if(c.cmd==='pause') emergencyPause(); else if(c.cmd==='resume') resumePlayback();
       else if(c.cmd==='pausetoggle') togglePause();
-      else if(c.cmd==='altx'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else altx(c) } else if(c.cmd==='altc') like();
+      else if(c.cmd==='altx'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else{ skimEndedBy(c); altx(c) } }
+      else if(c.cmd==='altc') like();
+      else if(c.cmd==='skimstart'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else skimStart(c) }
+      else if(c.cmd==='skimstop'){ if(keyCommandTwin(c)) keyRecord(c,'twin'); else skimStop(c) }
       else if(c.cmd==='volup') volumeUp();
       else if(c.cmd==='yield') yieldToActivePage().catch(()=>{ /* Keep playing if the owner cannot be confirmed. */ });
       else if(c.cmd==='next') nextTrack('early');
@@ -2102,7 +2177,7 @@ LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads 
 // restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
 // poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
 function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':''));
+async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':'')+skimAsk());
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }
@@ -2326,7 +2401,7 @@ function startVolume(){
 LIVE.handover=()=>{
   // Finish the gesture first: the host tries again a second later. So it does while a skip waits for the next track
   // to sound (issue #100): the track left plays on meanwhile, and only one generation may stop it.
-  if(altxGesture||altxTransition||handoff) return null;
+  if(altxGesture||altxTransition||handoff||skim) return null;   // a skim (#544) ends first, within SKIM_MAX_MS
   // A file waking for the next track (#452) finishes first, within a second: older code would play it unheard.
   if([...B.local.files.values()].some(a=>a.warming)) return null;
   // The newer page fetches what is not held yet itself (#346): this page's fetches would hold connections for nothing.
