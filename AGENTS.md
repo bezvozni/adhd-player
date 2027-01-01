@@ -291,14 +291,17 @@ command is refused, because the repository is public; they write M-numbered card
   failed keeps its back-off. From the first write of an update that needs a restart, the old worker serves the page, its
   blocks, the `app/` files (the video frame included) and their versions as they were before it
   (`updates.page_snapshot`, #455), so neither the open page nor a reload or a new window gets the new interface before
-  the new worker serves it; a page-only update written meanwhile waits for that restart too. `auto_core` and `auto_exe`
-  are off by default; the owner turned all three on (2026-12-31), and the owner's own settings live on the PC.
+  the new worker serves it; a page-only update written meanwhile waits for that restart too. Updates install
+  themselves (the owner, 2027-01-01, #486): `auto_web` and `auto_core` are on by default, the window draws no update
+  pill, and the tray's «Обновления» holds only the versions, what is under way and the «Агрессивные обновления» box, no
+  buttons; the other settings stay in `state/update-settings.json` for whoever edits it. The owner turned all three
+  automatic settings on (2026-12-31), and the owner's own settings live on the PC.
 - A push to `main` that changes anything under `desktop/windows/exe/` or `.github/workflows/windows-exe.yml`, a comment
   included, publishes a release `exe-<12 hex digits of the commit>` marked latest. Without «Агрессивные обновления» a
   running exe downloads and checks it quietly and swaps it in when the listener quits, or at the next start before
   anything opens, so the music is never cut for it (#485, `SelfUpdate.Stage`/`SwapStaged`). With the tray's «Агрессивные
   обновления» on, the exe asks Releases every minute and swaps to a new release at once, mid-track too (#444); a swap
-  that failed waits 10 minutes before it is tried again by itself, and a cancelled release stays cancelled. Hand-made
+  that failed waits 10 minutes before it is tried again by itself. The exe no longer reads `auto_exe` (#486). Hand-made
   `exe-v*` releases use `--latest=false`, and the exe ignores them.
 - So merge only reviewed, green PRs, and merge them in bursts so the player updates rarely. In a burst most Visual
   and Windows exe runs on `main` show "cancelled"; read the run of the last commit.

@@ -404,10 +404,16 @@ class Boot(Started):
         self.put({"state/update-settings.json": json.dumps({"auto_core": False, "aggressive": True})})
         self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
 
+    def test_a_player_with_no_saved_settings_updates_at_its_start(self):
+        """#486: with no settings file the worker's start applies a waiting update: nobody has to turn it on."""
+        self.installed()
+        self.assertFalse((self.root / "state" / "update-settings.json").exists())
+        self.assertEqual(boot.boot(self.root, **self.github())["result"], "swapped")
+
     def test_only_with_auto_core_on_and_never_in_a_checkout(self):
         self.installed()
         before = tree(self.root)
-        self.assertEqual(boot.boot(self.root, **self.github())["result"], "off")       # off by default
+        self.assertTrue(boot.auto_core(self.root))   # on by default (#486): without the box updates install themselves
         self.on(False)
         self.assertEqual(boot.boot(self.root, **self.github())["result"], "off")
         self.on()

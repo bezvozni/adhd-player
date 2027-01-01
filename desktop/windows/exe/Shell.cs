@@ -442,10 +442,10 @@ namespace AdhdPlayer
             }
             menu.Items.Add(new ToolStripSeparator());
 
-            var updates = new ToolStripMenuItem(Updates.Feed.Number("behind") > 0 || Updates.ExeNews() ? "Обновления · есть новое" : "Обновления");
+            var updates = new ToolStripMenuItem("Обновления");   // updates install themselves: no "есть новое" (#486)
             var sub = updates.DropDown as ToolStripDropDownMenu;
             if (sub != null) { sub.ShowCheckMargin = true; sub.ShowImageMargin = false; }
-            Updates.Fill(updates.DropDownItems, null);
+            Updates.Fill(updates.DropDownItems);
             menu.Items.Add(updates);
 
             var autostart = new ToolStripMenuItem("Запускать вместе с Windows");
@@ -484,7 +484,12 @@ namespace AdhdPlayer
             if (Accounts.Text("youtube") == "False") text += "\nYouTube Music: нужен вход";
             if (Accounts.Text("ffmpeg") == "question" || Accounts.Text("ffmpeg") == "missing") text += "\nffmpeg: нужен ответ";
             if (Updates.Feed != null && Updates.Feed.Text("mode") == "none") text += "\nGitHub: нужен вход для обновлений";
-            else if (Updates.Feed != null && (Updates.Feed.Number("behind") > 0 || Updates.ExeNews())) text += "\nЕсть обновление";
+            // Only an update the listener chose to see (#486): «Агрессивные обновления» swaps the exe while it plays.
+            if (SelfUpdate.Busy && !SelfUpdate.Quiet)
+            {
+                string got = Download.Megabytes();
+                text += got == "" ? "\nОбновляю exe…" : "\nОбновляю exe · " + got;
+            }
             // What the player costs the computer (all its processes; refreshed with the sign-ins, every 30 s).
             if (Accounts.Text("cpu") != "")
                 text += "\nПК: ЦП " + Accounts.Text("cpu") + "%" +
