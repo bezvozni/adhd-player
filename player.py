@@ -633,7 +633,8 @@ def _remembered_options():
         saved = json.loads(_options_file().read_text(encoding='utf-8'))
         answer = saved['answer']
         planned, options = list(answer['tracks']), list(answer['exploration'])
-        spares = list(answer.get('spare') or ())
+        spares = answer.get('spare')
+        spares = list(spares) if isinstance(spares, list) else []   # a damaged list costs the spares only
     except (OSError, ValueError, KeyError, TypeError):
         return None
     uri = Path(music.DB).resolve().as_uri() + '?mode=ro'

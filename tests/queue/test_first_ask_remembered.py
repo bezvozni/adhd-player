@@ -203,6 +203,15 @@ class FirstAskRememberedTests(unittest.TestCase):
         answer = self.first_ask()
         self.assertEqual((ids(answer), answer['spare']), (offered, []))
 
+    def test_a_damaged_spare_list_keeps_the_options(self):
+        offered = self.offered()
+        path = player._options_file()
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        saved['answer']['spare'] = 5
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        answer = self.first_ask()
+        self.assertEqual((ids(answer), answer['spare']), (offered, []))
+
     def test_an_answer_with_only_spares_is_kept(self):
         self.offered()
         player._remember_options({'tracks': [], 'exploration': [], 'spare': [{'videoId': 'x', 'audio_url': '/a'}]})
