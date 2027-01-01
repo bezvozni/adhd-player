@@ -404,9 +404,41 @@ export function mount(host){
     shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }
   // #469 (the owner, 2026-12-31): a bar shows the chance that the listener keeps the track (keep_chance, fitted by the
-  // worker on their own plays). The chart is a bar chart whose top is always the tallest visible bar, against 0, and
-  // whose height never changes (the owner, 2027-01-01, #483). A track without a chance (an older worker, too few
-  // plays) brings back the bet for the whole chart.
+  // worker on their own plays). The chart is a bar chart against 0 whose height never changes (the owner, 2027-01-01,
+  // #483), and its top is the record: the highest chance any track has shown on screen in this listening session
+  // (the owner, 2027-01-01, #501), so bars compare with the session's best track, not only with each other. A pause of
+  // STAKE_SESSION_GAP_MS without playback ends the session, as in the worker (retention.SOUND_GAP_S). A track without
+  // a chance (an older worker, too few plays) brings back the bet for the whole chart, with a record of its own.
+  // The record lives in localStorage (where the page has it), so a new page version, a reload or a worker restart in
+  // the middle of listening keeps it; view.stakeRecord holds it while the page runs.
+  const STAKE_SESSION_GAP_MS=30*60*1000, STAKE_RECORD_STORE='adhd.stakeRecord', STAKE_RECORD_SAVE_MS=60*1000;
+  function loadStakeRecord(){
+    try{
+      const s=JSON.parse(globalThis.localStorage?.getItem(STAKE_RECORD_STORE)||'null');
+      const value=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):null;
+      // A time ahead of the clock (the clock was set back) is no session to carry on.
+      return s&&typeof s==='object'&&Number.isFinite(s.at)&&s.at<=Date.now()?{keep:value(s.keep),bet:value(s.bet),at:s.at,track:null,played:null,saved:s.at}:null;
+    }catch(e){ return null }
+  }
+  function saveStakeRecord(kept){
+    try{ globalThis.localStorage?.setItem(STAKE_RECORD_STORE,JSON.stringify({keep:kept.keep,bet:kept.bet,at:kept.at})); kept.saved=kept.at }catch(e){}
+  }
+  // kind null only keeps the session alive (the list layout draws no chart).
+  function stakeRecord(kind,stakes,current,played){
+    const now=Date.now();
+    if(!view.stakeRecord) view.stakeRecord=loadStakeRecord();
+    let kept=view.stakeRecord, changed=false;
+    if(!kept||now-kept.at>STAKE_SESSION_GAP_MS||now<kept.at){ kept=view.stakeRecord={keep:null,bet:null,at:now,track:null,played:null,saved:null}; changed=true }
+    // The session goes on while a track plays: the clock moves or another track is current. A paused page does not
+    // keep the record alive.
+    const playing=Boolean(current&&(kept.track!==current||kept.played!==played));
+    if(playing){ kept.at=now; kept.track=current; kept.played=played }
+    if(kind) for(const stake of stakes) if(kept[kind]===null||stake>kept[kind]){ kept[kind]=stake; changed=true }
+    // Only a window that plays writes, so an idle second window never overwrites the playing one's record; the store
+    // is written when the record changes and at most once a minute otherwise.
+    if(playing&&(kept.keep!==null||kept.bet!==null)&&(changed||kept.saved===null||kept.at-kept.saved>=STAKE_RECORD_SAVE_MS)) saveStakeRecord(kept);
+    return kind?kept[kind]:null;
+  }
   const keepPercent=track=>Number.isFinite(track?.keep_chance)?Math.round(Math.max(0,Math.min(1,track.keep_chance))*100):null;
   const barText=track=>{const chance=keepPercent(track);return chance===null?stakeText(track.bet_score):chance+'%'};
   function drawStakeAxis(left,right,baseline,low,high,percent){
@@ -419,7 +451,11 @@ export function mount(host){
     }
   }
   function updateChartProgress(){
-    if(!view.chartTimeline) return;
+    if(!view.chartTimeline){
+      const track=host.cur();
+      if(track) stakeRecord(null,[],'q:'+String(queueKey(track)),host.X()?.pos()||0);
+      return;
+    }
     const {left,right,baseline,scale,items}=view.chartTimeline;
     if(items[0]?.phase==='current'&&(!host.cur()||items[0].key!=='q:'+String(queueKey(host.cur())))) return;
     const played=chartPosition(items[0]);
@@ -434,8 +470,8 @@ export function mount(host){
     // Single-next (one track waits): it takes the room the current track frees, as before.
     const waitingSeconds=items.slice(current?1:0).reduce((sum,item)=>sum+item.seconds,0);
     const queuedScale=view.chartTimeline.single&&waitingSeconds?(right-left-currentWidth)/waitingSeconds:zoomed;
-    // Where each bar lands, first with arithmetic only: the top of the chart is the tallest bar on screen, so a track
-    // off the left edge or the finished current track does not count (#483).
+    // Where each bar lands, first with arithmetic only: only a bar on screen can set the session's record, so a track
+    // off the left edge or the finished current track does not count (#483, #501).
     let edge=right;
     const spans=items.map(item=>{
       const width=item.phase==='current'?currentWidth:item.seconds*queuedScale;
@@ -447,7 +483,8 @@ export function mount(host){
     const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
     for(const item of items) item.stake=percent?item.keep:item.bet;
     const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-    const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;
+    const record=stakeRecord(percent?'keep':'bet',stakes,current?.key,played);
+    const high=stakes.length?record:null, low=high===null?null:0;
     drawStakeAxis(left,right,baseline,low,high,percent);
     let lastLabel=Infinity;
     items.forEach((item,index)=>{

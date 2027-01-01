@@ -717,7 +717,7 @@ function volumeHarness(query='',{store=null,windows={volume:50,db:-12.04},oldWor
     return Promise.resolve(reply([]));
   };
   const localStorage={getItem:k=>storage.has(k)?storage.get(k):null, removeItem:k=>storage.delete(k),
-    setItem:(k,v)=>{ storage.set(k,String(v)); w.writes.push(JSON.parse(String(v))) }};
+    setItem:(k,v)=>{ storage.set(k,String(v)); if(k===VOLUME_KEY) w.writes.push(JSON.parse(String(v))) }};   // writes: the volume store's
   const page=gestureHarness(query,null,native?{fetch,localStorage,ADHD_NATIVE_VOLUME:true}:{fetch,localStorage});
   page.run('volumeApi=(path,body)=>savedApi(path,body)');   // the volume requests go to the stand-in above
   return Object.assign(page,{w,
@@ -2581,8 +2581,9 @@ async function testDurationTimelineAndNaturalHandoff(){
   assert.equal(time.dom.get('track-current-reasons').textContent,'This session ↑');
   assert.equal(time.dom.get('track-current').hidden,true,'Nothing stays pinned after the bar exits');
   assert.equal(time.dom.get('track-current').style.width,'0px');
-  assert.equal(time.dom.get('bet-max').textContent,'60','The scale omits a bar after it leaves the chart');
-  assert.equal(time.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))"),time.run('chartTimeline.baseline'));
+  // #501: the finished track's bar leaves the chart, but its bet stays the session's record at the top.
+  assert.equal(time.dom.get('bet-max').textContent,'90','The session record stays the top after its bar leaves the chart');
+  assert(Math.abs(time.run("Number(chartNodes.get('q:q-b').bar.getAttribute('height'))/chartTimeline.baseline")-60/90)<1e-9);
   const atEnd=time.run("band('b','x')");
   const atEndWidth=time.run("band('b','width')");
   const nextColor=time.run("chartNodes.get('q:q-b').row.style.borderLeftColor");
@@ -2630,15 +2631,101 @@ async function testBarsShowTheChanceToKeepATrack(){
   graph.run('appendQueue([...q,{...tracks[2],bet_score:.6}]); render()');
   assert.deepEqual(labels(),['90','0']);
   assert.equal(bars.children[2].children[1].textContent,'80');
-  // Only bars on screen count: a higher chance pushed off the left edge by the zoom leaves the top to the tallest
-  // bar still shown.
+  // The top is the session's record (#501): a higher chance once on screen stays the top after the zoom pushes it
+  // off the left edge, and the bars on screen keep their heights against it.
   graph.run(`cur.keep_chance=.4; q=[{...tracks[1],bet_score:.8,keep_chance:.3},{...tracks[2],bet_score:.9,keep_chance:.95}]; render()`);
   assert.deepEqual(labels(),['95%','0']);
   graph.run('for(let i=0;i<4;i++) zoomTimeline(1)');
   assert.equal(bars.children[2].getAttribute('visibility'),'hidden','The zoom pushes the third track off the left edge');
   assert.equal(bars.children[1].getAttribute('visibility'),'visible');
-  assert.deepEqual(labels(),['40%','0']);
-  assert.equal(heights()[0],baseline,'The tallest bar on screen reaches the top');
+  assert.deepEqual(labels(),['95%','0']);
+  assert(Math.abs(heights()[0]/baseline-40/95)<1e-9,'The bar on screen is drawn against the record');
+  assert.equal(graph.run('chartTimeline.baseline'),baseline,'The chart keeps its height');
+}
+
+// #501 (the owner, 2027-01-01): the top of the scale is the record chance of the listening session. It stays when
+// better tracks have gone, rises with a better one, and a pause of 30 minutes without playback starts a new session.
+async function testTimelineTopIsTheSessionRecord(){
+  const graph=gestureHarness(); await graph.start();
+  graph.run(`var clockNow=1e12; Date.now=()=>clockNow; var position=10; X.pos=()=>position;
+    selection={selection_trust:70,selection_depth:3,selection_metrics:{}};
+    cur.bet_score=.7; cur.keep_chance=.7; q=[{...tracks[1],bet_score:.6,keep_chance:.35}]; render();`);
+  const bars=graph.dom.get('bet-bars');
+  const heights=()=>bars.children.map(group=>Number(group.children[0].getAttribute('height')));
+  const top=()=>graph.dom.get('bet-max').textContent;
+  const baseline=graph.run('chartTimeline.baseline');
+  assert.equal(top(),'70%');
+  // The 70% track has gone: the 35% one is the tallest on screen, yet is drawn at half height under the record.
+  graph.run("clockNow+=60e3; position=11; cur={...tracks[1],bet_score:.6,keep_chance:.35}; q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
+  assert.equal(top(),'70%','The record stays the top after its track has gone');
+  assert(Math.abs(heights()[0]/baseline-.5)<1e-9,'A 35% bar is half the height of a 70% record');
+  assert(Math.abs(heights()[1]/baseline-20/70)<1e-9);
+  // A better track raises the record.
+  graph.run("clockNow+=60e3; position=12; q=[{...tracks[2],bet_score:.9,keep_chance:.8}]; render()");
+  assert.equal(top(),'80%');
+  assert.equal(heights()[1],baseline);
+  graph.run("clockNow+=60e3; position=13; q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
+  assert.equal(top(),'80%');
+  // A paused page keeps nothing alive: the page still ticks every minute, but the clock stands, so after 30 minutes
+  // without playback a new session starts from the bars shown.
+  for(let minute=0;minute<31;minute++) graph.run('clockNow+=60e3; render()');
+  assert.equal(top(),'35%','A new session starts from the tracks on screen');
+  assert.equal(heights()[0],baseline);
+  // Playback that goes on keeps the session, however long it lasts.
+  graph.run("q=[{...tracks[2],bet_score:.9,keep_chance:.6}]; render()");
+  for(let minute=0;minute<40;minute++) graph.run(`clockNow+=60e3; position=20+${minute}; render()`);
+  graph.run("q=[{...tracks[2],bet_score:.5,keep_chance:.2}]; render()");
+  assert.equal(top(),'60%','Forty minutes of playback are one session');
+  assert.equal(graph.run('chartTimeline.baseline'),baseline,'The chart keeps its height');
+}
+
+// #501: the session's record outlives the page: a new page version, a reload or a worker restart in the middle of
+// listening (a new page reads it from localStorage), unless the pause was longer than the session's gap.
+async function testTimelineRecordOutlivesThePage(){
+  const storage=new Map();
+  const localStorage={getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
+  // Every page reads one test clock, from its first line on.
+  const clock={now:0};
+  class TestDate extends Date{ static now(){ return clock.now } }
+  const open=async at=>{
+    clock.now=at;
+    const page=gestureHarness('',null,{localStorage,Date:TestDate}); await page.start();
+    page.run(`var position=10; X.pos=()=>position;
+      selection={selection_trust:70,selection_depth:3,selection_metrics:{}};`);
+    return page;
+  };
+  const base=1e12;
+  const top=page=>page.dom.get('bet-max').textContent;
+  const first=await open(base);
+  first.run("cur.keep_chance=.75; q=[{...tracks[1],bet_score:.6,keep_chance:.3}]; render()");
+  assert.equal(top(first),'75%');
+  const second=await open(base+5*60e3);
+  second.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
+  assert.equal(top(second),'75%','A new page five minutes later keeps the session record');
+  const later=await open(base+45*60e3);
+  later.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
+  assert.equal(top(later),'30%','After a longer pause a new page starts a new session');
+  // Forty minutes of steady listening with no new record: the store follows the session, at most once a minute, so a
+  // page opened five minutes after them still carries on.
+  let writes=0; const setItem=localStorage.setItem; localStorage.setItem=(k,v)=>{ if(k==='adhd.stakeRecord') writes++; setItem(k,v) };
+  later.run("cur.keep_chance=.65; render()");
+  for(let second=0;second<40*60;second++) { clock.now+=1e3; later.run(`position=20+${second}/100; updateChartProgress()`) };
+  assert(writes>=40&&writes<=45,'The record is written about once a minute while it plays, not every second: '+writes);
+  localStorage.setItem=setItem;
+  const resumed=await open(base+90*60e3);
+  resumed.run("cur.keep_chance=.3; q=[{...tracks[1],bet_score:.6,keep_chance:.2}]; render()");
+  assert.equal(top(resumed),'65%','A page five minutes after long listening keeps the session record');
+  // A stored record out of range (a corrupt store) is held to 0-100 %.
+  storage.set('adhd.stakeRecord',JSON.stringify({keep:1e9,bet:null,at:base+95*60e3}));
+  const clamped=await open(base+96*60e3);
+  clamped.run("cur.keep_chance=.3; render()");
+  assert.equal(top(clamped),'100%');
+  // In the list layout (a tall, narrow window) playback still keeps the session alive.
+  const listed=await open(base+200*60e3);
+  listed.run("cur.keep_chance=.7; q=[{...tracks[1],bet_score:.6,keep_chance:.3}]; render(); chartTimeline=null");
+  for(let minute=0;minute<40;minute++) { clock.now+=60e3; listed.run(`position=20+${minute}; updateChartProgress()`) };
+  listed.run("cur.keep_chance=.3; render()");
+  assert.equal(top(listed),'70%','Listening in the list layout is still the same session');
 }
 
 async function testBetGraphRescalesOnQueueGrowth(){
@@ -3093,8 +3180,10 @@ async function testBetGraphWithAnEmptyQueue(){
   assert.equal(empty.dom.get('bet-bars').children.length,1);
   assert.equal(empty.dom.get('track-list').children.length,1);
   assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
+  // #501: in the same session the record (30) stays the top, so a bet of 0 is the 2 px floor, not a full bar.
   empty.run('cur.bet_score=-1; fit()');
-  assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),empty.run('chartTimeline.baseline'));
+  assert.equal(Number(empty.run("chartNodes.get('q:q-a').bar.getAttribute('height')")),2);
+  assert.equal(empty.dom.get('bet-max').textContent,'30');
   assert.equal(empty.run("chartNodes.get('q:q-a').value.textContent"),'0');
   empty.run('cur.bet_score=-.4; fit()');
   assert.equal(empty.run("chartNodes.get('q:q-a').value.textContent"),'30');
@@ -4213,6 +4302,72 @@ async function testTracksPlayFromMemory(){
   assert.equal(enh.run('endLeadMs()'),350);
   enh.run('startLatencies.splice(0,9,3000)');
   assert.equal(enh.run('endLeadMs()'),1000);
+
+  // (13) While a skip waits for the next track, the track left winds forward like a tape (#503): a wind of 500 ms
+  // (speed and pitch up and back, at half the gain), then a held track left jumps ahead and plays 1.5 s as it is.
+  const wf=ending();
+  await wf.run('play()'); await drain(); await wf.answer('b'); await wf.answer('c'); await wf.answer('d');
+  wf.run("command({cmd:'next'})"); await settle(); wf.tick(300);
+  assert.equal(wf.run('cur.videoId'),'b');
+  wf.run(`var lb=B.local.files.get('b'), nc=B.local.files.get('c'); nc.play=${silent}; lb.currentTime=20`);
+  wf.run("command({cmd:'next'})"); await settle();
+  assert.deepEqual(JSON.parse(wf.run('JSON.stringify([cur.videoId,handoff?.audio===lb,!!nc.paused,wind?.audio===lb])')),['c',true,false,true],
+    'The next track starts at once, and the track left winds meanwhile');
+  assert.equal(wf.run('lb.preservesPitch'),false,'Its pitch goes with its speed');
+  wf.tick(250);
+  assert.ok(Math.abs(wf.run('lb.playbackRate')-3.5)<0.2,'Mid-wind it runs at 3.5x: the next track is held, so the wind is at its fastest');
+  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.5)<0.05,'at half the gain');
+  wf.run('applyGain(-6)');
+  assert.ok(Math.abs(wf.run('lb.volume/gainLinear()')-0.5)<0.05,'A new gain keeps the wind lower');
+  wf.tick(280);
+  assert.deepEqual(JSON.parse(wf.run('JSON.stringify([lb.currentTime,lb.playbackRate,lb.volume===gainLinear()])')),[40,1,true],
+    'After the wind it jumps a quarter of what is left ahead and plays as it is');
+  wf.tick(1400);
+  assert.equal(wf.run('lb.playbackRate'),1,'1.5 s as it is');
+  wf.tick(400);
+  assert.ok(wf.run('lb.playbackRate')>2,'Then the next wind');
+  wf.run('nc.listeners.playing()');
+  assert.deepEqual(JSON.parse(wf.run('JSON.stringify([lb.paused,lb.playbackRate,lb.preservesPitch,lb.volume===gainLinear(),wind,!!handoff])')),
+    [true,1,true,true,null,false],'The next track sounds: the track left stops and is itself again');
+  // A quick second tap takes the skip back: the track left is back at its own speed, pitch and gain.
+  const wu=ending();
+  await wu.run('play()'); await drain(); await wu.answer('b'); await wu.answer('c');
+  wu.run(`var ua2=X.audio; B.local.files.get('b').play=${silent}`);
+  wu.run("altx({cmd:'altx'})"); wu.tick(120);
+  assert.ok(wu.run('ua2.playbackRate')>1,'It winds');
+  wu.run('restoreAltx()'); await settle();
+  assert.deepEqual(JSON.parse(wu.run('JSON.stringify([cur.videoId,ua2.paused,ua2.playbackRate,ua2.preservesPitch,ua2.volume===gainLinear(),wind])')),
+    ['a',false,1,true,true,null],'An undo brings it back as it was');
+  wu.tick(3000);
+  assert.equal(wu.run('ua2.playbackRate'),1,'and no wind comes later');
+  // A streamed track left winds but never jumps: a seek would ask the network the next track needs.
+  const wst=ending();
+  await wst.run('play()'); await drain(); await wst.answer('b'); await wst.answer('c');
+  wst.run(`var sa3=X.audio; B.local.files.get('b').play=${silent}`);
+  assert.equal(wst.run('!!sa3.held'),false);
+  wst.run("altx({cmd:'altx'})"); wst.tick(2200);
+  assert.deepEqual(JSON.parse(wst.run('JSON.stringify([handoff?.audio===sa3,sa3.currentTime])')),[true,0],'A streamed track left does not jump');
+  // An emergency pause, or the track left running out, ends the wind at once.
+  wst.run('emergencyPause()');
+  assert.deepEqual(JSON.parse(wst.run('JSON.stringify([sa3.playbackRate,sa3.preservesPitch,wind])')),[1,true,null],'A pause puts it back at once');
+  const wo=ending();
+  await wo.run('play()'); await drain(); await wo.answer('b'); await wo.answer('c');
+  wo.run(`var oa=X.audio; B.local.files.get('b').play=${silent}`);
+  wo.run("altx({cmd:'altx'})"); wo.tick(250);
+  wo.run('oa.paused=true; oa.listeners.pause()');
+  assert.deepEqual(JSON.parse(wo.run('JSON.stringify([!!handoff,oa.playbackRate,oa.preservesPitch,wind])')),[false,1,true,null],'A track left that stops is itself again at once');
+  // An end started early (#452) does not wind; a wind tells how far the next track has come; none near the end.
+  const we=ending();
+  await we.run('play()'); await drain(); await we.answer('b'); await we.answer('c');
+  we.run(`startLatencies.push(400); var eb2=B.local.files.get('b'); eb2.play=${silent}; X.audio.currentTime=98.9; X.audio.listeners.timeupdate(); X.audio.currentTime=99.55`);
+  we.tick(700);
+  assert.deepEqual(JSON.parse(we.run('JSON.stringify([handoff?.kind,wind])')),['end',null],'An end does not wind');
+  assert.ok(Math.abs(we.run('windShape(250,{duration:100,currentTime:10},0).rate')-1.6)<0.01,'Nothing of the next track yet: a slow, low wind');
+  assert.ok(Math.abs(we.run('windShape(250,{duration:100,currentTime:10},0.5).rate')-2.55)<0.01,'half of it: faster');
+  assert.equal(we.run('windShape(250,{duration:100,currentTime:98},1).rate'),1,'Within 3 s of its end it does not wind');
+  assert.equal(we.run('nextComing(null)'),1,'A held next track has come');
+  we.run('var nearEnd={held:true,duration:100,currentTime:88}; windJump(nearEnd); var farOff={held:true,duration:100,currentTime:10}; windJump(farOff)');
+  assert.deepEqual(JSON.parse(we.run('JSON.stringify([nearEnd.currentTime,farOff.currentTime])')),[88,32.5],'A jump never lands in its last seconds');
 }
 async function testSkipKeepsTheTrackUntilTheNextSounds(){
   function page(){
@@ -4580,6 +4735,8 @@ return vm.runInContext('pendingRefill',context);
   await testUncommittedExplorationAndMillisecondListening();
   await testDurationTimelineAndNaturalHandoff();
   await testBarsShowTheChanceToKeepATrack();
+  await testTimelineTopIsTheSessionRecord();
+  await testTimelineRecordOutlivesThePage();
   await testBetGraphRescalesOnQueueGrowth();
   await testBetGraphWithAnEmptyQueue();
   await testBlocksReadThePageThroughTheirHost();
