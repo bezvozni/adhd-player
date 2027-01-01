@@ -18,6 +18,7 @@
 // See ui/README.md for what a block is. host.cur() is the track on show, host.position() its position in seconds,
 // host.playing() whether it is heard, host.next() the next track, host.api(path) asks the worker; the page hands the
 // messages of /video frames to heard(event). host.quiet: a guest or preview page, which asks the worker nothing.
+// host.record(data), where there is one, sends the worker one line per video: how long it took to be shown (#497).
 export function mount(host, saved){
   const {$}=host;
   const CORNERS=['clip','live','lyrics','genius'];                 // top left, top right, bottom left, bottom right
@@ -316,7 +317,8 @@ export function mount(host, saved){
     if(from) screen.from=from; else if(!screen.glide) screen.from=null;
     const {w,h}=screen.rect, sharp=limit=>covers(limit,screen.rect)&&(!screen.from||covers(limit,screen.from));
     if(screen.poster) screen.poster.hidden=!sharp(stillLimit(screen)??{w:0,h:0});
-    if(screen.moving&&sharp(videoLimit(screen))) screen.node.dataset.playing=''; else delete screen.node.dataset.playing;
+    if(screen.moving&&sharp(videoLimit(screen))){ screen.node.dataset.playing=''; record(screen,'shown') }
+    else delete screen.node.dataset.playing;
     for(const node of [screen.poster,screen.frame]){
       if(!node||screen.glide&&!from&&node.style.width) continue;
       const video=node===screen.frame, bars=video?screen.bars:screen.posterBars, shape=video?FRAME:screen.posterShape;
@@ -338,15 +340,27 @@ export function mount(host, saved){
     if(!shown||event?.origin!==videoOrigin()||typeof event.data?.video!=='string') return;
     const screen=Object.values(shown.screens).find(each=>each.frame&&each.frame.contentWindow===event.source);
     if(!screen) return;
-    if(event.data.video==='ready') screen.sent=null;       // tell the new player whether to play on the next tick
-    else if(event.data.video==='playing'){ screen.plays??=now(); reveal(screen) }
+    if(event.data.video==='ready'){ screen.sent=null; if(screen.times) screen.times.ready??=now() }   // tell the new player whether to play on the next tick
+    else if(event.data.video==='playing'){ screen.plays??=now(); if(screen.times) screen.times.playing??=now(); reveal(screen) }
     else if(event.data.video==='quality'){
       if(Object.hasOwn(LINES,String(event.data.quality))){ screen.lines=LINES[event.data.quality]; fit(screen); reveal(screen) }
     }
     else if(event.data.video==='error'){ screen.failed=true; dropFrame(screen); settle() }
   }
   function dropFrame(screen){
+    if(screen.frame) record(screen,screen.failed?'failed':screen.poor?'poor':'left');
     screen.frame?.remove(); screen.frame=screen.sent=screen.plays=screen.lines=null; screen.moving=false; delete screen.node.dataset.playing;
+  }
+  // One line in the worker's log per frame (#497): when it was made after the screens were built, how long YouTube took
+  // to be ready and to play, and when the video took its still's place, or how it went before that.
+  function record(screen,ended){
+    const times=screen.times;
+    if(!times||times.sent) return;
+    times.sent=true;
+    const after=at=>Number.isFinite(at)?Math.round(at-times.made):null;
+    try{ host.record?.({kind:'video',v:screen.track,screen:screen.name,ended,at_s:Math.round(screen.builtAt??0),
+      made_ms:Math.round(times.made-(screen.built??times.made)),ready_ms:after(times.ready),playing_ms:after(times.playing),
+      shown_ms:ended==='shown'?after(now()):null,lines:screen.lines??null}) }catch{}
   }
 
   // ---- building the screens ----
@@ -378,7 +392,7 @@ export function mount(host, saved){
         frame.setAttribute('title',LABEL[screen.name]+': '+(screen.video.title||'video'));
         frame.setAttribute('allow','autoplay; encrypted-media');
         frame.setAttribute('tabindex','-1');
-        screen.frame=frame; screen.sent=null;
+        screen.frame=frame; screen.sent=null; screen.times={made:now(),ready:null,playing:null,sent:false};
         screen.body.insertBefore(frame,screen.body.children[screen.poster?1:0]||null);
       }
     }
@@ -504,7 +518,7 @@ export function mount(host, saved){
   }
   function clear(){
     const stage=$('track-screens');
-    for(const screen of Object.values(shown?.screens||{})) screen.node.remove();
+    for(const screen of Object.values(shown?.screens||{})){ if(screen.frame) record(screen,'left'); screen.node.remove() }
     stage.textContent='';
     delete $('track-current').dataset.screens;
     shown=null;
@@ -519,7 +533,7 @@ export function mount(host, saved){
       let screen=old[name];
       if(screen?.video&&screen.video.id!==data[name].id){ dropFrame(screen); screen.node.remove(); screen=null }
       const fresh=!screen;
-      if(fresh){ screen=buildScreen(name); screen.name=name }
+      if(fresh){ screen=buildScreen(name); screen.name=name; screen.track=key; screen.built=now(); screen.builtAt=host.position() }
       if(name==='clip'||name==='live'){ if(fresh) fillVideo(screen,videoOf(data[name])) }
       else if(name==='lyrics'){ if(fresh||!same(before.lyrics,data.lyrics)) fillLyrics(screen,data) }
       else if(fresh||!same(before.genius,data.genius)||!same(before.lyrics,data.lyrics)) fillGenius(screen,data);

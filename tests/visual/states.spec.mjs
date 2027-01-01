@@ -248,6 +248,36 @@ test.describe('media screens', () => {
     for (const video of videos) expect(await video.evaluate(() => commands), 'the video is muted').toContain('mute');
   };
 
+  // #497: the worker log gets one line per video: how long it took to be shown in the window, or how it went.
+  test('each video tells the worker how long it took to be shown', async ({ player, standin, page }, info) => {
+    await show({ player, standin, page }, info, 'clip', 42);
+    const videos = () => standin.otherRecords.filter((r) => r.kind === 'video');
+    await expect.poll(() => videos().map((r) => r.screen + ' ' + r.ended).sort(), { message: 'a line per video' }).toEqual(['clip shown', 'live shown']);
+    for (const r of videos()) {
+      expect(r.v).toBe('amber');
+      expect(r.at_s, 'where in the song the screens were built').toBeLessThanOrEqual(42);
+      expect(r.ready_ms).toBeGreaterThanOrEqual(0);
+      expect(r.playing_ms).toBeGreaterThanOrEqual(r.ready_ms);
+      expect(r.shown_ms).toBeGreaterThanOrEqual(r.playing_ms);
+      expect(r.lines).toBeGreaterThanOrEqual(360);
+    }
+    // Shown once is one line: later glides and sharper streams add none.
+    await page.waitForTimeout(1500);
+    expect(videos()).toHaveLength(2);
+  });
+  test('a video the track left before it was shown says so', async ({ player, standin, page }, info) => {
+    const late = { slow: 8000 };   // its stills come late, and a video waits up to 5 s for its measurement before it is shown
+    standin.findMedia('amber', { ...MEDIA, clip: { ...MEDIA.clip, ...late }, live: { ...MEDIA.live, ...late } });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(42));
+    await expect(page.locator('.track-screen .screen-frame')).toHaveCount(2);
+    expect(await page.locator('.track-screen[data-playing]').count(), 'not shown yet').toBe(0);
+    await standin.press('altx');
+    await expect.poll(() => standin.otherRecords.filter((r) => r.kind === 'video').map((r) => r.screen + ' ' + r.ended).sort(),
+      { message: 'a line per video that went' }).toEqual(['clip left', 'live left']);
+  });
+
   test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'lyrics', 4);
     await player.check('media-lyrics', { hold: 4 });
