@@ -3448,6 +3448,21 @@ async function testSkipThroughTheExeWindow(){
   paused.run("command({cmd:'altx',at:5,got:6})");
   assert.deepEqual(paused.keys().map(k=>k.did),['paused'],'...which gives it to the page as before');
 
+  // The two taps of one gesture go the same way, whichever way the first one went.
+  const mixed=await harness();   // the first tap comes at a silent moment and is left to the worker
+  mixed.run('X.audio.paused=true');
+  mixed.window({cmd:'altx',at:1000,via:'window'});
+  mixed.run('X.audio.paused=false'); mixed.tick(120);
+  mixed.window({cmd:'altx',at:1120,via:'window'});
+  assert.deepEqual(mixed.keys(),[],'A second tap within 200 ms of one left to the worker goes to the worker too');
+  mixed.run("command({cmd:'altx',at:1000,got:2500})"); mixed.run("command({cmd:'altx',at:1120,got:2510})");
+  assert.equal(mixed.run('cur.videoId'),'a','...where the two bunched copies restore, as they always did');
+  const opened=await harness();   // the first tap skipped through the window, and the music is silent for a moment
+  opened.window({cmd:'altx',at:1000,via:'window'});
+  opened.run('X.audio.paused=true'); opened.tick(120);
+  opened.window({cmd:'altx',at:1120,via:'window'});
+  assert.equal(opened.run('cur.videoId'),'a','The second tap of a gesture opened through the window restores');
+
   const other=await harness();
   other.window({cmd:'volup',at:5,via:'window'}); other.window({cmd:'altx',at:6});
   assert.deepEqual(other.keys(),[],'Only a skip that the exe\'s window handed over is taken this way');

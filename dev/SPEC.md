@@ -227,6 +227,9 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   `restore`, `later` (kept while a skip still waits for its next track; once that track sounds the press skips it
   and leaves a second line, `skip`, with its own press time, so its `gap_ms` can be below 0; #479), or why it was
   ignored (`paused`; `empty`; `waiting` only from a page before #479, which dropped such a press);
+  `twin` (ignored: the exe's key window had already handed the page this press, #540; its `to_worker_ms` is how long
+  the worker kept it); `via`: `window` (the exe's key window, no worker) or `worker`; `press_ms`: from the press to the
+  page, whichever way it came;
   `to_worker_ms`: from the press to the worker, `-` from an older keys.py; `to_page_ms`: from the worker to the page;
   `gap_ms`: from the press before. With keys.log (`tap skip`, and lines for presses that end without a tap) it shows
   where a press the listener says did nothing was lost.
@@ -356,6 +359,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   A command the worker stamped without `at` (an older keys.py) never restores; a later press commits the gesture and
   is a skip of its own, ignored while a skip still waits for its next track to sound
   (`test_player.cjs` `testSkipKeyJudgedByPressTimes`).
+- Inside the exe a press also comes straight from the keys as a web message (#540, `KeyCommands.cs`), taken while the
+  page's music sounds, hands over or a skip gesture is open; a press within 200 ms of one the window left to the worker
+  goes to the worker too, so both taps of a gesture come the same way. The copy of a press that comes second, by its
+  `cmd` and `at`, is dropped (`test_player.cjs` `testSkipThroughTheExeWindow`).
 - Second press within 200 ms: the previous track comes back, the same audio element, and jumps to
   `p + 0.3·(duration − p)`, where p is the position at the first press. The cancelled transition records
   no skip, sends no preview start to platforms and adds nothing to the queue. The restored track is marked

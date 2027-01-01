@@ -1702,13 +1702,13 @@ class Sending(unittest.TestCase):
                 self.assertTrue(done.wait(5))
             self.assertEqual(answers, [(K.REFUSED,)], "the worker's answer as it came, REFUSED still itself")
 
-    def test_the_log_line_says_when_the_window_had_the_skip_first(self):
+    def test_the_log_line_says_when_the_window_had_the_skip_too(self):
         r = Rig()
         r.k._reply("altx")({"ok": True}, True)
         r.k._reply("altx")(K.REFUSED)
         r.run(30)
         self.assertEqual([line for line in r.lines if line.startswith("tap skip: ")],
-                         ["tap skip: ok, 0 ms, the window had it first", "tap skip: no worker, 0 ms"])
+                         ["tap skip: ok, 0 ms, also handed to the exe window", "tap skip: no worker, 0 ms"])
 
 
 class Post(unittest.TestCase):

@@ -445,8 +445,8 @@ class Keys:
 
     def _answered(self, what, outcome, now, ms=0, window=False):
         if what in TAPS:
-            # window: the exe's key window had handed the command to the page before the worker answered (#540)
-            self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms{', the window had it first' if window else ''}")
+            # window: the exe's key window handed the command to its page before it went to the worker (#540)
+            self.log(f"{TAPS[what]}: {answer_text(outcome, what == 'volup')}, {ms} ms{', also handed to the exe window' if window else ''}")
             if what == "volup":
                 self._say(outcome, now)
 

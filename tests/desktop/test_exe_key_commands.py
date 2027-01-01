@@ -128,11 +128,11 @@ class Compiled(unittest.TestCase):
 
     def test_a_skip_from_keys_py_reaches_the_window_within_the_budget(self):
         process = self.serve("take", 1)
+        self.assertFalse(K.tell_window({"cmd": "volup"}),
+                         "a command the window is not for is refused, and the worker's copy alone goes out")
         began = time.perf_counter()
-        told = K.tell_window({"cmd": "volup"})
-        self.assertFalse(told, "a command the window is not for is refused, and the worker's copy alone goes out")
         told = K.tell_window({"cmd": "altx", "at": 1_800_000_000_000})
-        took = (time.perf_counter() - began) * 1000 / 2
+        took = (time.perf_counter() - began) * 1000
         self.assertTrue(told, "the window took the skip and handed it to the page")
         out, err = process.communicate(timeout=30)
         self.assertEqual([json.loads(line[4:]) for line in out.splitlines() if line.startswith("got ")],

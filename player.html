@@ -2063,7 +2063,9 @@ async function yieldIfAnotherPlays(){
 // The same press still comes through the worker's long poll, and whichever copy comes second is dropped by its press
 // time (keyCommandTwin): one press is one skip, and a quick second tap still restores. The twin's worker line
 // (did=twin) shows how long the worker would have kept the press. A window whose music neither sounds nor hands over
-// leaves the press to the worker, which gives it to the page that holds the keys.
+// leaves the press to the worker, which gives it to the page that holds the keys. The two taps of one gesture always
+// go the same way: a window copy is taken while a skip gesture is open (its second tap restores), and one within
+// 200 ms of a press the window left to the worker goes to the worker too, else a quick second tap could skip twice.
 const KEY_TWINS=globalThis.adhdKeyTwins??=new Map();   // 'cmd:at' -> when taken; the window's, so kept across page swaps
 const KEY_TWIN_MS=60000;
 function keyCommandTwin(c){
@@ -2073,9 +2075,13 @@ function keyCommandTwin(c){
   if(KEY_TWINS.has(key)) return true;
   KEY_TWINS.set(key,now); return false;
 }
+let windowLeftAt=null;   // the press time of the last window copy left to the worker
 function windowCommand(e){
   const c=e?.data;
-  if(!LIVE.alive()||!c||c.via!=='window'||c.cmd!=='altx'||!(sounding()||handoff)) return;
+  if(!LIVE.alive()||!c||c.via!=='window'||c.cmd!=='altx') return;
+  const near=Number.isFinite(c.at)&&windowLeftAt!==null&&Math.abs(c.at-windowLeftAt)<ALTX_AGAIN_MS;
+  // yielding: another page is taking the keys over, and the worker gives the press to whichever page holds them
+  if(near||yielding||!(sounding()||handoff||altxGesture)){ if(Number.isFinite(c.at)) windowLeftAt=c.at; return }
   command(c);
 }
 globalThis.chrome?.webview?.addEventListener?.('message',windowCommand);
