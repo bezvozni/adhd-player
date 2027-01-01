@@ -423,16 +423,18 @@ Read the listed files before you change an area. A rule with a date is the owner
   or a copy of the rules in the page. Put a new volume rule into `volume/flow.py`, with its test in `tests/volume/`, not
   into the page or `keys.py`.
 - **Keys.** `desktop/windows/hotkeys/keys.py`, the README table, dev/SPEC.md section 10. Raw Input, listen only: left
-  Ctrl is volume and only adds (a tap is louder; a press of 500 ms or longer does nothing, and the listener lowers
-  with the Windows volume, 2026-12-31, #443), right Ctrl skips (a quick second tap restores the previous track). The
-  volume key only sends `volup` to the worker and never presses the Windows volume keys or sets the Windows volume, so
-  Windows shows no flyout (#278); its corner label says what the worker answered (agents choose the wording,
-  2026-12-30). The worker still answers `voldown` and `volcancel` from keys older than #443. Another key, a mouse
-  button or the wheel while the volume key is down, or a key or a mouse button already held as it goes down, cancels
-  the tap. Over administrator windows the helper hands over keys only, so Raw Input hears no mouse there
-  (dev/SPEC.md section 10). A key whose release never came is forgotten (#261), a handed one also when it stops
-  repeating. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete (AutoHotkey dropped 2026-12-08); the name
-  "Alt+X" lives on in the skip-and-undo gesture (`altxGesture`, `commitAltx`, dev/SPEC.md 2.3).
+  Ctrl is volume and only adds (a tap is louder; a press of 500 ms or longer does nothing, and the listener lowers with
+  the Windows volume, 2026-12-31, #443), right Ctrl skips (a quick second tap restores the previous track), and held
+  600 ms it sends `skimstart`, then `skimstop` as the press ends (#545): the worker passes them only to a page whose
+  poll says `skim=`, and any other page gets `pausetoggle` in place of `skimstart`. The volume key only sends `volup` to
+  the worker and never presses the Windows volume keys or sets the Windows volume, so Windows shows no flyout (#278);
+  its corner label says what the worker answered (agents choose the wording, 2026-12-30). The worker still answers
+  `voldown` and `volcancel` from keys older than #443. Another key, a mouse button or the wheel while the volume key is
+  down, or a key or a mouse button already held as it goes down, cancels the tap. Over administrator windows the helper
+  hands over keys only, so Raw Input hears no mouse there (dev/SPEC.md section 10). A key whose release never came is
+  forgotten (#261), a handed one also when it stops repeating. Notes about Alt+X/Alt+C, F6/F7 or AutoHotkey are obsolete
+  (AutoHotkey dropped 2026-12-08); the name "Alt+X" lives on in the skip-and-undo gesture (`altxGesture`, `commitAltx`,
+  dev/SPEC.md 2.3).
 - **Exe, runtime and updates.** [desktop/windows/exe/README.md](desktop/windows/exe/README.md), `updates.py`, ADR-0002,
   -0003, -0005. Windows only, no Mac or Linux builds (2026-12-07). One exe that unpacks once beside itself
   (2026-12-05) and carries no ffmpeg, rclone or Python (2026-12-14/15). The update token is read-only and stays on the
@@ -452,6 +454,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   `moments.find()` is its one entry: ranked moments, each with the sources that placed it (head, repeats, beats,
   YouTube's "most replayed" curve when the caller has one). A change to what it finds bumps `moments.VERSION` and is
   measured with `python -B -m moments.eval` before and after; its tests are `tests/audio/test_moments.py`.
+  Snippets (#543): `snippets.py` keeps each archived recording's moments, 3 s each, as one small Opus file in its own
+  store `cache/snippets.sqlite` (`player_paths.SNIPPETS`, about 6 GB for the archive). `audio_features.py backfill
+  --snippets` cuts them from the bytes it downloads anyway; `--snippets-only` (no models) cuts the rest, reading the
+  disk cache's copy before Drive. A new `moments.VERSION` changes `SNIPPET_RECIPE`, so a pass re-cuts them.
 - **Drive audio and the archive.** `drive_audio.py`, [dev/recommendation-archive.md](dev/recommendation-archive.md),
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive

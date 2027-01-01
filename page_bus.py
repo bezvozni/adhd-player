@@ -11,6 +11,10 @@ restart the first page to poll may be a paused one).
 The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
 metadata, so the keys thought nothing was playing).
 
+A page that can skim (#544) says so in each poll, with whether its window shows (`skim=shown` or `skim=hidden`).
+The held skip key's `skimstart` and `skimstop` go only to such a page; any other page gets `pausetoggle` for
+`skimstart`, as every hold was before, and nothing for `skimstop` (`send_held`, #545).
+
 A page whose music sounds says so in each poll (`playing=1`) and with each track start (`sounding`). An update the
 listener asked for that restarts the worker waits for the end of the track while any page has sounded within
 PLAYED_FOR seconds (`playing`, updates.apply, issue #108).
@@ -30,6 +34,8 @@ _claimed = [False]  # the active page took the keys by polling, not by starting 
 _heard = {}   # page -> when its poll last said its music sounds
 _sounded = [False]   # when a page first said its music sounds to this worker (updates.booting); False until then
 _key = [0.0]         # when the keys last sent a command (updates.quiet)
+_skims = {}          # page -> whether its window showed, as its last poll said; only pages that can skim (#545)
+HELD = ("skimstart", "skimstop")   # the held skip key's commands (send_held)
 _lock = threading.Lock()
 
 
@@ -160,6 +166,34 @@ def send(command, extra=None):
     return True
 
 
+def skim_view(pid, shown):
+    """Page `pid` can skim, and its window shows (`shown`) or not, as its poll says (#545). shown None: its poll
+    does not say so, and a claim it made before goes (a page swapped in place keeps its id, and a build that cannot
+    skim would else get skimstart, which it ignores, instead of a pause). A closed page's claim goes with it (forget)."""
+    with _lock:
+        if shown is None:
+            _skims.pop(pid, None)
+        else:
+            _skims[pid] = bool(shown)
+
+
+def send_held(command, extra=None):
+    """The held skip key's skimstart or skimstop for the active page (#545). A page that can skim gets it as it is;
+    any other page gets pausetoggle for skimstart (a hold paused or resumed before #544) and nothing for skimstop.
+    Returns (what went to the page or None, whether its window showed or None when it cannot skim), or None when no
+    page is open."""
+    active = alive()["active"]
+    if not active:
+        return None
+    with _lock:
+        skims = active in _skims
+        shown = _skims.get(active)
+    sent = command if skims else "pausetoggle" if command == "skimstart" else None
+    if sent:
+        commands_for(active).put(dict(extra, cmd=sent) if extra else sent)
+    return sent, shown
+
+
 def forget(pid):
     """The page closed: drop it at once, so the next window opens without waiting for a timeout. When it held the keys,
     they move at once to the most recently seen page that is still there, so a key pressed right after the close
@@ -170,6 +204,7 @@ def forget(pid):
         _seen.pop(pid, None)
         _queues.pop(pid, None)
         _heard.pop(pid, None)
+        _skims.pop(pid, None)
         if _active[0] == pid:
             now = time.time()
             there = [p for p in _seen if _present(p, now)]

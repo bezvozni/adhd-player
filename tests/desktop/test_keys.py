@@ -16,7 +16,7 @@ ESC, A = 0x1B, 0x41
 OLD = {"ok": True}             # what a worker without the volume module answers (every worker before #285)
 NEW = {"ok": True, "volume": "owner", "said": "raised"}
 LATER = object()               # Rig answer: the reply waits until the test calls Rig.answer_now()
-COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "press skip: ")
+COMMAND_LINES = ("tap volume: ", "tap skip: ", "pause: ", "press skip: ", "hold skip: ")
 
 
 class Rig:
@@ -89,7 +89,7 @@ class KeyLogic(unittest.TestCase):
         r.press(P)
         self.assertEqual(r.sent, ["altx"])
         r.press(P, hold=700)                   # pause on the right key: hold the next-track key
-        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        self.assertEqual(r.sent, ["altx", "skimstart", "pausetoggle"])
 
     def test_a_skip_tap_says_when_its_key_went_down(self):
         # #448: the page tells a quick second tap (restore the previous track) by the presses, not by when two late
@@ -274,10 +274,10 @@ class KeyLogic(unittest.TestCase):
         key(P), r.run(60), key(P, up=True)
         self.assertEqual(r.sent, ["altx"])
         key(P), r.run(700), key(P, up=True)
-        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        self.assertEqual(r.sent, ["altx", "skimstart", "pausetoggle"])
         for _ in range(2):                              # twice: "another key" must not stay held in between
             key(P), r.run(60), key(0), key(P, up=True)
-        self.assertEqual(r.sent, ["altx", "pausetoggle"])
+        self.assertEqual(r.sent, ["altx", "skimstart", "pausetoggle"])
         self.assertEqual(r.k.down, set())
 
     def test_holding_both_keys_over_an_administrator_window_assigns_nothing(self):
@@ -392,7 +392,7 @@ class KeyLogic(unittest.TestCase):
                     self.assertEqual((r.k.holding, r.k.assigning, r.k.down), (False, False, {last}), case)
                     if handed:
                         r.real.add(last)                       # the administrator window went; the key is still held
-                before = ["pausetoggle"] if paused else []
+                before = ["skimstart", "pausetoggle"] if paused else []
                 self.assertEqual((r.sent, r.window, r.k.assigning, r.shown[-1]),
                                  (before, ["peek", "unpeek"], False, None), case)
                 r.press(A)
@@ -440,7 +440,7 @@ class KeyLogic(unittest.TestCase):
             r.run(720)
             r.down(Q)
             r.run(1600)
-            self.assertEqual((r.k.assigning, r.sent), (True, ["pausetoggle"]), ending)
+            self.assertEqual((r.k.assigning, r.sent), (True, ["skimstart", "pausetoggle"]), ending)
             r.up(Q)
             r.up(P)
             if ending == "esc":
@@ -450,13 +450,13 @@ class KeyLogic(unittest.TestCase):
                 r.press(0x31)
                 r.press(0x32)
                 vol, skip = 0x31, 0x32
-            self.assertEqual((r.k.assigning, r.k.paused_by_hold, r.window), (False, False, ["peek", "unpeek"]), ending)
+            self.assertEqual((r.k.assigning, r.k.skip_held, r.window), (False, False, ["peek", "unpeek"]), ending)
             r.press(vol)
             r.run(100)
             self.assertEqual((r.sent[-1], r.shown[-1]), ("volup", "Громче"), ending)
             r.run(600)
             r.press(skip)
-            self.assertEqual(r.sent, ["pausetoggle", "volup", "altx"], ending)
+            self.assertEqual(r.sent, ["skimstart", "pausetoggle", "volup", "altx"], ending)
 
     def test_keys_let_go_unheard_in_the_countdowns_last_tick_start_no_reassign(self):
         """Sixth review, probe 2: let go where the keys hear nothing (an administrator window with the helper off)
@@ -542,11 +542,19 @@ class TapLog(unittest.TestCase):
         r.run(60)
         r.answer_now({"ok": True})
         r.run(30)
-        r.press(P, hold=700)                           # hold the skip key: pause at 720 ms, let go at 810
+        r.press(P, hold=700)                           # hold the skip key: skimstart at 720 ms, let go at 810
         r.answer_now({"error": K.NO_PAGE})
         r.run(30)
-        self.assertEqual(r.sent, ["altx", "pausetoggle"])
-        self.assertEqual(self.commands(r), ["tap skip: ok, 60 ms", "pause: error no player page open, 90 ms"])
+        self.assertEqual(r.sent, ["altx", "skimstart", "skimstop"])
+        self.assertEqual(self.commands(r), ["tap skip: ok, 60 ms", "hold skip: error no player page open, 90 ms",
+                                            "hold skip: let go: error no player page open, 0 ms"])
+
+    def test_a_pause_the_keys_send_for_an_older_worker_leaves_its_own_line(self):
+        r = Rig()                                      # OLD: a worker before #545 answers skimstart with no "to"
+        r.press(P, hold=700)
+        r.run(30)
+        self.assertEqual(r.sent, ["skimstart", "pausetoggle"])
+        self.assertEqual(self.commands(r), ["hold skip: ok, 0 ms", "pause: ok, 0 ms"])
 
     def test_a_tap_cancelled_by_another_key_leaves_no_line(self):
         r = Rig(answer=NEW)
@@ -603,6 +611,107 @@ class TapLog(unittest.TestCase):
         self.assertEqual([line for line in r.lines if line.startswith("press ")], [],
                          "a release while the reassign prompt shows leaves no line")
 
+
+
+class SkimHold(unittest.TestCase):
+    """#545: the skip key held 600 ms sends skimstart, and every end of that press sends skimstop. The worker passes
+    them to a page that skims (#544) and says what went to the page ("to") and whether its window showed ("shown");
+    the corner label says «Пауза / продолжить» only when the hold paused or resumed."""
+
+    SKIMS = {"ok": True, "to": "skimstart", "shown": True}
+    HIDDEN = {"ok": True, "to": "skimstart", "shown": False}
+    MAPPED = {"ok": True, "to": "pausetoggle", "shown": None}
+    DROPPED = {"ok": True, "to": None, "shown": True}
+
+    def rig(self, answer):
+        r = Rig(answer=lambda body: answer if body["cmd"] == "skimstart" else self.DROPPED)
+        r.k.wall = lambda: 1_700_000_000_000 + r.now
+        return r
+
+    def test_a_hold_with_the_window_showing_sends_skimstart_and_skimstop_with_their_moments(self):
+        r = self.rig(self.SKIMS)
+        r.now = 1000
+        r.down(P)
+        r.run(570)
+        self.assertEqual(r.sent, [])                   # 570 ms: still a tap
+        r.run(60)
+        self.assertEqual(r.bodies, [{"cmd": "skimstart", "at": 1_700_000_001_000}])
+        r.run(3000)                                    # skimming: nothing more while held
+        r.up(P)
+        r.run(60)
+        self.assertEqual(r.bodies[1:], [{"cmd": "skimstop", "at": 1_700_000_000_000 + r.now - 60}])
+        self.assertEqual([t for t in r.shown if t], [])   # the window shows the skim: no corner label
+        self.assertNotIn("altx", r.sent)
+
+    def test_the_pause_label_shows_when_the_page_was_hidden_or_could_not_skim(self):
+        for answer in (self.HIDDEN, self.MAPPED):
+            r = self.rig(answer)
+            r.down(P)
+            r.run(630)
+            self.assertEqual(r.shown[-1], K.PAUSED, answer)
+            r.run(2000)
+            self.assertEqual(r.shown[-1], K.PAUSED, answer)    # stays while held
+            r.up(P)
+            self.assertEqual((r.sent, r.shown[-1]), (["skimstart", "skimstop"], None), answer)
+
+    def test_an_older_worker_gets_a_pause_from_the_keys_and_no_skimstop(self):
+        r = Rig()                                      # OLD: no "to" in the answer
+        r.down(P)
+        r.run(630)
+        self.assertEqual((r.sent, r.shown[-1]), (["skimstart", "pausetoggle"], K.PAUSED))
+        r.up(P)
+        r.run(60)
+        self.assertEqual((r.sent, r.shown[-1]), (["skimstart", "pausetoggle"], None))
+
+    def test_an_older_workers_late_answer_still_pauses_and_the_label_shows_for_a_moment(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(P)
+        r.run(630)
+        r.up(P)                                        # let go before the worker answered
+        self.assertEqual(r.sent, ["skimstart", "skimstop"])
+        r.answer_now({"ok": True}, "skimstart")
+        r.run(30)
+        self.assertEqual((r.sent[-1], r.shown[-1]), ("pausetoggle", K.PAUSED))
+        r.run(K.SAID_MS)
+        self.assertIsNone(r.shown[-1])
+
+    def test_an_older_workers_late_answer_pauses_nothing_once_both_keys_are_down(self):
+        r = Rig(answer=lambda body: LATER)
+        r.down(P)
+        r.run(630)
+        r.down(Q)                                      # both keys: peek at the window, or reassign
+        r.answer_now({"ok": True}, "skimstart")
+        r.run(30)
+        self.assertEqual(r.sent, ["skimstart", "skimstop"])
+        self.assertNotIn(K.PAUSED, r.shown)
+
+    def test_no_worker_or_no_page_pauses_nothing_and_shows_nothing(self):
+        for answer in (K.REFUSED, None, {"error": K.NO_PAGE}):
+            r = self.rig(answer)
+            r.press(P, hold=700)
+            r.run(60)
+            self.assertEqual((r.sent, [t for t in r.shown if t]), (["skimstart", "skimstop"], []), answer)
+
+    def test_a_held_skip_key_whose_release_never_came_sends_skimstop(self):
+        r = self.rig(self.SKIMS)
+        r.down(P)
+        r.run(630)
+        r.real.discard(P)                              # released where the keys could not hear it
+        r.run(90)
+        self.assertEqual(r.sent, ["skimstart", "skimstop"])
+        self.assertTrue(any("forgotten" in line for line in r.lines))
+
+    def test_the_volume_key_going_down_while_skimming_stops_the_skim_at_once(self):
+        r = self.rig(self.SKIMS)
+        r.down(P)
+        r.run(630)
+        r.down(Q)                                      # both keys: look at the window, or reassign
+        self.assertEqual(r.sent, ["skimstart", "skimstop"])
+        r.run(300)
+        r.up(Q)
+        r.up(P)
+        r.run(60)
+        self.assertEqual(r.sent, ["skimstart", "skimstop"])   # nothing more: no tap, no second skimstop
 
 
 class UnheardPresses(unittest.TestCase):
@@ -1265,7 +1374,7 @@ class ReleaseNeverCame(unittest.TestCase):
         r.hand(P)
         r.repeat(P, 600)
         r.hand(P, up=True)
-        self.assertEqual(r.sent, ["pausetoggle"])                  # 0.6 s after the press, not after the repeat
+        self.assertEqual(r.sent, ["skimstart", "pausetoggle"])                  # 0.6 s after the press, not after the repeat
         r = self.forgotten_early(P)                                # let go before the first repeat: a skip
         r.hand(P, up=True)
         self.assertEqual(r.sent, ["altx"])
@@ -1354,7 +1463,7 @@ class ReleaseNeverCame(unittest.TestCase):
         r.k.key_up(S, r.now)
         r.k.key_down(V, r.now), r.k.key_down(S, r.now), r.run(1600)
         self.assertTrue(r.k.assigning)
-        self.assertEqual((r.sent, r.notes), (["altx", "pausetoggle"], []))
+        self.assertEqual((r.sent, r.notes), (["altx", "skimstart", "pausetoggle"], []))
         r = Rig(keys=(V, S), answer=NEW)                           # left Ctrl as an ordinary key: as before too
         r.k.key_down(Q, r.now)
         r.run(300)
@@ -1433,12 +1542,12 @@ class ReleaseNeverCame(unittest.TestCase):
         r.run(60)
         self.assertEqual(r.k.down, set())
         r = self.stuck(P)                                          # the skip key: the pause label goes
-        self.assertEqual((r.sent, r.shown[-1]), (["pausetoggle"], "Пауза / продолжить"))
+        self.assertEqual((r.sent, r.shown[-1]), (["skimstart", "pausetoggle"], "Пауза / продолжить"))
         r.press(A)
         r.run(30)
         self.assertEqual((r.k.down, r.shown[-1]), (set(), None))
         r.press(P)
-        self.assertEqual(r.sent, ["pausetoggle", "altx"])
+        self.assertEqual(r.sent, ["skimstart", "pausetoggle", "altx"])
 
     def test_a_handed_key_pressed_again_after_another_key_is_a_new_press(self):
         """Only the key pressed last repeats: a key_down of a handed key that is down, after another key, is a new
@@ -1479,7 +1588,7 @@ class ReleaseNeverCame(unittest.TestCase):
             r.run(50)
             r.up(Q)
             r.run(60)
-            self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle", "volup"], [], set()))
+            self.assertEqual((r.sent, r.window, r.k.down), (["skimstart", "pausetoggle", "volup"], [], set()))
             self.assertEqual(r.shown[-1], "Громче")
             self.assertIn("key 0xa3 forgotten: the keyboard has it up as Raw Input hears a key, and its release never"
                           " came", r.lines)
@@ -1487,7 +1596,7 @@ class ReleaseNeverCame(unittest.TestCase):
             r = self.stuck(P)
             r.press(Q)
             r.run(60)
-            self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle", "volup"], [], set()))
+            self.assertEqual((r.sent, r.window, r.k.down), (["skimstart", "pausetoggle", "volup"], [], set()))
             self.assertFalse(any(text and text.startswith("Переназначение") for text in r.shown))
         with self.subTest("A3: left Ctrl stuck after another key, then right Ctrl heard"):
             r = self.stuck(Q)
@@ -1536,7 +1645,7 @@ class ReleaseNeverCame(unittest.TestCase):
         r = Rig(answer=NEW)
         r.hand(P)
         r.repeat(P, 720)
-        self.assertEqual(r.sent, ["pausetoggle"])
+        self.assertEqual(r.sent, ["skimstart", "pausetoggle"])
         r.hand(Q)
         r.repeat(Q, 300)
         last = r.now
@@ -1556,7 +1665,7 @@ class ReleaseNeverCame(unittest.TestCase):
         r.hand(Q, up=True)
         r.hand(P, up=True)
         r.run(60)
-        self.assertEqual((r.sent, r.window, r.k.down), (["pausetoggle"], ["peek", "unpeek", "peek", "unpeek"], set()))
+        self.assertEqual((r.sent, r.window, r.k.down), (["skimstart", "pausetoggle"], ["peek", "unpeek", "peek", "unpeek"], set()))
         self.assertEqual((r.shown[-1], r.k.holding, r.k.assigning), (None, False, False))
 
 
@@ -1657,6 +1766,22 @@ class Sending(unittest.TestCase):
         send({"cmd": "volup"}, reply=lambda outcome: answered.set())
         self.assertTrue(answered.wait(5))
         self.assertEqual(self.arrived, [slow, {"cmd": "volup"}])
+
+    def test_skimstop_never_overtakes_its_skimstart(self):
+        """Review of #545: skimstart and skimstop go out from one thread, the second after the first was answered,
+        so a busy worker cannot hand the page a skimstop before the skimstart it ends. A tap still goes at once."""
+        start, stop = {"cmd": "skimstart", "at": 1}, {"cmd": "skimstop", "at": 2}
+        send, stopped, tapped = K.Sender(self.worker(slow=start)), threading.Event(), threading.Event()
+        send(start)
+        self.assertTrue(self.started.wait(5))
+        send(stop, reply=lambda outcome: stopped.set())
+        send({"cmd": "altx", "at": 3}, reply=lambda outcome: tapped.set())
+        self.assertTrue(tapped.wait(5))
+        self.assertFalse(stopped.wait(0.3), "skimstop went out before skimstart was answered")
+        self.assertEqual(self.arrived, [start, {"cmd": "altx", "at": 3}])
+        self.go.set()
+        self.assertTrue(stopped.wait(5))
+        self.assertEqual(self.arrived, [start, {"cmd": "altx", "at": 3}, stop])
 
     def test_the_keys_send_through_post_by_default(self):
         self.assertIs(K.Sender().deliver, K.post)
