@@ -72,6 +72,9 @@ HOME = {
     "audio_features.py": "audio_analysis",
     "highlights.py": "audio_analysis",
     "intro.py": "audio_analysis",
+    "moments/__init__.py": "audio_analysis",   # the start and signature moments of a recording (#542)
+    "moments/beats.py": "audio_analysis",
+    "moments/repeats.py": "audio_analysis",
     "section_audio.py": "audio_analysis",
     "voice_audio.py": "audio_analysis",
     # integrations
@@ -150,6 +153,7 @@ HOME = {
     # never runs inside the player, so it is a tool here.
     "desktop/windows/exe/build.py": "tools",
     "jev_tasks.py": "tools",
+    "moments/eval.py": "tools",
     "project_board.py": "tools",
     "selection/bench.py": "tools",
 }
