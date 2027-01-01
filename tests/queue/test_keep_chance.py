@@ -122,6 +122,12 @@ class KeepChancePickTests(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertFalse(any('keep_chance' in t for t in out))
 
+    def test_the_latest_plays_in_the_database_set_the_level(self):
+        # Review of #537: the fit needs its plays newest first, as keep_calibration reads them by id.
+        self.add_plays(plays(250, lambda bet: 0.3, seed=4))
+        self.add_plays(plays(50, lambda bet: 0.04, seed=3))   # inserted last: the newest
+        self.assertLess(retention.keep_chance(retention.keep_calibration(self.con), 0.5), 0.12)
+
     def test_the_fit_is_learned_again_only_after_a_new_play(self):
         self.add_plays(plays(60, lambda bet: 0.5))
         first = retention.keep_calibration(self.con)

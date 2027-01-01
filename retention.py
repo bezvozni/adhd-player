@@ -959,14 +959,14 @@ KEEP_MIN_PLAYS = 30         # fewer: no chance is given
 KEEP_WINDOW = 3000          # only the latest plays rows are looked at, by id, so no read scans the whole table (#83)
 KEEP_FLOOR = 0.02           # never a sure 0% or 100%: a few hundred plays cannot promise that
 KEEP_RIDGE = 1.0            # pulls the slope toward 0 (every track at the plain keep rate) while data is thin
-KEEP_HALF_LIFE = 15         # plays: for the level, each play counts half as much as the one 15 plays later (#537)
+KEEP_HALF_LIFE = 15         # plays: for the level, each play counts half as much as the play 15 plays newer (#537)
 _keep_memo = {}             # database path -> (latest play id, (intercept, slope))
 
 
 def keep_fit(pairs):
     """(intercept, slope) of P(kept) = 1 / (1 + exp(-(a + b * bet))) from (bet_score, reward) pairs, newest first,
     or None. The slope (how much more a higher bet is kept) is learned from all the plays alike; the level then from
-    the latest ones, each play weighing half as much as the one KEEP_HALF_LIFE plays later (#537). The listener's mode
+    the latest ones, each play weighing half as much as the play KEEP_HALF_LIFE plays newer (#537). The listener's mode
     changes within a session (a skim keeps almost nothing, a settled hour keeps a third), and with equal weights the
     chance lagged it by hundreds of plays, showing 26% while the latest 50 plays kept 2."""
     rows = [(max(-1.0, min(1.0, float(b))), 1.0 if float(r) >= 1.0 else 0.0, 0.5 ** (i / KEEP_HALF_LIFE))
