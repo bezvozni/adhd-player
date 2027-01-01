@@ -141,16 +141,16 @@
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
 /* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
    of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
-   colour from the track's name. Only plain colours and a blur filter. */
+   colour from the track's name. Only plain colours, and a blur drawn into the picture once (#491). */
 #track-current[data-ambient]{background:#090909;contain:paint}   /* paint containment: the card holds its background also where it is not positioned (the playlist) */
 #track-current[data-ambient]>.track-ambient{display:block}
 .track-ambient{display:none;position:absolute;inset:0;overflow:clip;pointer-events:none;border-radius:inherit;
   background:color-mix(in srgb,var(--track-accent,#3a3a3a) 26%,#090909)}
-/* The picture's size follows the window, not the card, which grows and shrinks as the track plays: the costly blur is
-   drawn once. This filter is for a cover that cannot be read, as dark as a white one needs; a cover that can be read is
-   shown as a small copy that the block has darkened itself. */
+/* The picture's size follows the window, not the card, which grows and shrinks as the track plays. It is a small copy of
+   the cover that the block has blurred and darkened once (#491): no CSS filter here, which the compositor would apply
+   again on every frame. */
 .track-ambient-image{position:absolute;inset:50% auto auto 50%;inline-size:110vw;block-size:90vh;max-inline-size:none;object-fit:cover;
-  transform:translate(-50%,-50%);will-change:transform,opacity;filter:blur(28px) saturate(1.8) brightness(.32);opacity:.9}
+  transform:translate(-50%,-50%);will-change:transform,opacity;opacity:.9}
 .track-ambient::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--track-accent,#3a3a3a) 14%,#09090999)}
 #track-current>.track-info{position:relative}
 /* #266 (the owner 2026-12-29): four screens in the corners of the card's media room, one large at a time, moving by
@@ -169,7 +169,6 @@
 .screen-poster{position:absolute;max-inline-size:none}
 .screen-frame{position:absolute;border:0;background:#000;pointer-events:none;opacity:0}
 .track-screen[data-playing] .screen-frame{opacity:1}
-.track-screen[data-playing] .screen-poster{filter:blur(14px) brightness(.45)}
 .screen-caption{position:absolute;inset:auto 0 0;padding:3px 8px;background:#090909b3;font-size:10px;color:#ccc;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .track-screen[data-focus="false"] .screen-caption{display:none}

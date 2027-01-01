@@ -344,7 +344,7 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 |---|---|---|
 | Python unittests, Player page contracts (node), Worker answers while busy (Windows) | `tests.yml` | every PR, push to `main` |
 | Playback guard (#434: start, skips and stalls in real Chromium against a worker as slow as the live one) | `playback.yml` | every PR, push to `main`, manual |
-| States, part 1-4 of 4, Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
+| States, part 1-4 of 4, Frames (#491), Report, Findings | `visual.yml` | every PR, push to `main`, every 3 h, manual |
 | ADR verification links | `adr.yml` | every PR, push to `main` |
 | No personal data | `privacy.yml` | PR opened, reopened, synchronize |
 | Carousel core rules | `agent-rules.yml` | PR events, `edited` included |
@@ -402,7 +402,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   choice) stay until an issue removes them. Layout and design stay in code, not in config, and agents make the design
   choices themselves, except animations, which need the owner's agreement first. Never edit the
   `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the music.
-  No scrolling anywhere, no CSS gradients or box-shadows (the page tests enforce it), no in-page volume slider
+  No scrolling anywhere, no CSS gradients, box-shadows or filters (the page tests enforce it; a filter is redrawn on every
+  frame, #491), no in-page volume slider
   (dev/SPEC.md H6, 11.1-11.5). The current-track card drops its lines as the track plays, by design (2026-12-08;
   `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its

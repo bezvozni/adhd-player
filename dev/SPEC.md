@@ -989,8 +989,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Black and grey palette (`background:#090909`), own CSS and SVG. Reduced motion disables all motion.
   No CSS gradients. Specific animations are agreed with the owner first; since 2026-12-29 the owner leaves most of the
   design to the agents.
+- Smooth (the owner 2027-01-01, #491): the window keeps 60 frames a second while a track plays with its videos and its
+  screens glide, also with the CPU slowed 4× (`tests/visual/frames.spec.mjs`, job Frames of the Visual check). No CSS
+  `filter` or `backdrop-filter`: the compositor applies one again on every frame it draws, and the card's clock and
+  videos make it draw all the time. A blur is drawn into a picture once instead.
 - The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a darkened copy of its own
-  cover, blurred until none of its pixels can be seen, tinted with a colour read from that cover; a track without a
+  cover, blurred until none of its pixels can be seen (drawn into a canvas once, #491), tinted with a colour read from that cover; a track without a
   readable cover gets a colour from its
   artist and title. The chart bars keep their own palette. A new cover fades in over the old one in 0.7 s
   (agreed with the owner on 2026-12-30), and appears at once under reduced motion. Bright parts of a cover are darkened

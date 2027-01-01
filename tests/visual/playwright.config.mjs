@@ -5,6 +5,7 @@ import { FONT_CONFIG } from './support/fonts.mjs';
 
 const CI = !!process.env.CI;
 const SCREEN = { width: 1920, height: 1080 };
+const IGNORE = ['layout.spec.mjs', 'frames.spec.mjs'];
 
 export default defineConfig({
   testDir: '.',
@@ -38,10 +39,13 @@ export default defineConfig({
     },
   },
   projects: [
-    { name: 'wide', testIgnore: 'layout.spec.mjs', use: { viewport: { width: 1400, height: 900 } } },       // a large window: the timeline
-    { name: 'small', testIgnore: 'layout.spec.mjs', use: { viewport: { width: 1100, height: 620 } } },      // a small window: the timeline, less room
-    { name: 'docked', testIgnore: 'layout.spec.mjs', use: { viewport: { width: 400, height: 1040 } } },     // docked at the screen edge: the playlist
+    { name: 'wide', testIgnore: IGNORE, use: { viewport: { width: 1400, height: 900 } } },       // a large window: the timeline
+    { name: 'small', testIgnore: IGNORE, use: { viewport: { width: 1100, height: 620 } } },      // a small window: the timeline, less room
+    { name: 'docked', testIgnore: IGNORE, use: { viewport: { width: 400, height: 1040 } } },     // docked at the screen edge: the playlist
     // How well the window uses its room (#378): layout.spec.mjs sets a window and a screen of its own for every size.
     { name: 'layout', testMatch: 'layout.spec.mjs' },
+    // Smooth frames (#491): measured alone on its machine, with FRAMES=1 (the Frames job of visual.yml), because tests
+    // running beside it would take its frames. It sets its own windows.
+    ...(process.env.FRAMES ? [{ name: 'frames', testMatch: 'frames.spec.mjs' }] : []),
   ],
 });

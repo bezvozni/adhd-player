@@ -2320,6 +2320,8 @@ async function testColoredTrackList(){
   assert(!html.includes('id="track-panel"'));
   const css=html.match(/<style>([\s\S]*?)<\/style>/)[1];
   assert(css.includes('background:#090909'));assert(!css.includes('gradient'));assert(!css.includes('box-shadow'));
+  // #491: a CSS filter is drawn again on every frame the window draws; blur is drawn into a picture once instead.
+  assert(!/(?:^|[;{\s])(?:backdrop-)?filter\s*:/.test(css),'No CSS filter in the page');
   assert(!css.includes('@keyframes'));assert(!/transition:\s*(?:transform|all|r\b)/.test(css));
   assert(css.includes('animation:none!important;transition:none!important;scroll-behavior:auto!important'));
   assert.match(css,/\.track-row\[data-inside\]\{[^}]*container:track-column \/ size[^}]*overflow:clip/);
@@ -2684,7 +2686,9 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   for(const rgb of [[255,255,255],[230,220,40],[0,255,255],[255,30,30]]) assert(level(dark(rgb))<=.325,'Dark enough: '+rgb);
   assert(level(dark([30,30,30]))>.09); assert(dark([20,40,200])[2]>120,'A strong blue keeps its colour');
   const spot=[...stage().darken([...[16,16,16,255],...[255,255,255,255]])]; assert(spot[0]>=12&&spot[4]<=83,'A white spot does not darken the rest');
-  assert.equal(still.style.filter,undefined,'A cover that cannot be read keeps the filter of the page');
+  // This harness has no canvas: without canvas filters the picture is blurred and darkened by a CSS filter of its own.
+  // In a browser it is drawn blurred into a canvas once (#491, tests/visual/frames.spec.mjs finds no CSS filter there).
+  assert.equal(still.style.filter,'blur(28px) saturate(1.8) brightness(.32)','A cover that cannot be read is as dark as a white one needs');
   // The next track of an album has the same cover: it stays, and gives this track its colour too.
   still.dataset.color='hsl(330 45% 62%)'; const same=created.length; calm=false;
   page.run("cur.videoId='same-album'; fit()");
