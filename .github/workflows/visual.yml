@@ -1,7 +1,8 @@
 # Visual tests of the player window (tests/visual/README.md, ADR-0006): the real page in a headless browser against
 # a scripted stand-in worker. Every state is compared with its baseline picture, and what the window shows is
 # checked against the sound that is measured. No network, accounts or secrets.
-# The suite is split over four machines; the Report job merges their results and is the one check to look at.
+# The suite is split over four machines, and the frame measure (#491) has a fifth to itself; the Report job merges
+# their results and is the one check to look at.
 # Besides the fixed states it takes random walks through the player and measures how the window uses its room at
 # many window sizes (layout.spec.mjs). A scheduled run walks new paths every time
 # and, when it fails, the Findings job opens an issue for every new finding (tests/visual/support/findings.mjs).
@@ -67,10 +68,38 @@ jobs:
           path: tests/visual/blob-report
           retention-days: 3
 
+  # Smooth frames (#491, frames.spec.mjs): the window keeps 60 frames a second while a track plays with its videos,
+  # the CPU slowed 4×. Alone on its machine, one test at a time, because tests beside it would take its frames.
+  frames:
+    name: Frames
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tests/visual
+    env:
+      FRAMES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx playwright test --project=frames --workers=1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: visual-blob-frames
+          path: tests/visual/blob-report
+          retention-days: 3
+
   report:
     name: Report
     if: ${{ !cancelled() }}
-    needs: states
+    needs: [states, frames]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -107,7 +136,7 @@ jobs:
           path: tests/visual/report.json
           retention-days: 3
       - run: node support/summary.mjs report.json >> "$GITHUB_STEP_SUMMARY"
-      - if: ${{ needs.states.result != 'success' }}
+      - if: ${{ needs.states.result != 'success' || needs.frames.result != 'success' }}
         run: exit 1
 
   # A run that nobody is watching (the schedule, a push to main) and that fails tells somebody: a new finding gets

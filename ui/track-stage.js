@@ -9,9 +9,15 @@
 // FADE_MS: how long a new cover fades in. Every animation is agreed with the owner first (dev/SPEC.md 11.5); the
 // owner agreed to this one on 2026-12-30.
 const FADE_MS=700;
-// COPY: the width of the cover's darkened copy, px. Stretched over the card, its pixels stay smaller than the 28 px blur
+// COPY: the width of the cover's darkened copy, px. Stretched over the card, its pixels stay smaller than the blur
 // in a window up to 4000 px wide.
 const COPY=160;
+// BLUR: how blurred the copy looks in the window, px. The blur, the saturation and the darkening are drawn into the copy
+// once, when the cover arrives (#491): a CSS filter is applied again by the compositor on every frame the window draws,
+// and the card's clock and videos make it draw all the time, which cost a fifth of the frames.
+const BLUR=28;
+// What the background does to a cover that cannot be read: as dark as a white one needs.
+const UNREAD='saturate(1.8) brightness(.32)';
 export function mount(host, saved){
   const {$}=host;
   // Colours read from covers, kept across a new version of this file: key -> colour.
@@ -71,12 +77,28 @@ export function mount(host, saved){
       if(node.style.setProperty) node.style.setProperty('--track-accent',color); else node.style['--track-accent']=color;
     }
   }
-  // Read the cover: its colour, and a small darkened copy to show instead of it (its pixels, stretched over the card, stay smaller than the blur, so none can be seen). Only a
-  // cover served with CORS can be read; otherwise the picture itself is shown, as dark as a white one needs.
+  const copyHeight=image=>Math.max(COPY/4,Math.min(COPY*2,Math.round(COPY*(image.naturalHeight/image.naturalWidth)||COPY)));
+  // The blurred copy that the background shows: `source` drawn once with `filter` and the blur, past the copy's edges so
+  // that they stay as solid as its middle. The copy is stretched over the window (110vw × 90vh, object-fit: cover), so
+  // its blur is BLUR divided by that stretch. null where a canvas has no filter: the caller keeps a CSS one.
+  function blurred(source,height,filter=''){
+    try{
+      const canvas=document.createElement('canvas'), context=(canvas.width=COPY,canvas.height=height,canvas.getContext?.('2d'));
+      if(!context||!('filter' in context)) return null;
+      const stretch=Math.max(1,1.1*(globalThis.innerWidth||0)/COPY,.9*(globalThis.innerHeight||0)/height);
+      const blur=Math.max(1,BLUR/stretch), edge=Math.ceil(3*blur);
+      context.imageSmoothingQuality='high';
+      context.filter=(filter+' blur('+blur.toFixed(2)+'px)').trim();
+      context.drawImage(source,-edge,-edge,COPY+2*edge,height+2*edge);
+      canvas.className='track-ambient-image';
+      return canvas;
+    }catch{ return null }
+  }
+  // Read the cover: its colour, and a small darkened copy to show instead of it (its pixels, stretched over the card, stay
+  // smaller than the blur, so none can be seen). Only a cover served with CORS can be read.
   function readCover(image){
     try{
-      const canvas=document.createElement('canvas'), width=COPY;
-      const height=Math.max(COPY/4,Math.min(COPY*2,Math.round(width*(image.naturalHeight/image.naturalWidth)||width)));
+      const canvas=document.createElement('canvas'), width=COPY, height=copyHeight(image);
       canvas.width=width; canvas.height=height;
       const context=canvas.getContext?.('2d',{willReadFrequently:true});
       if(!context) return null;
@@ -84,9 +106,18 @@ export function mount(host, saved){
       context.drawImage(image,0,0,width,height);
       const pixels=context.getImageData(0,0,width,height), color=coverColor(pixels.data);
       pixels.data.set(darken(pixels.data)); context.putImageData(pixels,0,0);
-      canvas.className='track-ambient-image'; canvas.style.filter='blur(28px)';
-      return {color,picture:canvas};
+      let picture=blurred(canvas,height);
+      if(!picture){ picture=canvas; canvas.className='track-ambient-image'; canvas.style.filter='blur('+BLUR+'px)' }
+      return {color,picture};
     }catch{ return null }
+  }
+  // A cover that cannot be read is still drawn into a blurred copy (a canvas may show a picture it may not read), as
+  // dark as a white one needs; only without canvas filters is the picture itself shown, under a CSS filter.
+  function unreadCover(image){
+    const copy=blurred(image,copyHeight(image),UNREAD);
+    if(copy) return copy;
+    image.style.filter='blur('+BLUR+'px) '+UNREAD;
+    return image;
   }
   const images=()=>[...$('track-ambient').children];
   // The new cover fades in over the old one, which goes only when it is fully covered: the card never drops to black.
@@ -122,7 +153,7 @@ export function mount(host, saved){
     if(cors) image.crossOrigin='anonymous';
     image.onload=()=>{
       if(!current()) return;
-      const read=cors?readCover(image):null, picture=read?.picture??image;
+      const read=cors?readCover(image):null, picture=read?.picture??unreadCover(image);
       picture.dataset.urls=all; if(read?.color) picture.dataset.color=read.color;
       showImage(picture); shown.cover='shown';
       takeColor(key,read?.color);

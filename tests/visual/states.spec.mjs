@@ -272,7 +272,7 @@ test.describe('media screens', () => {
       const media = { ...MEDIA, clip: { ...MEDIA.clip, ...video }, live: { ...MEDIA.live, ...video } };
       await show({ player, standin, page }, info, 'live', 83, media);
       await page.addStyleTag({ content: `.screen-label,.screen-caption{visibility:hidden!important}.track-screen{outline:0!important;border-radius:0!important}
-        .screen-body{opacity:1!important}.screen-poster{filter:none!important}` });
+        .screen-body{opacity:1!important}` });
       const blackEdges = async (what) => {
         const found = [];
         for (const name of ['clip', 'live']) {
