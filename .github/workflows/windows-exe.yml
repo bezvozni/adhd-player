@@ -50,6 +50,9 @@ jobs:
         env:
           ADHD_STRIP_PICTURES: "1"
         run: python -B -m unittest tests.desktop.test_exe_volume_strip -v
+      # Issue #540. The skip key's straight way to the page: keys.py's tell_window hands a skip to the exe's key window.
+      - name: Key window check (a skip reaches the exe's window without the worker)
+        run: python -B -m unittest tests.desktop.test_exe_key_commands -v
       - uses: actions/upload-artifact@v4
         with:
           name: ADHDPlayer-exe

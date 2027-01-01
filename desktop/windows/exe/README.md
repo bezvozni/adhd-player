@@ -122,6 +122,12 @@ both sit on the exe's background with a seam line where they meet the page, so t
 With a worker that has no volume owner (older than the owner thread) the strip stays blank and the page, told by the
 shell, draws none either: the exe and the worker ship from the same commit, so this happens only with a hand-mixed pair.
 
+`KeyCommands.cs` is the skip key's straight way to the page (#540): a message-only window titled «ADHD Player key
+commands» takes the skip command from keys.py (`WM_COPYDATA`, before the keys post it to the worker) and the shell hands
+it to its page as a web message, so a worker busy with a selection never holds a skip back. The worker still gets the
+command; the page drops the copy that comes second by its press time. An older exe has no such window, and the keys then
+reach the page through the worker alone, as before.
+
 ## What a different exe writes into `player\`
 
 The folder has two writers: the exe (its payload holds the player files of the commit it was built from) and the

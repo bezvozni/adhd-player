@@ -386,7 +386,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   `updates.py` and `desktop/__init__.py` keep copies of the address, because installed exes start or load them by
   path, and `tests/repo/test_player_paths.py` fails when a copy differs, when a file of the player's Python writes
   the port again, computes the folder from its own `__file__` or builds a `music.sqlite` path, or when a file started
-  by path loads `player_paths`. Only the newest active page gets key commands.
+  by path loads `player_paths`. Only the newest active page gets key commands, except that the exe's page also takes
+  a skip straight from the keys while its music sounds (#540, `KeyCommands.cs`; the worker's copy is then dropped).
   The volume owner thread starts before the HTTP server, and the page talks to it on `GET /api/volume/state` and
   `POST /api/volume/page` (dev/SPEC.md section 9). A module that `music.py` imports at load time must not
   `import music` at its own load time (`music.py` runs as `__main__`; `tests/repo/test_music_load_imports.py`).
