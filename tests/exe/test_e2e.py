@@ -436,7 +436,12 @@ class Timelines(unittest.TestCase):
         self.assertEqual(e2e.drain_every_s(-3.0), 2.5)
         self.assertEqual(e2e.steady_problems(segments, -3.0, T0, 0.006), [])
         self.assertEqual(e2e.drain_every_s(-30.0), 20.0)
-        with unittest.mock.patch.object(e2e, "drain_every_s", lambda heard: 20.0):
+        # An endpoint whose 100% is -6 dB drains twice as often at the same heard level; one whose 100% is higher
+        # is taken as 0 dB, which only makes the check more lenient.
+        self.assertEqual(e2e.drain_every_s(-10.0, -6.0), 2.5)
+        self.assertEqual(e2e.drain_every_s(-10.0), 5.0)
+        self.assertEqual(e2e.drain_every_s(-10.0, 6.0), 5.0)
+        with unittest.mock.patch.object(e2e, "drain_every_s", lambda heard, top=None: 20.0):
             problems = e2e.steady_problems(segments, -3.0, T0, 0.006)
         self.assertTrue(any(p.startswith("quieter for good") for p in problems), problems)
 
