@@ -1,6 +1,6 @@
 """Beats and strong beats (downbeats), so that a moment starts on the music (the 'beats' source of moments.find).
 
-The owner, 2027-01-01: «сильные доли есть понятие». A part that starts between beats sounds cut; one that starts on
+The owner, 2027-01-01, pointed at strong beats. A part that starts between beats sounds cut; one that starts on
 the first beat of a bar sounds like the music begins there.
 
   onset envelope  positive change of the log spectrum, frame by frame (23 ms), minus its local mean
@@ -104,6 +104,6 @@ def snap(t, downbeats, beats_s, reach=None):
     for times, default in ((downbeats, 1.2), (beats_s, .4)):
         if len(times):
             i = int(np.argmin(np.abs(times - t)))
-            if abs(times[i] - t) <= (reach or default):
+            if abs(times[i] - t) <= (default if reach is None else reach):
                 return float(times[i])
     return float(t)

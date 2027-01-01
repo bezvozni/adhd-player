@@ -3,7 +3,8 @@
     python -B -m moments.eval synthetic [N]          songs built with known sections: is the first signature moment in
                                                     a chorus, and does it start near that chorus's start?
     python -B -m moments.eval heatmap FOUND HEAT    against YouTube's "most replayed" curve: FOUND maps videoId to
-                                                    find()'s answer ({"moments": [...]}), HEAT maps videoId to
+                                                    {"moments": find()'s answer, "duration": seconds (optional: the
+                                                    curve's end stands in)}, HEAT maps videoId to
                                                     {"heatmap": [...]} as yt-dlp gives it; prints how hot each
                                                     moment's passage is among all the recording's passages (a
                                                     percentile: 0.5 is chance, 1.0 the hottest)
@@ -92,18 +93,31 @@ def heat_percentiles(found, heat):
     out = {}
     for vid, answer in found.items():
         curve = (heat.get(vid) or {}).get('heatmap')
-        duration = answer.get('duration')
-        if not curve or not duration:
+        if not curve:
+            continue
+        duration = answer.get('duration') or max((b.get('end_time') or 0) for b in curve if isinstance(b, dict))
+        if not duration:
             continue
         starts = np.arange(0, max(0., duration - moments.LENGTH_S), .5)
         every = moments.heat_at(curve, starts)
         if every is None:
             continue
-        for i, m in enumerate(answer.get('moments') or []):
+        signature = 0
+        for m in answer.get('moments') or []:
             value = moments.heat_at(curve, [m['start_s']])[0]
-            kind = m['kind'] if m['kind'] == 'head' else f'moment{i}'
-            out.setdefault(kind, []).append(float(np.mean(every <= value)))
+            if m['kind'] == 'head':
+                kind = 'head'
+            else:
+                signature += 1
+                kind = f'moment{signature}'
+            # mid-rank: a passage as hot as most others ranks in their middle, not at their top
+            out.setdefault(kind, []).append(float(np.mean(every < value) + .5 * np.mean(np.isclose(every, value))))
     return out
+
+
+def _read(path):
+    with open(path, encoding='utf-8') as file:
+        return json.load(file)
 
 
 def main(argv=None):
@@ -111,7 +125,7 @@ def main(argv=None):
     if argv[:1] == ['synthetic']:
         print(json.dumps(synthetic(int(argv[1]) if len(argv) > 1 else 10)))
     elif argv[:1] == ['heatmap'] and len(argv) == 3:
-        found, heat = (json.load(open(p, encoding='utf-8')) for p in argv[1:])
+        found, heat = (_read(p) for p in argv[1:])
         result = heat_percentiles(found, heat)
         print(json.dumps({k: {'n': len(v), 'median': round(float(np.median(v)), 3),
                               'top_fifth': round(float(np.mean(np.array(v) >= .8)), 3)} for k, v in result.items()}))

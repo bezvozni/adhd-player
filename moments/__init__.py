@@ -2,13 +2,13 @@
 
 The owner, 2027-01-01 (#542): the listener skims as fast as they like and must recognize a track in a glance, so
 every archived recording keeps a few seconds of its start and of the passages that surely identify it (the player
-keeps them as snippets, snippets.py). «Это отдельный модуль и его надо будет совершенствовать»: this package is that
-module. One call, find(), turns a recording into ranked moments; each moment says which sources put it there, so an
+keeps them as snippets, #543). The owner wants the finder as a module of its own that keeps being improved: this
+package is that module. One call, find(), turns a recording into ranked moments; each moment says which sources put it there, so an
 improvement adds or reweighs a source, bumps VERSION, and the archive is measured again. moments/eval.py scores a
 version against evidence from outside the audio (YouTube's "most replayed" curve), so each change is measured.
 
 Sources today:
-  head      where sound begins (repeats.onset_s): always the first moment («начало обязательно»)
+  head      where sound begins (repeats.onset_s): always the first moment (the owner wants the start kept)
   repeats   the passage the recording returns to most, loud, starting on a section boundary (repeats.py)
   beats     a moment's start moved onto the nearest strong beat, else beat (beats.py)
   heatmap   YouTube's "most replayed" curve for the recording, when the caller has one (evidence['heatmap'], the list
@@ -23,10 +23,11 @@ from . import beats, repeats
 
 VERSION = 'moments:v1'
 RATE = repeats.RATE
-LENGTH_S = 3.0          # s per moment: «Угадай мелодию» names a tune from 3-7 notes, 1-3 s
+LENGTH_S = 3.0          # s per moment: quiz shows name a tune from 3-7 notes, 1-3 s
 EDGE_S = 2.0            # a moment ends at least this long before the recording does
 APART_S = 8.0           # moments start at least this far apart
 DIFFERENT = .9          # the second signature moment sounds unlike the first: no pair of their frames this alike
+MAX_S = 900             # s: a longer mix is measured on its first 15 minutes (the similarity grows with n²)
 HEAT_W = .4             # the weight of YouTube's curve against the sound, where the caller has the curve
 LATE_W = .15            # a section's first loud return beats its last: songs often end on a repeated, fading chorus
 
@@ -58,7 +59,7 @@ def find(samples, count=2, evidence=None):
     """[{kind, start_s, score, sources}], the head first, then up to `count` signature moments, best first.
 
     samples: mono PCM at RATE. sources names what placed the moment and by how much, for the eval and the log."""
-    samples = np.asarray(samples, dtype=np.float32)
+    samples = np.nan_to_num(np.asarray(samples, dtype=np.float32)[:int(MAX_S * RATE)], nan=0., posinf=0., neginf=0.)
     duration = len(samples) / RATE
     f, loud = repeats.features(samples)
     head = round(repeats.onset_s(loud), 2)
@@ -69,7 +70,7 @@ def find(samples, count=2, evidence=None):
     t_s = np.arange(len(score)) * repeats.HOP
     heat = heat_at((evidence or {}).get('heatmap'), t_s)
     if heat is not None:
-        score = (1 - HEAT_W) * score + HEAT_W * heat * np.maximum(loudness, .3)
+        score = (1 - HEAT_W) * score + HEAT_W * heat * np.maximum(loudness, .3) * (loudness > 0)   # silence stays out
     score = score * (1 - LATE_W * t_s / duration)
     beat_s, down_s = beats.grid(samples)
     allowed = (t_s >= head + APART_S) & (t_s + LENGTH_S <= duration - EDGE_S)
@@ -78,15 +79,15 @@ def find(samples, count=2, evidence=None):
     for i in np.argsort(-score, kind='stable'):
         if not allowed[i] or score[i] <= 0:
             continue
-        if any(abs(t_s[i] - p['start_s']) < APART_S for p in picked):
+        start = beats.snap(float(t_s[i]), down_s, beat_s)
+        if not (head + APART_S / 2 <= start <= duration - EDGE_S - LENGTH_S):
+            start = float(t_s[i])
+        if any(abs(start - p['start_s']) < APART_S for p in picked):   # apart as they will be cut, after the snap
             continue
         if picked:   # no frame of it sounds like the first moment: a passage half in that section is that section
             first = f[picked[0]['_i']:picked[0]['_i'] + length]
             if float(np.max(f[i:i + length] @ first.T)) >= DIFFERENT:
                 continue
-        start = beats.snap(float(t_s[i]), down_s, beat_s)
-        if not (head + APART_S / 2 <= start <= duration - EDGE_S - LENGTH_S):
-            start = float(t_s[i])
         sources = {'repeats': round(float(repeat[i]), 3), 'boundary': round(float(boundary[i]), 3),
                    'loudness': round(float(loudness[i]), 3)}
         if heat is not None:

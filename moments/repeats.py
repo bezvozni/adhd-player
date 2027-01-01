@@ -28,7 +28,10 @@ def _box(a, n):
 
 
 def features(samples):
-    """(frame features, frame loudness in dB): unit rows of 12 pitch classes and 16 timbre bands, 1 s smoothed."""
+    """(frame features, frame loudness in dB): unit rows of 12 pitch classes and 16 timbre bands, 1 s smoothed.
+
+    Frame i starts at i*HOP s (the hop is rounded down to whole samples: 0.08 s of drift in 15 minutes) and its
+    window reaches 0.37 s further, so a time read from a frame is slightly early: the safe side for a cut."""
     samples = np.asarray(samples, dtype=np.float32)
     hop = int(HOP * RATE)
     if len(samples) < FFT:
@@ -72,7 +75,8 @@ def scores(f, loud, length_s):
         return (np.zeros(0),) * 4
     sim = f @ f.T
     first = int(MIN_LAG_S / HOP)
-    off = sim[np.triu_indices(n, first)]
+    # Every 4th row of the upper triangle: the same percentile as the whole, without n² indices for a long mix.
+    off = np.concatenate([sim[i, i + first:] for i in range(0, max(0, n - first), 4)] or [np.zeros(0)])
     repeat = np.zeros(starts)
     if off.size:
         floor = float(np.percentile(off, 75))   # a return must be clearly more alike than the recording on the whole

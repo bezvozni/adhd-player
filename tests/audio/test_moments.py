@@ -1,5 +1,7 @@
 """The moments that tell which track it is (#542): moments.find and its sources, on synthetic songs."""
+import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -49,6 +51,44 @@ class FindTest(unittest.TestCase):
         found = moments.find(np.zeros(int(60 * moments.RATE), np.float32))
         self.assertEqual([m['kind'] for m in found], ['head'])
 
+    def test_broken_samples_give_real_scores(self):
+        x, _ = moments_eval.song('ACBC', seed=4)
+        x = x.copy()
+        x[1000:2000] = np.nan
+        x[5000] = np.inf
+        found = moments.find(x)
+        self.assertTrue(all(np.isfinite(m['score']) and np.isfinite(m['start_s']) for m in found), found)
+        self.assertGreater(len(found), 1)
+
+    def test_moments_are_apart_after_the_snap_onto_strong_beats(self):
+        # Scores peak at 40 s and 48 s; the strong beats at 40 s and 47 s would bring the second within 7 s.
+        x = np.full(int(120 * moments.RATE), .1, np.float32)
+        n = int(round((120 - moments.LENGTH_S) / repeats.HOP)) + 1
+        score = np.zeros(n)
+        score[int(40 / repeats.HOP)], score[int(48 / repeats.HOP)] = 1., .9
+        ones = np.ones(n)
+        with mock.patch.object(repeats, 'scores', return_value=(score, ones, ones, ones)), \
+                mock.patch.object(beats, 'grid', return_value=(np.array([40., 47.]), np.array([40., 47.]))), \
+                mock.patch.object(moments, 'DIFFERENT', 2.):
+            found = [m['start_s'] for m in moments.find(x) if m['kind'] == 'moment']
+        self.assertEqual(found[0], 40.0)
+        self.assertTrue(all(abs(t - 40.0) >= moments.APART_S for t in found[1:]), found)
+
+    def test_a_moment_starts_on_a_strong_beat(self):
+        x, _ = moments_eval.song('ACBCAC', seed=6, bpm=110)
+        _, down_s = beats.grid(x)
+        found = [m for m in moments.find(x) if m['kind'] == 'moment']
+        self.assertLess(float(np.min(np.abs(down_s - found[0]['start_s']))), .1, (found[0], down_s[:12]))
+
+    def test_a_long_mix_is_measured_in_bounded_time(self):
+        x, where = moments_eval.song('ACBCDCACBC' * 3, seed=7)   # 480 s
+        x = np.concatenate([x, x])                              # 16 minutes: past MAX_S
+        began = time.monotonic()
+        found = moments.find(x)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertEqual(len(found), 3)
+        self.assertTrue(all(m['start_s'] + moments.LENGTH_S <= moments.MAX_S for m in found))
+
     def test_synthetic_eval_finds_every_chorus(self):
         result = moments_eval.synthetic(5)
         self.assertEqual((result['hit'], result['near']), (1.0, 1.0), result)
@@ -78,6 +118,16 @@ class HeatmapTest(unittest.TestCase):
         found = moments.find(x, evidence={'heatmap': self.curve(duration, last)})
         self.assertAlmostEqual(found[1]['start_s'], last, delta=2.0)
         self.assertIn('heatmap', found[1]['sources'])
+
+
+    def test_eval_ranks_a_moment_in_the_hot_part(self):
+        curve = self.curve(200, 120)
+        found = {'v': {'moments': [dict(kind='head', start_s=0.), dict(kind='moment', start_s=121.),
+                                   dict(kind='moment', start_s=60.)]}}
+        result = moments_eval.heat_percentiles(found, {'v': {'heatmap': curve}})
+        self.assertEqual(sorted(result), ['head', 'moment1', 'moment2'])
+        self.assertGreater(result['moment1'][0], .9)
+        self.assertLess(result['moment2'][0], .5)
 
 
 class BeatsTest(unittest.TestCase):
