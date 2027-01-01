@@ -307,6 +307,18 @@ def _write_progress(path, values):
 
 
 
+def _order_sql(con, complete=''):
+    """The backfill's start-up order: tracks the listener played (the selection compares the next track with them),
+    then the pool the selection picks from, then the rest of the archive, newest first. Each `in (select ...)` is
+    read once: plays has no videoId index, and a per-recording exists() scanned it for every recording, minutes
+    on the PC, with a read snapshot that kept the WAL from being checkpointed."""
+    first = [f'd.videoId in (select videoId from {t}) desc' for t in ('plays', 'pool') if
+             con.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone()]
+    return f"""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
+        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})
+        order by {', '.join(first + ['d.verified_at desc'])}"""
+
+
 def wanted_now(con):
     """The tracks the player needs measured now, most needed first: the latest plays (the selection compares the
     next track with the session's plays), the play queue, and the options last offered (the file beside the
@@ -330,7 +342,8 @@ def _ordered(con, rows, wanted, refresh_s, complete, report):
     them ones archived after the start. A wanted() that fails leaves the order as it was.
 
     What was measured before the start is known from `rows` (the recordings without features then), so a wanted
-    list of thousands costs no database reads; only a track archived since the start is looked up."""
+    list of thousands costs no database reads; only a track archived since the start is looked up, and one not
+    archived yet (a track just played) is looked up again at the next refresh."""
     by_id = {r[0]: r for r in rows}
     looked_up = {r[0] for r in con.execute('select videoId from drive_audio')}
     queued, pending = set(), []
@@ -343,11 +356,12 @@ def _ordered(con, rows, wanted, refresh_s, complete, report):
                 ids = [v for v in dict.fromkeys(wanted(con)) if v and v not in queued]
                 new = [v for v in ids if v not in by_id and v not in looked_up][:WANTED_LOOKUPS]
                 if new:
-                    looked_up.update(new)
-                    by_id.update((r[0], r) for r in con.execute(f"""select d.videoId, d.name, d.file_id, d.size,
-                        d.sha256 from drive_audio d where d.videoId in (select value from json_each(?))
-                        and not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?
-                        {complete})""", (json.dumps(new), RECIPE)))
+                    found = {r[0]: r for r in con.execute(f"""select d.videoId, d.name, d.file_id, d.size,
+                        d.sha256, exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=?
+                        {complete}) from drive_audio d where d.videoId in (select value from json_each(?))""",
+                        (RECIPE, json.dumps(new)))}
+                    looked_up.update(found)   # archived: measured already, or queued below; never asked again
+                    by_id.update((v, r[:5]) for v, r in found.items() if not r[5])
                 # wanted() gives its whole list, most needed first, each time: it replaces the one still waiting
                 pending = [by_id[v] for v in ids if v in by_id][::-1]
                 report['wanted'] = len(pending)
@@ -377,13 +391,14 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
 
     The order is read once at the start, so every `refresh_s` seconds the backfill also asks `wanted(con)` (default
     wanted_now) which tracks the player needs now, such as a track just played or just offered, and measures those
-    next: the listener should not wait hours for the track he is hearing (Ars, 2027-01-01: "не чувствую изменений").
+    next: the listener should not wait hours for the track they are hearing (the owner, 2027-01-01, #476).
     """
     import drive_audio
     from collections import deque
     from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolExecutor
     from itertools import islice
-    lower_priority()
+    if not lower_priority():
+        music.log('audio features: backfill runs at normal priority (psutil missing or refused)')
     if processes is None:
         processes = max(1, min(6, (os.cpu_count() or 2) // 3))
     if not _load_models(require_panns):
@@ -396,11 +411,7 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
     complete = 'and f.panns_whole is not null' if panns else ''
     # Tracks the listener played come first (the selection compares the next track with them), then the pool the
     # selection picks from, then the rest of the archive, newest first.
-    first = [f'exists (select 1 from {t} x where x.videoId=d.videoId) desc' for t in ('plays', 'pool') if
-             con.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone()]
-    rows = con.execute(f"""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
-        where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})
-        order by {', '.join(first + ['d.verified_at desc'])}""", (RECIPE,)).fetchall()
+    rows = con.execute(_order_sql(con, complete), (RECIPE,)).fetchall()
     if limit:
         rows = rows[:limit]
     started, done, failed, skipped, in_a_row = time.time(), 0, 0, 0, 0

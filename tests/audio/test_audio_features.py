@@ -165,7 +165,7 @@ class AudioFeatureTests(unittest.TestCase):
         self.assertEqual(seen, [b'02.m4a', b'04.m4a', b'05.m4a', b'00.m4a', b'01.m4a', b'03.m4a'])
 
     def test_tracks_wanted_during_the_run_are_measured_next(self):
-        # Ars, 2027-01-01: the tracks he played an hour into the run waited at the end of the order.
+        # The owner, 2027-01-01, #476: tracks played an hour into the run waited at the end of the order.
         self.archive(6)
         self.models()
         calls = []
@@ -184,6 +184,37 @@ class AudioFeatureTests(unittest.TestCase):
              patch.object(audio_features, 'embed', return_value=fake_row()), redirect_stdout(io.StringIO()):
             audio_features.backfill(workers=1, processes=0, wanted=wanted, refresh_s=0)
         self.assertEqual(seen, [b'00.m4a', b'05.m4a', b'99.m4a', b'01.m4a', b'02.m4a', b'03.m4a', b'04.m4a'])
+
+    def test_a_wanted_track_archived_later_is_measured_once_it_is_there(self):
+        self.archive(3)
+        self.models()
+        calls = []
+
+        def wanted(con):
+            calls.append(1)
+            if len(calls) == 3:   # archived between two refreshes, after a refresh that did not find it
+                drive_audio.table(con)
+                con.execute("insert into drive_audio(videoId,name,file_id,size,sha256,duration,verified_at) "
+                            "values('v99','99.m4a','f99',10,'sha',180,1)")
+            return ['v99']
+        seen = []
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+             patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: seen.append(data) or {}), \
+             patch.object(audio_features, 'embed', return_value=fake_row()), redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0, wanted=wanted, refresh_s=0)
+        self.assertEqual(seen, [b'00.m4a', b'01.m4a', b'99.m4a', b'02.m4a'])
+
+    def test_the_start_up_order_reads_plays_and_pool_once(self):
+        drive_audio.table(self.con)
+        audio_features.ensure(self.con)
+        self.con.execute('create table if not exists plays(id integer primary key, videoId text)')
+        self.con.execute('create table if not exists pool(videoId text primary key)')
+        plan = {r[0]: r for r in self.con.execute('explain query plan ' + audio_features._order_sql(self.con),
+                                                  (audio_features.RECIPE,))}
+        reads = [step for step in plan.values() if 'SCAN plays' in step[3]]
+        self.assertTrue(reads, plan)
+        # read once into a list, not in a subquery run again for every recording
+        self.assertTrue(all(plan[step[1]][3].startswith('LIST SUBQUERY') for step in reads), plan)
 
     def test_a_failing_wanted_list_leaves_the_order_as_it_was(self):
         self.archive(3)
