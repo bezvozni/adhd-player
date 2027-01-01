@@ -186,6 +186,22 @@ test.describe('sound', () => {
     await player.check('after-a-skip', { hold: 42 });
   });
 
+  // #517: the next track's bar starts at 0 px after each track change and widens as the track plays; its chip under
+  // the timeline keeps one height all along, so nothing under the chart moves.
+  test('the next track\'s chip under the timeline keeps its height as its bar widens', async ({ player, page }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist has no timeline');
+    const bar = () => page.evaluate(() => Number(document.querySelector('.bet-bar:not([data-phase="current"]) .bet-column')?.getAttribute('width') ?? -1));
+    const chip = page.locator('#track-list > .track-row:not(#track-current)').first();
+    const narrow = await bar(), before = (await chip.boundingBox()).height;
+    expect(narrow, 'the next track\'s bar is a sliver at the start').toBeLessThan(16);
+    await expect.poll(bar, { message: 'the next track\'s bar widened', timeout: 15_000 }).toBeGreaterThan(24);
+    expect(await bar(), 'the bar is still too narrow for a card inside the chart').toBeLessThan(126);
+    expect((await chip.boundingBox()).height, 'the chip kept its height').toBe(before);
+  });
+
   test('a track ends and the next one starts by itself', async ({ player, page }) => {
     await player.open();
     await player.untilHeard('amber');
