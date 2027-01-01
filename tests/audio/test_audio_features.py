@@ -148,6 +148,22 @@ class AudioFeatureTests(unittest.TestCase):
             audio_features.backfill(workers=1, processes=0)
         self.assertEqual(seen, [b'00.m4a', b'02.m4a', b'04.m4a'])
 
+    def test_backfill_measures_played_then_pool_tracks_first(self):
+        self.archive(6)
+        self.models()
+        self.con.execute('create table if not exists plays(id integer primary key, videoId text)')
+        self.con.execute('create table if not exists pool(videoId text primary key)')
+        self.con.executemany('insert into plays(videoId) values(?)', [('v04',), ('v04',), ('v02',)])
+        self.con.executemany('insert or ignore into pool(videoId) values(?)', [('v05',), ('v02',)])
+        self.con.commit()
+        seen = []
+        with patch.object(drive_audio, 'remote_bytes', side_effect=lambda name, *a: name.encode()), \
+             patch.object(audio_features, 'prepare', side_effect=lambda data, processor, panns: seen.append(data) or {}), \
+             patch.object(audio_features, 'embed', return_value=fake_row()), redirect_stdout(io.StringIO()):
+            audio_features.backfill(workers=1, processes=0)
+        # played (newest first), then the pool, then the rest newest first
+        self.assertEqual(seen, [b'02.m4a', b'04.m4a', b'05.m4a', b'00.m4a', b'01.m4a', b'03.m4a'])
+
     def test_clap_only_rows_are_measured_again_once_panns_is_there(self):
         self.archive(3)
         audio_features.store(self.con, 'v00', fake_row())

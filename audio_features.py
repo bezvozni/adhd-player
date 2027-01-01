@@ -325,9 +325,13 @@ def backfill(limit=None, workers=4, processes=None, require_panns=True, progress
     ensure(con)
     # A row stored without PANNs (--clap-only-ok) is measured again once the PANNs checkpoint is there.
     complete = 'and f.panns_whole is not null' if panns else ''
+    # Tracks the listener played come first (the selection compares the next track with them), then the pool the
+    # selection picks from, then the rest of the archive, newest first.
+    first = [f'exists (select 1 from {t} x where x.videoId=d.videoId) desc' for t in ('plays', 'pool') if
+             con.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone()]
     rows = con.execute(f"""select d.videoId, d.name, d.file_id, d.size, d.sha256 from drive_audio d
         where not exists (select 1 from audio_features f where f.videoId=d.videoId and f.recipe=? {complete})
-        order by d.verified_at desc""", (RECIPE,)).fetchall()
+        order by {', '.join(first + ['d.verified_at desc'])}""", (RECIPE,)).fetchall()
     if limit:
         rows = rows[:limit]
     started, done, failed, skipped, in_a_row = time.time(), 0, 0, 0, 0

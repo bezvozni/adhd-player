@@ -576,7 +576,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   process; at most workers*2+processes recordings are ahead of the models, so its memory stays bounded. It writes an
   optional progress JSON (a write that meets a reader is skipped) and stops after 50 failures in a row or when its CPU
   processes are lost. `--clap-only-ok` stores CLAP alone without the PANNs checkpoint; such rows are measured again
-  once the checkpoint is there.
+  once the checkpoint is there. Played tracks come first, then the pool the selection picks from, then the rest of
+  the archive, newest first.
 
 ### 4.9 Jev labelling (jev_mood.py, jev_tasks.py, codex_planner.py)
 
