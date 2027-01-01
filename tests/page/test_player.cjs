@@ -2526,8 +2526,8 @@ async function testDurationTimelineAndNaturalHandoff(){
 }
 
 async function testBarsShowTheChanceToKeepATrack(){
-  // #469 (the owner, 2026-12-31): with keep_chance from the worker a bar is the chance to keep the track on a fixed
-  // 0-100% scale, not the bet against the highest visible bet (which made every bar look full).
+  // #469 (the owner, 2026-12-31): with keep_chance from the worker a bar is the chance to keep the track; the tallest
+  // visible bar is the top of the chart, against 0 (the owner, 2027-01-01, #483).
   const graph=gestureHarness(); await graph.start();
   graph.run(`
     selection={selection_trust:70,selection_depth:3,selection_metrics:{}};
@@ -2538,14 +2538,16 @@ async function testBarsShowTheChanceToKeepATrack(){
   const labels=()=>['bet-max','bet-min'].map(id=>graph.dom.get(id).textContent);
   const baseline=graph.run('chartTimeline.baseline');
   const [current,next]=heights();
-  assert(Math.abs(current/baseline-.62)<1e-9&&Math.abs(next/baseline-.48)<1e-9,'Heights are the chances, not bets against the top bet');
-  assert.deepEqual(labels(),['100%','0']);
+  assert.equal(current,baseline,'The tallest visible chance reaches the top');
+  assert(Math.abs(next/baseline-48/62)<1e-9,'Heights are the chances, proportional to the tallest against 0');
+  assert.deepEqual(labels(),['62%','0']);
+  assert.equal(graph.run('chartTimeline.baseline'),baseline,'The chart keeps its height');
   assert.equal(bars.children[1].children[1].textContent,'48%');
   assert(graph.run("chartNodes.get('q:q-b').title.textContent").includes('Шанс дослушать 48%'));
   assert.equal(graph.dom.get('track-current-stake').textContent,'Шанс дослушать 62%');
   // A library track with neither a bet nor a chance keeps the percent scale and says nothing.
   graph.run('appendQueue([...q,{...tracks[3]}]); render()');
-  assert.deepEqual(labels(),['100%','0']);
+  assert.deepEqual(labels(),['62%','0']);
   assert.equal(bars.children[2].children[1].textContent,'—');
   graph.run('q=q.slice(0,1); render()');
   // A track without a chance (an older worker) brings back the bet scale for the whole chart.

@@ -404,8 +404,9 @@ export function mount(host){
     shownCards.map(([row,height])=>[cardRowEnds(row),height]).forEach(([ends,height])=>fitCardRows(ends,height));
   }
   // #469 (the owner, 2026-12-31): a bar shows the chance that the listener keeps the track (keep_chance, fitted by the
-  // worker on their own plays) on a fixed 0-100% scale. A track without one (an older worker, too few plays) falls
-  // back to the bet on the old scale, from 0 to the highest visible bet.
+  // worker on their own plays). The chart is a bar chart whose top is always the tallest visible bar, against 0, and
+  // whose height never changes (the owner, 2027-01-01, #483). A track without a chance (an older worker, too few
+  // plays) brings back the bet for the whole chart.
   const keepPercent=track=>Number.isFinite(track?.keep_chance)?Math.round(Math.max(0,Math.min(1,track.keep_chance))*100):null;
   const barText=track=>{const chance=keepPercent(track);return chance===null?stakeText(track.bet_score):chance+'%'};
   function drawStakeAxis(left,right,baseline,low,high,percent){
@@ -427,7 +428,7 @@ export function mount(host){
     const percent=visible.some(item=>item.keep!==null)&&visible.every(item=>item.keep!==null||item.bet===null);
     for(const item of items) item.stake=percent?item.keep:item.bet;
     const stakes=visible.map(item=>item.stake).filter(stake=>stake!==null);
-    const high=percent?100:stakes.length?Math.max(...stakes):null, low=high===null?null:0;
+    const high=stakes.length?Math.max(...stakes):null, low=high===null?null:0;   // the tallest visible bar is the top (#483)
     drawStakeAxis(left,right,baseline,low,high,percent);
     const current=items[0]?.phase==='current'?items[0]:null;
     // M46: zoom stretches the time axis; the far end of the queue is clipped at the left edge.
