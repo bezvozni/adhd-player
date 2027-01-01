@@ -186,6 +186,35 @@ test.describe('sound', () => {
     await player.check('after-a-skip', { hold: 42 });
   });
 
+  // #520: at a skip the card does not jump to the new track's height; it slides there in 0.3 s, transform only.
+  for (const reduced of [false, true]) {
+    test(reduced ? 'with reduced motion the card takes its new height at once' : 'at a skip the card slides to its new height', async ({ player, standin, page }) => {
+      if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await player.open();
+      await player.untilHeard('amber');
+      await player.untilDrawn();
+      test.skip(await page.evaluate(() => document.getElementById('player-shell').dataset.layout === 'list'), 'the docked playlist keeps the card in place');
+      await page.evaluate(() => {
+        const card = document.getElementById('track-current'), seen = window.__glide = [];
+        const tick = () => { seen.push({ key: card.dataset.key, top: parseFloat(card.style.top), shift: new DOMMatrix(getComputedStyle(card).transform).f }); requestAnimationFrame(tick) };
+        requestAnimationFrame(tick);
+      });
+      await expect.poll(() => page.evaluate(() => window.__glide.length), { message: 'frames are watched' }).toBeGreaterThan(0);
+      const before = await page.evaluate(() => window.__glide.at(-1));
+      await standin.press('altx');
+      await player.untilHeard('basalt');
+      await page.waitForTimeout(600);
+      const after = (await page.evaluate(() => window.__glide)).filter((frame) => frame.key !== before.key);
+      expect(Math.abs(after[0].top - before.top), 'the new track\'s card stands at another height').toBeGreaterThan(30);
+      if (reduced) expect(after.map((frame) => frame.shift).filter((shift) => shift !== 0), 'no frame is moved').toEqual([]);
+      else {
+        const moved = after[0].top - before.top;
+        expect(-after[0].shift / moved, 'the first frame of the new track shows its card near the old height').toBeGreaterThan(0.5);
+        expect(after.at(-1).shift, 'the card has arrived').toBe(0);
+      }
+    });
+  }
+
   // #517: the next track's bar starts at 0 px after each track change and widens as the track plays; its chip under
   // the timeline keeps one height all along, so nothing under the chart moves.
   test('the next track\'s chip under the timeline keeps its height as its bar widens', async ({ player, page }) => {

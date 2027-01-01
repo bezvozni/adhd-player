@@ -193,6 +193,25 @@ export function mount(host){
   function orientCard(row,shape){
     if(shape==='row'||shape==='vertical') row.dataset.orient=shape; else delete row.dataset.orient;
   }
+  // #520 (the owner 2027-01-01: «всё должно плавно работать»): at a track change the card slides from its old height to
+  // its new one instead of jumping. Transform only: the card is laid out where it ends from the first frame, so its
+  // sizes and the places of its parts within it (its screens, its rows) are measured as they will stand, and the way
+  // costs no layout. A card that starts lower than it
+  // ends is clipped at the chart's baseline on the way, so it covers nothing under the chart.
+  const GLIDE_MS=300;
+  function glideCard(row,key,top){
+    const last=view.cardPlace; view.cardPlace={key,top,hidden:row.hidden};
+    if(!last||last.key===key||last.hidden||row.hidden||!row.animate) return;
+    // From where the card is drawn: a glide still under way (a quick second skip, an undo) goes on from its place.
+    const progress=view.cardGlide?.playState==='running'?view.cardGlide.effect?.getComputedTiming?.().progress:null;
+    const shift=last.top-top+(Number.isFinite(progress)?view.cardGlideShift*(1-progress):0);
+    view.cardGlide?.cancel(); view.cardGlide=null;
+    if(Math.abs(shift)<3||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    view.cardGlideShift=shift;
+    const from={transform:`translateY(${shift.toFixed(1)}px)`}, to={transform:'translateY(0px)'};
+    if(shift>0){ from.clipPath=`inset(0px 0px ${shift.toFixed(1)}px 0px)`; to.clipPath='inset(0px 0px 0px 0px)' }
+    view.cardGlide=row.animate([from,to],{duration:GLIDE_MS,easing:'cubic-bezier(.2,.7,.3,1)'});
+  }
   function positionTrackInfo(item, py, right, width, baseline, remainingFraction){
     const {n,phase}=item;
     if(phase==='current'){
@@ -202,6 +221,7 @@ export function mount(host){
       orientCard(row,sliver?'vertical':null);
       const top=Math.max(0,py);
       row.hidden=(width<76&&!sliver)||room<26;
+      glideCard(row,item.key,top);
       row.dataset.compact=String(compact);
       row.style.top=top+'px';
       row.style.width=width+'px';
@@ -288,6 +308,7 @@ export function mount(host){
   }
   function layoutList(items){
     $('player-shell').dataset.layout='list';
+    view.cardPlace=null;   // the docked playlist keeps the card in place: no glide (#520)
     placeCurrentMedia(true);
     view.listState={items};
     items.forEach(({n,phase})=>{
@@ -518,6 +539,7 @@ export function mount(host){
     const list=$('track-list'), currentRow=$('track-current');
     if(list.children[0]!==currentRow) list.insertBefore(currentRow,list.children[0]||null);
     if(!host.cur()){
+      view.cardPlace=null;   // the card that says no track is playing: the next track's card appears without a glide (#520)
       currentRow.dataset.key='';
       currentRow.dataset.hide='';
       currentRow.dataset.compact='false';
