@@ -440,6 +440,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
     reference = (dict(videoId=current, title=anchor[0], artists=anchor[1], source=origins.get(current) or '')
                  if anchor else None)
     distances = diversity.probe_distances(con, chosen, reference, music._lock) if chosen else {}
+    near = _sound_near(con, chosen + spares, current)
     by_id = {t['videoId']: t for t in chosen + spares}
     with music._lock:
         artwork = catalog.artwork_urls(con, by_id)
@@ -448,8 +449,30 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
                      distances={} if spare else distances[t['videoId']], sources=source_graph.sources_for(con, t['videoId']),
                      start_fraction=_start_fraction(t, plan['rapid_skipping']),
                      excerpt=t['videoId'].startswith('tt:'), artwork_urls=artwork.get(t['videoId'], []),
+                     **({'sound_near': near[t['videoId']]} if t['videoId'] in near else {}),
                      **({'spare': True} if spare else {}))
                 for spare, group in ((False, chosen), (True, spares)) for t in group]
+
+
+SOUND_NEAR_RECENT = 8   # the page's latest plays that options are compared with, beside the worker's session
+
+
+def _sound_near(con, options, current):
+    """{videoId: {other: likeness}} of the options against the session's latest plays, the current track and each
+    other (retention.sound_near, #507). Vectors come from memory (retention.sound_known: no read of audio_features
+    here); a broken sound record gives none, and the page then chooses as before."""
+    try:
+        ids = [t['videoId'] for t in options]
+        # The page's latest plays too: while the listener skims, a skip reaches the plays table after the next ask.
+        played = list(getattr(_recent, 'order', ()))[-SOUND_NEAR_RECENT:]
+        with music._lock:
+            session = [vid for vid, _ in retention.session_plays(con)]
+            against = list(dict.fromkeys([*session, *reversed(played), *([current] if current else []), *ids]))
+            vectors, reference = retention.sound_known(con, against)
+        return retention.sound_near(vectors, ids, against, reference)
+    except Exception as e:
+        retention._log_once('sound-near', f"selection: sound likeness unreadable, the page chooses without it ({type(e).__name__})")
+        return {}
 
 
 def _eligible_committed(con, committed, current, unavailable):
@@ -613,6 +636,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
     steps = _timing.steps = _timing.running = {}
     began = time.monotonic()
     _recent.ids = frozenset(list(recent)[:RECENT_MAX])
+    _recent.order = tuple(list(recent)[:RECENT_MAX])   # the page's order: oldest first, the latest play last
     try:
         answer = _next_tracks(n, current, view, explore, settled)
         steps['options'] = (len(answer.get('tracks', ())) + len(answer.get('exploration', ()))
@@ -622,7 +646,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
         if (waited := getattr(music.lock_waits, 'seconds', None)) is not None:
             steps['music lock'] = waited
         music.lock_waits.seconds = _timing.running = None
-        _recent.ids = frozenset()
+        _recent.ids, _recent.order = frozenset(), ()
         steps.update(total=time.monotonic() - began, drive=drive_audio.auth_state())
 
 
@@ -960,17 +984,27 @@ def _refresh_stats(database):
 def _log_tail(path, count=25):
     """The last count lines of a log, read from its last _LOG_TAIL_BYTES only; [] when there is no log.
 
-    worker.log only grows (nothing rotates it), and a collection runs every few seconds while a panel is open: a whole
+    A collection runs every few seconds while a panel is open, and worker.log grows up to worklog.MAX_BYTES: a whole
     read would cost more time and memory as the log grows (issue #185). A window that starts inside the log starts
-    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character."""
+    inside a line, so that first, cut line is left out; a byte that is not UTF-8 shows as a replacement character.
+    Just after the log moved to worker.log.1 (#252) it holds fewer lines than count: the rest come from the end of .1."""
+    lines, whole = _log_window(path)
+    if whole and len(lines) < count:
+        lines = _log_window(os.fspath(path) + ".1")[0] + lines
+    return lines[-count:]
+
+
+def _log_window(path):
+    """(lines, whole) of a log's last _LOG_TAIL_BYTES, whole when that window is the whole file; ([], True) when there
+    is no such file."""
     try:
         with open(path, "rb") as log_file:
             start = max(0, log_file.seek(0, os.SEEK_END) - _LOG_TAIL_BYTES)
             log_file.seek(start)
             lines = log_file.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return []
-    return (lines[1:] if start else lines)[-count:]
+        return [], True
+    return (lines[1:] if start else lines), not start
 
 
 def _collect_stats():

@@ -238,7 +238,7 @@ export function mount(host){
     // Waiting slivers keep their chip below the chart (it opens the full details); only the short-wide row shape is new here.
     const shape=trackCardShape(width,room);
     const inside=shape==='full'||shape==='row';
-    orientCard(row,shape);
+    orientCard(row,inside?shape:null);   // a chip below the chart keeps its one height as its bar widens (#517)
     showTrackArtwork(n.gallery,n.artwork,inside?width:0,room);
     if(n.inside!==inside){
       n.inside=inside;

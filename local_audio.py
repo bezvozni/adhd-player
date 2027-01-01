@@ -278,10 +278,9 @@ def with_audio(track, path, url):
 
 def audio_path(con, vid):
     row = con.execute("select path from local_audio where videoId=? and state='ready'", (vid,)).fetchone()
-    if row:
-        p = _safe_path(row[0])
-        if p.is_file():
-            return p
+    p = _stored_path(row[0]) if row and row[0] else None
+    if p is not None and p.is_file():
+        return p
 
 
 def _normal(s):

@@ -138,6 +138,9 @@ connection's open write transaction does not make it wait (#86, `test_play_queue
 handler does, so time before that (the connection, the thread start) shows only on the client's side
 (`test_slow_answers.py`, `test_next_timing_log.py`). The window's search panel (`#wlog`) shows the last 8 lines of
 `worker.log`, so during a stall these lines fill it: each path the page polls can add one every 10 s.
+`worker.log` moves to `worker.log.1` past 10 MB, one older file kept; a move Windows refuses is tried again
+at the next line, and the panel reads on into `worker.log.1` just after a move (#252, `test_worklog.py`,
+`test_stats_refresh.py`).
 
 ---
 
@@ -318,6 +321,17 @@ handler does, so time before that (the connection, the thread start) shows only 
   Clock fragmentation does not shrink a long listen, and gaps are not padded (README "Complete listening";
   `test_intro.py::clock_fragmentation_*`, `observed_native_clock_split_*`, `overlapping_or_invalid_later_ranges_*`;
   `dev/check_played_ranges.py`).
+- **Up to the key press** (the owner, 2027-01-01: every millisecond matters, #506). A skip from the keys carries the
+  moment the key went down (`at`, ms since the epoch, #445). The listening between that moment and the page acting on
+  the command (seen from about 50 ms to 3 s when the worker was slow) is not the listener's: what sounded in it
+  (`AudibleTime.heardSince`, on the audio's own clock, so a stall, pause or mute after the press cuts nothing) leaves
+  `dwell`, the end of `played`, `reaction_ms` and `pos`, and the event says how late the command came in
+  `press_late_ms`. A press before any sound leaves no range and gives no reaction sample, so the event is `unheard`
+  (3.6); so is a press kept during a hand-off (#479) and taken once its track sounds, if it waited at most 10 s
+  (one kept longer is measured as it comes). keys.py stamps with Python's wall clock, which
+  on Windows ticks about every 16 ms, so the cut is that precise. A stamp more than 10 s
+  old or ahead of the clock is a clock that moved, and the skip is measured as it comes (`test_player.cjs`
+  `testSkipIsMeasuredUpToTheKeyPress`).
 - On `pagehide` the page sends a pending skip by beacon only if something was actually heard, then `/api/bye`.
   Closing a paused or blocked page is not a skip, and a skip whose track still plays on (2.1) is not reported a
   second time (`test_player.cjs`).
@@ -681,6 +695,18 @@ database starts with two tracks (README "Постоянная очередь"; `
   `clap_session`, `source+clap_session`) found: on 590 plays with measured sound, the sources alone ranked kept
   above skipped with AUC 0.73 (0.56 within a session), sources with the session's sound 0.79 (0.61), with the
   sound learning about half the sources' weight.
+- **Each next track probes by sound (the owner, 2027-01-01, #507).** The listener skims to find a "wave", so each
+  option `/api/next` sends carries `sound_near`: how alike it sounds (the same centred CLAP likeness, -1..1, three
+  decimals) to the session's latest plays, the page's latest 8 plays (`recent`, which reach the worker before their starts
+  do), the current track and the other options (`retention.sound_near`, vectors
+  from memory only; a broken record sends none). On the page, the choice among prepared options (`exploratoryChoice`,
+  `recentMoodScore`) weighs each remembered reaction by the likeness of sound first (counted as four labels, doubled
+  and held to ±1), then the text distance, artist and mood labels. A manual skip weighs by the time heard up to the
+  key press (2.2) against the median of the listener's latest skips (a hold longer than usual pulls toward its
+  sound, a faster skip pushes away), a track heard through or liked counts 1. The skip is remembered at the press,
+  before the next track takes over, so the choice of the track after it already weighs it; a skip taken back forgets
+  it. The track on show next still plays as shown (H1) (`test_player.cjs` `testNextPickProbesBySound`;
+  `test_sound_selection.py`).
 - `diversity.py` selects nothing itself. It reads a track's style from its text (genre families, a text embedding
   cached in table `temb`, origin, artist) and gives a 0–1 distance between two tracks, which `retention.pick()` uses
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
@@ -1022,10 +1048,12 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - Smooth (the owner 2027-01-01, #491): the window keeps 60 frames a second while a track plays with its videos and its
   screens glide, also with the CPU slowed 4× (`tests/visual/frames.spec.mjs`, job Frames of the Visual check). No CSS
   `filter` or `backdrop-filter`: the compositor applies one again on every frame it draws, and the card's clock and
-  videos make it draw all the time. A blur is drawn into a picture once instead. At a skip in the timeline the card
-  slides from its old height to the new track's over 0.3 s instead of jumping (#520, the owner 2027-01-01: «всё должно
-  плавно работать»): transform only, clipped at the chart's baseline when it comes from below; none under reduced motion
-  or in the docked playlist.
+  videos make it draw all the time. A blur is drawn into a picture once instead. At a track change the new track's
+  video screens show their stills from its first frame (#504): while a track plays, once it has played 4 s, the page
+  loads and reads the next track's video stills and cover, so nothing of them is fetched or read during the change.
+  At a skip in the timeline the card slides from its old height to the new track's over 0.3 s instead of jumping
+  (#520, the owner 2027-01-01: «всё должно плавно работать»): transform only, clipped at the chart's baseline when it
+  comes from below; none under reduced motion or in the docked playlist.
 - The current track's card shows the track behind its text (#264, `ui/track-stage.js`): a darkened copy of its own
   cover, blurred until none of its pixels can be seen (drawn into a canvas once, #491), tinted with a colour read from that cover; a track without a
   readable cover gets a colour from its
