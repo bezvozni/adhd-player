@@ -1640,7 +1640,7 @@ function watchChangeFrames(){
   if(!key||GUEST||PREVIEW||!LIVE.alive()||typeof requestAnimationFrame!=='function') return;
   const t0=performance.now();
   const w={t0,last:t0,frames:0,late:0,worst:0,first:null,press:null,at,cause,v:cur?.videoId||'',loafs:[],observer:null,
-    loads:[],loadObserver:null,timer:null};
+    loads:[],loadObserver:null,made:[],madeObserver:null,timer:null};
   try{
     if(PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')){
       w.observer=new PerformanceObserver(list=>{ for(const e of list.getEntries()) w.loafs.push(e) });
@@ -1654,6 +1654,19 @@ function watchChangeFrames(){
       w.loadObserver.observe({type:'resource'});
     }
   }catch{ w.loadObserver=null }
+  // The frames and pictures put into the page meanwhile, when they were put there: a load still under way when the
+  // watch ends has no resource entry yet.
+  try{
+    if(typeof MutationObserver==='function'){
+      const note=el=>{ if(w.made.length<NAMED_LOADS*2&&(el.tagName==='IFRAME'||el.tagName==='IMG')) w.made.push({el,at:performance.now()-t0}) };
+      w.onMade=list=>{ for(const m of list) for(const node of m.addedNodes||[]){
+        if(node.nodeType!==1) continue;
+        note(node); for(const inner of node.querySelectorAll?.('iframe,img')||[]) note(inner);
+      } };
+      w.madeObserver=new MutationObserver(w.onMade);
+      w.madeObserver.observe(document.documentElement||document.body,{childList:true,subtree:true});
+    }
+  }catch{ w.madeObserver=null }
   const frame=()=>{
     if(changeWatch!==w) return;
     const now=performance.now();
@@ -1673,6 +1686,7 @@ function finishChangeFrames(){
   changeWatch=null; clearTimeout(w.timer);
   try{ for(const e of w.observer?.takeRecords?.()||[]) w.loafs.push(e); w.observer?.disconnect() }catch{}
   try{ for(const e of w.loadObserver?.takeRecords?.()||[]) w.loads.push(e); w.loadObserver?.disconnect() }catch{}
+  try{ if(w.madeObserver){ w.onMade(w.madeObserver.takeRecords?.()||[]); w.madeObserver.disconnect() } }catch{}
   if(!LIVE.alive()) return;   // replaced meanwhile: this change goes without a record (the new page sees no change)
   // Each Long Animation Frame counts only inside the watch, from the change to its last frame.
   const stop=w.first===null?performance.now():Math.max(w.last,w.t0), inside=(a,b)=>Math.max(0,Math.min(b,stop)-Math.max(a,w.t0));
@@ -1691,12 +1705,20 @@ function finishChangeFrames(){
     }
   }
   const name=top?`${top.s.sourceFunctionName||top.s.invoker||'?'}:${String(top.s.sourceURL||'').split('/').pop().split('?')[0]}`:null;
-  const loads=w.loads.filter(e=>e.startTime>=w.t0&&e.startTime<=stop&&(e.initiatorType==='iframe'||e.initiatorType==='img'))
-    .slice(0,NAMED_LOADS).map(e=>`${e.initiatorType==='iframe'?'f':'i'}${round(e.startTime-w.t0)}+${round(e.duration)}`);
+  // Each frame or picture: when it was put in the page (or, loaded outside the page, when its load began) after the
+  // change, and +<ms> until its load ended, when that was inside the watch.
+  const fetched=w.loads.filter(e=>e.startTime>=w.t0&&e.startTime<=stop&&(e.initiatorType==='iframe'||e.initiatorType==='img'));
+  const loads=[];
+  for(const {el,at} of w.made){
+    const src=el.currentSrc||el.src||'', i=src?fetched.findIndex(e=>e.name===src):-1, e=i<0?null:fetched.splice(i,1)[0];
+    loads.push({at,text:`${el.tagName==='IFRAME'?'f':'i'}${round(at)}${e?'+'+round(Math.max(0,e.responseEnd-w.t0-at)):''}`});
+  }
+  for(const e of fetched) loads.push({at:e.startTime-w.t0,text:`${e.initiatorType==='iframe'?'f':'i'}${round(e.startTime-w.t0)}+${round(e.duration)}`});
+  loads.sort((a,b)=>a.at-b.at);
   navigator.sendBeacon?.('/api/start-timing',JSON.stringify({pid:PID,kind:'frames',cause:w.cause,span_ms:round(stop-w.t0),frames:w.frames,late:w.late,
     worst_ms:round(w.worst),first_ms:round(w.first),press_ms:round(w.press),busy_ms:w.observer?round(busy):null,
     script_ms:w.observer?round(script):null,layout_ms:w.observer?round(layout):null,top:name,
-    long:w.observer?long.join(','):null,loads:w.loadObserver?loads.join(','):null,
+    long:w.observer?long.join(','):null,loads:w.loadObserver||w.madeObserver?loads.slice(0,NAMED_LOADS).map(l=>l.text).join(','):null,
     size:`${Math.round(globalThis.innerWidth||0)}x${Math.round(globalThis.innerHeight||0)}`,dpr:round((globalThis.devicePixelRatio||1)*100),
     shown:document.visibilityState==='visible',v:w.v}));
 }

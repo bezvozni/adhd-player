@@ -268,8 +268,8 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   Animation Frames (frames over 50 ms, `busy_ms`) with its `script_ms` (scripts of 5 ms or more) and `layout_ms`
   (rendering: rAF callbacks, style, layout and paint) and the longest script (`top`); each of those frames of 50 ms
   or more (`long`, up to four, `<ms after the change>+<ms>r<rendering ms>s<scripts>b<blocking ms>`) and the frames
-  (`f`) and pictures (`i`) the page started loading (`loads`, up to eight, `<kind><ms after the change>+<ms>`; #587,
-  `none` when there were none); the window's `size` in CSS
+  (`f`) and pictures (`i`) put into the page or loaded outside it (`loads`, up to eight, `<kind><ms after the
+  change>`, then `+<ms>` until its load ended when that came inside the 2 s; #587, `none` when there were none); the window's `size` in CSS
   pixels, its pixel density `dpr` (x100) and whether it was `shown`. Only a change of the track on show counts: a page
   swapped in place, or an undo of a skip that never reached the screen, sends none. These are main-thread frames:
   animations the compositor runs alone (the page flip, the queue's slide) can drop frames they do not see. The CI

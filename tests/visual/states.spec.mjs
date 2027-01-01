@@ -190,7 +190,7 @@ test.describe('sound', () => {
       /^\d+x\d+$/.test(drawn.size)]).toEqual(['skip', true, true, true, true, true]);
     // #587: its long frames and what it loaded, as the worker's line takes them (an empty list: none)
     expect(drawn.long, 'the long frames of the change').toMatch(/^$|^-?\d+\+\d+r-?\d+s\d+b\d+(,-?\d+\+\d+r-?\d+s\d+b\d+)*$/);
-    expect(drawn.loads, 'the frames and pictures it loaded').toMatch(/^$|^[fi]-?\d+\+\d+(,[fi]-?\d+\+\d+)*$/);
+    expect(drawn.loads, 'the frames and pictures it loaded').toMatch(/^$|^[fi]-?\d+(\+\d+)?(,[fi]-?\d+(\+\d+)?)*$/);
     await player.untilDrawn();
     await player.check('after-a-skip', { hold: 42 });
   });

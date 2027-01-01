@@ -51,9 +51,10 @@ FRAMES_LINE = ("cause", "span_ms", "frames", "late", "worst_ms", "first_ms", "pr
                "layout_ms", "top", "long", "loads", "size", "dpr", "shown", "up_s", "v")
 SIZE = re.compile(r"\d{1,5}x\d{1,5}")
 # #587: the change's long frames, <offset>+<ms>r<rendering ms>s<scripts>b<blocking ms>, and what it loaded, f (a frame)
-# or i (a picture) <offset>+<ms>, each a comma-separated list; "none" when the page looked and found nothing.
+# or i (a picture) <offset>[+<ms> to its load's end, when that came inside the watch], each a comma-separated list;
+# "none" when the page looked and found nothing.
 LONG_FRAMES = re.compile(r"-?\d{1,6}\+\d{1,6}r-?\d{1,6}s\d{1,4}b\d{1,6}(,-?\d{1,6}\+\d{1,6}r-?\d{1,6}s\d{1,4}b\d{1,6}){0,3}")
-LOADS = re.compile(r"[fi]-?\d{1,6}\+\d{1,6}(,[fi]-?\d{1,6}\+\d{1,6}){0,7}")
+LOADS = re.compile(r"[fi]-?\d{1,6}(\+\d{1,6})?(,[fi]-?\d{1,6}(\+\d{1,6})?){0,7}")
 
 
 def _listed(value, pattern):

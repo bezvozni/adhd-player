@@ -292,7 +292,7 @@ class FramesLine(unittest.TestCase):
             status, lines = post({"kind": "frames", "pid": "p1", "cause": "skip", "span_ms": 2004, "frames": 98, "late": 11,
                                   "worst_ms": 121.6, "first_ms": 64, "press_ms": 231, "busy_ms": 410, "script_ms": 150,
                                   "layout_ms": 220, "top": "renderTrackStage:track-stage.js", "size": "400x1040",
-                                  "long": "310+140r2s0b88,-20+70r60s1b20", "loads": "f12+300,i40+51",
+                                  "long": "310+140r2s0b88,-20+70r60s1b20", "loads": "f12+300,i40,i-3+51",
                                   "dpr": 150, "shown": True, "v": "sc:abc"})
         self.assertEqual(status, 200)
         self.assertEqual(len(lines), 1)
@@ -302,7 +302,7 @@ class FramesLine(unittest.TestCase):
                                                   "first_ms": "64", "press_ms": "231", "busy_ms": "410",
                                                   "script_ms": "150", "layout_ms": "220",
                                                   "top": "renderTrackStage:track-stage.js",
-                                                  "long": "310+140r2s0b88,-20+70r60s1b20", "loads": "f12+300,i40+51",
+                                                  "long": "310+140r2s0b88,-20+70r60s1b20", "loads": "f12+300,i40,i-3+51",
                                                   "size": "400x1040",
                                                   "dpr": "150", "shown": "true", "up_s": "7", "v": "sc:abc"})
 
