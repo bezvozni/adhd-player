@@ -2,7 +2,8 @@
 
 So the two must not drift: a moment or a class changed in one place and not the other fails here, and nothing in the
 player imports `updater` yet but music.py's recovery of a half-done swap at a worker start (step 13, #435), which does
-nothing until a swap runs.
+nothing until a swap runs, and the restart helper's transaction (step 14, #581), which runs only in a helper started
+with a stage, and nothing starts one before the switch.
 """
 
 import re
@@ -52,6 +53,12 @@ class NothingImportsTheModuleYet(unittest.TestCase):
                 continue
             text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
             found = pattern.findall(text)
+            if name == "updates.py":   # the restart helper's transaction, only in the helper process (step 14, #581)
+                self.assertEqual([line.split("#")[0].strip() for line in found], ["from updater import helper"])
+                staged = text[text.index("def _restart_staged("):]
+                staged = staged[:staged.index("\ndef ")]
+                self.assertIn("from updater import helper", staged)
+                continue
             if name == "music.py":   # the one import before the switch: recovery at a worker start
                 self.assertEqual([line.split("#")[0].strip() for line in found],
                                  ["from updater import boot as _update_boot"])

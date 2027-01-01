@@ -542,6 +542,12 @@ def last_restart(lines):
     return {k: v for k, v in out.items() if v is not None}
 
 
+def loaded():
+    """The commit this worker started with (serving() reads it), for /api/ping: the restart helper tells by it that
+    the new commit runs (#330 step 14, U11). Empty until the server listens."""
+    return _loaded["sha"]
+
+
 def loaded_sha(root=HERE):
     """The commit the folder holds as this worker starts: HEAD in a checkout, .source-sha or .payload-id otherwise."""
     try:
@@ -845,21 +851,52 @@ def _unretire_volume_owner():
         _log(f"restart: volume owner {type(e).__name__}: {e}"[:200])
 
 
-def restart_worker(root=HERE):
-    """Start a detached helper that waits for this worker's lock to free and starts the worker again, then exit."""
+HEARTBEAT = Path("cache") / "update" / "helper.heartbeat"   # updater.boot.HEARTBEAT (tests/updater/test_helper.py)
+HEARTBEAT_WAIT = 30    # seconds the old worker waits for a staged restart's helper to beat before it gives up (U10)
+HEARTBEAT_LIVE = 15    # updater.rules.HEARTBEAT_LIVE: a heartbeat younger than this is a helper at work
+
+
+def helper_beats(root=HERE, since=0.0, wait=HEARTBEAT_WAIT, clock=time.time, sleep=time.sleep):
+    """U10: True once cache/update/helper.heartbeat has been touched at or after `since` (less a second of rounding)
+    and is fresh. Waits `wait` seconds at most."""
+    end = clock() + wait
+    while True:
+        try:
+            touched = os.stat(root / HEARTBEAT).st_mtime
+        except OSError:
+            touched = None
+        now = clock()
+        if touched is not None and touched >= since - 1 and now - touched < HEARTBEAT_LIVE:
+            return True
+        if now >= end:
+            return False
+        sleep(0.25)
+
+
+def restart_worker(root=HERE, stage=None):
+    """Start a detached helper that waits for this worker's lock to free and starts the worker again, then exit.
+    stage: a finished stage folder (updater/stage.py) that the helper swaps in once this worker has exited (#330 step
+    14, U9); this worker then exits only after the helper's heartbeat (U10), and without it leads again and raises, so
+    the restart is retried later. Nothing passes a stage before the switch (step 19)."""
     _retire_volume_owner()
     try:
         time.sleep(1)   # let the HTTP answer leave, and the page store what the volume owner published
         cmd = [sys.executable, "-X", "utf8", "-B", str(root / "updates.py"), "restart", str(os.getpid())]
+        if stage is not None:
+            cmd += ["--stage", str(stage)]
         exe = Path(sys.executable)
         if exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():
             cmd[0] = str(exe.parent / "pythonw.exe")
         flags = (NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
                  | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        spawned = time.time()
         subprocess.Popen(cmd, cwd=root, creationflags=flags, close_fds=True)
+        if stage is not None and not helper_beats(root, spawned):
+            raise RuntimeError(f"the helper gave no heartbeat in {HEARTBEAT_WAIT} s")
         record("exit", root, pid=os.getpid())
     except Exception as e:
-        # The helper did not start (a blocked or missing pythonw): this worker runs on, so its volume owner leads again.
+        # The helper did not start (a blocked or missing pythonw) or, for a stage, never beat: this worker runs on, so
+        # its volume owner leads again.
         _log(f"restart: the helper did not start: {type(e).__name__}: {e}"[:200])
         _unretire_volume_owner()
         raise
@@ -1053,16 +1090,103 @@ def _start_worker(log, root=HERE, tries=2):
     return False
 
 
-def _restart_main(pid, root=HERE, log=None):
+def _restart_main(pid, root=HERE, log=None, stage=None):
     """The helper: wait for the old worker's process to end and its lock to free (HELPER_WAIT), hold the lock while the
     packages install, then start the new worker and wait for it to answer. A lock still held after the wait means
-    another worker runs, so it starts nothing. Its result goes into the history (#401), whatever happens."""
-    began, ok = time.time(), False
+    another worker runs, so it starts nothing. With a stage it is the transaction of updater/helper.py instead: it
+    writes the stage once the old worker is gone, checks the new worker's health and rolls back (#330 step 14). Its
+    result goes into the history (#401), whatever happens."""
+    began, ok, fields = time.time(), False, {}
     try:
-        ok = _restart_steps(pid, root, log)
+        if stage:
+            done = _restart_staged(pid, Path(stage), root, log or (lambda msg: _helper_log(msg, root)))
+            fields = {k: done[k] for k in ("result", "reason") if k in done}
+            ok = done.get("result") == "healthy"
+        else:
+            ok = _restart_steps(pid, root, log)
         return ok
     finally:
-        record("helper", root, ok=bool(ok), old_pid=str(pid or ""), took=_since(began))
+        record("helper", root, ok=bool(ok), old_pid=str(pid or ""), took=_since(began), **fields)
+
+
+def _wait_old(pid, root, log):
+    """True once the old worker's process has ended and its lock is free, or the lock is free when HELPER_WAIT is
+    over (Windows may have given its pid to another process by then)."""
+    import desktop
+    lock = str(root / "cache" / "worker.lock")
+    end = time.monotonic() + HELPER_WAIT
+    while time.monotonic() < end:
+        try:
+            if not (_pid_alive(pid) or desktop.is_locked(lock)):
+                return True
+        except OSError as error:
+            log(f"restart: could not look at the old worker: {error}")
+            return True
+        time.sleep(0.25)
+    try:
+        return not desktop.is_locked(lock)
+    except OSError:
+        return True
+
+
+def _take_lock(root, log):
+    """The worker lock, held, as a release callable; None while a worker holds it. A lock file that cannot be opened
+    gives a release that does nothing: the old worker is gone, and silence would be worse (as _restart_steps)."""
+    import desktop
+    try:
+        held = desktop.single_instance(str(root / "cache" / "worker.lock"))
+    except OSError as error:
+        log(f"restart: could not take the worker lock ({error}); going on without it")
+        return lambda: None
+    if held is None:
+        return None
+
+    def release():
+        try:
+            desktop.unlock_handle(held)   # Windows lets a closed file's lock go only after a while
+        except Exception:
+            pass
+        held.close()
+    return release
+
+
+def _spawn_worker(root, log):
+    flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
+    try:
+        child = subprocess.Popen([sys.executable, "-X", "utf8", "-B", str(root / "music.py"), "ensure-worker"],
+                                 cwd=root, creationflags=flags, close_fds=True)
+    except OSError as error:
+        log(f"restart: the worker did not start: {error}")
+        return None
+    log(f"restart: started the worker, pid {child.pid}")
+    return child
+
+
+def _stop_worker(child, log):
+    """Make sure a worker the helper started is gone before the folder is put back (U11)."""
+    if child.poll() is None:
+        try:
+            child.kill()
+        except OSError as error:
+            log(f"restart: could not stop worker {child.pid}: {error}")
+    try:
+        child.wait(10)
+    except Exception:
+        log(f"restart: worker {child.pid} has not ended 10 s after it was stopped")
+
+
+def _restart_staged(pid, stage, root, log):
+    sys.path.insert(0, str(root))
+    from updater import helper
+    host = helper.Host(old_gone=lambda: _wait_old(pid, root, log), take_lock=lambda: _take_lock(root, log),
+                       packages=lambda: sync_packages(root=root, log=log), start=lambda: _spawn_worker(root, log),
+                       ping=_ping, stop=lambda child: _stop_worker(child, log), log=log)
+    log(f"restart: waiting for worker {pid or '(none named)'} to write {stage}")
+    try:
+        return helper.run(root, pid, stage, host)
+    except Exception as error:   # the helper must start a worker whatever happens: silence is the worst outcome
+        log(f"restart: the transaction failed: {type(error).__name__}: {error}; starting the worker")
+        return {"result": "error", "reason": f"{type(error).__name__}", "started": _start_worker(log, root)}
 
 
 def _restart_steps(pid, root, log):
@@ -1111,6 +1235,8 @@ def _restart_steps(pid, root, log):
 
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "restart":
-        _restart_main(sys.argv[2] if len(sys.argv) > 2 else "")
+        rest = sys.argv[3:]
+        _restart_main(sys.argv[2] if len(sys.argv) > 2 else "",
+                      stage=rest[rest.index("--stage") + 1] if "--stage" in rest[:-1] else None)
     else:
         print(json.dumps(check(), ensure_ascii=False, indent=1))

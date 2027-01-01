@@ -458,7 +458,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   `updater/rules.py`, each with a pinned test in `tests/updater/`, invariant walks and a mutation gate. Put a new
   update rule there; until the switch (step 19 of #330) `updates.py` decides, so a change to a moment goes into both,
   and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
-  worker starts (`updater/boot.py`, #435).
+  worker starts (`updater/boot.py`, #435), and in the restart helper started with a stage
+  (`updates.py restart <pid> --stage <dir>`, `updater/helper.py`, #581: it writes the stage after the old worker exits,
+  checks the new worker's health and rolls back; nothing starts it before the switch).
 - **Moments.** `moments/` (#542). The owner wants to skim as fast as they like and recognize each track in a glance
   (2027-01-01): every recording keeps its start and its signature moments (the passages that surely identify it: a
   chorus, a hook, a riff), and the finder of those moments is a module of its own that keeps being improved.

@@ -82,5 +82,12 @@ more rules, and spread over three places they would break the way the volume rul
   and never raises; `boot()` swaps the newest
   main in before the worker starts only with `auto_core` on and never in a checkout, starts on what it has offline,
   and leaves a package change to the restart helper.
+- `tests/updater/test_helper.py` — the restart helper's transaction (step 14): it beats before the old worker is
+  told to go, writes the stage only once the old worker has exited and while it holds the worker lock, finishes or
+  undoes a half swap first, keeps a quarantined commit out until the file state/update-now appears, and calls the new worker healthy
+  only when it answers as a new process with the new commit for two minutes; a crash, a traceback before its first
+  answer or no answer in time puts the previous version back and starts it, and only a crash quarantines. The old
+  worker exits only after the helper's heartbeat.
 - `tests/updater/test_rules_match_updates.py` — until the switch, `updates.py` and the rules share their limits and
-  classes, and no production file imports `updater` but `music.py`'s recovery at a worker start.
+  classes, and no production file imports `updater` but `music.py`'s recovery at a worker start and the helper's
+  transaction in `updates.py _restart_staged`.
