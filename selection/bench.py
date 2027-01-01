@@ -44,6 +44,7 @@ class PlayEvent:
     temb: np.ndarray | None = None
     intro: np.ndarray | None = None
     jev_labels: list[str] = field(default_factory=list)
+    clap: np.ndarray | None = None   # whole-track CLAP sound embedding (audio_features.clap_whole, #174)
 
 
 def _parse_ts(value: str | None) -> float:
@@ -159,6 +160,16 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                 if vec is not None:
                     intro_by_vid[vid] = vec
 
+        clap_by_vid: dict[str, np.ndarray] = {}
+        if _table_exists(con, "audio_features"):
+            for vid, blob in con.execute(
+                "SELECT videoId, clap_whole FROM audio_features WHERE videoId IN (SELECT value FROM json_each(?))",
+                (vids_json,),
+            ):
+                vec = _unit_vec(blob, "<f2")
+                if vec is not None:
+                    clap_by_vid[vid] = vec
+
         jev_by_vid: dict[str, list[str]] = defaultdict(list)
         if _table_exists(con, "jev_mood"):
             jcols = {r[1] for r in con.execute("PRAGMA table_info(jev_mood)")}
@@ -193,6 +204,7 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                 temb=temb_by_vid.get(vid),
                 intro=intro_by_vid.get(vid),
                 jev_labels=sorted(set(jev_by_vid.get(vid, []))),
+                clap=clap_by_vid.get(vid),
             ))
         return events
     finally:
@@ -388,6 +400,67 @@ class VectorKNNSignal(BasePredictor):
         self.rewards.append(event.reward)
 
 
+class SessionVectorSignal(BasePredictor):
+    """Pull toward / push away from what sounded like the last plays of this session (#174).
+
+    Similarity is the cosine of vectors centred on the running mean of every vector seen so far, so two tracks count
+    as alike only when they are closer than two tracks of the archive usually are. The newest play counts most.
+    """
+
+    def __init__(self, name: str, getter: Callable[[PlayEvent], np.ndarray | None], decay: float = 0.7,
+                 window: int = 10):
+        self.name = name
+        self.getter = getter
+        self.decay = decay
+        self.window = window
+        self.recent: list[tuple[float, np.ndarray, float]] = []   # (ts, raw vector, reward): centred when used
+        self.total: np.ndarray | None = None
+        self.count = 0
+
+    def _centred(self, v: np.ndarray) -> np.ndarray | None:
+        if self.total is None or self.count < 2:
+            return None
+        c = v - self.total / self.count
+        norm = float(np.linalg.norm(c))
+        return c / norm if norm > 1e-12 else None
+
+    def predict(self, event: PlayEvent) -> float:
+        v = self.getter(event)
+        if v is None or self.total is None or v.shape != self.total.shape:
+            return 0.0
+        cv = self._centred(v)
+        if cv is None:
+            return 0.0
+        num = den = 0.0
+        cursor = event.ts
+        for idx, (ts, pv, reward) in enumerate(reversed(self.recent[-self.window:])):
+            if ts > 0 and cursor > 0 and cursor - ts > SESSION_GAP_SECONDS:
+                break
+            cursor = ts or cursor
+            cp = self._centred(pv)
+            if cp is None:
+                continue
+            sim = float(cv @ cp)
+            w = self.decay ** idx
+            num += w * sim * reward
+            den += w
+        return num / den if den > 1e-9 else 0.0
+
+    def observe(self, event: PlayEvent) -> None:
+        v = self.getter(event)
+        if v is None:
+            return
+        if self.total is None:
+            self.total = np.zeros_like(v)
+        if v.shape != self.total.shape:
+            return
+        self.total = self.total + v
+        self.count += 1
+        self.recent.append((event.ts, v, event.reward))
+        if len(self.recent) > self.window * 2:
+            self.recent = self.recent[-self.window:]
+
+
 class JevMoodSignal(BasePredictor):
     """Online Bayesian mean per ready `jev_mood` label (mood/energy)."""
 
@@ -553,6 +626,18 @@ def default_models() -> list[BasePredictor]:
             VectorKNNSignal("intro_only", lambda e: e.intro),
             VectorKNNSignal("temb_only", lambda e: e.temb),
             JevMoodSignal(),
+        ]),
+        VectorKNNSignal("clap_knn", lambda e: e.clap),
+        SessionVectorSignal("clap_session", lambda e: e.clap),
+        OnlineRidgeCombiner("source+clap_knn", [
+            ProvenanceSignal(), VectorKNNSignal("clap_knn", lambda e: e.clap),
+        ]),
+        OnlineRidgeCombiner("source+clap_session", [
+            ProvenanceSignal(), SessionVectorSignal("clap_session", lambda e: e.clap),
+        ]),
+        OnlineRidgeCombiner("source+clap_both", [
+            ProvenanceSignal(), VectorKNNSignal("clap_knn", lambda e: e.clap),
+            SessionVectorSignal("clap_session", lambda e: e.clap),
         ]),
     ]
 
