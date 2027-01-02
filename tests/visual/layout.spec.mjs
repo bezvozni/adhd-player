@@ -54,7 +54,6 @@ const SIZES = [...FIXED, ...(seed ? drawSizes(seed, count).map((size) => ({ ...s
 // state, wherever it shows, so a drawn size that meets it files no second issue. `fixed` names the fixed sizes and
 // states where it shows today: there the test fails once the claim holds, so the mark leaves with the fix.
 const WAITING = 'waiting for the first track';
-const DOCKED = new Set(['400×1040 on 1920×1080', '560×1040 on 1920×1080', '340×728 on 1366×768', '400×1040 on 1920×1080 at 2×']);
 const KNOWN = [
   // A very tall docked window: the panel or the media under the cards run out of content and leave the bottom empty
   // (an empty area low in the window, or one that reaches down to the playback line).
@@ -63,10 +62,6 @@ const KNOWN = [
     when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 &&
       empty.share < 0.2 && (empty.box.top >= size.height * 0.6 || empty.box.bottom >= size.height - 2 * LIMITS.margin - 16 && empty.box.top >= size.height * 0.5),
     fixed: () => false },
-  // The docked playlist while it waits for the first track: the no-track card is one row, and the panel under it runs
-  // out of content (the timeline's placeholder fills its room since #385; the docked bottom is #413's).
-  { claim: 'the window has no large empty area', issue: 413, when: ({ layout }, state) => layout === 'list' && state === WAITING,
-    fixed: (where, state) => state === WAITING && DOCKED.has(where) },
 ];
 
 // The states: how to bring the page there. Each one plays early in a track, before the current card starts to slide out.

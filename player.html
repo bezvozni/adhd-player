@@ -139,14 +139,22 @@
 .track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
 .track-row[data-inside] .track-details{block-size:100%}
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
-/* #385: while no track is current, its card fills the room of the cards and says, large, what the player waits for. */
-#player-shell:not([data-layout="list"]) #track-current[data-key=""]{inset:12px 0 12px 25px;inline-size:auto;height:auto!important;
+/* #385: while no track is current and no queued card is drawn, its card fills the room of the cards and says, large, what the player waits for. */
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"]{inset:12px 0 12px 25px;inline-size:auto;height:auto!important;
   display:flex;align-items:center;justify-content:center;text-align:center}
-#player-shell:not([data-layout="list"]) #track-current[data-key=""] .track-title{font-size:clamp(20px,3.2vw,40px);white-space:normal}
-#player-shell:not([data-layout="list"]) #track-current[data-key=""] .track-info{justify-content:center;align-items:center}
-#player-shell:not([data-layout="list"]) #track-current[data-key=""] .track-identity{text-align:center}
-#player-shell:not([data-layout="list"]) #track-current[data-key=""] .track-line{justify-content:center}
-#player-shell:not([data-layout="list"]) #track-current[data-key=""] .position{font-size:clamp(11px,1.4vw,18px)}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-title{font-size:clamp(20px,3.2vw,40px);white-space:normal}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-info{justify-content:center;align-items:center}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-identity{text-align:center;max-inline-size:100%}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-line{justify-content:center}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .position{font-size:clamp(11px,1.4vw,18px);white-space:normal;max-inline-size:100%}
+/* The docked playlist does the same: the cards' panel takes two thirds of the room under the status line, the algorithm panel the rest. */
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) #queue-panel{flex:2 1 0;display:flex;flex-direction:column;min-block-size:0}
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) .queue-plot{flex:1 1 0;min-block-size:0;display:flex;flex-direction:column}
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) #track-list{flex:1 1 0;min-block-size:0}
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) #track-current{flex:1 1 auto;height:auto!important;display:flex;align-items:center;justify-content:center;text-align:center}
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) #track-current .track-info{align-items:center;justify-content:center;padding-block-start:0}
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) #track-current .track-title{font-size:clamp(20px,7vw,32px)}
+#player-shell[data-layout="list"]:has(#track-current[data-key=""][data-alone="true"]) #track-current .position{font-size:13px}
 /* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
    of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
    colour from the track's name. Only plain colours, and a blur drawn into the picture once (#491). */

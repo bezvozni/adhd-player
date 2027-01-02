@@ -273,6 +273,19 @@ test.describe('sound', () => {
     await player.check('only-file-missing');
   });
 
+  // #296: the notice names the failed track; a long name wraps in the card's room instead of running off its edges.
+  test('the file of the only track, with a long title, is missing: no track ready', async ({ player, standin }) => {
+    const long = TRACKS.find((track) => track.videoId === 'jasper');
+    standin.catalog = [long, ...TRACKS.filter((track) => track !== long)];
+    standin.ready(1).loseAudio('jasper');
+    player.expectError(/404/);
+    await player.open();
+    await player.untilShown('title', 'Нет готового трека');
+    await player.untilShown('status', 'Скачиваю следующие треки…');
+    await player.untilDrawn();
+    await player.check('only-long-file-missing');
+  });
+
   test('the page is replaced in place while a track plays', async ({ player, standin, page }) => {
     await player.open();
     await player.untilHeard('amber');

@@ -102,10 +102,10 @@ export function readLayout(limits) {
     }
   }
 
-  // The card that says no track is current (#385) fills the room of the cards on the timeline on purpose: a large message
-  // of what the player waits for. Its box counts as drawn.
-  const waiting = document.querySelector('#track-current[data-key=""]');
-  if (waiting && shown(waiting) && document.getElementById('player-shell')?.dataset.layout !== 'list') {
+  // The card that says no track is current (#385) fills the room of the cards on purpose, on the timeline and in the
+  // docked playlist, while no queued card is drawn: a large message of what the player waits for. Its box counts as drawn.
+  const waiting = document.querySelector('#track-current[data-key=""][data-alone="true"]');
+  if (waiting && shown(waiting)) {
     const seen = visible(waiting.getBoundingClientRect(), waiting);
     if (seen) ink.push(seen);
   }
