@@ -4701,6 +4701,39 @@ async function testNextCarriesWhatPlayed(){
   p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
   assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
 }
+// Issue #478: a skim through the options while a slow answer was on its way played what that answer then offered, and
+// the next skip waited for the worker. The page names the spares it holds beyond its options, and the worker leaves
+// them out, so an answer brings tracks the page does not have yet; the options on show are not named.
+async function testNextNamesTheSparesHeld(){
+  const p=gestureHarness(); await p.start();
+  p.run(`var nextAsks=[], track=id=>({queue_id:-Math.random(),videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id});
+    api=(url,body)=>{ calls.push({url,body});
+      if(url.startsWith('/api/next')){ nextAsks.push(url); return nextAsks.length===1?Promise.resolve({single_next:true,discovery_reserve:2,
+        tracks:[track('n1')],exploration:[track('e1'),track('e2')],spare:[track('s1'),track('s2'),track('s3')]}):new Promise(()=>{}) }
+      return Promise.resolve({}) }`);
+  const ask=async()=>{ p.run('refillPending=null; refill()'); await settle(); p.tick(1000); await settle();
+    return new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams };
+  p.run('q=[]; exploration=[]; refill()'); await settle(); p.tick(1000); await settle();
+  assert.equal(p.run('nextAsks.length'),1);
+  // A track listened to, with options left: the same ask each time, so the worker's options do not reshuffle.
+  const calm=await ask(), again=await ask();
+  assert.equal(calm.get('held'),null,'No spares named while listening: '+calm);
+  assert.equal(String(calm),String(again),'Two asks with nothing played in between are the same');
+  // A skim: two tracks started within 20 s. The spares beyond the options, in order, are named.
+  p.run("notePlayed({videoId:'p1'})");
+  assert.deepEqual((await ask()).get('held').split(','),['s1','s2','s3'],'A skim names the spares held');
+  p.run("previewNext={anchor:queueKey(cur),videoId:'s2'}");
+  assert.deepEqual((await ask()).get('held').split(','),['s1','s3'],'The spare on show as next is not named');
+  p.run('previewNext=null'); p.tick(21000);
+  assert.equal((await ask()).get('held'),null,'A skim ends 20 s after its second start');
+  // Nearly out (fewer than three queued or options left), the spares are named without a skim.
+  p.run("exploration=exploration.slice(0,1)");   // e2 is no option now, only a spare
+  assert.deepEqual((await ask()).get('held').split(','),['e2','s1','s2','s3'],'Nearly out names them too');
+  p.run('nextTrack("early")'); await settle();
+  const played=p.run('cur.videoId'), after=(await ask()).get('held')||'';
+  assert(!after.split(',').includes(played),'A track played is no spare');
+  assert(!after.split(',').some(id=>['n1','e1'].includes(id)),'nor is an option on show: '+after);
+}
 // Issue #441: a burst of quick skips used every option of the worker's last answer, and the next skip waited 15-20 s
 // for a busy worker while the track left played on. The worker now sends spares, the next best options after the
 // answer's own; the page takes one at once when the answer is used up, never while an option of it is left.
@@ -5603,6 +5636,7 @@ return vm.runInContext('pendingRefill',context);
   await testTracksPlayFromMemory();
   await testNextCarriesWhatPlayed();
   await testSkipBurstTakesASpare();
+  await testNextNamesTheSparesHeld();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`

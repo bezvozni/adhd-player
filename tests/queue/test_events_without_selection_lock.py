@@ -223,6 +223,25 @@ class EventsWithoutSelectionLockTests(unittest.TestCase):
         self.assertEqual(set(ids(player.next_tracks(view=True, explore=True))), {t['videoId'] for t in self.tracks},
                          'what one request sent does not stay for the next')
 
+    def test_spares_the_page_holds_are_not_offered(self):
+        # The page names the spares it holds beyond its options (#478): an answer a skim waits for brings new tracks.
+        held = [t['videoId'] for t in self.tracks[:2]]
+        offered = player.next_tracks(view=True, explore=True, held=held)
+        self.assertEqual(set(ids(offered)), {t['videoId'] for t in self.tracks} - set(held))
+        self.assertEqual(player._recent.order, (), 'no play: the session sound never reads a held spare')
+        self.assertEqual(set(ids(player.next_tracks(view=True, explore=True))), {t['videoId'] for t in self.tracks},
+                         'what one request held does not stay for the next')
+
+    def test_the_spares_held_do_not_count_as_plays_for_the_session_sound(self):
+        seen = []
+        real = player._sound_near
+        def near(con, options, current):
+            seen.append(tuple(getattr(player._recent, 'order', ())))
+            return real(con, options, current)
+        with patch.object(player, '_sound_near', side_effect=near):
+            player.next_tracks(view=True, explore=True, recent=['p1'], held=[self.tracks[0]['videoId']])
+        self.assertTrue(seen and all(order == ('p1',) for order in seen), seen)
+
     def test_tracks_the_page_played_last_are_not_admitted(self):
         played, other = self.tracks[:2]
         with patch.object(music, 'pool_ready', return_value=[dict(played), dict(other)]), \
