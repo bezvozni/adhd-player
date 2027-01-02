@@ -511,8 +511,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   other; they still go after the others (#447).
 - Far sound is left out (#616, the owner, 2027-01-02): new options that sound as far from the listener's record as
   the farthest half of the measured archive (`retention.taste_raw` below `retention.taste_cut`, `TASTE_FAR_SHARE`)
-  are not offered; on the live archive a first play was kept 17% of the time in its farthest quarter against 42% in
-  the nearest. Nothing is deleted and kept tracks stay. While fewer near options are playable than one answer's
+  are not offered; on the live archive a first play of the farther half was kept 26% of the time against 41% (since
+  2026-12-20, 17% against 21%). The cut is measured on 4000 archive vectors outside the worker's lock, again every
+  `TASTE_CUT_S` (10 minutes) or when the archive in memory grows, and not before 5000 archive vectors besides the
+  record's own are in memory. Nothing is deleted and kept tracks stay. While fewer near options are playable than one answer's
   reserve and its `SPARE_OPTIONS`, every option stays, and a broken record changes nothing (`_near_only`,
   `NEAR_ONLY`; `test_near_only.py`).
 - Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again
