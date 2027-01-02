@@ -576,7 +576,7 @@ async function testStartsPausedOnlyWhenTold(){
     if(leftAgo!==null) localStorage.setItem('adhd-player.left-paused',String(Date.now()-leftAgo*1000));
     const page=gestureHarness(query,null,{localStorage});
     page.run(`
-      var asks=[], answerAsk=null, recordCalls=api;
+      var asks=[], answerAsk=null, recordCalls=api, realPoll=poll;
       poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
       api=(url,body)=>{
         if(!url.startsWith('/api/cmd?')) return recordCalls(url,body);
@@ -599,7 +599,8 @@ async function testStartsPausedOnlyWhenTold(){
   await told.page.run('resumePlayback()'); await settle();
   assert.equal(told.state().heard,true,'and resumes it as any pause');
 
-  for(const [why,answer] of [['the worker says false',{cmd:null,start_paused:false}],['an older worker says nothing',{cmd:null}]]){
+  for(const [why,answer] of [['the worker says false',{cmd:null,start_paused:false}],['an older worker says nothing',{cmd:null}],
+    ['the answer is not exactly true',{cmd:null,start_paused:1}]]){
     const page=open({leftAgo:10,answer}); await page.startUp(); await page.answer();
     assert.deepEqual(page.state(),{asks:1,paused:false,heard:true,status:''},'It plays when '+why);
   }
@@ -615,8 +616,9 @@ async function testStartsPausedOnlyWhenTold(){
   for(const query of ['?guest','?preview']){
     const other=open({leftAgo:10,query});
     assert.equal(other.page.run('leftPausedLately()'),false,'A '+query.slice(1)+' page never asks');
-    other.page.run('emergencyPaused=true; noteLeftPaused()');
-    assert.notEqual(other.localStorage.getItem('adhd-player.left-paused'),null,'and never touches the mark of the player');
+    other.localStorage.setItem('adhd-player.left-paused','12345');
+    other.page.run('emergencyPaused=true; noteLeftPaused(); emergencyPaused=false; noteLeftPaused()');
+    assert.equal(other.localStorage.getItem('adhd-player.left-paused'),'12345','and never touches the mark of the player');
   }
   // A key command in the ask's answer is carried out, even when the answer came too late to pause.
   const keyed=open({leftAgo:10}); await keyed.startUp(); keyed.page.tick(3001);
@@ -630,6 +632,13 @@ async function testStartsPausedOnlyWhenTold(){
   assert.ok(Date.now()-at<5000,'Left in the listener\'s pause: noted');
   await leaving.page.run('resumePlayback()'); await settle(); leaving.page.fire('pagehide');
   assert.equal(leaving.localStorage.getItem('adhd-player.left-paused'),null,'Left playing: no note');
+  // Each poll keeps the mark fresh too: an exe that quits may not write it while it closes.
+  const polling=open(); await polling.startUp();
+  polling.page.run("emergencyPause(); var polls=0; api=(url)=>{ polls++; return polls>1?new Promise(()=>{}):Promise.resolve({cmd:null}) }; realPoll()");
+  await settle();
+  assert.ok(Date.now()-Number(polling.localStorage.getItem('adhd-player.left-paused'))<5000,'Paused: every poll notes it');
+  polling.page.run("emergencyPaused=false; polls=0; realPoll()"); await settle();
+  assert.equal(polling.localStorage.getItem('adhd-player.left-paused'),null,'Playing: every poll clears it');
   const stalled=open(); await stalled.startUp();
   stalled.page.run('X.audio.paused=true'); stalled.page.fire('pagehide');
   assert.equal(stalled.localStorage.getItem('adhd-player.left-paused'),null,'A stall is no pause of the listener\'s');

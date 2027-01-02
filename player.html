@@ -466,9 +466,11 @@ addEventListener('pagehide',()=>{
   commitAltx(true); closeSilence('closed');
   // A skip whose track left still sounds has been reported already (issue #100).
   if(!GUEST&&!emergencyPaused&&!handoff&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
-  // The report goes with the goodbye (#599): the last generation's listener runs last, so the worker keeps its report.
+  // The report goes with the goodbye (#599); a broken report never keeps the goodbye from going.
   noteLeftPaused();
-  navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID,...(LIVE.alive()&&reportFields()||{})}));
+  let report=null;
+  try{ report=LIVE.alive()&&reportFields() }catch(e){}
+  navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID,...(report||{})}));
 });
 const replacedNode=document.createElement('div');
 const $=id=>LIVE.alive()?document.getElementById(id):replacedNode;  // a replaced generation writes nowhere
@@ -2454,10 +2456,14 @@ function reportFields(){
   return fields;
 }
 function reportAsk(){
-  const fields=reportFields();
-  return fields?Object.entries(fields).map(([k,v])=>'&'+k+'='+v).join(''):'';
+  try{
+    const fields=reportFields();
+    return fields?Object.entries(fields).map(([k,v])=>'&'+k+'='+v).join(''):'';
+  }catch(e){ return '' }   // a broken report never keeps a poll, and so the keys, from the worker
 }
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':'')+skimAsk()+reportAsk());
+// The mark of the listener's pause is kept fresh with every poll as well as when the page hides: an exe that quits
+// may not write what it is told while it closes.
+async function poll(){ while(LIVE.alive()){ noteLeftPaused(); try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':'')+skimAsk()+reportAsk());
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }

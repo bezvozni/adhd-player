@@ -373,7 +373,8 @@ def get_cmd(h, qs):
     # The page can skim, and whether its window shows (#544, #545); a poll without it withdraws the claim.
     page_bus.skim_view(pid, skim == "shown" if skim in ("shown", "hidden") else None)
     asks_start = (qs.get("start") or [""])[0] == "1"
-    command = page_bus.poll_command(pid, timeout=0 if asks_start else 25, sounds=sounds)
+    command = (page_bus.poll_command(pid, timeout=0, sounds=sounds) if asks_start
+               else page_bus.poll_command(pid, sounds=sounds))
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
     return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got"),
                     "start_paused": updates.start_paused()})
