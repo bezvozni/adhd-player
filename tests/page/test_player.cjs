@@ -1591,7 +1591,7 @@ async function testHandoverAfterSkipSlide(){
   again.tick(100);
   assert.equal(again.run('altxTransition!==null'),true,'A newer transition outlives the older slide\'s timer');
   // A skip while the window is hidden: no frame is drawn, so the slide never starts and render() never ends the
-  // transition. Once the next track is on show, the handover ends it itself.
+  // transition. Once the next track sounds, the handover starts the slide, and the next try hands over.
   const hidden=gestureHarness(); await hidden.start();
   hidden.run(`
     var effects=[];

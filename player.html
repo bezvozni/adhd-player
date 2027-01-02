@@ -2065,8 +2065,8 @@ function finishAltxTransition(){
   altxTransition={animation:slide};
   // The slide ends by itself: once it has, nothing is in transition, so the page takes a new version in place again
   // (LIVE.handover waits while altxTransition is set, #94). A timer, not animation.finished: animations stop in a hidden
-  // window, timers only slow down. (A window hidden at the skip draws no frame, so no slide starts: LIVE.handover ends
-  // that transition itself.)
+  // window, timers only slow down. (A window hidden at the skip draws no frame, so no slide starts: LIVE.handover starts
+  // it then.)
   setTimeout(()=>{ if(altxTransition?.animation===slide) altxTransition=null },duration+50);
 }
 function commitAltx(beacon=false){
