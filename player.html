@@ -2320,16 +2320,19 @@ const LEFT_PAUSED='adhd-player.left-paused', START_PAUSED_WITHIN_MS=120000, STAR
 function leftPausedLately(){
   if(GUEST||PREVIEW) return false;
   try{
-    const at=Number(String(localStorage.getItem(LEFT_PAUSED)).split(' ')[0]); localStorage.removeItem(LEFT_PAUSED);
-    const since=Date.now()-at;
-    return at>0&&since>=0&&since<=START_PAUSED_WITHIN_MS;
+    // The mark stays for the page that wrote it (another window may still be open and paused); only an expired or
+    // unreadable one goes. A wrong ask costs one quick poll: the worker's start_paused decides.
+    const mark=localStorage.getItem(LEFT_PAUSED), at=Number(String(mark).split(' ')[0]), since=Date.now()-at;
+    const lately=at>0&&since>=0&&since<=START_PAUSED_WITHIN_MS;
+    if(mark!==null&&!lately) localStorage.removeItem(LEFT_PAUSED);
+    return lately;
   }catch(e){ return false }
 }
 // The mark names the page that wrote it, and only that page clears it: a second window that plays must not wipe the
 // mark of a window left in the listener's pause. PID survives a swap in place, so the newer generation clears it too.
 function noteLeftPaused(){
-  if(GUEST||PREVIEW||!LIVE.alive()) return;
-  try{
+  try{   // on the way of pause and resume: it must never throw
+    if(GUEST||PREVIEW||!LIVE.alive()) return;
     if(pausedByListener()) localStorage.setItem(LEFT_PAUSED,Date.now()+' '+PID);
     else if(String(localStorage.getItem(LEFT_PAUSED)).split(' ')[1]===PID) localStorage.removeItem(LEFT_PAUSED);
   }catch(e){}

@@ -571,9 +571,8 @@ async function testPageReportsPauseAndBuffer(){
 async function testStartsPausedOnlyWhenTold(){
   const storage=()=>{ const m=new Map(); return {getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),
     removeItem:k=>m.delete(k),map:m} };
-  function open({leftAgo=null,answer={cmd:null,start_paused:true},query=''}={}){
-    const localStorage=storage();
-    if(leftAgo!==null) localStorage.setItem('adhd-player.left-paused',String(Date.now()-leftAgo*1000));
+  function open({leftAgo=null,answer={cmd:null,start_paused:true},query='',localStorage=storage()}={}){
+    if(leftAgo!==null) localStorage.setItem('adhd-player.left-paused',(Date.now()-leftAgo*1000)+' earlier-page');
     const page=gestureHarness(query,null,{localStorage});
     page.run(`
       var asks=[], answerAsk=null, recordCalls=api, realPoll=poll;
@@ -592,7 +591,7 @@ async function testStartsPausedOnlyWhenTold(){
   const told=open({leftAgo:10}); await told.startUp();
   assert.equal(told.state().heard,true,'The track starts at once: the answer is not waited for');
   assert.match(told.page.run('asks[0]'),/^\/api\/cmd\?pid=[^&]+&start=1&skim=shown&caps=1&paused=0/);
-  assert.equal(told.localStorage.map.size,0,'The mark is used once');
+  assert.equal(told.localStorage.map.size,1,'The mark stays for the page that wrote it: another window may be paused');
   await told.answer();
   assert.deepEqual(told.state(),{asks:1,paused:true,heard:false,status:'Paused after an update · Resume when ready'},
     'Told to start paused: the listener finds it paused');
@@ -608,6 +607,13 @@ async function testStartsPausedOnlyWhenTold(){
   late.page.run('answerAsk({cmd:null,start_paused:true})'); await settle();
   assert.equal(late.state().paused,false,'An answer later than 3 s counts as none: the music plays on');
 
+  // A whole round: a page left in the listener's pause, and the next page on the same storage asks.
+  const before=open(); await before.startUp();
+  before.page.run('emergencyPause()'); before.page.fire('pagehide');
+  const after=open({localStorage:before.localStorage}); await after.startUp();
+  assert.equal(after.state().asks,1,'The page after one left in the listener\'s pause asks');
+  const expired=open({leftAgo:121}); await expired.startUp();
+  assert.equal(expired.localStorage.map.size,0,'An expired mark goes');
   for(const [why,options] of [['it was not left in a pause',{}],['it was left paused over two minutes ago',{leftAgo:121}],
     ['the mark is from the future',{leftAgo:-60}]]){
     const page=open(options); await page.startUp();
