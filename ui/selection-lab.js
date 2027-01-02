@@ -8,7 +8,7 @@ export function mount(host){
     $('selection-lab').hidden=guest||!DEV_PANELS;
     if(guest||!DEV_PANELS) return;
     const panel=$('selection-work');
-    if(!cur){ panel.textContent='Waiting for a track.'; selectionLabSignature=null; return }
+    if(!cur){ panel.textContent='Жду трек.'; selectionLabSignature=null; return }
     const parts=cur.bet_contributions??{};
     const labels={experience:'Long-term listening',game:'Recent session',similarity:'Similar tracks',
       account:'Connected library',intro:'Heard sound',session_mood:'Current session mood',

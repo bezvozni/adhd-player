@@ -159,7 +159,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
 ### 2.1 Start
 
 - On open the page asks for the queue and plays the first prepared file at once. If the browser blocks
-  autoplay, a **Play music** button starts the same track by Enter or click, with no rating recorded
+  autoplay, a **Включить музыку** button starts the same track by Enter or click, with no rating recorded
   (README "Сохранённое поведение", "Browser startup checks"; `test_player.cjs`; `dev/check_player_startup.py`).
 - The exe's WebView2 profile and the Chrome `--app` profile allow autoplay
   (`test_app_window.py::player_opens_as_app_window_with_its_own_profile_and_sound_allowed`).
@@ -192,7 +192,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
     `undo`, `resume` (Resume, also of a named track that had not sounded yet), `swap` (a page replaced in place while
     it waited), `retry`. `ended`: `playing` (the first sound), `paused`, `yielded` (another window), `closed`.
   - `event_ms` large: `/api/next` waited behind the page's event POSTs (#99), at most 1 s since #392.
-  - `worker_ms`: how long the page waited for the worker to name a track, through "No track ready" answers (`empty`)
+  - `worker_ms`: how long the page waited for the worker to name a track, through "Нет готового трека" answers (`empty`)
     and their retries; `named_ms`: when the track that sounded was named. `next_ms`/`next_calls`: the page's own
     `/api/next` requests in that wait. `srv_next_ms`/`srv_next_calls`: the worker's own answers that overlapped the
     same wait, the longest part of one inside it and how many. `next_ms` about `srv_next_ms`, both large: the worker was slow (#82, #83, #85, #89).
@@ -278,12 +278,12 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   ```
   player: frames cause= span_ms= frames= late= worst_ms= first_ms= press_ms= busy_ms= script_ms= layout_ms= top= long= loads= size= dpr= shown= up_s= v=
   ```
-- When nothing is ready: "No track ready" / "готовлю полностью загруженные треки". When only the library is
-  available: "Playing from your library · New tracks are downloading". The page never switches to an
+- When nothing is ready: "Нет готового трека" / "готовлю полностью загруженные треки". When only the library is
+  available: "Играет из твоей библиотеки · Новые треки скачиваются". The page never switches to an
   unloaded stream (`test_player.cjs`).
 - While nothing is prepared and the worker has not named a track, the window says that it waits: after 1.5 s the
-  title is "Picking the first track…" or "Picking the next track…" and the track that was left is no longer shown
-  as the current one; the status line says "Waiting for a track…" and, from ten seconds on, for how long. A worker
+  title is "Выбираю первый трек…" or "Выбираю следующий трек…" and the track that was left is no longer shown
+  as the current one; the status line says "Жду трек…" and, from ten seconds on, for how long. A worker
   that answers sooner shows none of this (`test_player.cjs`; `tests/visual`, states `first-track-waiting`,
   `first-track-waiting-minutes`, `track-ends-nothing-prepared`).
 - A skip (the skip key, right Ctrl, the `next` command, the media Next button) keeps the skipped track playing until
@@ -303,7 +303,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   track still takes 0.3-0.5 s to sound in the window (#452), so an ordinary skip is heard as one short wind; an end
   started early (#452) does not wind (`player.html` `windUp`, `test_player.cjs` `testTracksPlayFromMemory` (13)).
   While it plays on, the window keeps showing it and its position; when the next track is not there at once, the
-  status line says "Next track is not ready yet" (with nothing prepared at once, with a named track whose audio has
+  status line says "Следующий трек ещё не готов" (with nothing prepared at once, with a named track whose audio has
   not started after 1.5 s), and the page asks the worker, again every second while its answer brings no track. A
   further press of the skip key is kept until the next track sounds, whether it is named yet or not, and then skips
   it: a track named for the skip, which the window shows as the next one, is never left unheard (H1), and no press is
@@ -313,7 +313,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   `testSkipKeepsTheTrackUntilTheNextSounds`, the playback guard's "never skipped" claim). A track whose audio never
   starts is given up as below (issue #98). The Like key rates nothing meanwhile. When the skipped track runs out, its
   file fails or something outside the player pauses it first, the silence begins there and the window shows the wait
-  above, its clock counting from then, or the named track with "Waiting for audio…". The skipped track is not
+  above, its clock counting from then, or the named track with "Жду звук…". The skipped track is not
   reported again then: not as `end` when it runs out, nor as `start` when something outside the player plays it
   again. A track that ended by itself, a failed file and a track that was never heard have nothing to keep playing:
   the page moves on as before (`test_player.cjs`; `tests/visual`, states `skips-nothing-prepared`,
@@ -322,7 +322,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   from that answer: the page asks again only if that answer brought no track or failed. So a quick skip after 3 s of
   listening starts on the first answer, not on a second `/api/next` behind it (issue #289; `test_player.cjs`).
 - A pause or another window that takes over such a wait keeps the track that was left out of the window and out of
-  the speakers: the title stays "Picking the next track…", and **Resume music**, **Play music** or the media Play
+  the speakers: the title stays "Выбираю следующий трек…", and **Продолжить музыку**, **Включить музыку** or the media Play
   button ask the worker for the next track instead of playing the left one again, and the Like key does not start it
   either. A page replaced in place keeps this (issue #143; `test_player.cjs`; `tests/visual`, state `paused-while-waiting`).
   A skipped track that still plays on stops with the pause too; when the next track was already named, the window
@@ -334,8 +334,8 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   once as `stalled` (2.2), says so in the notice line, and puts it back right after the track that plays, once per
   page, so it stays shown and plays next; after a skip the skipped track plays on meanwhile (issue #100). A second
   give-up on the same track reports it again and skips it. With
-  nothing buffered the page keeps waiting on the track, with "Waiting for audio…", and looks again every 2 s. A
-  pause stops the count and Resume starts it again; a start the browser refused waits for **Play music** instead; a
+  nothing buffered the page keeps waiting on the track, with "Жду звук…", and looks again every 2 s. A
+  pause stops the count and Resume starts it again; a start the browser refused waits for **Включить музыку** instead; a
   page replaced in place, and a skip taken back (2.3), watch the track again (issue #98; `test_player.cjs`,
   `test_unheard.py`). Among options
   with equal scores the page prefers one whose audio is held; which options are offered stays the worker's choice.
@@ -345,7 +345,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
 - `start` when audio really begins (`begun()`), once per occurrence. Selecting a prepared file is not
   evidence of playback.
 - `end` on a natural end, `early` / `alt_x` on a manual skip, `unplayable:<code>` on a real failure, which
-  shows "Could not play …" and moves on.
+  shows «Не удалось сыграть …» and moves on.
 - `stalled` when the page gave up waiting for a track's audio (2.1). It is neither a skip nor a failure: the worker
   only logs it, the track stays in the queue and eligible (H1), and nothing is learnt from it
   (`test_unheard.py::a_stalled_start_is_neither_a_skip_nor_a_failure`).
@@ -440,7 +440,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
 ### 2.5 Emergency pause
 
 - `pause` stops at once on key-down, and stays paused across repeats, pending starts and queue replies.
-  `pausetoggle` (holding the skip key for 600 ms with the window hidden, or on a page that cannot skim, #545) toggles it. **Resume music** or the media Play button
+  `pausetoggle` (holding the skip key for 600 ms with the window hidden, or on a page that cannot skim, #545) toggles it. **Продолжить музыку** or the media Play button
   continues the same track and position; a pause that came while the page waited for the next track resumes that
   wait instead (2.1). It records no start, no like and no volume change
   (README; `player.html` `emergencyPause`, `resumePlayback`; `test_player.cjs` "Pause does not create listening
@@ -1322,7 +1322,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
     began to sound meanwhile leaves it waiting with nothing written. A guest page never says that it sounds, here as
     for the button. Known residuals until the page reports its pauses and the staged swap of #330: a first track that
     starts in the second or so between that last look and the restart is cut at its start; and a resume by the
-    page's «Resume music» button (no key command, no start event) reaches the worker only with the page's next poll,
+    page's «Продолжить музыку» button (no key command, no start event) reaches the worker only with the page's next poll,
     up to 25 s later, so a quiet moment can still pass in that time (the button's own wait has the same gap). A quiet moment (`updates.quiet`): no page has said its
     music sounds for 60 s of awake time (a sleep, seen as a late look of the update loop, starts the clock again), the
     worker has watched for 60 s, no key command for 10 s, and every open page has said once to this worker that its

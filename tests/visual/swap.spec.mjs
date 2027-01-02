@@ -62,7 +62,7 @@ test.describe('the replaced page code', () => {
     standin.mode.event = 'answer';
     await standin.flush('event', (route) => standin.json(route, {}));
     await player.untilSilent();
-    await player.untilShown('status', 'Playing in another window · This window is paused');
+    await player.untilShown('status', 'Играет в другом окне · Это окно на паузе');
   });
 
   // The worker's volume owner leads the gain (#285). The replaced code tells it that it leaves, the newer code
@@ -161,10 +161,10 @@ test.describe('the page replaced while it waits for a track', () => {
     await keepsPlaying(player, 'amber', 3);
   });
 
-  test('with "No track ready" on show', async ({ player, standin, page }) => {
+  test('with "Нет готового трека" on show', async ({ player, standin, page }) => {
     standin.ready(0);
     await player.open();
-    await player.untilShown('title', 'No track ready');
+    await player.untilShown('title', 'Нет готового трека');
     await hostKnowsVersion(standin);
     standin.editPage(nextVersion);
     await untilVersion(page, 2);
@@ -179,7 +179,7 @@ test.describe('the page replaced while it waits for a track', () => {
     // meanwhile: only one generation may stop that track. Once it has run out, the page waits as after a track ended.
     ['after a skip', async (page, standin, player) => {
       await standin.press('next');
-      await player.untilShown('status', 'Next track is not ready yet');
+      await player.untilShown('status', 'Следующий трек ещё не готов');
       standin.editPage(nextVersion);
       await page.waitForTimeout(2500);   // the host would have swapped by now
       expect(await page.evaluate(() => playerLive.generations), 'no swap while the skipped track plays on').toBe(1);
@@ -192,7 +192,7 @@ test.describe('the page replaced while it waits for a track', () => {
       standin.ready(1);
       await player.open();
       await player.untilHeard('amber');
-      await player.untilShown('buffer', 'Now playing');   // nothing prepared after "amber"
+      await player.untilShown('buffer', 'Сейчас играет');   // nothing prepared after "amber"
       await hostKnowsVersion(standin);
       standin.holdNext();
       const edited = await leave(page, standin, player);
@@ -201,7 +201,7 @@ test.describe('the page replaced while it waits for a track', () => {
       if (!edited) standin.editPage(nextVersion);
       await untilVersion(page, 2);
       // While the worker still says nothing, the newer page shows the wait and offers nothing to press.
-      await player.untilShown('title', 'Picking the next track…');
+      await player.untilShown('title', 'Выбираю следующий трек…');
       const facts = await player.facts();
       expect(facts.shows.start.seen, 'no button: the music comes by itself').toBe('no');
       expect(judge(facts).filter((v) => !v.ok).map((v) => `${v.claim}: ${v.why}`), 'the window tells the truth while it waits').toEqual([]);

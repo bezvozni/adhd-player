@@ -213,7 +213,7 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
     var handed=LIVE.handover();
     poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
     for(const id of ['player-shell','status','startbtn']) document.getElementById(id).dataset={};
-    $('status').textContent=''; $('startbtn').textContent='Play music'; $('startbtn').hidden=true;
+    $('status').textContent=''; $('startbtn').textContent='Включить музыку'; $('startbtn').hidden=true;
     liveAdopt(handed);
   `);
   const shown=page=>JSON.parse(page.run(`JSON.stringify({playing:$('player-shell').dataset.playing??null,
@@ -226,9 +226,9 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
 
   const paused=gestureHarness(); await paused.start();
   paused.run('togglePause()');
-  assert.deepEqual(shown(paused),{playing:'false',status:'Emergency pause · Resume when ready',button:'Resume music'});
+  assert.deepEqual(shown(paused),{playing:'false',status:'Экстренная пауза · Можно продолжить',button:'Продолжить музыку'});
   replace(paused);
-  assert.deepEqual(shown(paused),{playing:'false',status:'Emergency pause · Resume when ready',button:'Resume music'},
+  assert.deepEqual(shown(paused),{playing:'false',status:'Экстренная пауза · Можно продолжить',button:'Продолжить музыку'},
     'A pause keeps its status and its button');
   await paused.run('resumePlayback()'); await settle();
   assert.deepEqual(shown(paused),{playing:'true',status:'',button:null},'The button of the new page resumes the track');
@@ -238,13 +238,13 @@ async function testReplacedPageKeepsWhatTheWindowShowed(){
   const loading=gestureHarness(); await loading.start();
   loading.run("Audio.prototype.play=function(){ this.paused=false; return Promise.resolve() }");   // no 'playing' event
   await loading.run("nextTrack('end')"); await settle(); loading.tick(2000);
-  assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null});
+  assert.deepEqual(shown(loading),{playing:'false',status:'Жду звук…',button:null});
   replace(loading);
-  assert.deepEqual(shown(loading),{playing:'false',status:'Waiting for audio…',button:null},'The status line says why it is silent');
+  assert.deepEqual(shown(loading),{playing:'false',status:'Жду звук…',button:null},'The status line says why it is silent');
   loading.run("X.audio.listeners.playing()");
   assert.deepEqual(shown(loading),{playing:'true',status:'',button:null},'and clears when the audio comes');
 }
-// Issue #92: a page replaced while the old page waited for the worker to name a track (the first one, "No track ready",
+// Issue #92: a page replaced while the old page waited for the worker to name a track (the first one, "Нет готового трека",
 // after a track ended, after a skip) starts the music by itself once a track is ready. The old page's requests and
 // retry stop with the old code (issue #93). This decides from the handed-over state only; tests/visual/swap.spec.mjs
 // runs the same cases with the real host script, two generations of the code and late answers.
@@ -275,9 +275,9 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
 
   const empty=gestureHarness();
   empty.run("q=[]; api=async(url,body)=>{ calls.push({url,body}); return [] }"); await empty.run('play()'); await settle();
-  assert.equal(empty.dom.get('title').textContent,'No track ready');
+  assert.equal(empty.dom.get('title').textContent,'Нет готового трека');
   await replace(empty);
-  assert.deepEqual(now(empty),{track:'a',heard:true,playing:'true',asked:true},'"No track ready": the new page asks again and plays');
+  assert.deepEqual(now(empty),{track:'a',heard:true,playing:'true',asked:true},'"Нет готового трека": the new page asks again and plays');
 
   const between=gestureHarness(); await between.start();
   between.run('q=[];'+waiting+' X.audio.currentTime=X.audio.duration; ended()'); await settle();
@@ -317,10 +317,10 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   // While the newer page waits on: the wait on show, and no button, since the music comes by itself.
   const slow=gestureHarness(); await slow.start();
   slow.run('q=[]; exploration=null;'+waiting); slow.run("nextTrack('end')"); await settle(); slow.tick(2000);
-  assert.equal(slow.dom.get('title').textContent,'Picking the next track…');
+  assert.equal(slow.dom.get('title').textContent,'Выбираю следующий трек…');
   await replace(slow,{worker:waiting});
   assert.deepEqual([slow.dom.get('title').textContent,slow.dom.get('status').textContent,slow.dom.get('startbtn').hidden],
-    ['Picking the next track…','Waiting for a track…',true],'The newer page shows the wait it took over, with nothing to press');
+    ['Выбираю следующий трек…','Жду трек…',true],'The newer page shows the wait it took over, with nothing to press');
 
   // Paused while it waited for the next track (issue #143): the newer page keeps the skipped track out of the window,
   // and Resume asks for the next one.
@@ -329,7 +329,7 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   pausedWait.run('emergencyPause()');
   await replace(pausedWait,{worker:waiting});
   assert.deepEqual([pausedWait.dom.get('title').textContent,pausedWait.dom.get('status').textContent,now(pausedWait).heard],
-    ['Picking the next track…','Emergency pause · Resume when ready',false],'The newer page shows no track during the pause');
+    ['Выбираю следующий трек…','Экстренная пауза · Можно продолжить',false],'The newer page shows no track during the pause');
   pausedWait.run('resumePlayback()'); await settle();
   assert.equal(pausedWait.run('X.audio.paused'),true,'Resume after the swap does not play the skipped track again');
 
@@ -337,7 +337,7 @@ async function testReplacedPageStartsMusicWhenNothingPlays(){
   const failing=gestureHarness();
   failing.run(`q=[]; api=(url,body)=>{ calls.push({url,body}); return url.startsWith('/api/next')?Promise.reject(new Error('HTTP 500')):Promise.resolve([]) };`);
   failing.run('play()'); await settle(); failing.tick(1600); await settle();
-  assert.equal(failing.dom.get('status').textContent,'Could not load the queue…');
+  assert.equal(failing.dom.get('status').textContent,'Не удалось загрузить очередь…');
   await replace(failing);
   assert.deepEqual(now(failing),{track:'a',heard:true,playing:'true',asked:true},'After a failed answer: the new page asks again and plays');
 
@@ -426,7 +426,7 @@ async function testEmergencyPause(){
   assert.equal(page.events().length,0,'Pause does not create listening feedback');
   assert.equal(page.run('calls.some(x=>x.url==="/api/rate")'),false);
   assert.equal(page.dom.get('startbtn').hidden,false);
-  assert.equal(page.dom.get('startbtn').textContent,'Resume music');
+  assert.equal(page.dom.get('startbtn').textContent,'Продолжить музыку');
   page.fire('pagehide');
   assert.equal(page.beacons().length,0,'Closing an emergency-paused page is not a skip');
   page.run('pausedAudio.paused=false; pausedAudio.listeners.playing()');
@@ -593,7 +593,7 @@ async function testStartsPausedOnlyWhenTold(){
   assert.match(told.page.run('asks[0]'),/^\/api\/cmd\?pid=[^&]+&start=1&skim=shown&caps=1&paused=0/);
   assert.equal(told.localStorage.map.size,1,'The mark stays for the page that wrote it: another window may be paused');
   await told.answer();
-  assert.deepEqual(told.state(),{asks:1,paused:true,heard:false,status:'Paused after an update · Resume when ready'},
+  assert.deepEqual(told.state(),{asks:1,paused:true,heard:false,status:'Пауза после обновления · Можно продолжить'},
     'Told to start paused: the listener finds it paused');
   await told.page.run('resumePlayback()'); await settle();
   assert.equal(told.state().heard,true,'and resumes it as any pause');
@@ -780,9 +780,9 @@ async function testWaitingForATrack(){
   assert.equal(text(page,'title'),'Song a','A short wait changes nothing in the window');
   assert.equal(page.run('shownTrack()===cur'),true);
   page.tick(200);
-  assert.equal(text(page,'title'),'Picking the next track…','After a second and a half the track that ended is no longer shown');
+  assert.equal(text(page,'title'),'Выбираю следующий трек…','After a second and a half the track that ended is no longer shown');
   assert.equal(text(page,'artist'),'');
-  assert.equal(text(page,'status'),'Waiting for a track…');
+  assert.equal(text(page,'status'),'Жду трек…');
   assert.equal(text(page,'elapsed'),'0:00');
   assert.equal(page.run('shownTrack()'),null,'The queue view and the algorithm panel draw no current track');
   assert.equal(page.run('cur.videoId'),'a','Only the display changes: the page still knows which track it left');
@@ -790,9 +790,9 @@ async function testWaitingForATrack(){
   assert.equal(page.run('X.audio.paused'),true,'The Like key does not start the track that ended again');
   assert.equal(page.events().some(e=>e.kind==='like'),false,'and rates nothing while no track is on show');
   page.tick(9000);
-  assert.equal(text(page,'status'),'Waiting for a track · 10 s','From ten seconds on the status line says for how long');
+  assert.equal(text(page,'status'),'Жду трек · 10 с','From ten seconds on the status line says for how long');
   page.tick(200000);
-  assert.equal(text(page,'status'),'Waiting for a track · 3 min');
+  assert.equal(text(page,'status'),'Жду трек · 3 мин');
   page.run('answer([tracks[1]])'); await page.run('waitingPlay');
   assert.equal(page.run('cur.videoId'),'b');
   assert.equal(text(page,'title'),'Song b');
@@ -815,18 +815,18 @@ async function testWaitingForATrack(){
   const paused=gestureHarness(); await paused.start();
   paused.run(silentWorker);
   paused.tick(2000);
-  assert.equal(text(paused,'title'),'Picking the next track…');
+  assert.equal(text(paused,'title'),'Выбираю следующий трек…');
   paused.run('emergencyPause()'); paused.tick(5000);
-  assert.equal(text(paused,'title'),'Picking the next track…','A pause does not bring back the track that was left');
+  assert.equal(text(paused,'title'),'Выбираю следующий трек…','A pause does not bring back the track that was left');
   assert.equal(text(paused,'artist'),'');
-  assert.equal(text(paused,'status'),'Emergency pause · Resume when ready');
+  assert.equal(text(paused,'status'),'Экстренная пауза · Можно продолжить');
   assert.equal(paused.run('trackWait'),null);
   assert.equal(paused.run('shownTrack()'),null);
   paused.run('like()'); await settle();   // the Like key resumes during a pause
   assert.equal(paused.run('X.audio.paused'),true,'Resume does not play the track that was left again');
   assert.equal(paused.run('cur.videoId'),'a');
   paused.tick(1600);
-  assert.equal(text(paused,'status'),'Waiting for a track…','Resume waits for the next track');
+  assert.equal(text(paused,'status'),'Жду трек…','Resume waits for the next track');
   paused.run('answer([tracks[1]])'); await settle();   // waitingPlay, the play() the pause stopped, never resolves
   assert.equal(paused.run('cur.videoId'),'b');
   assert.equal(text(paused,'title'),'Song b');
@@ -837,9 +837,9 @@ async function testWaitingForATrack(){
   const early=gestureHarness(); await early.start();
   early.run(silentWorker.replace("nextTrack('end')","nextTrack('early')"));
   early.tick(2000);
-  assert.deepEqual([text(early,'title'),text(early,'status'),early.run('X.audio.paused')],['Song a','Next track is not ready yet',false]);
+  assert.deepEqual([text(early,'title'),text(early,'status'),early.run('X.audio.paused')],['Song a','Следующий трек ещё не готов',false]);
   early.run('emergencyPause()'); early.tick(5000);
-  assert.equal(text(early,'title'),'Picking the next track…','A pause during a skip shows no track');
+  assert.equal(text(early,'title'),'Выбираю следующий трек…','A pause during a skip shows no track');
   assert.equal(early.run('X.audio.paused'),true);
   early.run('resumePlayback()'); await settle();
   assert.equal(early.run('X.audio.paused'),true,'and Resume does not play the skipped track again');
@@ -853,7 +853,7 @@ async function testWaitingForATrack(){
   assert.equal(restored.run('trackWait'),null,'Taking the skip back ends its wait for the next track');
   restored.run('emergencyPause()'); restored.tick(5000);
   assert.equal(text(restored,'title'),'Song a','A pause right after the skip was taken back keeps the restored track');
-  assert.equal(text(restored,'status'),'Emergency pause · Resume when ready');
+  assert.equal(text(restored,'status'),'Экстренная пауза · Можно продолжить');
   assert.equal(restored.run('trackLeft'),false);
   assert.equal(restored.run('shownTrack()===cur'),true);
   restored.run('var pausedAt=X.audio.currentTime; resumePlayback()'); await settle();
@@ -866,21 +866,21 @@ async function testWaitingForATrack(){
   yielded.run(silentWorker); yielded.tick(2000);
   yielded.run("api=async(url,body)=>{ calls.push({url,body}); return url==='/api/alive'?{active:'another'}:[] }");
   assert.equal(await yielded.run('yieldToActivePage()'),true); yielded.tick(5000);
-  assert.equal(text(yielded,'title'),'Picking the next track…','Giving way does not bring back the track that was left');
-  assert.equal(text(yielded,'status'),'Playing in another window · This window is paused');
+  assert.equal(text(yielded,'title'),'Выбираю следующий трек…','Giving way does not bring back the track that was left');
+  assert.equal(text(yielded,'status'),'Играет в другом окне · Это окно на паузе');
   yielded.run('like()'); await settle();
   assert.equal(yielded.run('X.audio.paused'),true,'The Like key does not start the track that was left');
 
   const down=gestureHarness(); await down.start();
   down.run("q=[]; exploration=null; refill=()=>Promise.reject(new Error('down')); nextTrack('end')");
   await settle();
-  assert.equal(text(down,'status'),'Could not load the queue · Retrying…');
+  assert.equal(text(down,'status'),'Не удалось загрузить очередь · Пробую снова…');
   assert.equal(text(down,'title'),'Song a');
   for(let second=0;second<3;second++){ down.tick(1000); await settle() }
-  assert.equal(text(down,'title'),'Picking the next track…','Retries are one wait: the window stops showing the track that ended');
-  assert.equal(text(down,'status'),'Could not load the queue…');
+  assert.equal(text(down,'title'),'Выбираю следующий трек…','Retries are one wait: the window stops showing the track that ended');
+  assert.equal(text(down,'status'),'Не удалось загрузить очередь…');
   for(let second=0;second<9;second++){ down.tick(1000); await settle() }
-  assert.equal(text(down,'status'),'Could not load the queue · 12 s');
+  assert.equal(text(down,'status'),'Не удалось загрузить очередь · 12 с');
   down.run("refill=async()=>{ q=[tracks[2]] }"); down.tick(1000); await settle();
   assert.equal(down.run('cur.videoId'),'c','The first answer ends the wait');
   assert.equal(text(down,'title'),'Song c');
@@ -891,15 +891,15 @@ async function testQueueLineFollowsPlayback(){
   const page=gestureHarness(); await page.start();
   const line=()=>page.dom.get('buffer').textContent;
   page.run('q=[]; exploration=null; showQueueLine()');
-  assert.equal(line(),'Now playing');
+  assert.equal(line(),'Сейчас играет');
   page.run('emergencyPause()');
-  assert.equal(line(),'Paused','A pause is not called playing, at the moment of the pause');
+  assert.equal(line(),'Пауза','A pause is not called playing, at the moment of the pause');
   page.run('var heard=X.audio.listeners.playing; X.audio.listeners.playing=null; resumePlayback()');
-  assert.equal(line(),'Not playing','A resume ends "Paused" at once, and nothing is heard yet');
+  assert.equal(line(),'Не играет','A resume ends "Пауза" at once, and nothing is heard yet');
   page.run('X.audio.listeners.playing=heard; heard()'); await settle();
-  assert.equal(line(),'Now playing','and playing is named again as soon as the sound is back');
+  assert.equal(line(),'Сейчас играет','and playing is named again as soon as the sound is back');
   page.run('q=[tracks[1]]; showQueueLine()');
-  assert.notEqual(line(),'Now playing','A waiting track is what the line names first');
+  assert.notEqual(line(),'Сейчас играет','A waiting track is what the line names first');
 }
 async function testQueueHttpFailurePreservesReadyPlayback(){
   const page=gestureHarness(); await page.start();
@@ -1621,14 +1621,14 @@ async function testAltXChartTransition(){
     altx();
   `);
   player.run('fit()');
-  assert.equal(player.dom.get('buffer').textContent,'Picking the next track…');
+  assert.equal(player.dom.get('buffer').textContent,'Выбираю следующий трек…');
   assert.equal(player.run("effects.at(-1).options.fill"),'forwards');
   player.run('releaseNext([tracks[2]])');
   await loading;
   player.run('fit()');
   assert.equal(player.run('cur.videoId'),'c');
   assert.equal(player.run('effects.at(-2).cancelled'),true,'A resolved pick releases the waiting effect');
-  assert.notEqual(player.dom.get('buffer').textContent,'Picking the next track…');
+  assert.notEqual(player.dom.get('buffer').textContent,'Выбираю следующий трек…');
   player.run("altx(); window.matchMedia=()=>({matches:true}); q=[tracks[3]]; altx(); fit()");
   assert.equal(player.run('effects.length'),4,'Reduced motion skips both effects');
   assert.equal(player.run('cur.videoId'),'d');
@@ -1752,7 +1752,7 @@ async function testOptimisticGestures(){
   const empty=gestureHarness(); await empty.start();
   await empty.run('q=[]; altx()');
   assert.equal(empty.run('cur.videoId'),'a','With no track ready the skipped track plays on (issue #100)');
-  assert.equal(empty.dom.get('status').textContent,'Next track is not ready yet');
+  assert.equal(empty.dom.get('status').textContent,'Следующий трек ещё не готов');
   empty.run('altx()');
   assert.equal(empty.run('cur.videoId'),'a','Double restores old audio even while queue is empty');
   assert.equal(empty.run('X.pos()'),20,'and it goes on where it was');
@@ -1793,7 +1793,7 @@ async function testOptimisticGestures(){
   aborted.run("X.audio.play=()=>Promise.reject(Object.assign(new Error('autoplay'),{name:'NotAllowedError'})); X.play()");
   await settle();
   assert.equal(aborted.dom.get('startbtn').hidden,false,'An actual current playback failure offers a direct gesture');
-  assert.equal(aborted.dom.get('status').textContent,'Your browser needs permission to play audio');
+  assert.equal(aborted.dom.get('status').textContent,'Браузеру нужно разрешение на звук');
 }
 
 async function testPlayOnOpen(){
@@ -1823,7 +1823,7 @@ async function testPlayOnOpen(){
   blocked.fire('pagehide');
   assert.equal(blocked.beacons().length,0,'Closing a blocked page must not train skip feedback');
   blocked.tick(6000);
-  assert.equal(blocked.dom.get('status').textContent,'Your browser needs permission to play audio');
+  assert.equal(blocked.dom.get('status').textContent,'Браузеру нужно разрешение на звук');
   blocked.run("Audio.prototype.play=allowedPlay; $('startbtn').onclick()");
   await settle();
   assert.equal(blocked.run('X.audio.paused'),false);
@@ -1833,7 +1833,7 @@ async function testPlayOnOpen(){
   const output=gestureHarness();
   output.run("poll=()=>{}; Audio.prototype.play=()=>Promise.reject(new Error('Audio device unavailable'))");
   output.fire('DOMContentLoaded'); await settle(); output.tick(6000);
-  assert.equal(output.dom.get('status').textContent,'Could not start audio','An output failure is not a permission diagnosis');
+  assert.equal(output.dom.get('status').textContent,'Не удалось запустить звук','An output failure is not a permission diagnosis');
   assert.equal(output.dom.get('startbtn').hidden,false);
   assert.equal(output.run('cur.videoId'),'a');
   assert.equal(output.events().length,0,'A failed output cannot fabricate listening or consume another track');
@@ -2057,7 +2057,7 @@ async function testCommittedFIFO(){
   assert.deepEqual(JSON.parse(fifo.run('JSON.stringify(q.map(queueKey))')),expected,'A like cannot replace or clear queued entries');
   fifo.run('target=2'); await fifo.run('refill()'); await fifo.run('savedRefresh()');
   assert.deepEqual(JSON.parse(fifo.run('JSON.stringify(q.map(queueKey))')),expected,'A smaller target drains without truncation');
-  assert.equal(fifo.dom.get('buffer').textContent,'32 in queue');
+  assert.equal(fifo.dom.get('buffer').textContent,'В очереди: 32');
 
   await fifo.run("nextTrack('end')"); await fifo.run('eventDelivery'); await settle();
   assert.equal(fifo.run('cur.queue_id'),expected[0]);
@@ -2525,7 +2525,7 @@ async function testFailedPreloadRecovery(){
   const cold=gestureHarness();
   cold.run("q=[]; api=()=>Promise.reject(new Error('first queue request failed'))");
   await cold.run('play()');
-  assert(cold.dom.get('status').textContent.includes('Retrying'));
+  assert(cold.dom.get('status').textContent.includes('Пробую снова'));
   cold.run('api=async()=>[...tracks]');
   await cold.run('refill()');
   cold.tick(1000); await settle();
@@ -2737,7 +2737,10 @@ async function testColoredTrackList(){
     [{platform:'soundcloud',kind:'related',title:'SoundCloud: похожие на Burial'},'SoundCloud · Рекомендации · Похожие · Burial'],
     [{platform:'spotify',kind:'artist_catalog',title:'Spotify: каталог Idle'},'Spotify · Каталог исполнителя · Idle'],
     [{platform:'spotify',kind:'saved',title:'Spotify: сохранённые треки'},'Spotify · Библиотека · сохранённые треки'],
-    [{platform:'youtube',kind:'historical',title:'YouTube Music: радио X'},'YouTube Music · Другой источник · старая запись · радио X']])
+    [{platform:'youtube',kind:'historical',title:'YouTube Music: радио X'},'YouTube Music · Другой источник · старая запись · радио X'],
+    // #559: Spotify's recommendations and top tracks read Russian, with no word twice.
+    [{platform:'spotify',kind:'recommendations',title:'Spotify: рекомендации'},'Spotify · Рекомендации'],
+    [{platform:'spotify',kind:'top',title:'Spotify: топ треков за месяц'},'Spotify · Топ треков · за месяц']])
     assert.equal(all.run('provenanceText('+JSON.stringify({platform:source.platform,sources:[source]})+')'),label);
   assert(all.run("provenanceText({platform:'tiktok',sources:[]})").includes('TikTok · Другой источник · не указан'));
   // Fixed scale (2026-12-08): the far end of a long queue is off the left edge and hidden.
@@ -2784,7 +2787,7 @@ async function testTrustScaleAndImmediatePreparedResponse(){
        download_progress:[{title:'Surprise track',percent:70}]};
     fit();
   `);
-  assert.equal(early.dom.get('buffer').textContent,'Now playing');
+  assert.equal(early.dom.get('buffer').textContent,'Сейчас играет');
   assert.equal(early.dom.get('contact-scale'),undefined,'Top Contact bar is removed in favor of playback progress');
   assert.equal(early.dom.get('bet-bars').children.length,1);
   assert.equal(early.dom.get('track-list').children.length,1);
@@ -3508,7 +3511,7 @@ async function testBrokenBlockKeepsTheMusic(){
   assert.equal(page.run('cur.videoId'),'a');
   assert.equal(page.run("calls.filter(x=>x.url.startsWith('/api/next')).length"),1,'play() asks for the refill');
   page.tick(1500);
-  assert.equal(page.dom.get('status').textContent,'Waiting for audio…','and says that it waits for the sound');
+  assert.equal(page.dom.get('status').textContent,'Жду звук…','and says that it waits for the sound');
   assert(logged(page).includes('UI block queue-view failed in updateChartProgress'),'The error is logged');
 
   const paused=gestureHarness(); watch(paused); await paused.start();
@@ -3517,7 +3520,7 @@ async function testBrokenBlockKeepsTheMusic(){
   paused.run('q=[]; exploration=null; refill=()=>new Promise(()=>{}); nextTrack(\'early\')'); paused.tick(500);
   assert.doesNotThrow(()=>paused.run('emergencyPause()'),'The pause key works past the broken block');
   assert.deepEqual([paused.dom.get('status').textContent,paused.dom.get('startbtn').hidden],
-    ['Emergency pause · Resume when ready',false],'The pause shows Resume');
+    ['Экстренная пауза · Можно продолжить',false],'The pause shows Resume');
   const errors=logged(paused);
   assert(['UI block algo-panel failed in recheckSoon','UI block queue-view failed in updateChartProgress'].every(e=>errors.includes(e)),
     'Both errors are logged');
@@ -3539,7 +3542,7 @@ async function testBrokenBlockKeepsTheMusic(){
 async function testBetGraphWithAnEmptyQueue(){
   const empty=gestureHarness(); await empty.start();
   empty.run('q=[]; cur.bet_score=-.4; selection={selection_trust:20,selection_depth:1}; fit(); updateTransport()');
-  assert.equal(empty.dom.get('buffer').textContent,'Now playing');
+  assert.equal(empty.dom.get('buffer').textContent,'Сейчас играет');
   assert.equal(empty.dom.get('title').textContent,'Song a');
   assert.equal(empty.dom.get('elapsed').textContent,'0:20');
   assert.equal(empty.dom.get('progress-fill').style.width,'20.000%','Top progress bar matches current playback percentage');
@@ -3802,7 +3805,7 @@ async function testSkimWhileTheSkipKeyIsHeld(){
   p.run(`command({cmd:'skimstop',at:${p.at()-300},got:${p.at()-10}})`);
   assert.equal(p.cur(),'c','A release pressed before the latest step stays on the track the listener let go on');
   assert.ok(!p.run('skim'),'The release ends the skim');
-  assert.equal(p.run("$('status').textContent"),'Stayed on the track you let go on');
+  assert.equal(p.run("$('status').textContent"),'Остаёмся на этом треке');
   p.tick(5000);
   assert.equal(p.cur(),'c','Nothing skips after the release');
   assert.deepEqual(p.keys().map(k=>[k.cmd,k.did]),[['skimstart','skim'],['skimstop','stop']],
@@ -4041,7 +4044,7 @@ async function testSkipOnKeyDown(){
   shortcut.tick(100);
   shortcut.run(`command({cmd:'altxundo',at:${s0},got:${shortcut.at()}})`);
   assert.equal(shortcut.cur(),'a','Right Ctrl in a shortcut: its skip is taken back');
-  assert.equal(shortcut.run("$('status').textContent"),'Skip taken back');
+  assert.equal(shortcut.run("$('status').textContent"),'Пропуск отменён');
   shortcut.tick(3000);
   assert.equal(shortcut.cur(),'a');
   assert.deepEqual(shortcut.keys(),[['altx','skip'],['altxundo','undo']]);
@@ -4477,7 +4480,7 @@ async function testSilenceBeforeEveryStart(){
   assert.deepEqual((await swapped(false)).map(r=>pick(r,['cause','v','silence_ms'])),[{cause:'end',v:'b',silence_ms:1500}]);
   assert.deepEqual((await swapped(true)).map(r=>pick(r,['cause','v'])),[{cause:'swap',v:'b'}]);
 
-  // "No track ready" twice, then a track.
+  // "Нет готового трека" twice, then a track.
   const empty=page();
   await empty.run('play()'); await empty.idle();
   empty.run('q=[]; exploration=null; X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();   // the worker names nothing
@@ -4502,7 +4505,7 @@ async function testQuickSkipUsesTheAnswerOnItsWay(){
       var answerNext=data=>nextAnswers.shift().resolve(data), failNext=()=>nextAnswers.shift().reject(new Error('HTTP 500'));
     `);
     p.asked=()=>JSON.parse(p.run("JSON.stringify(calls.filter(c=>c.url.startsWith('/api/next')).map(c=>c.url))"));
-    p.run("refill().catch(()=>status('Could not refresh the queue'))");   // the 3 s timer's request
+    p.run("refill().catch(()=>status('Не удалось обновить очередь'))");   // the 3 s timer's request
     assert.deepEqual(p.asked(),['/api/next?view=1&explore=1&settled=1&v=a'],'The timer asks with settled=1 after 3 s heard');
     p.run('altx()'); await settle();
     assert.equal(p.run('cur.videoId'),'a','Nothing is prepared: the skip waits for the worker');
@@ -4569,12 +4572,12 @@ async function testGiveUpOnAudioThatNeverStarts(){
   assert.equal(p.run('cur.videoId'),'b');
   p.tick(7000); await settle();
   assert.equal(p.run('cur.videoId'),'b','The page waits 8 s for the named track');
-  assert.equal(p.status(),'Waiting for audio…');
+  assert.equal(p.status(),'Жду звук…');
   p.tick(1000); await settle(); await p.run('eventDelivery');
   assert.equal(p.run('cur.videoId'),'c','After 8 s the buffered track plays');
   assert.equal(p.run('X.audio.paused'),false);
   assert.equal(p.run('started'),true);
-  assert.notEqual(p.status(),'Waiting for audio…');
+  assert.notEqual(p.status(),'Жду звук…');
   assert.deepEqual(p.kinds(),['end:a','stalled:b','start:c'],'One neutral report for the stuck track, no skip and no failure');
   assert.equal(p.events()[1].manual_switch,false);
   assert.deepEqual(p.queue(),['b','d'],'The stuck track is shown next, right after the one that plays');
@@ -4596,7 +4599,7 @@ async function testGiveUpOnAudioThatNeverStarts(){
   waiting.run('silentFile("b"); X.audio.currentTime=X.audio.duration; X.audio.listeners.ended()'); await settle();
   waiting.tick(10000); await settle();
   assert.equal(waiting.run('cur.videoId'),'b','With nothing buffered the page keeps waiting');
-  assert.equal(waiting.status(),'Waiting for audio…');
+  assert.equal(waiting.status(),'Жду звук…');
   assert.equal(waiting.kinds().some(k=>k.startsWith('stalled')),false);
   waiting.run('buffered("d")');
   waiting.tick(2000); await settle();
@@ -5352,16 +5355,16 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   p.run("var left=X.audio; command({cmd:'next'})"); await settle();
   assert.equal(p.run('left.paused'),false,'A skip with nothing to switch to leaves the track playing');
   assert.equal(p.text('title'),'Song a','and on show');
-  assert.equal(p.text('status'),'Next track is not ready yet');
+  assert.equal(p.text('status'),'Следующий трек ещё не готов');
   assert.equal(p.dom.get('player-shell').dataset.playing,'true');
-  p.run('fit()'); assert.equal(p.text('buffer'),'Picking the next track…');
+  p.run('fit()'); assert.equal(p.text('buffer'),'Выбираю следующий трек…');
   assert.deepEqual(p.kinds(),['early:a'],'The skip is reported at once');
   assert.deepEqual([p.events()[0].pos,p.events()[0].dwell],[20,3],'with what was heard up to the skip');
   assert.equal(p.asked(),1,'and the page asks the worker');
   const heard=p.run('listenedSeconds()');
   p.tick(60000); p.run('left.currentTime=80; left.listeners.timeupdate()'); await settle();
   assert.equal(p.run('left.paused'),false,'A long wait is not silence');
-  assert.deepEqual([p.text('title'),p.text('status'),p.text('elapsed')],['Song a','Next track is not ready yet','1:20'],
+  assert.deepEqual([p.text('title'),p.text('status'),p.text('elapsed')],['Song a','Следующий трек ещё не готов','1:20'],
     'The window keeps the track that is heard, and follows its position');
   assert.equal(p.run('listenedSeconds()'),heard,'What it plays after the skip is not counted as listening');
   p.run("like(); command({cmd:'next'}); altx()"); p.tick(300); await settle();
@@ -5387,9 +5390,9 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   assert.equal(named.run('left.paused'),false,'The track left plays until the next one sounds');
   assert.equal(named.text('title'),'Song a','and stays on show');
   named.tick(1600);
-  assert.equal(named.text('status'),'Next track is not ready yet');
+  assert.equal(named.text('status'),'Следующий трек ещё не готов');
   named.run('fit()');
-  assert.deepEqual([named.text('buffer'),named.run("shownQueue().map(t=>t.videoId).join()")],['3 in queue','b,c,d'],
+  assert.deepEqual([named.text('buffer'),named.run("shownQueue().map(t=>t.videoId).join()")],['В очереди: 3','b,c,d'],
     'The named track is shown as the next one');
   named.run('left.currentTime=95');
   assert.deepEqual(JSON.parse(named.run("var screens=BLOCK_HOSTS['track-screens'](); "+
@@ -5412,7 +5415,7 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',false,'Song a'],
     'A second skip keeps the named track as the next one, and the track left playing');
   assert.equal(again.run('altxGesture'),null);
-  assert.notEqual(again.text('status'),'Previous track restored · Jumped ahead 30% of the remaining time');
+  assert.notEqual(again.text('status'),'Прошлый трек возвращён · на 30% остатка вперёд');
   assert.equal(again.run("B.local.files.get('b').currentTime"),0,'and the named track does not jump ahead');
   again.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
   await again.run('eventDelivery');
@@ -5530,11 +5533,11 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   out.tick(60000);
   await out.runOut('left');
   assert.deepEqual([out.text('title'),out.text('status'),out.dom.get('player-shell').dataset.playing],
-    ['Picking the next track…','Waiting for a track…','false'],'When the track left runs out the window shows the wait at once');
+    ['Выбираю следующий трек…','Жду трек…','false'],'When the track left runs out the window shows the wait at once');
   assert.deepEqual(out.kinds(),['early:a'],'Its end is not reported: the skip was');
   assert.equal(out.asked(),1,'and the page does not move on a second time');
   out.tick(11000);
-  assert.equal(out.text('status'),'Waiting for a track · 11 s','The wait on show counts the silence');
+  assert.equal(out.text('status'),'Жду трек · 11 с','The wait on show counts the silence');
   await out.answer(['b']);
   assert.deepEqual([out.run('cur.videoId'),out.run('X.audio.paused')],['b',false]);
   assert.deepEqual(pick(out.last(),['cause','ended','v','silence_ms','worker_ms','next_ms']),
@@ -5549,7 +5552,7 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   resumed.run('left.paused=false; left.listeners.playing(); left.currentTime=50; left.listeners.timeupdate()'); await settle();
   await resumed.run('eventDelivery');
   assert.deepEqual(resumed.kinds(),['early:a'],'The skipped track playing again from outside is not reported a second time');
-  assert.deepEqual([resumed.text('title'),resumed.run('started'),resumed.run('listenedSeconds()')],['Picking the next track…',false,3]);
+  assert.deepEqual([resumed.text('title'),resumed.run('started'),resumed.run('listenedSeconds()')],['Выбираю следующий трек…',false,3]);
   await resumed.answer(['b']); await resumed.run('eventDelivery');
   assert.deepEqual([resumed.run('cur.videoId'),resumed.kinds()],['b',['early:a','start:b']]);
 
@@ -5566,7 +5569,7 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   const waiting=page(); await waiting.start(); waiting.silentWorker();
   waiting.run("var left=X.audio; command({cmd:'next'})"); await settle(); waiting.tick(2000);
   waiting.run('emergencyPause()');
-  assert.deepEqual([waiting.run('left.paused'),waiting.text('title')],[true,'Picking the next track…']);
+  assert.deepEqual([waiting.run('left.paused'),waiting.text('title')],[true,'Выбираю следующий трек…']);
   waiting.run('resumePlayback()'); await settle();
   assert.equal(waiting.run('left.paused'),true,'Resume does not play the track left again');
   await waiting.answer(['b']);
@@ -5584,11 +5587,11 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
     const broken=page(); await broken.start(); broken.silentWorker();
     broken.run(setup+"; var left=X.audio; command({cmd:'next'})"); await settle();
     broken.run(fail); await settle();
-    assert.deepEqual([broken.run('left.paused'),broken.text('title'),broken.text('status')],[false,'Song a','Next track is not ready yet'],
+    assert.deepEqual([broken.run('left.paused'),broken.text('title'),broken.text('status')],[false,'Song a','Следующий трек ещё не готов'],
       'A next track that cannot be played leaves the track left playing: '+kind);
     assert.deepEqual(broken.kinds(),['early:a','unplayable:'+kind+':b']);
     await broken.runOut('left');
-    assert.equal(broken.text('title'),'Picking the next track…');
+    assert.equal(broken.text('title'),'Выбираю следующий трек…');
     assert.deepEqual(broken.kinds(),['early:a','unplayable:'+kind+':b'],'and its end is not reported');
   }
 
@@ -5604,7 +5607,7 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   outside.run("var left=X.audio; silentFile('b'); command({cmd:'next'})"); await settle(); outside.tick(500);
   outside.run('left.paused=true; left.listeners.pause()');
   assert.deepEqual([outside.run('handoff'),outside.text('title'),outside.text('status'),outside.dom.get('player-shell').dataset.playing],
-    [null,'Song b','Waiting for audio…','false'],'A pause from outside the player ends the handoff');
+    [null,'Song b','Жду звук…','false'],'A pause from outside the player ends the handoff');
   outside.tick(1000);
   outside.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
   assert.deepEqual([outside.run('cur.videoId'),outside.text('title'),outside.text('status')],['b','Song b','']);
@@ -5744,7 +5747,7 @@ return vm.runInContext('pendingRefill',context);
   vm.runInContext('B.local.load(cur)',context);
   assert.equal(created.length,audioCount,'Replay reuses the complete local file');
   assert.equal(vm.runInContext('B.local.pos()',context),0);
-  assert.equal(element('status').textContent,'Playing from your library · New tracks are downloading');
+  assert.equal(element('status').textContent,'Играет из твоей библиотеки · Новые треки скачиваются');
 
   vm.runInContext(`
     picked.add('heard'); q=[];
@@ -5782,7 +5785,7 @@ return vm.runInContext('pendingRefill',context);
   vm.runInContext('q=[]; api=async()=>[]',context);
   await vm.runInContext('play()',context);
   assert.equal(vm.runInContext('cur',context),undefined);
-  assert.equal(element('title').textContent,'No track ready');
+  assert.equal(element('title').textContent,'Нет готового трека');
   assert.equal(element('artist').textContent,'');
   assert.equal(element('pick').textContent,'');
   assert.equal(element('why').textContent,'—');
@@ -5816,7 +5819,7 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(element('selection-lab').hidden,true);
   vm.runInContext("location.search='?preview'",context);
   vm.runInContext('cur=null; renderSelectionLab()',context);
-  assert.equal(element('selection-work').textContent,'Waiting for a track.');
+  assert.equal(element('selection-work').textContent,'Жду трек.');
   vm.runInContext(`
     var resourceAudio=X.audio, resourceCalls=calls.length;
     renderResources({cpu_percent:12.5,cpu_peak:25,ram_mib:80,
@@ -5873,9 +5876,9 @@ return vm.runInContext('pendingRefill',context);
   vm.runInContext(`document.documentElement.clientWidth=600; listMode=true; $('notice').textContent='';
     X={pos:()=>90,dur:()=>100,seek(){},play(){},pause(){}}; cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a',duration:100}`,context);
   assert.equal(card("status(''); fit()"),'8px');
-  assert.equal(card("status('Emergency pause · Resume when ready')"),'57px','the status keeps its row at once');
+  assert.equal(card("status('Экстренная пауза · Можно продолжить')"),'57px','the status keeps its row at once');
   assert.equal(card("status('')"),'8px','and the card goes on when it is cleared');
-  assert.equal(card("$('notice').textContent='Could not play “t” · 2 · Skipping'; fit()"),'8px','a notice holds no room');
+  assert.equal(card("$('notice').textContent='Не удалось сыграть «t» · 2 · Пропускаю'; fit()"),'8px','a notice holds no room');
   // A card that has slid out to nothing is hidden, and a hidden row measures nothing. clockRowRoom() shows the card
   // for the reading, so the floor is the measured row (here it ends at 73 px under a title on two lines: 80 px), not
   // the 57 px of two rows.
@@ -5886,12 +5889,12 @@ return vm.runInContext('pendingRefill',context);
     row.querySelectorAll=()=>[lateClock];
     $('notice').textContent=''; X={pos:()=>100,dur:()=>100,seek(){},play(){},pause(){}}; status(''); fit() })()`,context);
   assert.equal(vm.runInContext("$('track-current').hidden",context),true,'the card has slid out');
-  assert.equal(card("status('Emergency pause · Resume when ready')"),'80px','a hidden card is measured, not guessed');
+  assert.equal(card("status('Экстренная пауза · Можно продолжить')"),'80px','a hidden card is measured, not guessed');
   assert.equal(vm.runInContext("$('track-current').hidden",context),false,'and shows again with the status');
   vm.runInContext("status(''); delete $('track-current').getBoundingClientRect; delete $('track-current').querySelectorAll; delete globalThis.lateClock",context);
   vm.runInContext("$('notice').textContent=''; document.documentElement.clientWidth=1200; listMode=false; fit()",context);
   // Issue #112: with no track the card that says so is fitted too. The card had slid out at the end of the last track
-  // and hidden every row; "No track ready" shows again (here its row ends at 27 px of the 64 px card).
+  // and hidden every row; "Нет готового трека" shows again (here its row ends at 27 px of the 64 px card).
   vm.runInContext(`(()=>{ document.documentElement.clientWidth=600; listMode=true;
     const card=$('track-current'), title=$('title');
     card.getBoundingClientRect=()=>({top:0,bottom:64,height:64,left:0,right:376,width:376});

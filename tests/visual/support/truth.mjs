@@ -4,7 +4,9 @@
 import { TONE_RMS } from './sound.mjs';
 import { SHARP_CLAIM, stretched } from './sharp.mjs';
 
-const NOT_PLAYING = /waiting|downloading|retrying|pause|could not|permission|another window|no track/i;
+// The window's words for silence (Russian since #559); the English ones stay for an older page swapped in place.
+const NOT_PLAYING = /waiting|downloading|retrying|pause|could not|permission|another window|no track|(?<![а-яё])жду|скачиваю(?![а-яё])|пробую|пауз|не удалось|разрешение|другом окне|нет готового/i;
+const NOT_PLAYING_LINE = /not playing|paused|queue empty|не играет|пауза|очередь пуста/i;
 const near = (a, b, slack) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= slack;
 const readable = (said) => said.text && said.seen === 'yes';
 // The card of the current track leaves as the track plays: the timeline column gets narrower and the playlist card
@@ -31,7 +33,7 @@ const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'lis
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {
     if (sound.audible) return;
-    if (shows.buffer.text === 'Now playing') return 'nothing is heard, yet the window says "Now playing"';
+    if (shows.buffer.text === 'Сейчас играет') return 'nothing is heard, yet the window says "Сейчас играет"';
     if (shows.playing === 'true') return 'nothing is heard, yet the window is marked as playing';
   },
   'silence has a reason in the window': ({ sound, shows }) => {
@@ -57,7 +59,7 @@ export const CLAIMS = {
     if (shows.playing !== 'true') return 'a track is heard, yet the window is not marked as playing';
     if (shows.start.seen !== 'no') return `a track is heard, yet the window offers "${shows.start.text}"`;
     if (NOT_PLAYING.test(shows.status.text)) return `a track is heard, yet the status says "${shows.status.text}"`;
-    if (/not playing|paused|queue empty/i.test(shows.buffer.text)) return `a track is heard, yet the queue line says "${shows.buffer.text}"`;
+    if (NOT_PLAYING_LINE.test(shows.buffer.text)) return `a track is heard, yet the queue line says "${shows.buffer.text}"`;
   },
   'the position follows the sound': ({ sound, shows, track }) => {
     if (!sound.audible || !track) return;

@@ -90,7 +90,7 @@ def _sp_recommendations(con, job):
     if not ids:
         return {'skipped': 'Spotify: no recommendation seeds available'}
     data = spotify.get('recommendations', seed_tracks=','.join(ids), limit=LIMIT)
-    return _deliver(con, job, ','.join(ids), 'Spotify: recommendations', data.get('tracks') or [])
+    return _deliver(con, job, ','.join(ids), 'Spotify: рекомендации', data.get('tracks') or [])
 
 
 def _sp_saved(con, job):
@@ -110,14 +110,19 @@ def _sp_playlists(con, job):
     return _deliver(con, job, p['id'], 'Spotify: плейлист ' + (p.get('name') or p['id']), tracks)
 
 
+# What Spotify's time ranges cover, as the track card names them (#559): about 4 weeks, 6 months and a year.
+TOP_SPANS = {'short_term': 'за месяц', 'medium_term': 'за полгода', 'long_term': 'за год'}
+
+
 def _sp_top_tracks(con, job):
     ranges = ('short_term', 'medium_term', 'long_term')
     time_range = ranges[_turn(con, job.NAME + ':range') % len(ranges)]
     rows = _page(con, f'{job.NAME}:{time_range}',
                  lambda off: spotify.get('me/top/tracks', limit=LIMIT, offset=off, time_range=time_range))
+    span = TOP_SPANS[time_range]
     if not rows:
-        return {'skipped': f'Spotify: нет топ-треков ({time_range})'}
-    return _deliver(con, job, f'me:{time_range}', f'Spotify: топ треки ({time_range})', rows)
+        return {'skipped': f'Spotify: нет топ треков {span}'}
+    return _deliver(con, job, f'me:{time_range}', f'Spotify: топ треков {span}', rows)
 
 
 def _sp_recent(con, job):
