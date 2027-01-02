@@ -1,0 +1,27 @@
+# Labels the issues that the live self-test on the owner's PC opens (#565, tests/soak/README.md). The watcher writes
+# only through the workspace bot, which cannot set labels; this job adds `soak-finding` and `agent-ready`, so the task
+# loop takes the finding to a pull request. Only an issue that the bot opened and that carries the finding's hidden
+# line is labelled: anybody can open an issue in this public repository, and `agent-ready` hands an issue to an agent.
+name: Soak findings
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    if: github.event.issue.user.login == 'my-disintegration[bot]' && contains(github.event.issue.body, '<!-- soak-finding:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Label the finding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh label create soak-finding --repo "$GITHUB_REPOSITORY" --force --color C5DEF5 \
+            --description "Found by the live self-test on the owner's PC"
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label soak-finding --add-label agent-ready

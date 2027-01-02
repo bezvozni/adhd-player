@@ -35,8 +35,10 @@ class DesktopAdapterTests(unittest.TestCase):
         offenders = []
         for path in _source_files():
             rel = path.relative_to(ROOT)
-            if rel.parts[0] == "desktop" or rel.name.startswith("test_") or rel.parts[:2] == ("tests", "exe"):
-                continue                    # tests/exe drives Windows itself, on purpose (ADR-0007)
+            if rel.parts[0] == "desktop" or rel.name.startswith("test_") or rel.parts[:2] in (("tests", "exe"),
+                                                                                                 ("tests", "soak")):
+                continue                    # tests/exe drives Windows itself, on purpose (ADR-0007); tests/soak
+                                            # reads the Windows peak meter of the live player's sound (#565)
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 names = ([a.name for a in node.names] if isinstance(node, ast.Import)

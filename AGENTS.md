@@ -371,6 +371,12 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
 - **Exe live** ([tests/exe/README.md](tests/exe/README.md), ADR-0007): only on a CI Windows runner
   (`@live.ONLY_ON_CI`); on the owner's PC they would skip, pause or quieten the music. `tests/exe/findings.py` opens
   issues labelled `exe-finding` and `agent-ready`.
+- **The live self-test** ([tests/soak/README.md](tests/soak/README.md), #565): on the owner's PC, against the real
+  player (the owner, 2027-01-02). While the owner listens, `python -B -m tests.soak.watch` reads the live player's logs
+  and the Windows peak meter of its sound, never touching the player, and files findings through the workspace bot;
+  the `soak-findings` workflow labels the bot's marked issues `soak-finding` and `agent-ready`. While the owner does
+  not listen, a robot drives a copy of the player, never the live one (robot skips would teach the picks and reach
+  the services), once the copy exists (#617).
 - **The task loop** is a scheduled agent run, set up by the owner outside this repository, that turns open
   `agent-ready` issues into draft PRs and never merges. Its labels are `agent-loop`, `agent-reviewed` and
   `agent-changes`; its reviews are COMMENT reviews, with the verdict in those labels and `Who did what`. Its
@@ -571,7 +577,8 @@ goes to GitHub.
 ## 9. The live player, and what is not here
 
 - **Never touch the live player.** Do not restart, stop or reconfigure the owner's player or its archive, use its
-  accounts or database for tests, or put changes into its files. Develop in an isolated copy with synthetic state,
+  accounts or database for tests, or put changes into its files. Reading its logs and the Windows peak meter of its sound, as the live
+  self-test's watcher does (the owner, 2027-01-02, #565), touches nothing and is allowed. Develop in an isolated copy with synthetic state,
   synthetic media and separate test ports and profiles (2026-12-02). A merge to `main` is the only way a change
   reaches the player (section 4). Never touch the `<repo>.run/` copies the carousel block describes, or the Task
   Scheduler task `ADHD Player` that `desktop/windows/install-startup.ps1` registers (disabled, as last known).
