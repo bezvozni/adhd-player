@@ -4,7 +4,9 @@ Windows keeps a peak meter for every audio session. The player's sound is the se
 whose parent chain reaches `ADHDPlayer.exe`; reading its meter changes nothing in the player and is not heard. The
 watcher samples it every SAMPLE_S and asks the worker's volume owner (GET /api/volume/state, read only) whether the
 page says it sounds. Silence is a peak under SILENT_PEAK; Silences.feed() turns the samples into `heard_silence`
-events (a silence of at least SILENT_S while the page said it sounded) and one `loudness` event a minute (the
+events (a silence of at least SILENT_S while the page said it sounded, ended by its sound coming back while the
+page still said so: a silence that the page's own pause or a track's end closed is not counted, since a track may end
+in silence) and one `loudness` event a minute (the
 loudest peak of that minute in dBFS). Silences is pure and tested offline; sessions() and peak() need Windows and
 pycaw, which the tools Python on the PC has.
 """
@@ -12,7 +14,7 @@ import math
 
 SAMPLE_S = 0.1
 SILENT_PEAK = 0.001      # -60 dBFS
-SILENT_S = 2.0
+SILENT_S = 5.0          # recordings have quiet passages; a gap this long in the middle of play is no passage
 PLAYER_EXE = "adhdplayer.exe"
 
 
@@ -43,13 +45,12 @@ class Silences:
             self.since = t
         elif not quiet and self.since is not None:
             took = t - self.since
-            if took >= self.silent_s:
+            if took >= self.silent_s and sounding:
                 from tests.soak.events import clock
                 ms = int(took * 1000)
-                why = "it sounded again" if sounding else "the page stopped saying it sounded"
                 out.append({"t": self.since, "kind": "heard_silence", "ms": ms,
                             "text": f"{clock(self.since)} meter: silent for {ms} ms while the page said it sounded, "
-                                    f"until {why}"})
+                                    "until it sounded again"})
             self.since = None
         return out
 

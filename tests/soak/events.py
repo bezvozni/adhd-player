@@ -15,20 +15,45 @@ import datetime
 import re
 
 STRUCTURED = ("start", "stall", "frames", "video", "key")
-# The tokens an issue may show for each structured line: every token of start_timing's lines except the video id.
-DROPPED = ("v",)
+# The tokens an issue may show for each structured line, and what their values may look like: an allowlist, so a token
+# that start_timing adds later stays out until somebody adds it here. Left out on purpose: `v` (the video id) and the
+# frames line's `top`, the longest script, whose name can be a picture's address with a video id in it.
+NUMBER = r"-?\d{1,9}"
+ALLOWED = {
+    "start": {**{k: NUMBER for k in ("silence_ms", "named_ms", "worker_ms", "event_ms", "next_ms", "next_calls",
+                                      "srv_next_ms", "srv_next_calls", "srv_next_open", "load_ms", "audio_ms",
+                                      "primed_ms", "arrived_ms", "tries", "empty", "failed", "skips", "page_ms",
+                                      "late_ms", "up_s", "ready")},
+              "cause": r"[a-z_]{1,12}", "ended": r"[a-z]{1,10}", "pending": r"[a-z]{1,6}",
+              "preloaded": r"true|false", "seek": r"true|false", "storage": r"[a-z_]{1,20}",
+              "served": r"(?:[a-z_]{1,20}:\d{1,9}\+?|before|none)", "fail": r"[a-z_]{1,30}"},
+    "stall": {"stall_ms": NUMBER, "ended": r"[a-z]{1,10}", "at_ms": NUMBER, "after_ms": NUMBER,
+              "held": r"true|false", "up_s": NUMBER},
+    "frames": {**{k: NUMBER for k in ("span_ms", "frames", "late", "worst_ms", "first_ms", "press_ms", "busy_ms",
+                                       "script_ms", "layout_ms", "dpr", "up_s")},
+               "cause": r"[a-z]{1,10}", "shown": r"true|false", "size": r"\d{1,5}x\d{1,5}",
+               "long": r"none|[-\d+rsb,]{1,120}", "loads": r"none|[-\dfi+,]{1,120}"},
+    "video": {**{k: NUMBER for k in ("frame", "at_s", "made_ms", "ready_ms", "playing_ms", "end_ms", "lines",
+                                      "up_s")},
+              "screen": r"[a-z]{1,8}", "ended": r"[a-z]{1,8}"},
+    "key": {**{k: NUMBER for k in ("press_ms", "to_worker_ms", "to_page_ms", "gap_ms", "up_s")},
+            "cmd": r"[a-z]{1,12}", "did": r"[a-z]{1,10}", "via": r"[a-z]{1,8}"},
+}
 TOKEN = re.compile(r"([a-z_]+)=(\S*)")
-SAFE_VALUE = re.compile(r"[A-Za-z0-9:._,+x-]{1,120}")
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)$")
 ROUTE = re.compile(r"/[A-Za-z0-9/_.-]{0,60}")
 SLOW = re.compile(r"^server: slow (GET|POST) (\S+) (\d+) ms(?: \(\+(\d+) more\))?(?::\s*(.*))?$")
 FAILED = re.compile(r"^server: failed (GET|POST) (\S+) (\d+) ms, (\w+)")
 FIRST = re.compile(r"^player: first sound (\d+) ms after the page opened")
 BREAKDOWN = re.compile(r"[a-z ]+ \d+ ms|\d+ options|Drive \w+")
-KEYS = re.compile(r"^(tap|hold) (skip|volume)(?: \d+)?: (.*?), (\d+) ms(.*)$")
+# keys.py TAPS: the commands it logs one line each, as "<what>: <the worker's answer>, <ms> ms".
+KEY_LINES = {"tap volume": ("tap", "volume"), "tap skip": ("tap", "skip"), "pause": ("hold", "pause"),
+             "hold skip: let go": ("release", "skip"), "hold skip": ("hold", "skip"),
+             "skip taken back": ("undo", "skip")}
+KEYS = re.compile(r"^(tap volume|tap skip|pause|hold skip: let go|hold skip|skip taken back): (.*?), (\d+) ms(.*)$")
 EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt))\b")
 FRAME = re.compile(r'^\s*File "(.+?)", line (\d+), in (\S+)')
-WORD = re.compile(r"[a-z][a-z _]{0,40}")
+WORD = re.compile(r"[a-z][a-z _,]{0,60}")
 # A client that hung up before its answer was written: a symptom of a slow answer, which the slow lines already show.
 HANG_UPS = ("ConnectionAbortedError", "ConnectionResetError", "BrokenPipeError")
 
@@ -63,12 +88,12 @@ def parse_worker(line):
     t, rest = stamp(found.group(1)), found.group(2)
     for kind in STRUCTURED:
         if rest.startswith(f"player: {kind} "):
-            fields = {}
+            fields, allowed = {}, ALLOWED[kind]
             for key, value in TOKEN.findall(rest[len(f"player: {kind} "):]):
-                if key in DROPPED or value in ("", "-"):
+                if key not in allowed or value in ("", "-") or not re.fullmatch(allowed[key], value):
                     continue
-                fields[key] = number(value) if re.fullmatch(r"-?\d+", value) else value
-            shown = " ".join(f"{k}={v}" for k, v in fields.items() if SAFE_VALUE.fullmatch(str(v)))
+                fields[key] = number(value) if re.fullmatch(NUMBER, value) else value
+            shown = " ".join(f"{k}={v}" for k, v in fields.items())
             return {"t": t, "kind": kind, **fields, "text": f"{clock(t)} player: {kind} {shown}"}
     slow = SLOW.match(rest)
     if slow:
@@ -104,17 +129,18 @@ def parse_keys(line):
     keys = KEYS.match(rest)
     if not keys:
         return None
-    press, key, answer, ms, tail = keys.groups()
+    what, answer, ms, tail = keys.groups()
+    press, key = KEY_LINES[what]
     if answer.startswith("ok") or answer.startswith("said "):
         outcome = "ok"
-    elif answer == "no answer":
+    elif answer in ("no answer", "no worker"):
         outcome = "no_answer"
     else:
         outcome = "error"
     words = answer if WORD.fullmatch(answer) else outcome
     handed = ", also handed to the exe window" if "handed to the exe window" in tail else ""
     return {"t": t, "kind": "keys", "press": press, "key": key, "outcome": outcome, "answer": words, "ms": int(ms),
-            "text": f"{clock(t)} keys: {press} {key}: {words}, {ms} ms{handed}"}
+            "text": f"{clock(t)} keys: {what}: {words}, {ms} ms{handed}"}
 
 
 def parse_tracebacks(lines, t):

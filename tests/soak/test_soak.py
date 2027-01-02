@@ -31,6 +31,15 @@ class Parsing(unittest.TestCase):
         self.assertNotIn(ID, e["text"])
         self.assertIn("silence_ms=812", e["text"])
 
+    def test_the_longest_script_is_left_out_because_it_can_name_a_video(self):
+        e = ev.parse_worker(at("12:04:53") + " player: frames cause=skip span_ms=2001 frames=276 late=3 worst_ms=156 "
+                            f"top=IMG_src_https:_i.ytimg.com_vi_{ID}_hqdefault.jpg_.onl long=92+156r1s0b106 "
+                            f"loads=i11+848 size=1552x872 dpr=100 shown=true up_s=24985 v={ID} newtoken={ID}")
+        self.assertEqual((e["worst_ms"], e["long"], e["size"]), (156, "92+156r1s0b106", "1552x872"))
+        self.assertNotIn(ID, e["text"])
+        self.assertNotIn("top", e)
+        self.assertNotIn("newtoken", e, "a token this module does not know stays out")
+
     def test_a_key_line(self):
         e = ev.parse_worker(at("12:01:04") + " player: key cmd=altx did=twin via=worker press_ms=4740 "
                             f"to_worker_ms=4645 to_page_ms=95 gap_ms=0 up_s=24756 v={ID}")
@@ -64,6 +73,12 @@ class Parsing(unittest.TestCase):
         e = ev.parse_keys(at("12:01:03") + " tap volume: error no player page open, 31 ms")
         self.assertEqual((e["outcome"], e["answer"]), ("error", "error no player page open"))
         self.assertIsNone(ev.parse_keys(at("12:01:03") + " keys started: volume 0xa2, skip 0xa3"))
+        e = ev.parse_keys(at("12:01:03") + " hold skip: let go: ok, 5 ms")
+        self.assertEqual((e["press"], e["outcome"]), ("release", "ok"))
+        self.assertEqual(ev.parse_keys(at("12:01:03") + " hold skip: let go: no answer, 4000 ms")["outcome"],
+                         "no_answer")
+        self.assertEqual(ev.parse_keys(at("12:01:03") + " tap volume: ok, no volume module, 9 ms")["outcome"], "ok")
+        self.assertEqual(ev.parse_keys(at("12:01:03") + " tap skip: no worker, 2 ms")["outcome"], "no_answer")
 
     def test_tracebacks_keep_type_and_place_not_the_message(self):
         lines = ["Traceback (most recent call last):",
@@ -135,19 +150,26 @@ class Meter(unittest.TestCase):
     def test_a_silence_while_the_page_sounds(self):
         s, out = meter.Silences(), []
         t = t_of("12:00:00")
-        for i in range(60):
-            out += s.feed(t + i * 0.1, 0.0 if 10 <= i < 40 else 0.3, True)
+        for i in range(100):
+            out += s.feed(t + i * 0.1, 0.0 if 10 <= i < 70 else 0.3, True)
         silent = [e for e in out if e["kind"] == "heard_silence"]
         self.assertEqual(len(silent), 1)
-        self.assertEqual(silent[0]["ms"], 3000)
+        self.assertEqual(silent[0]["ms"], 6000)
+
+    def test_a_silence_the_page_ends_is_a_tracks_end_or_a_pause(self):
+        s, out = meter.Silences(), []
+        t = t_of("12:00:00")
+        for i in range(100):
+            out += s.feed(t + i * 0.1, 0.0, i < 80)
+        self.assertEqual([e for e in out if e["kind"] == "heard_silence"], [])
 
     def test_no_silence_while_the_page_says_it_is_quiet_or_a_short_one(self):
         s, out = meter.Silences(), []
         t = t_of("12:00:00")
         for i in range(60):
             out += s.feed(t + i * 0.1, 0.0, False)
-        for i in range(60, 80):
-            out += s.feed(t + i * 0.1, 0.0 if i < 70 else 0.3, True)
+        for i in range(60, 110):
+            out += s.feed(t + i * 0.1, 0.0 if i < 100 else 0.3, True)
         self.assertEqual([e for e in out if e["kind"] == "heard_silence"], [])
 
     def test_one_loudness_a_minute(self):
@@ -163,7 +185,8 @@ class Meter(unittest.TestCase):
 
 def finding(key="skip-silence", last="12:30:00"):
     return {"key": key, "title": "A skip was silent", "why": "why", "unit": "ms", "count": 3, "worst": 900,
-            "median": 700, "first": t_of("12:00:00"), "last": t_of(last), "excerpts": ["12:00:00 player: start x"]}
+            "median": 700, "first": t_of("12:00:00"), "last": t_of(last), "excerpts": ["12:00:00 player: start x"],
+            "times": [t_of("12:00:00"), t_of(last) - 60, t_of(last)]}
 
 
 def iso(hms):
@@ -199,6 +222,9 @@ class Plan(unittest.TestCase):
         before = dict(fixed, closed_at=iso("12:45:00"))
         self.assertEqual(issues.plan([finding()], [before], {}, t_of("13:00:00"))[0]["do"], "quiet",
                          "what happened before the fix closed its issue is no new finding")
+        mixed = dict(finding(last="12:50:00"), times=[t_of("12:00:00"), t_of("12:10:00"), t_of("12:50:00")])
+        self.assertEqual(issues.plan([mixed], [before], {}, t_of("13:00:00"))[0]["do"], "quiet",
+                         "one occurrence after the fix is not yet a repeated finding")
 
     def test_a_finding_that_a_persons_issue_covers_is_told_there(self):
         theirs = {"number": 370, "state": "open", "body": "written by a person", "created_at": iso("10:00:00")}

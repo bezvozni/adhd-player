@@ -40,7 +40,7 @@ def told(finding, commit="", mode="listen"):
     """What a finding says, in an issue or a comment."""
     who = "while the owner listened (the watcher only read the logs)" if mode == "listen" else "while a robot drove a copy of the player"
     lines = [f"Seen on the owner's PC {who}: **{finding['count']} times** between {clock(finding['first'])} and "
-             f"{clock(finding['last'])} (the PC's time)" + (f", the player at {commit[:12]}" if commit else "") + ".",
+             f"{clock(finding['last'])} (the PC's time)" + (f"; the player is now at {commit[:12]}" if commit else "") + ".",
              ""]
     if finding["unit"]:
         lines += [f"Worst {_number(finding['worst'], finding['unit'])}, median {_number(finding['median'], finding['unit'])}.", ""]
@@ -62,6 +62,10 @@ def _when(text):
         return datetime.datetime.fromisoformat((text or "").replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
+
+
+def _after(finding, t):
+    return sum(1 for when in finding.get("times") or [finding["last"]] if when > t)
 
 
 def plan(findings, issues, told_at, now, commit="", mode="listen", limit=NEW_ISSUES_PER_RUN, known=None):
@@ -86,7 +90,8 @@ def plan(findings, issues, told_at, now, commit="", mode="listen", limit=NEW_ISS
                                 "body": "Seen again.\n\n" + f"**{finding['title']}** (`{finding['key']}`)\n\n" + told(finding, commit, mode)})
         elif closed and (closed[0].get("state_reason") or "") in QUIET_REASONS:
             actions.append({"do": "quiet", "key": finding["key"], "number": closed[0]["number"]})
-        elif closed and finding["last"] <= (_when(closed[0].get("closed_at")) or 0):
+        elif closed and _after(finding, _when(closed[0].get("closed_at")) or 0) < (1 if finding.get("once") else rules.REPEAT):
+            # What happened before the fix closed its issue is no new finding: only enough occurrences after it are.
             actions.append({"do": "quiet", "key": finding["key"], "number": closed[0]["number"]})
         elif opened < limit:
             opened += 1

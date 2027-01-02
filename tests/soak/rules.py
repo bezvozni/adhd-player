@@ -217,7 +217,8 @@ def findings(events, now, window_h=WINDOW_H, repeat=REPEAT):
         shown = sorted(worst + latest, key=lambda pair: pair[1]["t"])
         found.append({"key": key, "title": title, "why": why, "unit": unit, "count": len(seen),
                       "worst": max(values), "median": statistics.median(values),
-                      "first": seen[0][1]["t"], "last": seen[-1][1]["t"],
+                      "first": seen[0][1]["t"], "last": seen[-1][1]["t"], "once": once,
+                      "times": [pair[1]["t"] for pair in seen],
                       "excerpts": [pair[1]["text"] for pair in shown]})
     return sorted(found, key=_rank)
 

@@ -29,6 +29,7 @@ from tests.soak import issues, rules
 
 ROOT = Path(__file__).resolve().parents[2]
 VOLUME_STATE = "http://127.0.0.1:8791/api/volume/state"
+ISSUES_EVERY_S = 1800     # GitHub without a token allows 60 requests an hour; a look costs about six
 VOLUME_EVERY_S = 60       # keep one volume reading a minute for the summary, and every one that breaks a rule
 
 
@@ -78,15 +79,16 @@ class Watcher:
         self.last_volume = 0
         self.meter = meter
         self.meter_note = "off"
+        self.looked = 0
 
     def add(self, found):
         if not found:
             return
         with self.lock:
             self.events.extend(found)
-        with open(self.state_dir / "events.jsonl", "a", encoding="utf-8") as f:
-            for e in found:
-                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            with open(self.state_dir / "events.jsonl", "a", encoding="utf-8") as f:
+                for e in found:
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
 
     def read(self):
         found = []
@@ -173,6 +175,9 @@ class Watcher:
             return {"told_at": {}}
 
     def report_issues(self, found, now, args):
+        if not found or now - self.looked < ISSUES_EVERY_S:
+            return
+        self.looked = now
         state = self.told()
         try:
             known = issues.read_issues(args.bot_login)
