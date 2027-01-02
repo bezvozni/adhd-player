@@ -113,7 +113,7 @@ jobs:
           cache: npm
           cache-dependency-path: tests/visual/package-lock.json
       - run: npm ci
-      - run: node --test support/findings.test.mjs   # what a failed run turns into, checked against a recorded report
+      - run: node --test support/findings.test.mjs support/truth.test.mjs   # what a failed run turns into; the words the truth claims read (#559)
       - uses: actions/download-artifact@v4
         with:
           path: tests/visual/blobs

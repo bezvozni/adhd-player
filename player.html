@@ -10,7 +10,7 @@
 <!-- The player window. It fits the window at any size and never scrolls (the owner, 24.10 and 2026-12-08): the CSS
      below does the layout, and a tall, narrow window shows the queue as a vertical list. The music starts by itself;
      the listener skips and raises the volume with the two global keys (desktop/windows/hotkeys/keys.py), not in the
-     page. The few things to click are Play/Продолжить музыку, the timeline zoom, a track card's details, the Drive
+     page. The few things to click are Включить/Продолжить музыку, the timeline zoom, a track card's details, the Drive
      sign-in and the ffmpeg choice. The diagnostics and the selection lab show only with ?dev. -->
 <!-- 24.11: the owner explicitly chose a separate modern player with CSS, animation and a stake chart. -->
 <!-- 24.11 correction: no animation without reviewing it with the owner; keep this interface static. -->
@@ -1985,7 +1985,7 @@ async function play(){
     $('title').textContent='Нет готового трека'; $('artist').textContent=''; $('pick').textContent='';
     document.title=APP_NAME;
     if('mediaSession' in navigator) navigator.mediaSession.metadata=null;
-    status(GUEST?'Жду гостевой трек, который можно сыграть…':'Скачиваю следующие треки…'); showQueue();
+    status(GUEST?'Жду гостевой трек…':'Скачиваю следующие треки…'); showQueue();
     if(silence) silence.empty++;
     retryPlay(); return;
   }

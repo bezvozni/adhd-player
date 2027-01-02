@@ -345,7 +345,7 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
 - `start` when audio really begins (`begun()`), once per occurrence. Selecting a prepared file is not
   evidence of playback.
 - `end` on a natural end, `early` / `alt_x` on a manual skip, `unplayable:<code>` on a real failure, which
-  shows "Could not play …" and moves on.
+  shows «Не удалось сыграть …» and moves on.
 - `stalled` when the page gave up waiting for a track's audio (2.1). It is neither a skip nor a failure: the worker
   only logs it, the track stays in the queue and eligible (H1), and nothing is learnt from it
   (`test_unheard.py::a_stalled_start_is_neither_a_skip_nor_a_failure`).
