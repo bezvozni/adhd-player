@@ -699,6 +699,69 @@ async function testStartsPausedOnlyWhenTold(){
   stalled.page.run('X.audio.paused=true'); stalled.page.fire('pagehide');
   assert.equal(stalled.localStorage.getItem('adhd-player.left-paused'),null,'A stall is no pause of the listener\'s');
 }
+// Issue #96: a UI block whose file failed to load once is loaded again, at an address the browser has not seen (it
+// remembers a failed module load for its address), after a back-off; nothing is imported while no version is known.
+async function testFailedBlockLoadsAgain(){
+  const page=gestureHarness();
+  page.run(`
+    var imports=[], versions=null, failNext=1;
+    delete blocks['queue-view'];
+    background=async()=>versions;
+    importBlock=url=>{ imports.push(url); if(failNext>0){ failNext--; return Promise.reject(new Error('404')) } return Promise.resolve(playerBlocks[url.slice(4).split('.js')[0]]) };
+  `);
+  const check=async()=>{ page.run('checkBlocks()'); for(let i=0;i<4;i++) await settle() };
+  const imports=()=>JSON.parse(page.run('JSON.stringify(imports)'));
+  await check();
+  assert.deepEqual(imports(),[],'No version known yet: nothing is imported');
+  page.run("versions={'queue-view':'v1'}"); await check();
+  assert.deepEqual(imports(),['/ui/queue-view.js?v=v1'],'The worker names a version: the block loads, and this load fails');
+  await check();
+  assert.equal(imports().length,1,'A failed load waits out its back-off');
+  page.tick(2000); await check();
+  assert.deepEqual(imports().at(-1),'/ui/queue-view.js?v=v1&r=1','then loads again at an address the browser has not seen');
+  assert.equal(page.run("!!blocks['queue-view']"),true,'and the block is there');
+  await check();
+  assert.equal(imports().length,2,'A loaded block is not loaded again');
+  // A failed upgrade keeps the old block on show; its retries wait 2 s, then 4 s, and never reuse an address.
+  page.run("failNext=2; versions={'queue-view':'v2'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2','A new version loads at once');
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=2','A retry never reuses an address of this window');
+  page.tick(2000); await check();
+  assert.equal(imports().length,4,'The second retry waits 4 s');
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=3','and the old block stays on show meanwhile');
+  assert.equal(page.run("!!blocks['queue-view']"),true);
+  page.tick(60000); await check();
+  assert.equal(imports().length,5,'Loaded: no more retries');
+  // Another version while a back-off runs loads at once, with a fresh back-off.
+  page.run("failNext=1; versions={'queue-view':'v3'}"); await check();
+  page.run("versions={'queue-view':'v4'}"); await check();
+  assert.deepEqual(imports().slice(-2),['/ui/queue-view.js?v=v3','/ui/queue-view.js?v=v4'],'Another version does not wait');
+  // The worker goes away: no retry while /api/ui-blocks does not answer, and its first answer retries at once.
+  page.run("failNext=1; versions={'queue-view':'v5'}"); await check();
+  page.run('versions=null'); page.tick(120000); await check(); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v5','No retry while the worker is away');
+  page.run("versions={'queue-view':'v5'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v5&r=4','Its first answer retries');
+  // ... at once, even when the back-off has not run out.
+  page.run("failNext=1; versions={'queue-view':'v7'}"); await check();
+  page.run('versions=null'); page.tick(500); await check();
+  page.run("versions={'queue-view':'v7'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v7&r=5','The worker is back: the retry does not wait out its back-off');
+  // The retry number lives on the window, not on this generation of the page code: a newer generation never reuses it.
+  page.run("globalThis.playerBlockRetry=41; failNext=1; versions={'queue-view':'v8'}"); await check();
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v8&r=42','The number goes on from what the window used');
+  // The back-off stops growing at a minute.
+  page.run("failNext=8; versions={'queue-view':'v6'}"); await check();
+  for(let i=0;i<7;i++){ page.tick(60000); await check() }
+  const before=imports().length;
+  page.tick(59000); await check();
+  assert.equal(imports().length,before,'Within the minute: no retry');
+  page.tick(1000); await check();
+  assert.equal(imports().length,before+1,'A retry at least once a minute');
+}
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits. This is the
   // wait after a track ends; after a skip the track left plays on and stays on show (issue #100,
@@ -5564,6 +5627,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
   await testPollSaysWhetherMusicSounds();
+  await testFailedBlockLoadsAgain();
   await testPageReportsPauseAndBuffer();
   await testStartsPausedOnlyWhenTold();
   await testWaitingForATrack();
