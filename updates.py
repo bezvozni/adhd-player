@@ -47,6 +47,8 @@ BOOT_GRACE = 8         # a page that kept playing across a worker restart polls 
 BOOT_WINDOW = 180      # a worker update found this early, before any page has reported sound, applies at once
 QUIET_FOR = 60         # quiet: no sound reported, and the worker awake and watching, for this many seconds
 KEY_QUIET = 10         # quiet: no key command for this many seconds
+PAUSE_FOR = 60         # U3 (updater.rules.PAUSE_FOR): every open page has reported the listener's pause this long
+START_PAUSED_WITHIN = 120   # U19: a swap or reload made in the listener's pause this recently starts the page paused
 POLL_FRESH = 30        # quiet: every open page has polled within this (it polls at least every 25 s)
 SLEPT = 3              # a look this much later than LOOK means the computer slept: the quiet clock starts again
 RETRY_FIRST = 60       # a restart whose helper did not start is tried again after this, then after twice as long
@@ -73,6 +75,7 @@ _state = {"mode": "", "current": "", "latest": "", "latest_sha": "", "behind": 0
 _clock = {"started": None, "awake": None, "looked": None}
 # loaded: the commit this worker loaded (serving()), when it began to serve, and whether its first sound is recorded.
 _loaded = {"sha": "", "at": 0.0, "sounded": False}
+_performed = [None]   # U19: the last swap or reload this module made, {"kind", "at", "moment"}; none before stage 5
 # held: this worker has begun to write an update that needs a restart, which it will not run itself. Until the new
 # worker serves the new files, the page must not see them: server answers the page, its blocks and their versions from
 # `snap`, the files as they were right before the first write (#455). Never cleared in this process once anything was
@@ -661,6 +664,32 @@ def quiet(now=None):
     if page_bus.playing() or now - page_bus.last_key() < KEY_QUIET:
         return False
     return all(reported and polled < POLL_FRESH for polled, reported in page_bus.open_pages())
+
+
+def pause_moment(now=None):
+    """U3 (updater.rules.pause_moment): "pause" once every open page has reported the listener's pause for PAUSE_FOR
+    seconds, "no_page" when no page is open and the worker has served that long, else "". Nothing waits on it before
+    stage 5 of #330."""
+    now = time.time() if now is None else now
+    pages = page_bus.pauses()
+    if not pages:
+        started = _clock["started"]
+        return "no_page" if started is not None and now - started >= PAUSE_FOR else ""
+    if all(since is not None and not stalled and now - since >= PAUSE_FOR for since, stalled in pages):
+        return "pause"
+    return ""
+
+
+def start_paused(now=None):
+    """U19 (updater.rules.start_paused): a page starts paused only after a swap or reload this module made in the
+    listener's reported pause (a lease from an exe that reports, or a host write) within START_PAUSED_WITHIN seconds.
+    Never after a moment with no page open, so opening the window after login plays. False until stage 5 of #330
+    records such a swap."""
+    now = time.time() if now is None else now
+    performed = _performed[0]
+    if not performed or performed.get("kind") not in ("lease", "host_write") or performed.get("moment") != "pause":
+        return False
+    return now - performed.get("at", float("-inf")) <= START_PAUSED_WITHIN
 
 
 def after_silence(root=HERE):

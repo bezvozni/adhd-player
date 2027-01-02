@@ -220,7 +220,7 @@ class KeyCommandStamps(unittest.TestCase):
         got = MagicMock()
         with patch.object(self.page_bus, "poll_command", return_value=None):
             server.get_cmd(got, {"pid": ["p1"]})
-        self.assertEqual(got._json.call_args.args[0], {"cmd": None, "at": None, "got": None})
+        self.assertEqual(got._json.call_args.args[0], {"cmd": None, "at": None, "got": None, "start_paused": False})
 
 
 class StallLine(unittest.TestCase):

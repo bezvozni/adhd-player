@@ -8,6 +8,14 @@ it stops polling, the next page to poll receives them and the other pages are to
 clock has jumped while the poll waited (#521). A page that took the keys by polling has not started anything, so a page
 whose poll says its music sounds takes them from it, and the pause key reaches what the listener hears (after a worker
 restart the first page to poll may be a paused one).
+A page that reports (#596, update module step 15) says in each poll what it can report (`caps`), whether the
+listener paused it (`paused`), how many seconds it holds buffered ahead (`ahead_s`), how many are left in the track
+(`left_s`) and where it plays (`pos_s`); an event or its goodbye may carry them too. `pauses()` gives since when each
+open page has reported the listener's pause, for the update rule U3 (updater/rules.py `pause_moment`), and a page that
+reports counts as able to say it is silent (U1). A page that sends none of this blocks a pause moment, fail-safe.
+So a page sends `caps` only where its `playing=1` is reliable (not a guest or preview page, which never says it
+sounds), and every poll carries `paused`: a poll without it ends the pause. A page that says it sounds after its pause
+began is not paused, whatever it reports.
 The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
 metadata, so the keys thought nothing was playing).
 
@@ -36,6 +44,12 @@ _sounded = [False]   # when a page first said its music sounds to this worker (u
 _key = [0.0]         # when the keys last sent a command (updates.quiet)
 _skims = {}          # page -> whether its window showed, as its last poll said; only pages that can skim (#545)
 HELD = ("skimstart", "skimstop")   # the held skip key's commands (send_held)
+_reports = {}        # page -> its last report: {"caps", "paused", "ahead_s", "left_s", "pos_s", "at"} (#596)
+_paused = {}         # page -> since when its reports say the listener paused it
+_bye = [None]        # the last closed page's final report, with when it closed
+REPORTS = ("ahead_s", "left_s", "pos_s")   # seconds a page reports (report)
+MOST_SECONDS = 7 * 86400                    # a report beyond this is no report
+MOST_CAPS = 99
 _lock = threading.Lock()
 
 
@@ -106,11 +120,12 @@ def last_key():
 
 
 def open_pages():
-    """[(seconds since its last poll, whether it has ever said its music sounds)] for every open page. A page that
-    has never said so cannot tell a pause from music it does not report, so the updater treats it as sounding."""
+    """[(seconds since its last poll, whether it can say it is silent)] for every open page: it has said its music
+    sounds, or it reports (`caps`, #596). A page that has done neither cannot tell a pause from music it does not
+    report, so the updater treats it as sounding."""
     now = time.time()
     with _lock:
-        return [(now - t, p in _heard) for p, t in _seen.items() if now - t < SEEN_FOR]
+        return [(now - t, p in _heard or p in _reports) for p, t in _seen.items() if now - t < SEEN_FOR]
 
 
 def set_active(pid):
@@ -194,7 +209,91 @@ def send_held(command, extra=None):
     return sent, shown
 
 
-def forget(pid):
+def parse_report(fields):
+    """The valid part of a page's report: `fields` maps names to query strings, JSON values or lists of them (a query
+    string's values). Returns {"caps": int} and the rest only as far as each value is valid; anything else is left out,
+    so a page with a bad value still polls."""
+    def one(value):
+        return value[0] if isinstance(value, list) and value else value
+
+    out = {}
+    if not isinstance(fields, dict):
+        return out
+    caps = one(fields.get("caps"))
+    try:
+        caps = int(caps) if not isinstance(caps, (bool, float)) else None
+    except (TypeError, ValueError, OverflowError):
+        caps = None
+    if caps is not None and 1 <= caps <= MOST_CAPS:
+        out["caps"] = caps
+    paused = one(fields.get("paused"))
+    if paused in ("1", 1, True):
+        out["paused"] = True
+    elif paused in ("0", 0, False):
+        out["paused"] = False
+    for name in REPORTS:
+        value = one(fields.get(name))
+        if isinstance(value, bool):
+            continue
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):   # an integer too large for a float
+            continue
+        if value == value and 0 <= value <= MOST_SECONDS:   # NaN is not equal to itself
+            out[name] = round(value, 3)
+    return out
+
+
+def report(pid, fields, whole=True):
+    """Page `pid` reported (parse_report's result). whole: a poll, which carries the page's whole report; one without
+    `caps` withdraws what the page reported before (a page swapped in place to a build that does not report keeps its
+    id). Not whole: an event, whose fields update the last report."""
+    if not isinstance(pid, str):   # the page's id is a string; anything else is no report
+        return
+    now = time.time()
+    with _lock:
+        if whole and "caps" not in fields:
+            _reports.pop(pid, None)
+            _paused.pop(pid, None)
+            return
+        last = {} if whole else dict(_reports.get(pid, {}))
+        last.update(fields, at=now)
+        if not whole and "caps" not in last:   # an event from a page that never polled with caps is no report
+            return
+        _reports[pid] = last
+        if last.get("paused"):
+            _paused.setdefault(pid, now)
+        else:
+            _paused.pop(pid, None)
+
+
+def pauses():
+    """[(since when it has reported the listener's pause or None, stalled)] for every open page, as
+    updater.rules.pause_moment takes them (U3). A page that never reported, or reports that it plays, gives None.
+    stalled is always False here: a page reports paused only for the listener's own pause, never for a stall. A page
+    that said its music sounds after its pause began is not paused (fail-safe)."""
+    now = time.time()
+    with _lock:
+        return [(_paused.get(p) if p in _paused and _heard.get(p, 0) < _paused[p] else None, False)
+                for p, t in _seen.items() if now - t < SEEN_FOR]
+
+
+def reports():
+    """{page: its last report with "polled", seconds since its last poll} for every open page that reports. It is what
+    the page said: pauses() may still count a page that reports paused as playing, once it said it sounds."""
+    now = time.time()
+    with _lock:
+        return {p: dict(_reports[p], polled=round(now - t, 1)) for p, t in _seen.items()
+                if now - t < SEEN_FOR and p in _reports}
+
+
+def last_bye():
+    """The last closed page's final report with "at", when it closed, or None."""
+    with _lock:
+        return dict(_bye[0]) if _bye[0] else None
+
+
+def forget(pid, fields=None):
     """The page closed: drop it at once, so the next window opens without waiting for a timeout. When it held the keys,
     they move at once to the most recently seen page that is still there, so a key pressed right after the close
     reaches that window instead of waiting for its next poll (#250). Only the keys move: that page is not told to
@@ -205,6 +304,10 @@ def forget(pid):
         _queues.pop(pid, None)
         _heard.pop(pid, None)
         _skims.pop(pid, None)
+        _paused.pop(pid, None)
+        last = _reports.pop(pid, None)
+        if fields or last:
+            _bye[0] = dict(last or {}, **(fields or {}), at=time.time())
         if _active[0] == pid:
             now = time.time()
             there = [p for p in _seen if _present(p, now)]

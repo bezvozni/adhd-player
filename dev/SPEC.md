@@ -99,7 +99,7 @@ Behaviour:
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /` | the page (served uncached) |
-| `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track, `recent` the tracks the page played last (#392) |
+| `GET /api/next` | committed queue plus reserve; `view=1` adds trust, `v` identifies the current track, `recent` the tracks the page played last (#392), `held` the spares it holds (#478) |
 | `POST /api/event` | `{queue_id, videoId, kind: start/end/early/alt_x/unplayable:*/unheard/stalled, pos, dur, dwell, played, halfskip, manual_switch, …}` |
 | `POST /api/rate` | `LIKE` / `DISLIKE` (with `dwell`/`pos`/`dur`); a missing or other rating is logged and changes nothing (`test_feedback.py::missing_or_unknown_rating_changes_nothing`); see 5.2 |
 | `GET/POST /api/cmd` | the page long-polls for 25 s, with `playing=1` while its music sounds (see 13), and `skim=shown` or `skim=hidden` when it can skim (#544, #545); keys post `altx`, `altc`, `volup`, `pausetoggle`, `pause`, `resume`, `next`, `yield`, `reload`, and `skimstart`/`skimstop`, which reach only a page that said `skim=` (any other page gets `pausetoggle` for `skimstart` and nothing for `skimstop`; the answer says `to`, what went to the page, and `shown`, #545); `volup` goes to the volume owner whenever it runs, and its answer says `volume: "owner"` and what the tap did (`said`); so do `voldown` and `volcancel`, which only keys older than #443 send (with no Windows endpoint the owner answers a new hold of such keys without `volume: "owner"`, and they lower Windows themselves) |
@@ -491,6 +491,13 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
+- While the listener skims (two tracks started within 20 s) or the last answer is nearly used up (fewer than three
+  queued tracks and options left), it also sends the spares it holds beyond the options on show (`held=`, at most
+  16), and the worker leaves them out too, without counting them as plays. Not on every ask: each different list
+  reshuffles the worker's pool, and the options would change all through a track that is simply being listened to. Each answer then brings tracks the page does not have: a skim through the
+  options while a slow answer was on its way had played what that answer then offered, and the next skip waited about
+  6 s for the worker (#478; `test_events_without_selection_lock.py`, `test_bad_requests.py`, `test_player.cjs`
+  `testNextNamesTheSparesHeld`, the playback guard's seed 11).
 - Only measured tracks are offered (#567, the owner, 2027-01-01): an exploration answer's options, kept tracks
   included, leave out every track whose whole-track sound (`audio_features` CLAP vector) the picks do not know yet, so
   the sound-based picks (#507, #528, #570) work on every option. Nothing is deleted: a track is offered once the
@@ -604,9 +611,15 @@ database starts with two tracks (README "Постоянная очередь"; `
   recent plays (`trust_profile`; `trust_scales_with_listening_and_ready_audio`,
   `trust_uses_catalog_listened_fraction_and_forecast_accuracy`).
 - Trust ≤ 50: the page shows one planned next track. The next track is chosen from the ready reserve by being
-  most different from the current one, regardless of stake. No head is committed
-  (`exploration_offers_ready_files_without_committing_a_head`; `test_player.cjs` "Immediate choice maximizes
-  difference, independent of the higher bet", "Low contact has prepared options and no committed head").
+  most different from the current one, with the stake weighed in (#593, 2027-01-01: `CHOICE_BET_WEIGHT`, a bet 0.1
+  higher balances a distance 0.2 larger, so across the live spread of bets the stake usually decides; an option
+  without a bet counts as the others' mean, and a song (`vocal_last`) as the lowest of them). With the queue
+  visible outside a skip burst the choice stays by mood alone. Before, the stake was
+  ignored, and since few tracks were kept trust stayed low, so the probing happened among weak options as often as
+  strong ones while the top half by bet was kept two to three times as often. No head is committed
+  (`exploration_offers_ready_files_without_committing_a_head`; `test_player.cjs` "Among close bets the immediate
+  choice maximizes difference", "A much stronger option wins over a far weak one", "Low contact has prepared
+  options and no committed head").
 - Trust > 50: commitments as in 3.1 and retention scoring (`trust_offers_one_pinned_head_and_keeps_previous_commitments`).
 - Acquaintance gives unexplored styles a chance (`acquaintance_gives_unexplored_styles_a_chance`).
 - Exploration scores across the whole library instead of looping the newest playlist, and deduplicates the real
@@ -833,7 +846,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
   between the prepared next tracks and the current one, and `/api/next` sends them to the page. With no committed
   track next, while the queue is hidden or in a skip burst, the page prefers the prepared track farthest from the
-  current one (`test_player.cjs` "Immediate choice maximizes difference";
+  current one among options of close stake (`test_player.cjs` "Among close bets the immediate choice maximizes
+  difference";
   `test_diversity.py::every_function_has_a_caller`).
 - Personal libraries (likes and saves weigh more than playlists and history) guide stakes without creating plays
   (`personal_library_guides_bets_without_creating_plays`; README "Каталог метаданных").

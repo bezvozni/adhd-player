@@ -461,7 +461,15 @@ Read the listed files before you change an area. A rule with a date is the owner
   and the player imports `updater` only for `music.py`'s first lines, which finish or undo a half-done swap as a
   worker starts (`updater/boot.py`, #435), and in the restart helper started with a stage
   (`updates.py restart <pid> --stage <dir>`, `updater/helper.py`, #581: it writes the stage after the old worker exits,
-  checks the new worker's health and rolls back; nothing starts it before the switch).
+  checks the new worker's health and rolls back; nothing starts it before the switch). A page may report with each poll
+  `caps`, `paused` (the listener's own pause, never a stall), `ahead_s`, `left_s` and `pos_s`, and with an event or its
+  goodbye (#596): `page_bus.pauses()` feeds rule U3 (`updates.pause_moment`), a page that reports counts as able to
+  say it is silent (U1), and the poll's answer carries `start_paused` (U19), false until the module swaps in a pause.
+  So a page sends `caps` only where its `playing=1` is reliable (not a guest or preview page), and every poll carries
+  `paused`; a page that says it sounds after its pause began counts as playing. The player's page does so (#599,
+  `reportFields()`), and its goodbye carries the last report. A page left in the listener's pause notes it in
+  `localStorage` and, when it opens again within two minutes, asks with `start=1`, which the worker answers at once;
+  the track starts meanwhile and only `start_paused: true` pauses it, so every other start is as before.
 - **Moments.** `moments/` (#542). The owner wants to skim as fast as they like and recognize each track in a glance
   (2027-01-01): every recording keeps its start and its signature moments (the passages that surely identify it: a
   chorus, a hook, a riff), and the finder of those moments is a module of its own that keeps being improved.
@@ -490,7 +498,10 @@ Read the listed files before you change an area. A rule with a date is the owner
 - **Selection and recommendations.** `player.py` `selection_mode()`, `retention.py` `pick_by_source`, `play_queue.py`,
   [experiments/2026-12-recommendations/README.md](experiments/2026-12-recommendations/README.md), `selection/bench.py`.
   Playback must never break, and right after it recommendations must never break, whoever edits the code later
-  (2026-12-31): a change here comes with a test that fails when the picks regress. New recordings reach the picks only
+  (2026-12-31): a change here comes with a test that fails when the picks regress. The recommendations guard
+  (`tests/queue/test_recs_guard.py`, #439, in the required Python suite) runs the real selection for a synthetic
+  listener with a known taste and fails when the picks follow it less than the pinned floor; never lower a floor to
+  get a change in, and ask the owner if a floor itself seems wrong (as with the playback guard). New recordings reach the picks only
   through the archive (`recommendation_archive.py`); when none arrived for a day while recordings wait, the window's
   Drive row and `worker.log` say so (`stall()`, #430), because a silent three-week stall once made the picks stale.
   The listener skips tracks with vocals (2026-12-31, #447): `pick_by_source` puts a track whose vocals are known from
