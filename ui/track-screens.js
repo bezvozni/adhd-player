@@ -382,7 +382,9 @@ export function mount(host, saved){
   // What a /video frame reports: it plays (show it), how sharp its stream is, or that it cannot play (keep the still
   // picture and drop the frame).
   function heard(event){
-    if(!shown||event?.origin!==videoOrigin()||typeof event.data?.video!=='string') return;
+    if(event?.origin!==videoOrigin()||typeof event.data?.video!=='string') return;
+    if(heardWarm(event)) return;
+    if(!shown) return;
     const screen=Object.values(shown.screens).find(each=>each.frame&&each.frame.contentWindow===event.source);
     if(!screen) return;
     if(event.data.video==='ready'){ screen.sent=null; if(screen.times) screen.times.ready??=now() }   // tell the new player whether to play on the next tick
@@ -428,9 +430,79 @@ export function mount(host, saved){
     screen.frame=null;
     take(screen,prepare(part.id));   // a prepared video's stills are there at once
   }
+  // ---- the next track's video frames, made while the track before it plays (#500) ----
+  // A YouTube player takes ~0.9 s to be ready and ~2 s to play (the owner's window, 2027-01-02), and making two of them
+  // at a change of track fell into the frames of the change (#576). So the next track's frames are made in a holder out
+  // of sight once its media are known, wait paused at its start, and are moved into its screens at the change with
+  // moveBefore, which keeps a frame running (a plain insert would load it again). Without moveBefore nothing is made.
+  const WARM_MAX=2;
+  const warm=new Map();   // 'clip:<id>' -> {frame, made, ready, lines}
+  let holder=null;
+  const canMove=()=>typeof Element!=='undefined'&&typeof Element.prototype?.moveBefore==='function';
+  function warmHolder(){
+    if(holder?.parentNode) return holder;
+    holder=make('div','screen-warm');
+    holder.setAttribute('aria-hidden','true');
+    // Out of sight and out of the layout.
+    Object.assign(holder.style,{position:'fixed',left:'-20000px',top:'0px',overflow:'hidden',pointerEvents:'none'});
+    document.body.appendChild(holder);
+    return holder;
+  }
+  function unwarm(key){ const entry=warm.get(key); if(!entry) return; warm.delete(key); entry.frame.remove() }
+  // Keeps the frames of these videos ({name, id} of the track shown as next) and drops the others.
+  function warmUp(videos){
+    const wanted=new Set(videos.map(({name,id})=>name+':'+id));
+    for(const key of [...warm.keys()]) if(!wanted.has(key)) unwarm(key);
+    if(!canMove()||host.reducedMotion()||document.visibilityState==='hidden'||!shown?.size) return;   // no stage: no screens to move into
+    for(const {name,id} of videos){
+      const key=name+':'+id, url=embedUrl(id,0);
+      if(warm.has(key)||!url||warm.size>=WARM_MAX) continue;
+      const frame=make('iframe','screen-frame');
+      frame.setAttribute('src',url);
+      frame.setAttribute('title',LABEL[name]+': next track');
+      frame.setAttribute('allow','autoplay; encrypted-media');
+      frame.setAttribute('tabindex','-1');
+      // As large as a screen's player is at least (playerWidth): YouTube picks its stream by the player's size, and a
+      // small one would start blurred and climb after the change.
+      const width=Math.ceil(PLAYER_WIDTH/density());
+      Object.assign(frame.style,{position:'absolute',left:'0px',top:'0px',width:width+'px',height:Math.ceil(width/FRAME)+'px'});
+      warm.set(key,{frame,made:now(),ready:null,lines:null});
+      warmHolder().appendChild(frame);
+    }
+  }
+  // What a waiting frame says: it stays paused until its track comes.
+  function heardWarm(event){
+    const entry=event.source?[...warm.values()].find(each=>each.frame.contentWindow===event.source):null;
+    if(!entry) return false;
+    const what=event.data.video;
+    if(what==='ready'){ entry.ready??=now(); command(entry.frame,'pause') }
+    else if(what==='playing') command(entry.frame,'pause');   // YouTube starts it by itself (autoplay)
+    else if(what==='quality'&&Object.hasOwn(LINES,String(event.data.quality))) entry.lines=LINES[event.data.quality];
+    else if(what==='error'){ for(const [key,each] of warm) if(each===entry) unwarm(key) }
+    return true;
+  }
+  // The waiting frame of this screen's video, moved into it; null when there is none.
+  function adopt(screen,before){
+    const key=screen.name+':'+screen.video.id, entry=warm.get(key);
+    if(!entry||!canMove()) return null;
+    warm.delete(key);
+    try{ screen.body.moveBefore(entry.frame,before) }catch{ entry.frame.remove(); return null }
+    entry.frame.setAttribute('title',LABEL[screen.name]+': '+(screen.video.title||'video'));
+    screen.lines=entry.lines;
+    return entry;
+  }
   // The player is made once the screen is big enough to see it, the window is shown, and motion is welcome.
   function placeFrame(screen,rect,from){
     const wanted=!screen.failed&&!host.reducedMotion()&&document.visibilityState!=='hidden'&&rect.w>=120&&rect.h>=50;
+    const before=()=>screen.body.children[screen.poster?1:0]||null;
+    // The track's clip follows the song: a waiting frame is taken only at the song's start.
+    const waited=wanted&&!screen.frame&&(screen.name!=='clip'||host.position()<1)?adopt(screen,before()):null;
+    if(waited){
+      const at=now();
+      screen.frame=waited.frame; screen.sent=null;   // the next tick tells it to play
+      screen.times={frame:(screen.times?.frame??0)+1,made:at,ready:waited.ready===null?null:at,playing:null,logged:false,
+        poorBefore:!!screen.poor};
+    }
     if(wanted&&!screen.frame){
       const url=embedUrl(screen.video.id,screen.name==='clip'?host.position():0);
       if(url){
@@ -441,7 +513,7 @@ export function mount(host, saved){
         frame.setAttribute('tabindex','-1');
         screen.frame=frame; screen.sent=null;
         screen.times={frame:(screen.times?.frame??0)+1,made:now(),ready:null,playing:null,logged:false,poorBefore:!!screen.poor};
-        screen.body.insertBefore(frame,screen.body.children[screen.poster?1:0]||null);
+        screen.body.insertBefore(frame,before());
       }
     }
     fit(screen,from);
@@ -711,13 +783,16 @@ export function mount(host, saved){
     if(host.quiet) return;
     const track=host.cur(), next=host.next(), coming=next&&keyOf(next)!==keyOf(track)&&host.position()>=PREPARE_AFTER_S?media.get(keyOf(next)):null;
     for(const name of ['clip','live']){ const video=videoOf(coming?.[name]); if(video&&!ready.has(video.id)) prepare(video.id) }
+    // Its video frames wait ready too, unless it starts part way in (a skip burst), where its clip would not match.
+    // Before it is known (the first seconds of a track), the frames made for the track now on show wait for its screens.
+    if(coming) warmUp(next.start_fraction>0?[]:['clip','live'].map(name=>({name,id:videoOf(coming[name])?.id})).filter(v=>v.id));
     if(now()-asking<ANSWER_WAIT||now()<missingUntil) return;
     const wanted=track&&due(track)?track:next&&!media.has(keyOf(next))&&due(next)?next:null;
     if(!wanted) return;
     const mine=asking=now();
     try{ await ask(wanted) }finally{ if(asking===mine) asking=-Infinity }
   }
-  function dispose(){ disposed=true; clear() }
+  function dispose(){ disposed=true; clear(); for(const key of [...warm.keys()]) unwarm(key); holder?.remove(); holder=null }
   return {render, refresh, tick:draw, heard, dispose, remounted(){ disposed=false; render() },
     state:()=>({media:Object.fromEntries(media)}),
     focusAt, layout, lineAt, wordAt, embedUrl, present, barsOf, commonBars, coverBox, largest, streamWidth, noteAt:(t,data)=>noteAt(t,{notes:notesOf(data),lines:linesOf(data),

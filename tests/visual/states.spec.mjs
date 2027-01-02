@@ -360,6 +360,36 @@ test.describe('media screens', () => {
     for (const r of standin.otherRecords.filter((r) => r.kind === 'video')) expect(r.end_ms, 'how long it had').toBeGreaterThanOrEqual(0);
   });
 
+  // #500: the next track's video frames are made while the track before it plays, and moved into its screens at the
+  // change: the frame that plays after the skip is the one that waited, not a new one, and it plays at once.
+  test('the next track\'s videos wait ready and play at the change', async ({ player, standin, page }, info) => {
+    test.skip(info.project.name === 'small', 'the small window shows one screen at a track\'s start, its lyrics: no clip to move into');
+    standin.findMedia('amber', MEDIA);
+    const own = (part, tag) => ({ ...part, id: ('basalt' + tag).padEnd(11, '0') });
+    standin.findMedia('basalt', { ...MEDIA, clip: own(MEDIA.clip, 'Clip'), live: own(MEDIA.live, 'Live') });
+    await player.open();
+    await player.untilHeard('amber');
+    await page.evaluate(() => window.__ear.jump(8));
+    const waiting = page.locator('.screen-warm iframe');
+    await expect(waiting, 'the next track\'s clip and live video wait').toHaveCount(2, { timeout: 15_000 });
+    await expect(page.locator('.screen-warm')).not.toBeInViewport();
+    const sizes = await waiting.evaluateAll((frames) => frames.map((frame) => frame.offsetWidth * devicePixelRatio));
+    expect(Math.min(...sizes), 'as large as a screen\'s player, so YouTube picks a sharp stream').toBeGreaterThanOrEqual(1280);
+    await page.evaluate(() => { for (const frame of document.querySelectorAll('.screen-warm iframe')) frame.dataset.waited = frame.src });
+    await page.waitForTimeout(1500);   // YouTube's player is ready meanwhile
+    await standin.press('altx');
+    await player.untilHeard('basalt');
+    const clip = page.locator('.track-screen[data-screen="clip"] iframe');
+    await expect(clip, 'the clip is the frame that waited').toHaveAttribute('data-waited', /video\?v=basaltClip0&start=0/);
+    await expect(page.locator('.track-screen[data-screen="clip"][data-playing]'), 'and it plays within a second').toHaveCount(1, { timeout: 1000 });
+    await expect(waiting).toHaveCount(0);
+    const embed = page.frames().find((frame) => frame.url().includes('/embed/basaltClip0'));
+    const commands = await embed.evaluate(() => commands.map((c) => c.func ?? c));
+    expect(commands.indexOf('pauseVideo'), 'it waited paused').toBeGreaterThanOrEqual(0);
+    expect(commands.lastIndexOf('playVideo'), 'then played').toBeGreaterThan(commands.indexOf('pauseVideo'));
+    expect(commands, 'muted').toContain('mute');
+  });
+
   test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {
     await show({ player, standin, page }, info, 'lyrics', 4);
     await player.check('media-lyrics', { hold: 4 });

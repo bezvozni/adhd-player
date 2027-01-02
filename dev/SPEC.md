@@ -1196,6 +1196,11 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   videos make it draw all the time. A blur is drawn into a picture once instead. At a track change the new track's
   video screens show their stills from its first frame (#504): while a track plays, once it has played 4 s, the page
   loads and reads the next track's video stills and cover, so nothing of them is fetched or read during the change.
+  Its music video and live video wait too (#500): their YouTube players are made then, out of sight, paused at their
+  start, and at the change they are moved into the new screens with `moveBefore`, which keeps them loaded, so no
+  player starts during the change and the clip plays at once (the owner's window took ~0.9 s to ready a player and
+  ~2 s to play it). None wait for a track that starts part way in, in a browser without `moveBefore`, a hidden window
+  or under reduced motion; a clip is taken only at its song's start.
   At a skip in the timeline the card slides from its old height to the new track's over 0.3 s instead of jumping
   (#520, the owner 2027-01-01: «всё должно плавно работать»): transform only, clipped at the chart's baseline when it
   comes from below; none under reduced motion or in the docked playlist.
