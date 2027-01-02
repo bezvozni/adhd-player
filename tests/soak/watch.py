@@ -183,13 +183,14 @@ class Watcher:
             if action["do"] == "open":
                 print("New issue:", action["title"], flush=True)
             elif action["do"] == "comment":
-                print(f"Seen again, comment on #{action['number']}: {action['key']}", flush=True)
+                print(f"Seen again, comment on #{action['number']}: {', '.join(action['keys'])}", flush=True)
             else:
                 continue
             if args.file_issues:
                 try:
                     print("  ", issues.file(action, Path(args.bot), args.bot_python, self.state_dir), flush=True)
-                    state["told_at"][action["key"]] = now
+                    for key in action["keys"]:
+                        state["told_at"][key] = now
                 except Exception as error:
                     print(f"   not filed: {error}", flush=True)
         (self.state_dir / "state.json").write_text(json.dumps(state, indent=1), encoding="utf-8")

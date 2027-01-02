@@ -14,6 +14,7 @@ import json
 import subprocess
 import urllib.request
 
+from tests.soak import rules
 from tests.soak.events import clock
 
 REPO = "bezvozni/adhd-player"
@@ -63,13 +64,15 @@ def _when(text):
         return None
 
 
-def plan(findings, issues, told_at, now, commit="", mode="listen", limit=NEW_ISSUES_PER_RUN):
-    """What to do with each finding. `issues`: the bot's issues as the REST API gives them, each with `comments_list`
-    for an open one; `told_at`: {key: time the finding was last told, from the watcher's state}.
+def plan(findings, issues, told_at, now, commit="", mode="listen", limit=NEW_ISSUES_PER_RUN, known=None):
+    """What to do with each finding. `issues`: the bot's issues and the ones `known` names, as the REST API gives
+    them, each with `comments_list` for an open one; `told_at`: {key: time the finding was last told, from the
+    watcher's state}; `known`: {key: number of a person's issue that covers it} (rules.KNOWN).
     Actions: open (a new issue), comment (on its open issue), quiet, wait (beyond the limit)."""
-    actions, opened = [], 0
+    actions, opened, known = [], 0, rules.KNOWN if known is None else known
     for finding in findings:
-        marked = [i for i in issues if mark(finding["key"]) in (i.get("body") or "")]
+        marked = [i for i in issues if mark(finding["key"]) in (i.get("body") or "")
+                  or i.get("number") == known.get(finding["key"])]
         issue = next((i for i in marked if i.get("state") == "open"), None)
         closed = sorted((i for i in marked if i.get("state") != "open"), key=lambda i: i.get("closed_at") or "",
                         reverse=True)
@@ -80,7 +83,7 @@ def plan(findings, issues, told_at, now, commit="", mode="listen", limit=NEW_ISS
                 actions.append({"do": "quiet", "key": finding["key"], "number": issue["number"]})
             else:
                 actions.append({"do": "comment", "key": finding["key"], "number": issue["number"],
-                                "body": "Seen again.\n\n" + told(finding, commit, mode)})
+                                "body": "Seen again.\n\n" + f"**{finding['title']}** (`{finding['key']}`)\n\n" + told(finding, commit, mode)})
         elif closed and (closed[0].get("state_reason") or "") in QUIET_REASONS:
             actions.append({"do": "quiet", "key": finding["key"], "number": closed[0]["number"]})
         elif closed and finding["last"] <= (_when(closed[0].get("closed_at")) or 0):
@@ -91,7 +94,15 @@ def plan(findings, issues, told_at, now, commit="", mode="listen", limit=NEW_ISS
                             "body": body(finding, commit, mode, closed[0]["number"] if closed else None)})
         else:
             actions.append({"do": "wait", "key": finding["key"]})
-    return actions
+    merged = []
+    for action in actions:   # one comment a pass on an issue that several findings point at
+        same = next((m for m in merged if action["do"] == m["do"] == "comment" and m["number"] == action["number"]), None)
+        if same:
+            same["keys"].append(action["key"])
+            same["body"] += "\n" + action["body"].split("\n\n", 1)[1]
+        else:
+            merged.append(dict(action, keys=[action["key"]]))
+    return merged
 
 
 def _get(path):
@@ -101,12 +112,14 @@ def _get(path):
         return json.load(answer)
 
 
-def read_issues(bot_login):
-    """The bot's soak-finding issues, open and closed, with the comments of the open ones (public, no token)."""
-    found = []
+def read_issues(bot_login, known=None):
+    """The bot's soak-finding issues and the issues `known` names, open and closed, with the comments of the open
+    ones (public, no token)."""
+    found = [_get(f"issues/{number}") for number in sorted(set((rules.KNOWN if known is None else known).values()))]
     for page in range(1, 6):
         batch = _get(f"issues?state=all&creator={urllib.request.quote(bot_login)}&per_page=100&page={page}")
-        found += [i for i in batch if "pull_request" not in i and f"<!-- {LABEL}: " in (i.get("body") or "")]
+        found += [i for i in batch if "pull_request" not in i and f"<!-- {LABEL}: " in (i.get("body") or "")
+                  and i["number"] not in {f["number"] for f in found}]
         if len(batch) < 100:
             break
     for issue in found:
@@ -117,7 +130,7 @@ def read_issues(bot_login):
 
 def file(action, bot, python, scratch):
     """Carry out an open or comment action through the workspace bot; returns what the bot printed."""
-    path = scratch / f"soak-{action['key']}.md"
+    path = scratch / f"soak-{'-'.join(action['keys'])[:80]}.md"
     if action["do"] == "open":
         path.write_text(action["title"] + "\n\n" + action["body"], encoding="utf-8")
         args = ["issue", REPO, "--file", str(path)]

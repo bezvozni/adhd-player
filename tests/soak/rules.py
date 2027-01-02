@@ -168,6 +168,17 @@ PRIORITY = ("stall", "no-start", "heard-silence", "skip-silence", "louder", "slo
             "database", "keys-refused", "late-video", "failed-video")
 
 
+# Findings that an open issue written by a person already covers: the watcher tells its numbers there instead of
+# opening a second issue. Drop an entry when its issue closes for good.
+KNOWN = {
+    "slow-next": 370,         # The worker answers quickly while it picks the next track
+    "slow-event": 370,
+    "keys-slow": 370,
+    "late-worker-key": 370,
+    "skip-frames": 576,       # Smooth the change-of-track animation in the listener's window
+}
+
+
 def _rank(finding):
     key = finding["key"]
     return (PRIORITY.index(key) if key in PRIORITY else len(PRIORITY), key)

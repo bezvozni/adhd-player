@@ -172,7 +172,7 @@ def iso(hms):
 
 class Plan(unittest.TestCase):
     def test_a_new_finding_opens_an_issue_with_its_mark(self):
-        actions = issues.plan([finding()], [], {}, t_of("13:00:00"), commit="99572fdb15a4")
+        actions = issues.plan([finding()], [], {}, t_of("13:00:00"), commit="99572fdb15a4", known={})
         self.assertEqual(actions[0]["do"], "open")
         self.assertIn(issues.mark("skip-silence"), actions[0]["body"])
         self.assertIn("99572fdb15a4", actions[0]["body"])
@@ -199,6 +199,22 @@ class Plan(unittest.TestCase):
         before = dict(fixed, closed_at=iso("12:45:00"))
         self.assertEqual(issues.plan([finding()], [before], {}, t_of("13:00:00"))[0]["do"], "quiet",
                          "what happened before the fix closed its issue is no new finding")
+
+    def test_a_finding_that_a_persons_issue_covers_is_told_there(self):
+        theirs = {"number": 370, "state": "open", "body": "written by a person", "created_at": iso("10:00:00")}
+        late = finding("slow-next")
+        late["last"] = t_of("12:00:00") + 86400 * 2
+        action = issues.plan([late], [theirs], {}, late["last"], known={"slow-next": 370})[0]
+        self.assertEqual((action["do"], action["number"]), ("comment", 370))
+        self.assertEqual(issues.plan([finding("slow-next")], [], {}, t_of("13:00:00"), known={})[0]["do"], "open")
+        other = dict(late, key="keys-slow", title="Keys slow")
+        both = issues.plan([late, other], [theirs], {}, late["last"], known={"slow-next": 370, "keys-slow": 370})
+        self.assertEqual(len(both), 1, "one comment a pass on one issue")
+        self.assertEqual(both[0]["keys"], ["slow-next", "keys-slow"])
+        self.assertIn("`keys-slow`", both[0]["body"])
+
+    def test_every_known_finding_is_a_rule(self):
+        self.assertLessEqual(set(rules.KNOWN), set(rules.RULES))
 
     def test_at_most_a_few_new_issues_a_pass(self):
         many = [finding(f"rule-{i}") for i in range(issues.NEW_ISSUES_PER_RUN + 2)]
