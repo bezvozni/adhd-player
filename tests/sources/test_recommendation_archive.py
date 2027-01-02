@@ -28,6 +28,15 @@ def setUpModule():
     quiet = patch.object(archive.audio_features, 'submit')
     quiet.start()
     unittest.addModuleCleanup(quiet.stop)
+    # The direct path's pacing (#624) is audio_download's and has its own tests; here downloads start at once.
+    fast = patch.object(archive.audio_download, 'GATE', archive.audio_download.DirectGate(at_once=1000, gap=0))
+    fast.start()
+    unittest.addModuleCleanup(fast.stop)
+
+
+def routed(directory=None):
+    """Settings that send downloads through the route service, as before #624."""
+    return patch.object(archive, 'settings', return_value={'download_paths': ['route']})
 
 
 class RecommendationArchiveTests(unittest.TestCase):
@@ -171,7 +180,7 @@ class RecommendationArchiveTests(unittest.TestCase):
             raise archive.route_gateway.RouteAcquisitionUnknown(kwargs['request_id'])
             yield
         hub = Mock(new_request_id=lambda: '1' * 13 + '-' + 'b' * 32, session=session)
-        with patch.object(archive, 'client', return_value=hub), \
+        with routed(), patch.object(archive, 'client', return_value=hub), \
              patch.object(archive, '_resolve_download', return_value=('https://www.youtube.com/watch?v=x', ())):
             self.assertIsNone(archive.archive_one(self.con))
         self.assertEqual(archive._last_failure[1], 'RouteAcquisitionUnknown')
@@ -193,7 +202,7 @@ class RecommendationArchiveTests(unittest.TestCase):
         hub = Mock(session=session)
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, 'cache/audio').mkdir(parents=True)
-            with patch.object(archive.music, 'HERE', directory), \
+            with patch.object(archive.music, 'HERE', directory), routed(), \
                  patch.object(archive, 'client', return_value=hub), \
                  patch.object(archive.local_audio, 'download_bytes') as download:
                 self.assertIsNone(archive.archive_one(self.con))
@@ -249,7 +258,7 @@ class RecommendationArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'cache') as directory:
             Path(directory, 'cache/audio').mkdir(parents=True)
             with patch.object(archive.music, 'HERE', directory), patch.object(archive, 'client', return_value=hub), \
-                 patch.object(archive.local_audio, 'download_bytes', side_effect=download_bytes), \
+                 routed(), patch.object(archive.local_audio, 'download_bytes', side_effect=download_bytes), \
                  patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], None, 100.0)), \
                  patch.object(archive.intro, 'cache'), \
                  patch.object(archive.drive_audio, 'archive_bytes', return_value=dict(size=len(data), sha256=facts['sha256'])), \
@@ -545,12 +554,88 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertEqual(archive._classify_download_error(RuntimeError('Tunnel connection failed: 502 Proxy Error')), 'proxy')
         self.assertEqual(archive._classify_download_error(RuntimeError('ERROR: [youtube] x: Video unavailable')), 'video_unavailable')
 
-    def test_missing_route_provider_never_falls_back_to_direct_audio(self):
-        with patch.object(archive, 'client', side_effect=OSError('missing route')), \
-             patch.object(archive.local_audio, 'download_bytes') as download:
-            with self.assertRaises(OSError):
-                archive.archive_one(self.con)
-            download.assert_not_called()
+    def _archive_direct(self, settings, download):
+        """archive_one on one queued YouTube row with these settings; returns (result, route client mock)."""
+        self.con.execute("insert or ignore into recommendation_audio(videoId,updated) values('AbCdEf123_-',0)")
+        self.con.commit()
+        hub = Mock(new_request_id=lambda: '1' * 13 + '-' + 'c' * 32)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'cache') as directory:
+            Path(directory, 'cache/audio').mkdir(parents=True)
+            with patch.object(archive.music, 'HERE', directory), \
+                 patch.object(archive, 'settings', return_value=settings), \
+                 patch.object(archive, 'client', return_value=hub) as client, \
+                 patch.object(archive.local_audio, 'download_bytes', side_effect=download), \
+                 patch.object(archive.intro, 'analyze_bytes_with_duration', return_value=(None, [], None, 100.0)), \
+                 patch.object(archive.intro, 'cache'), \
+                 patch.object(archive.drive_audio, 'archive_bytes',
+                              side_effect=lambda con, vid, data, *a, **k: dict(size=len(data), sha256='a' * 64)):
+                return archive.archive_one(self.con), client
+
+    @staticmethod
+    def _audio(url, **kwargs):
+        data = b'direct audio'
+        return data, '.webm', dict(duration=100, sha256=hashlib.sha256(data).hexdigest(), duration_verified=True)
+
+    def test_the_archive_downloads_directly_and_never_asks_the_route_service_by_default(self):
+        # Issue #624: the owner asked (2027-01-02) to download without the route service, whose silence had kept
+        # the archive empty for 25 days. With no `download_paths` the route client is never even made.
+        def download(url, **kwargs):
+            self.assertNotIn('proxy', kwargs, "the direct path uses this PC's own connection")
+            return self._audio(url)
+        result, client = self._archive_direct({'route_api_url': 'http://127.0.0.1:18889'}, download)
+        self.assertEqual(result['videoId'], 'AbCdEf123_-')
+        client.assert_not_called()
+        self.assertEqual(self.con.execute('select state,request_id from recommendation_audio').fetchone(),
+                         ('archived', None))
+
+    def test_a_silent_route_service_falls_through_to_the_direct_path(self):
+        calls = []
+        def download(url, **kwargs):
+            calls.append(kwargs.get('proxy'))
+            return self._audio(url)
+        with patch.object(archive.audio_download, '_via_route',
+                          side_effect=archive.route_gateway.RouteAcquisitionUnknown('1' * 13 + '-' + 'c' * 32)) as route:
+            result, client = self._archive_direct({'download_paths': ['route', 'direct']}, download)
+        route.assert_called_once()
+        self.assertEqual(result['videoId'], 'AbCdEf123_-')
+        self.assertEqual(calls, [None], 'one direct download after the route gave no lease')
+        self.assertEqual(self.con.execute('select state,request_id from recommendation_audio').fetchone(),
+                         ('archived', None))
+
+    def test_a_row_left_uncertain_by_the_route_service_is_downloaded_directly(self):
+        # About 2,600 rows waited in `route_unknown` with a lease request ID; the direct path takes them as usual.
+        self.con.execute("insert into recommendation_audio(videoId,state,request_id,updated) "
+                         "values('AbCdEf123_-','route_unknown',?,0)", ('1' * 13 + '-' + 'd' * 32,))
+        result, client = self._archive_direct({}, self._audio)
+        self.assertEqual(result['videoId'], 'AbCdEf123_-')
+        self.assertEqual(self.con.execute('select state,request_id from recommendation_audio').fetchone(),
+                         ('archived', None))
+
+    def test_a_direct_failure_is_a_plain_retry_without_a_request_id(self):
+        def download(url, **kwargs):
+            raise RuntimeError('ERROR: [youtube] AbCdEf123_-: Video unavailable')
+        result, client = self._archive_direct({}, download)
+        self.assertIsNone(result)
+        state, request_id, error, due = self.con.execute(
+            'select state,request_id,error,next_attempt from recommendation_audio').fetchone()
+        self.assertEqual((state, request_id, error), ('retry', None, 'RuntimeError'))
+        self.assertGreater(due, time.time() + archive.VIDEO_UNAVAILABLE_RETRY_SECONDS - 60)
+
+    def test_no_row_is_taken_while_direct_downloads_pause_after_a_bot_check(self):
+        gate = archive.audio_download.DirectGate(at_once=4, gap=0, pause=600)
+        def download(url, **kwargs):
+            raise RuntimeError("ERROR: [youtube] AbCdEf123_-: Sign in to confirm you're not a bot")
+        with patch.object(archive.audio_download, 'GATE', gate), patch.object(archive.audio_download.music, 'log'):
+            self._archive_direct({}, download)
+            self.assertGreater(gate.paused(), 500)
+            self.con.execute('update recommendation_audio set next_attempt=0')
+            self.con.commit()
+            with patch.object(gate, 'acquire', return_value=False), \
+                 patch.object(archive, 'settings', return_value={}), \
+                 patch.object(archive.local_audio, 'download_bytes') as again:
+                self.assertIsNone(archive.archive_one(self.con))
+                again.assert_not_called()
+        self.assertEqual(self.con.execute('select state from recommendation_audio').fetchone(), ('retry',))
 
     def test_artist_and_album_crawl_does_not_fan_out_recursively_into_more_albums_or_artists(self):
         self.con.execute('update recommendation_frontier set next_fetch=9999999999')
@@ -634,7 +719,7 @@ class RecommendationArchiveTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(dir=ROOT / 'cache') as directory:
             Path(directory, 'cache/audio').mkdir(parents=True)
-            with patch.object(archive.music, 'HERE', directory), \
+            with patch.object(archive.music, 'HERE', directory), routed(), \
                  patch.object(archive, 'client', return_value=hub), \
                  patch.object(archive.local_audio, 'audio_sources', side_effect=fake_sources), \
                  patch.object(archive.local_audio, 'download_bytes', side_effect=fake_download), \

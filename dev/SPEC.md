@@ -897,14 +897,18 @@ database starts with two tracks (README "Постоянная очередь"; `
   skips without a request.
 - Public YouTube Music charts, moods and releases work anonymously (`test_public_youtube.py`).
 
-### 7.3 Recommendation archive (recommendation_archive.py, route_gateway.py)
+### 7.3 Recommendation archive (recommendation_archive.py, audio_download.py, route_gateway.py)
 
 - Metadata thread: YouTube Music Home every 15 min, mixes and explore every 6 h, charts 12 h, moods 24 h. Fresh
   Home is archived before older album backfill. Parent links of playlists, albums and artists are kept
   (`test_recommendation_archive.py`; `dev/recommendation-archive.md`).
-- Audio thread: downloads go through the local Request Gateway route API (default `127.0.0.1:18889`) with a pinned
-  lease and no account cookies. A missing route never falls back to direct traffic. An uncertain lease keeps its
-  request id across restarts (`test_route_gateway.py`).
+- Audio thread: downloads come through `audio_download.py`, directly over the PC's own connection with no account
+  cookies (the owner, 2027-01-02, #624): at most 2 at a time, 10 s between starts, and after a bot check or a rate
+  limit no direct download starts for 30 min, doubling to 6 h (`tests/audio/test_audio_download.py`,
+  `the_archive_downloads_directly_and_never_asks_the_route_service_by_default`). The local Request Gateway route API
+  (default `127.0.0.1:18889`, pinned lease) is used only when `download_paths` names `route`, and a route that gives
+  no lease falls through to the direct path. An uncertain lease keeps its request id across restarts
+  (`test_route_gateway.py`).
 - 4–48 concurrent archive workers (default 24), scaled by free RAM and upload rate, with a 256 MB in-flight byte
   budget (`adaptive_controller_scales_up_down_and_enforces_ram_byte_budget`).
 - An unavailable video does not starve other candidates and is retried after an hour.

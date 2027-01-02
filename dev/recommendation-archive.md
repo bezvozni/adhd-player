@@ -25,6 +25,18 @@ Selection retains its existing independent filters and taste/mood logic. Album
 years come from release evidence. Uploader names are not promoted to artist credits.
 Unknowns retain technical names until useful credits become available.
 
+**Since 2027-01-02 (#624) audio comes directly.** `audio_download.py` is the one place
+the archive gets audio from. Its default path is `yt-dlp` over the PC's own connection,
+with no account cookies, because the route service described below gave no lease from
+2026-12-08 on and the archive stayed without a new recording for 25 days (#427). The
+direct path runs at most `DIRECT_AT_ONCE` downloads at a time with `DIRECT_GAP_S`
+between starts; after YouTube asks to confirm "not a bot" or reports a rate limit, no
+direct download starts for `BOT_PAUSE_S` (doubling to `BOT_PAUSE_MAX_S`, back after a
+success), and no queued row is taken meanwhile. The route service is used only when
+`download_paths` in `state/recommendations/settings.json` names it, for example
+`["route", "direct"]`; a route that gives no lease then falls through to the direct
+path. The rest of this section describes the route path and its history.
+
 For audio, Music's `route_gateway.RouteClient` uses Request Gateway's documented
 standalone route HTTP API (D-131). The default is `http://127.0.0.1:18889`;
 ignored `state/recommendations/settings.json` may set `route_api_url`. No provider
@@ -35,8 +47,8 @@ No code or configuration of the shared provider was changed.
 
 Each download owns a pinned lease for YouTube/media domains. `yt-dlp` receives
 its proxy through an in-memory option. No account cookies, proxy credentials or
-CAPTCHA solver are passed into storage, logs or source control. A missing route
-does not permit direct fallback. The session context releases its own lease.
+CAPTCHA solver are passed into storage, logs or source control. Until #624 a missing
+route did not permit direct fallback. The session context releases its own lease.
 Unknown acquisition outcomes preserve request_id for recovery instead of blindly
 creating a replacement request. An existing unresolved ID also survives a worker
 restart followed by gateway downtime. A lost release reply preserves ownership.

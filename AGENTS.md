@@ -488,8 +488,12 @@ Read the listed files before you change an area. A rule with a date is the owner
   [dev/drive-connection.md](dev/drive-connection.md), ADR-0003. A Drive failure makes a track unavailable and never
   plays a substitute (H2). `drive_audio` refuses a file whose parent is not the configured folder. The audio archive
   keeps downloading while the page is open; only metadata collection (`collect_loop`) yields to listening
-  (2026-12-02). Audio comes only through a separate local route service that `route_gateway.py` calls over HTTP:
-  never restart or reconfigure that service or import its code. Never publish or reconfigure the player's Google
+  (2026-12-02). The archive gets audio only through `audio_download.py` (#624): directly over the PC's own
+  connection with yt-dlp and no account cookies, paced so YouTube does not block the address (a few at a time, a gap
+  between starts, a long pause for every direct download after a bot check). The owner chose this on 2027-01-02,
+  after the separate local route service gave no lease for 25 days (#427); that service is used only when
+  `download_paths` in `state/recommendations/settings.json` names `route`, and its silence falls through to the
+  direct path. Never restart or reconfigure that service or import its code. Never publish or reconfigure the player's Google
   OAuth app; that is the owner's call (#270). [dev/drive-pilot.md](dev/drive-pilot.md) and
   [dev/recommendation-preparation.md](dev/recommendation-preparation.md) are dated history.
 - **Data.** `data_scopes.py`, dev/SPEC.md section 14. Every new table needs a scope, or
