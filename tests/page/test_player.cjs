@@ -1590,6 +1590,17 @@ async function testHandoverAfterSkipSlide(){
   again.run('altx(); fit()');
   again.tick(100);
   assert.equal(again.run('altxTransition!==null'),true,'A newer transition outlives the older slide\'s timer');
+  // A skip while the window is hidden: no frame is drawn, so the slide never starts and render() never ends the
+  // transition. Once the next track is on show, the handover ends it itself.
+  const hidden=gestureHarness(); await hidden.start();
+  hidden.run('altx()'); hidden.tick(10000); await settle();
+  assert.equal(hidden.run('cur.videoId+" "+(altxGesture===null)+" "+!!handoff'),'b true false');
+  assert.equal(hidden.run('altxTransition?.outgoing?.videoId'),'a','No frame: the transition is still set');
+  assert.notEqual(hidden.run('LIVE.handover()'),null,'The next track is on show: the page takes a new version in place');
+  // While the skip's gesture is pending, the swap still waits.
+  const pending=gestureHarness(); await pending.start();
+  pending.run('altx()');
+  assert.equal(pending.run('altxGesture!==null&&LIVE.handover()===null'),true,'A pending skip still holds the swap');
 }
 async function testSkipBurstReadyReserve(){
   const player=gestureHarness(); await player.run('play()'); await settle();
