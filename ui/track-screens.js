@@ -443,9 +443,8 @@ export function mount(host, saved){
     if(holder?.parentNode) return holder;
     holder=make('div','screen-warm');
     holder.setAttribute('aria-hidden','true');
-    // Out of sight and out of the layout: a player of PLAYER_WIDTH, so YouTube picks the stream it will show.
-    Object.assign(holder.style,{position:'fixed',left:'-20000px',top:'0px',width:PLAYER_WIDTH+'px',height:Math.ceil(PLAYER_WIDTH/FRAME)+'px',
-      overflow:'hidden',pointerEvents:'none'});
+    // Out of sight and out of the layout.
+    Object.assign(holder.style,{position:'fixed',left:'-20000px',top:'0px',overflow:'hidden',pointerEvents:'none'});
     document.body.appendChild(holder);
     return holder;
   }
@@ -454,7 +453,7 @@ export function mount(host, saved){
   function warmUp(videos){
     const wanted=new Set(videos.map(({name,id})=>name+':'+id));
     for(const key of [...warm.keys()]) if(!wanted.has(key)) unwarm(key);
-    if(!canMove()||host.reducedMotion()||document.visibilityState==='hidden') return;
+    if(!canMove()||host.reducedMotion()||document.visibilityState==='hidden'||!shown?.size) return;   // no stage: no screens to move into
     for(const {name,id} of videos){
       const key=name+':'+id, url=embedUrl(id,0);
       if(warm.has(key)||!url||warm.size>=WARM_MAX) continue;
@@ -463,6 +462,10 @@ export function mount(host, saved){
       frame.setAttribute('title',LABEL[name]+': next track');
       frame.setAttribute('allow','autoplay; encrypted-media');
       frame.setAttribute('tabindex','-1');
+      // As large as a screen's player is at least (playerWidth): YouTube picks its stream by the player's size, and a
+      // small one would start blurred and climb after the change.
+      const width=Math.ceil(PLAYER_WIDTH/density());
+      Object.assign(frame.style,{position:'absolute',left:'0px',top:'0px',width:width+'px',height:Math.ceil(width/FRAME)+'px'});
       warm.set(key,{frame,made:now(),ready:null,lines:null});
       warmHolder().appendChild(frame);
     }

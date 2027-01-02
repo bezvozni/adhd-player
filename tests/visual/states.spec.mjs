@@ -373,6 +373,8 @@ test.describe('media screens', () => {
     const waiting = page.locator('.screen-warm iframe');
     await expect(waiting, 'the next track\'s clip and live video wait').toHaveCount(2, { timeout: 15_000 });
     await expect(page.locator('.screen-warm')).not.toBeInViewport();
+    const sizes = await waiting.evaluateAll((frames) => frames.map((frame) => frame.offsetWidth * devicePixelRatio));
+    expect(Math.min(...sizes), 'as large as a screen\'s player, so YouTube picks a sharp stream').toBeGreaterThanOrEqual(1280);
     await page.evaluate(() => { for (const frame of document.querySelectorAll('.screen-warm iframe')) frame.dataset.waited = frame.src });
     await page.waitForTimeout(1500);   // YouTube's player is ready meanwhile
     await standin.press('altx');
@@ -382,7 +384,10 @@ test.describe('media screens', () => {
     await expect(page.locator('.track-screen[data-screen="clip"][data-playing]'), 'and it plays within a second').toHaveCount(1, { timeout: 1000 });
     await expect(waiting).toHaveCount(0);
     const embed = page.frames().find((frame) => frame.url().includes('/embed/basaltClip0'));
-    expect(await embed.evaluate(() => commands), 'it waited paused, then played muted').toEqual(expect.arrayContaining(['pauseVideo', 'playVideo', 'mute']));
+    const commands = await embed.evaluate(() => commands.map((c) => c.func ?? c));
+    expect(commands.indexOf('pauseVideo'), 'it waited paused').toBeGreaterThanOrEqual(0);
+    expect(commands.lastIndexOf('playVideo'), 'then played').toBeGreaterThan(commands.indexOf('pauseVideo'));
+    expect(commands, 'muted').toContain('mute');
   });
 
   test('the lyrics are large while a line is sung', async ({ player, standin, page }, info) => {

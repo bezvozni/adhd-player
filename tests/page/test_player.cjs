@@ -3255,6 +3255,8 @@ async function testNextTrackVideosWaitReady(){
     at.t=5; at.now=5000; await block.refresh();
     assert.deepEqual(waiting().map(f=>f.getAttribute('src')),['http://localhost/video?v=clipbbbbbb1&start=0','http://localhost/video?v=livebbbbbb1&start=0'],
       'The next track\'s clip and live video wait, from their start');
+    assert.deepEqual(waiting().map(f=>[f.style.width,f.style.height]),[['1280px','960px'],['1280px','960px']],
+      'Each as large as a screen\'s player, so YouTube picks a sharp stream');
     for(const frame of waiting()) frame.contentWindow={said:[],postMessage(message){ this.said.push(message.video) }};
     const [clip,live]=waiting();
     block.heard({origin:'http://localhost',source:clip.contentWindow,data:{video:'ready'}});
@@ -3279,6 +3281,9 @@ async function testNextTrackVideosWaitReady(){
     // Once the next track is known, the frames of another one go, and a track that starts part way in gets none.
     at.t=5; at.now=11000; await block.refresh(); await block.refresh();
     assert.deepEqual(waiting().map(f=>f.getAttribute('src')),['http://localhost/video?v=clipcccccc1&start=0']);
+    const [third]=waiting(); third.contentWindow={said:[],postMessage(){}};
+    block.heard({origin:'http://localhost',source:third.contentWindow,data:{video:'error'}});
+    assert.equal(waiting().length,0,'One YouTube cannot play goes');
     at.next={...at.next,start_fraction:.4}; await block.refresh();
     assert.equal(waiting().length,0,'A track that starts part way in: its clip would not match, nothing waits');
     // Without moveBefore a frame could not be moved without loading again: nothing is made ahead.
