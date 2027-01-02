@@ -129,6 +129,8 @@ class DirectGate:
 
     def note_ok(self):
         with self._cond:
+            if self._paused_until > self.clock():
+                return       # a download that began before the pause proves nothing about the address now
             self._next_pause = self.pause
 
 
@@ -307,7 +309,7 @@ def turn(cfg, stop=None, gate=None):
     chosen = paths(cfg)
     if chosen[0] != 'direct':
         return Turn(chosen, gate, False, stop)      # the route goes first; a direct turn is waited for if needed
-    held = gate.acquire(stop)
+    held = gate.acquire(stop, wait_paused=0 if 'route' in chosen else 30.0)   # a pause hands over to the route
     if not held and 'route' not in chosen:
         return None
     return Turn(chosen, gate, held, stop)

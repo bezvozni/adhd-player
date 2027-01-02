@@ -96,6 +96,9 @@ class DirectGateTests(unittest.TestCase):
             self.assertEqual(g.note_bot(), 4 * 3600.0)
             t[0] += 4 * 3600.0
             self.assertEqual(g.note_bot(), 4 * 3600.0, 'never longer than the longest pause')
+            g.note_ok()
+            t[0] += 4 * 3600.0
+            self.assertEqual(g.note_bot(), 4 * 3600.0, 'a success of a download begun before the pause counts not')
             t[0] += 4 * 3600.0
             g.note_ok()
             self.assertEqual(g.note_bot(), 1800.0, 'a success brings the short pause back')
@@ -140,6 +143,27 @@ class TurnTests(unittest.TestCase):
         self.assertIsNone(audio_download.turn({}, gate=g))
         for named in (['route', 'direct'], ['direct', 'route']):
             self.assertIsNotNone(audio_download.turn({'download_paths': named}, gate=g))
+        self.assertEqual(g._active, 0)
+
+    def test_a_direct_first_turn_hands_over_to_the_route_at_once_during_a_pause(self):
+        g, t = gate(pause=600.0)
+        with patch.object(audio_download.music, 'log'):
+            g.note_bot()
+        g._cond.wait = lambda timeout: self.fail('with a route named, a pause must not hold the attempt')
+        turn = audio_download.turn({'download_paths': ['direct', 'route']}, gate=g)
+        self.assertIsNotNone(turn)
+        self.assertEqual(g._active, 0)
+
+    def test_a_silent_route_falls_through_to_a_direct_slot_that_is_freed(self):
+        g, t = gate(at_once=1, gap=0.0)
+        rid = '1' * 13 + '-' + 'a' * 32
+        with patch.object(audio_download, '_via_route', side_effect=route_gateway.RouteUnavailable('x')), \
+             patch.object(audio_download.local_audio, 'download_bytes', return_value=(b'x', '.webm', {})):
+            turn = audio_download.turn({'download_paths': ['route', 'direct']}, gate=g)
+            self.assertEqual(g._active, 0, 'no direct slot before the route has failed')
+            turn.fetch('u', (), max_bytes=1, hub=object(), request_id=rid)
+        self.assertEqual((turn.path, g._active), ('direct', 0))
+        turn.close()
         self.assertEqual(g._active, 0)
 
     def test_the_route_never_queues_behind_the_direct_pacing(self):
