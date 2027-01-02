@@ -1326,8 +1326,8 @@ async function testVolumeOwnerRestartReports(){
   await page.state(ownerState({token:'bbbb0002-1'}));
   assert.equal(page.w.reports.length,same+1,'a new owner: a report at once');
 }
-// The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
-// to do with a system ffmpeg that does not fit; the answer goes to the worker.
+// The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and says
+// when a system ffmpeg does not fit; the choice is made in the tray (#563), never by a click in the window.
 async function testFfmpegRow(){
   const player=gestureHarness();
   const row=()=>player.dom.get('ffmpeg-row');
@@ -1340,31 +1340,39 @@ async function testFfmpegRow(){
   assert.equal(row().textContent,'ffmpeg · качаю копию в папку плеера… 45%');
   player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
   assert.equal(row().dataset.state,'question');
-  assert.equal(row().children[0].textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+).');
-  assert.deepEqual(row().children.slice(1).map(b=>b.textContent),['обновить системный','копия в папку плеера','оставить']);
-  const asked=row().children[2];
-  player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
-  assert.equal(row().children[2],asked,'The same question is not redrawn under the pointer');
-  player.run('calls=[]');
-  asked.onclick();
-  assert.deepEqual(JSON.parse(player.run('JSON.stringify(calls)')),[{url:'/api/ffmpeg',body:{action:'folder'}}]);
+  assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Выбери в трее: ffmpeg.');
+  assert.equal(row().title,'C:/tools/ffmpeg.exe');
   player.run("renderFfmpeg({state:'question',source:'system',version:'6.0',reason:'no_ffprobe',needs:'5.0',error:'system_install_failed'})");
-  assert.equal(row().children[0].textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить.');
+  assert.equal(row().textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить. Выбери в трее: ffmpeg.');
   player.run("renderFfmpeg({state:'missing',needs:'5.0',error:'download_failed'})");
-  assert.equal(row().children[0].textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать.');
-  assert.deepEqual(row().children.slice(1).map(b=>b.textContent),['поставить в систему','копия в папку плеера']);
-  player.run('calls=[]');
-  row().children[1].onclick();
-  assert.equal(player.run('calls[0].body.action'),'system');
+  assert.equal(row().textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать. Выбери в трее: ffmpeg.');
   player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',installable:false})");
-  assert.deepEqual(row().children.map(b=>b.textContent),
-    ['ffmpeg 4.2.7 устарел (нужен 5.0+). Поставь новый своим пакетным менеджером.','оставить'],'Off Windows nothing is installed for them');
+  assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Поставь новый своим пакетным менеджером.','Off Windows nothing is installed for them');
   player.run("renderFfmpeg({state:'ok',source:'folder',version:'9.1',needs:'5.0'})");
   assert.equal(row().hidden,true);
   assert.equal(row().textContent,'');
   // It arrives with the other status rows.
   await player.run("api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:1,ffmpeg:{state:'installing',installing:'system'}}); refreshJevUsage()");
   assert.equal(row().hidden,false);
+}
+// Issue #563 (the owner's rule: no function is offered twice): what the tray menu does, signing in to Drive and
+// choosing ffmpeg, is never also a click target in the window, in any state of those rows, and no page code asks
+// the worker for it.
+async function testNoWindowClickForWhatTheTrayDoes(){
+  const player=gestureHarness();
+  const clickable=id=>{ const el=player.dom.get(id); return typeof el.onclick==='function'||el.children.some(c=>c.tagName==='BUTTON'||typeof c.onclick==='function') };
+  const usage=extra=>player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:3,'+extra+'}); refreshJevUsage()');
+  player.run("$('drive-tracks').onclick=()=>{}");   // as an older version of the block left it
+  for(const archive of [{tracks:3,auth:'expired'},{tracks:3,auth:'expired',needs_client:true},{tracks:3,auth:'expired',reconnecting:true},{tracks:3,auth:'ok'}]){
+    await usage('drive_archive:'+JSON.stringify(archive));
+    assert.equal(clickable('drive-tracks'),false,'The Drive row is text only: '+JSON.stringify(archive));
+  }
+  for(const tool of [{state:'missing',needs:'5.0'},{state:'question',version:'4',reason:'old',needs:'5.0'},{state:'installing',installing:'folder'}]){
+    player.run('renderFfmpeg('+JSON.stringify(tool)+')');
+    assert.equal(clickable('ffmpeg-row'),false,'The ffmpeg row is text only: '+tool.state);
+  }
+  const code=[html,...fs.readdirSync(uiDir).filter(f=>f.endsWith('.js')).map(f=>fs.readFileSync(path.join(uiDir,f),'utf8'))].join('\n');
+  for(const route of ['/api/drive-login','/api/ffmpeg']) assert(!code.includes(route),'The page never asks for what the tray does: '+route);
 }
 async function testJevUsageRefresh(){
   const player=gestureHarness();
@@ -1395,17 +1403,16 @@ async function testJevUsageRefresh(){
   await player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:0}); refreshJevUsage()');
   assert.equal(label.get('drive-tracks').hidden,false);
   assert.equal(label.get('drive-tracks').textContent,'Drive · 0 tracks');
-  // An expired Google login is a red row that signs in again on click. A login the player has no OAuth client for
-  // (rclone made it with its shared client) says what is missing instead of opening a consent that cannot start.
+  // An expired Google login is a red row that says to sign in from the tray (#563). A login the player has no OAuth
+  // client for (rclone made it with its shared client) says what is missing instead.
   const driveRow=archive=>player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:3,drive_archive:'+JSON.stringify(archive)+'}); refreshJevUsage()');
   await driveRow({tracks:3,auth:'expired'});
-  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново');
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти в трее');
   assert.equal(label.get('drive-tracks').dataset.state,'expired');
-  assert.equal(typeof label.get('drive-tracks').onclick,'function');
+  assert.match(label.get('drive-tracks').title,/tray menu/);
   await driveRow({tracks:3,auth:'expired',needs_client:true});
   assert.equal(label.get('drive-tracks').textContent,'Drive · для входа нужен файл клиента OAuth');
   assert.match(label.get('drive-tracks').title,/oauth-client\.json/);
-  assert.equal(typeof label.get('drive-tracks').onclick,'function','Clicking tries again once the file is there');
   await driveRow({tracks:3,auth:'expired',needs_client:true,reconnecting:true});
   assert.equal(label.get('drive-tracks').textContent,'Drive · вход: подтверди в браузере…');
   await driveRow({tracks:3,auth:'ok'});
@@ -1421,7 +1428,7 @@ async function testJevUsageRefresh(){
   assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks','A recording arrived: the row is plain again');
   assert.equal(label.get('drive-tracks').dataset.state,undefined);
   await driveRow({tracks:3,auth:'expired',stalled:{days:2,since:0,error:null}});
-  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново','An expired login is said first');
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти в трее','An expired login is said first');
   player.run(`
     renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
       quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
@@ -5575,6 +5582,7 @@ return vm.runInContext('pendingRefill',context);
   await testVolumeOwnerRestartReports();
   await testJevUsageRefresh();
   await testFfmpegRow();
+  await testNoWindowClickForWhatTheTrayDoes();
   await testAltXChartTransition();
   await testListSlideRunsVertically();
   await testTrackCardShape();

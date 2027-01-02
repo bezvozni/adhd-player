@@ -10,8 +10,8 @@
 <!-- The player window. It fits the window at any size and never scrolls (the owner, 24.10 and 2026-12-08): the CSS
      below does the layout, and a tall, narrow window shows the queue as a vertical list. The music starts by itself;
      the listener skips and raises the volume with the two global keys (desktop/windows/hotkeys/keys.py), not in the
-     page. The few things to click are Play/Resume music, the timeline zoom, a track card's details, the Drive
-     sign-in and the ffmpeg choice. The diagnostics and the selection lab show only with ?dev. -->
+     page. The few things to click are Play/Resume music, the timeline zoom, and a track card's details;
+     what the tray menu does (Drive sign-in, ffmpeg) is never a click here (#563). The diagnostics and the selection lab show only with ?dev. -->
 <!-- 24.11: the owner explicitly chose a separate modern player with CSS, animation and a stake chart. -->
 <!-- 24.11 correction: no animation without reviewing it with the owner; keep this interface static. -->
 <script id="live-host">
@@ -273,11 +273,9 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #timeline-zoom{display:inline-flex;align-items:center;gap:2px}#timeline-zoom[hidden]{display:none}#timeline-zoom button{font:inherit;line-height:1;padding:0 6px;min-width:20px}#zoom-level{min-width:24px;text-align:center}
 #queue-status{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;margin:0 0 3px;font-size:10px;color:#aaa}
 #buffer{margin:0}#drive-tracks,#jev-spend,#codex-spend{font-variant-numeric:tabular-nums}
-#drive-tracks[data-state=expired]{color:#ff5a6e;cursor:pointer;text-decoration:underline}
+#drive-tracks[data-state=expired]{color:#ff5a6e}
 #drive-tracks[data-state=stalled]{color:#ffb347}
 #ffmpeg-row[data-state=question],#ffmpeg-row[data-state=missing]{color:#ff5a6e}
-#ffmpeg-row span{margin-right:8px}
-#ffmpeg-row button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0 8px 0 0;cursor:pointer;text-decoration:underline}
 .queue-plot{position:relative;min-width:0;margin-right:calc(-1 * var(--player-padding))}
 /* The owner 2026-12-07: in a narrow window the queue becomes a vertical list (current track on top) that scrolls */
 #player-shell[data-layout="list"] :is(#bet-chart,#timeline-zoom){display:none!important}

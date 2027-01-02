@@ -944,7 +944,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   first, damaged files dropped (`test_drive_disk_cache.py`).
 - Drive is primary once every ready recording is mapped. Then there is no disk fallback, and a cloud failure is
   unavailable, never a local substitute (`test_local_audio.py::primary_cutover_*`, `cloud_*`).
-- Expired sign-in shows a red row until a request succeeds; `/api/drive-login` signs in again. The sign-in is the
+- Expired sign-in shows a red row until a request succeeds, saying to sign in from the tray; the tray's «Google Drive»
+  item posts `/api/drive-login`, never a click in the window (#563). The sign-in is the
   player's own code, no rclone (ADR-0003): consent in the browser answered on a one-time local address, the token
   renewed at Google's token endpoint, the login kept in `state/drive/rclone.conf`. A login without its own OAuth
   client says that the client file is missing (`authorization_failure_shows_until_a_request_succeeds`,

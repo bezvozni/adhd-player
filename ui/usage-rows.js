@@ -65,22 +65,22 @@ export function mount(host, saved){
     const total=Number.isSafeInteger(archive?.tracks)&&archive.tracks>=0?archive.tracks:count;
     const ok=Number.isSafeInteger(total)&&total>=0;
     row.hidden=!ok;
+    row.onclick=null;   // the click an older version of this block set (#563)
     if(!ok) return;
-    // 2026-12-08: an expired Google login emptied the queue silently. Say so, and renew it with one click.
+    // 2026-12-08: an expired Google login emptied the queue silently. Say so, and where to sign in again: the tray's
+    // «Google Drive» item (#563: the window is an indicator, and nothing the tray does is also a click here).
     if(archive?.auth==='expired'){
       row.dataset.state='expired';
       row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…'
-        :archive.needs_client?'Drive · для входа нужен файл клиента OAuth':'Drive · вход истёк — войти заново';
+        :archive.needs_client?'Drive · для входа нужен файл клиента OAuth':'Drive · вход истёк — войти в трее';
       row.title=archive.needs_client&&!archive.reconnecting
         ?'This login was made with a client the player cannot use. Put the Desktop app OAuth client JSON at '+
-          'player\\state\\drive\\oauth-client.json (dev/drive-connection.md), then click to sign in.'
-        :'Google Drive login expired, so no track can be fetched. Click: the browser opens Google consent; '+
+          'player\\state\\drive\\oauth-client.json (dev/drive-connection.md), then sign in from the tray menu.'
+        :'Google Drive login expired, so no track can be fetched. Sign in again from the tray menu («Google Drive»); '+
           'the queue refills by itself afterwards.';
-      row.onclick=archive.reconnecting?null:()=>{ fetch('/api/drive-login',{method:'POST',body:'{}'}).catch(()=>{}); row.textContent='Drive · вход: подтверди в браузере…' };
       return;
     }
     delete row.dataset.state;
-    row.onclick=null;
     const mbps=archive&&Number.isFinite(archive.mbps)&&archive.mbps>=0?archive.mbps:null;
     const tps=archive&&Number.isFinite(archive.tracks_per_second)&&archive.tracks_per_second>=0?archive.tracks_per_second:null;
     const speed=mbps!==null&&tps!==null?' · '+mbps.toFixed(1)+' Mbps · '+tps.toFixed(2)+' tr/s':'';
@@ -100,56 +100,35 @@ export function mount(host, saved){
       (archive?.window_seconds?' (rolling '+archive.window_seconds+'s upload speed)':'');
   }
   // The exe carries no ffmpeg (ffmpeg_tool.py). While one works nothing is shown. An installation shows that it runs.
-  // A system ffmpeg that does not fit keeps being used, and the row asks what to do with it: the listener's own
+  // A system ffmpeg that does not fit keeps being used, and the row says so and where to choose: the tray's ffmpeg item
+  // installs, updates or keeps it (#563: nothing the tray does is also a click in the window). The listener's own
   // installation is never changed without their answer.
-  let ffmpegShown='';
   function renderFfmpeg(tool){
     const row=$('ffmpeg-row');
     if(!row) return;   // a page that is older than this block
     const state=tool?.state;
     const shown=state==='installing'||state==='question'||state==='missing';
-    const key=shown?JSON.stringify([state,tool.version,tool.reason,tool.installing,tool.progress,tool.error]):'';
-    if(key===ffmpegShown&&row.hidden===!shown) return;   // unchanged: keep the buttons under the pointer
-    ffmpegShown=key;
     row.hidden=!shown;
-    row.textContent='';
     row.title='';
     delete row.dataset.state;
-    if(!shown) return;
+    if(!shown){ row.textContent=''; return }
     row.dataset.state=state;
-    const say=text=>{ const part=document.createElement('span'); part.textContent=text; row.appendChild(part) };
-    const offer=(text,action,title)=>{
-      const button=document.createElement('button');
-      button.type='button'; button.textContent=text; button.title=title;
-      button.onclick=()=>{ ffmpegShown=''; row.textContent='ffmpeg · …'; host.api('/api/ffmpeg',{action}).catch(()=>{}) };
-      row.appendChild(button);
-    };
-    const system=()=>offer(state==='missing'?'поставить в систему':'обновить системный','system',
-      'Installs the latest stable ffmpeg for this Windows user with winget. Other programs on this PC get it too.');
-    const folder=()=>offer('копия в папку плеера','folder',
-      'Downloads the latest stable release build (gyan.dev, linked from ffmpeg.org) into the player\'s own folder. '+
-      'Nothing else on this PC changes.');
     if(state==='installing'){
-      say(tool.installing==='folder'
+      row.textContent=tool.installing==='folder'
         ?'ffmpeg · качаю копию в папку плеера…'+(Number.isFinite(tool.progress)?' '+tool.progress+'%':'')
-        :'ffmpeg · ставлю последнюю версию…');
+        :'ffmpeg · ставлю последнюю версию…';
       return;
     }
     // The player installs ffmpeg itself only on Windows; elsewhere the listener's own package manager does.
     const can=tool.installable!==false;
     const failed=!can?' Поставь новый своим пакетным менеджером.'
       :tool.error?' Не получилось'+(tool.error==='download_failed'?' скачать':' поставить')+'.':'';
-    if(state==='missing'){
-      say('ffmpeg не найден, новые треки не скачать.'+failed);
-      if(can){ system(); folder() }
-      return;
-    }
-    say({old:'ffmpeg '+tool.version+' устарел (нужен '+tool.needs+'+).',
-         no_ffprobe:'рядом с ffmpeg '+tool.version+' нет ffprobe.',
-         no_https:'ffmpeg '+tool.version+' собран без https.'}[tool.reason]+failed);
+    const where=can?' Выбери в трее: ffmpeg.':'';
+    if(state==='missing'){ row.textContent='ffmpeg не найден, новые треки не скачать.'+failed+where; return }
+    row.textContent={old:'ffmpeg '+tool.version+' устарел (нужен '+tool.needs+'+).',
+      no_ffprobe:'рядом с ffmpeg '+tool.version+' нет ffprobe.',
+      no_https:'ffmpeg '+tool.version+' собран без https.'}[tool.reason]+failed+where;
     row.title=tool.path||'';
-    if(can){ system(); folder() }
-    offer('оставить','keep','Keeps using this ffmpeg and does not ask again until its version changes.');
   }
   async function refreshJevUsage(){
     if(GUEST||PREVIEW||jevUsagePending) return;
