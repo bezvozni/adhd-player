@@ -20,7 +20,7 @@ dev/SPEC.md 2.1). `events.py` turns those lines into events, and `rules.py` says
 |---|---|---|
 | `stall` | `player: stall` | a playing track stood still over 150 ms (once is a finding) |
 | `no-start` | `player: stalled, its audio did not start` | any |
-| `heard-silence` | the Windows peak meter of the player's audio session, while `GET /api/volume/state` says the page sounds | silent for 2 s or more |
+| `heard-silence` | the Windows peak meter of the player's audio session, while `GET /api/volume/state` says the page sounds | silent for 5 s or more, and the sound came back while the page still said it sounded (a track that ends in silence and a pause do not count) |
 | `skip-silence` | `player: start` after a skip | silence over 500 ms |
 | `louder` | `cache/volume.log` | gain above 0 dB (once is a finding) |
 | `slow-key` | `player: key` | press to page over 250 ms |
@@ -56,11 +56,12 @@ minutes it writes `cache/soak/summary.txt` (the medians, 95th percentiles and wo
 findings), `report.json` and `events.jsonl` in the checkout's git-ignored `cache/soak/`.
 
 With `--file-issues` a new finding opens an issue through the workspace bot, three a pass at most, most audible
-first. The soak-findings workflow labels an issue that the bot opened with the hidden line
+first. It looks at GitHub (without a token, which allows 60 requests an hour) only when there are findings, and at
+most every 30 minutes. The soak-findings workflow labels an issue that the bot opened with the hidden line
 `<!-- soak-finding: <key> -->` as `soak-finding` and `agent-ready`, so the task loop takes it to a pull request. A
 finding with an open issue gets a comment there when it happened again and a day has passed since it was last told;
-an issue closed as not planned or a duplicate keeps it quiet; one closed as fixed that happens again gets a new issue
-naming it.
+an issue closed as not planned or a duplicate keeps it quiet; one closed as fixed gets a new issue naming it only when
+the finding happened again after the issue closed, as often as its rule needs.
 
 ## Tests
 

@@ -40,7 +40,10 @@ class Silences:
             self.minute, self.loudest = minute, 0.0
         if sounding and peak is not None:
             self.loudest = max(self.loudest, peak)
-        quiet = sounding and peak is not None and peak < SILENT_PEAK
+        if peak is None:          # the meter could not be read: the silence is not known to have ended
+            self.since = None
+            return out
+        quiet = sounding and peak < SILENT_PEAK
         if quiet and self.since is None:
             self.since = t
         elif not quiet and self.since is not None:
