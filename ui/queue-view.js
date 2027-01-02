@@ -548,6 +548,7 @@ export function mount(host){
     if(!host.cur()){
       view.cardPlace=null;   // the card that says no track is playing: the next track's card appears without a glide (#520)
       currentRow.dataset.key='';
+      currentRow.dataset.alone=String(!entries.length);   // the card fills the chart only while no queued card is drawn (#385)
       currentRow.dataset.hide='';
       currentRow.dataset.compact='false';
       currentRow.hidden=false;
