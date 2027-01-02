@@ -86,7 +86,7 @@ The exe carries no ffmpeg ([ADR-0002](../../../docs/adr/0002-exe-carries-no-ffmp
    Gyan.FFmpeg.Essentials` for this Windows user, or, when winget is missing or fails, a separate copy downloaded
    into the player's folder from the release builds of gyan.dev (the Windows builds ffmpeg.org links to; the download
    is checked against its published SHA-256);
-4. a system ffmpeg that does not fit keeps being used, and the page's status row and the tray menu ask: update the
+4. a system ffmpeg that does not fit keeps being used, the page's status row says so, and the tray menu asks: update the
    system one, put a separate copy into the player's folder, or leave it. The listener's own installation is never
    changed without that answer.
 
@@ -96,7 +96,7 @@ environment stops the player from installing anything by itself.
 ## Google Drive sign-in
 
 The exe carries no rclone ([ADR-0003](../../../docs/adr/0003-drive-sign-in-without-rclone.md)); the sign-in is the
-player's own code in `drive_audio.py`. "Google Drive: войти" in the tray menu, or the red row in the page, opens
+player's own code in `drive_audio.py`. "Google Drive: войти" in the tray menu (the red row in the page only points there, #563) opens
 Google's consent in the browser; the answer comes back to a one-time address `http://127.0.0.1:<port>/` and the token
 is saved in `player\state\drive\rclone.conf` (the name and format rclone used, so an older login keeps working). The
 player renews the token itself at Google's token endpoint.
