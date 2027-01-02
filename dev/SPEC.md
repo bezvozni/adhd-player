@@ -509,6 +509,12 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   only, so it measures in its base order. Right after a worker start the vectors are still
   being read into memory, so the first answers may offer every track. Known songs count as measured tracks like any
   other; they still go after the others (#447).
+- Far sound is left out (#616, the owner, 2027-01-02): new options that sound as far from the listener's record as
+  the farthest half of the measured archive (`retention.taste_raw` below `retention.taste_cut`, `TASTE_FAR_SHARE`)
+  are not offered; on the live archive a first play was kept 17% of the time in its farthest quarter against 42% in
+  the nearest. Nothing is deleted and kept tracks stay. While fewer near options are playable than one answer's
+  reserve and its `SPARE_OPTIONS`, every option stays, and a broken record changes nothing (`_near_only`,
+  `NEAR_ONLY`; `test_near_only.py`).
 - Tracks the listener kept come back (#490, 2027-01-01). A track heard through is otherwise never offered again
   (`_blocked`), yet a repeat of a kept track was kept 66% of the time against 44% for a first play. So a third of an
   exploration answer's options, rounded up (`FAVOURITE_SHARE`: 2 of the usual 4), are tracks the listener held through

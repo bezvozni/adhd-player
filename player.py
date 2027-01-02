@@ -472,6 +472,28 @@ def _measured_only(con, options, favourites, reserve):
     return [t for t in options if t['videoId'] in measured], [t for t in favourites if t['videoId'] in measured]
 
 
+# #616 (the owner, 2027-01-02: "we downloaded hopeless junk"): the options leave out the new recordings that sound as
+# far from the listener's record as the farthest half of the measured archive (retention.taste_far), kept about half
+# as often on a first play. Nothing is deleted; kept tracks are never left out; while too few near ones are playable
+# for one answer, every option stays, because playback never breaks. NEAR_ONLY off offers them all.
+NEAR_ONLY = True
+
+
+def _near_only(con, options, reserve):
+    """options without those retention.taste_far names, when at least the reserve and MEASURED_ENOUGH more stay;
+    otherwise as they were. A broken sound record leaves them as they were."""
+    if not NEAR_ONLY or not options:
+        return options
+    try:
+        with music._lock:
+            far = retention.taste_far(con, [t['videoId'] for t in options])
+    except Exception as e:
+        retention._log_once('near-only', f"selection: taste unreadable, far tracks offered too ({type(e).__name__})")
+        return options
+    near = [t for t in options if t['videoId'] not in far]
+    return near if len(near) >= reserve + MEASURED_ENOUGH else options
+
+
 def _start_fraction(track, rapid):
     moment, duration = track.get('start_moment'), track.get('duration_s')
     if rapid and type(moment) in (int, float) and type(duration) in (int, float) and 8 <= moment < duration - 8:
@@ -529,6 +551,7 @@ def _exploration_options(con, current, blocked, parked, plan, profile, playable)
         favourites = [t for t in favourites if t['videoId'] in cached]
     favourites = local_audio.ready_tracks(con, favourites) if favourites else []
     options, favourites = _measured_only(con, options, favourites, reserve)
+    options = _near_only(con, options, reserve)
     if cold:
         local_audio.prefetch(con, cold)
     with music._lock:
