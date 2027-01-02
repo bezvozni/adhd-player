@@ -865,8 +865,19 @@ const chartNodes=new Map();
 let chartTimeline=null;
 let trackDetailId=0;
 let listMode=false, listState=null, timelineZoom=1;
+// The view the listener chose in the exe's tray (#564): 'timeline', 'playlist', or 'auto', which picks it by the
+// window's shape (queue-view.js listLayout). The exe says it before this script runs and sends a change as a window
+// message; a browser or an older exe says nothing, and the view stays automatic.
+const DISPLAY_MODES=['auto','timeline','playlist'];
+let displayMode=DISPLAY_MODES.includes(globalThis.ADHD_DISPLAY_MODE)?globalThis.ADHD_DISPLAY_MODE:'auto';
+function setDisplayMode(mode){
+  if(!DISPLAY_MODES.includes(mode)||mode===displayMode) return;
+  displayMode=globalThis.ADHD_DISPLAY_MODE=mode;   // a page swapped in place reads it from there
+  fit();
+}
 const TIMELINE_PX_PER_SECOND=1.5;   // the fixed scale of the timeline
 const queueViewState={
+  get displayMode(){ return displayMode },
   get chartTimeline(){ return chartTimeline }, set chartTimeline(v){ chartTimeline=v },
   get trackDetailId(){ return trackDetailId }, set trackDetailId(v){ trackDetailId=v },
   get listMode(){ return listMode }, set listMode(v){ listMode=v },
@@ -2446,6 +2457,7 @@ let windowLeftAt=globalThis.adhdWindowLeftAt??null;
 function windowCommand(e){
   const c=e?.data;
   if(!LIVE.alive()||!c||c.via!=='window') return;
+  if(c.cmd==='display'){ setDisplayMode(c.mode); return }   // the tray's «Вид окна» (#564)
   // A hold (#544): this window takes it while it would take a press; else the worker hands it to the page that plays.
   if(SKIM_COMMANDS.has(c.cmd)){
     if(!yielding&&(c.cmd==='skimstop'?!!skim:sounding()||handoff||altxGesture)) command(c);

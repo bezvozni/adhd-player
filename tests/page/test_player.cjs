@@ -5841,6 +5841,25 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(layoutFor(500,600),true,'taller than wide but not full height: keeps the playlist');
   assert.equal(layoutFor(800,700),false,'wider than tall: timeline');
   assert.equal(layoutFor(1920,300),false,'full-width strip: timeline');
+  // Issue #564: the tray's «Вид окна» fixes a view at any size, and «Сам» gives the shape its say back. The choice
+  // arrives as a window message from the exe, and is kept where a page swapped in place reads it.
+  const choose=mode=>vm.runInContext(`windowCommand({data:{via:'window',cmd:'display',mode:'${mode}'}})`,context);
+  choose('playlist');
+  assert.equal(vm.runInContext('displayMode',context),'playlist');
+  assert.equal(vm.runInContext("$('player-shell').dataset.layout",context),'list','the window is redrawn at once');
+  assert.equal(vm.runInContext('globalThis.ADHD_DISPLAY_MODE',context),'playlist','kept for a page swapped in place');
+  assert.equal(layoutFor(1920,1012),true,'playlist chosen: a maximized window shows the playlist');
+  assert.equal(layoutFor(800,700),true);
+  choose('timeline');
+  assert.equal(vm.runInContext("$('player-shell').dataset.layout",context),undefined,'and back to the timeline at once');
+  assert.equal(layoutFor(400,1012),false,'timeline chosen: a docked column shows the timeline');
+  choose('nonsense');
+  assert.equal(vm.runInContext('displayMode',context),'timeline','an unknown mode changes nothing');
+  vm.runInContext(`windowCommand({data:{cmd:'display',mode:'playlist'}})`,context);
+  assert.equal(vm.runInContext('displayMode',context),'timeline','only the exe window sends it');
+  choose('auto');
+  assert.equal(layoutFor(400,1012),true,'automatic again: the docked column is the playlist');
+  assert.equal(layoutFor(800,700),false,'and a wide window the timeline');
   vm.runInContext('listMode=false',context);
   // The current card in the playlist slides out with the time left (X.pos()=20 of 100 s here).
   vm.runInContext("cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a'}; X={pos:()=>20,dur:()=>100,seek(){},play(){},pause(){}}",context);
