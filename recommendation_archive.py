@@ -1,7 +1,7 @@
-"""Continuous recommendation discovery and routed audio archiving.
+"""Continuous recommendation discovery and audio archiving.
 
-Account credentials fetch metadata only. Audio uses an owned Route Provider
-lease without account cookies. SQLite and all evidence stay on this PC.
+Account credentials fetch metadata only. Audio comes through audio_download (#624): directly over this PC's own
+connection by default, never with account cookies. SQLite and all evidence stay on this PC.
 """
 from collections import deque
 from contextlib import closing
@@ -21,6 +21,7 @@ except ImportError:
 
 import player_paths
 import catalog
+import audio_download
 import audio_features
 import audio_staging
 import drive_audio
@@ -46,137 +47,12 @@ TARGET_MAX_UPLOAD_RATE = 3.2
 UPLOAD_MIN_INTERVAL = 0.25
 STEP_UP_INTERVAL = 12.0
 STEP_DOWN_COOLDOWN = 10.0
-BOT_COOLDOWN_SECONDS = 600.0
-PROXY_COOLDOWN_SECONDS = 180.0
-STATUS_REFRESH_SECONDS = 15.0
 VIDEO_UNAVAILABLE_RETRY_SECONDS = 3600.0
 _DECODE_SEM = threading.Semaphore(6)
 _owner = threading.Lock()
-
-
-class RouteSelector:
-    """Rank healthy Request Gateway routes by speed/load and cool down bot-blocked or flaky routes."""
-
-    def __init__(self, clock=time.monotonic):
-        self.clock = clock
-        self._lock = threading.Lock()
-        self._providers = []
-        self._refreshed_at = 0.0
-        self._active = {}
-        self._provider_cooldown = {}
-        self._service_cooldown = {}
-        self._service_bot_streak = {}
-
-    def _refresh(self, hub):
-        now = self.clock()
-        with self._lock:
-            if self._providers and now - self._refreshed_at < STATUS_REFRESH_SECONDS:
-                return
-        status_fn = getattr(hub, 'status', None)
-        if not callable(status_fn):
-            return
-        try:
-            snapshot = status_fn()
-        except Exception:
-            return
-        items = snapshot.get('providers') if isinstance(snapshot, dict) else None
-        if not isinstance(items, list):
-            return
-        parsed = []
-        for p in items:
-            if not isinstance(p, dict) or not p.get('healthy') or not p.get('available'):
-                continue
-            if p.get('auto_select') is False:
-                continue
-            pid = p.get('id')
-            if not isinstance(pid, str) or not pid:
-                continue
-            speed = (p.get('speed') or {}).get('download_mbps')
-            try:
-                mbps = float(speed) if speed is not None else 1.0
-            except (TypeError, ValueError):
-                mbps = 1.0
-            latency = p.get('latency_ms')
-            try:
-                lat = float(latency) if latency is not None else 2000.0
-            except (TypeError, ValueError):
-                lat = 2000.0
-            parsed.append(dict(id=pid, service=str(p.get('service') or ''), mbps=mbps, latency=lat))
-        with self._lock:
-            self._providers = parsed
-            self._refreshed_at = self.clock()
-
-    def pick(self, hub):
-        self._refresh(hub)
-        now = self.clock()
-        with self._lock:
-            candidates = [
-                p for p in self._providers
-                if self._provider_cooldown.get(p['id'], 0.0) <= now
-                and self._service_cooldown.get(p['service'], 0.0) <= now
-            ]
-            if not candidates:
-                return 'auto', ''
-            # Prefer routes >= 1.0 Mbps when enough fast routes are available.
-            fast = [p for p in candidates if p['mbps'] >= 1.0]
-            pool = fast if len(fast) >= 8 else candidates
-            best = min(pool, key=lambda p: (self._active.get(p['id'], 0), -p['mbps'], p['latency']))
-            self._active[best['id']] = self._active.get(best['id'], 0) + 1
-            return best['id'], best['service']
-
-    def release(self, provider_id):
-        if not provider_id or provider_id == 'auto':
-            return
-        with self._lock:
-            cur = self._active.get(provider_id, 0)
-            if cur <= 1:
-                self._active.pop(provider_id, None)
-            else:
-                self._active[provider_id] = cur - 1
-
-    def record_success(self, provider_id, service=''):
-        if not provider_id or provider_id == 'auto':
-            return
-        with self._lock:
-            self._provider_cooldown.pop(provider_id, None)
-            if service:
-                self._service_bot_streak[service] = 0
-
-    def record_failure(self, provider_id, service='', kind='proxy'):
-        if not provider_id or provider_id == 'auto':
-            return
-        now = self.clock()
-        with self._lock:
-            if kind == 'bot':
-                self._provider_cooldown[provider_id] = now + BOT_COOLDOWN_SECONDS
-                if service:
-                    streak = self._service_bot_streak.get(service, 0) + 1
-                    self._service_bot_streak[service] = streak
-                    if streak >= 2 and self._service_cooldown.get(service, 0.0) <= now:
-                        self._service_cooldown[service] = now + BOT_COOLDOWN_SECONDS
-                        music.log(f'recommendations: cooling down bot-blocked route service {service} for {int(BOT_COOLDOWN_SECONDS)}s')
-            else:
-                self._provider_cooldown[provider_id] = now + PROXY_COOLDOWN_SECONDS
-
-
-def _classify_download_error(error):
-    text = str(error or '').casefold()
-    if 'not a bot' in text or 'sign in to confirm' in text and 'age' not in text:
-        return 'bot'
-    if any(token in text for token in (
-        'proxy', 'tunnel', 'timed out', 'timeout', 'connection reset',
-        'unable to download api page', 'temporary failure', 'eof occurred',
-        'remotedisconnected', 'connection aborted', '502', '503', '504',
-    )) or isinstance(error, (TimeoutError, ConnectionError)):
-        return 'proxy'
-    if any(token in text for token in (
-        'video unavailable', 'private video', 'members-only', 'confirm your age',
-        'age-restricted', 'copyright', 'has been removed', 'account associated with this video',
-        'no longer available', 'premieres in', 'live event will begin', 'not available in your country',
-        'exceeds byte budget', 'download duration differs',
-    )):
-        return 'video_unavailable'
-    return 'other'
+# Downloading is audio_download's (#624); these names stay here for the callers and tests that use them.
+RouteSelector = audio_download.RouteSelector
+_classify_download_error = audio_download.classify
 
 
 def _system_available_ram():
@@ -707,8 +583,21 @@ def _active_platform_sql():
 
 def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
     drive_audio._check_rate_limit()
-    hub = client()  # Missing routing is a failure, never permission for direct download.
-    max_priority = 4 if settings().get('archive_deep_sources') else MAX_AUDIO_PRIORITY
+    cfg = settings()
+    routed = 'route' in audio_download.paths(cfg)
+    turn = audio_download.turn(cfg, stop)
+    if turn is None:
+        return None      # direct downloads pause after a bot check (or the worker stops); nothing else may fetch
+    try:
+        return _archive_turn(con, turn, cfg, routed, controller=controller, stop=stop, _slot=_slot,
+                             selector=selector)
+    finally:
+        turn.close()
+
+
+def _archive_turn(con, turn, cfg, routed, *, controller, stop, _slot, selector):
+    hub = client() if routed else None
+    max_priority = 4 if cfg.get('archive_deep_sources') else MAX_AUDIO_PRIORITY
     platforms_sql, platforms = _active_platform_sql()
     with music._lock:
         # Switched-off platforms are excluded in the query itself, so their queued backlog cannot block the rest.
@@ -719,32 +608,19 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
         if not row:
             return None
         vid, request_id = row
-        unresolved = bool(request_id)  # A prior worker may have lost the acquisition reply.
-        request_id = request_id or hub.new_request_id()
+        # A route lease request whose answer was lost keeps its ID while the route path is in use; without it the
+        # ID means nothing (the direct path asks nobody for a lease).
+        unresolved = bool(request_id) and routed
+        request_id = (request_id or hub.new_request_id()) if routed else None
         con.execute("update recommendation_audio set state='working',request_id=?,next_attempt=? where videoId=?",
                     (request_id, time.time() + 600, vid))
         con.commit()
-    picked_provider, picked_service = ('auto', '')
-    if selector is not None and not unresolved:
-        picked_provider, picked_service = selector.pick(hub)
     try:
         url, allowed_domains = _resolve_download(con, vid)
         on_size = (lambda sz: controller.update_bytes(_slot, sz)) if (controller is not None and _slot is not None) else None
-        try:
-            with hub.session(provider=picked_provider, ttl_seconds=300, allowed_domains=allowed_domains,
-                             wait_seconds=15, recovery_wait_seconds=20,
-                             request_id=request_id) as route:
-                unresolved = False
-                actual_provider = route.get('provider_id') or route.get('provider') or picked_provider
-                dl_kwargs = dict(proxy=route['local_proxy_url'], max_bytes=drive_audio.MAX_TRACK_BYTES, probe=False)
-                if on_size is not None:
-                    dl_kwargs['on_size'] = on_size
-                data, ext, facts = local_audio.download_bytes(url, **dl_kwargs)
-                if selector is not None:
-                    selector.record_success(actual_provider, picked_service)
-        finally:
-            if selector is not None and picked_provider != 'auto':
-                selector.release(picked_provider)
+        data, ext, facts = turn.fetch(url, allowed_domains, max_bytes=drive_audio.MAX_TRACK_BYTES, on_size=on_size,
+                                      hub=hub, request_id=request_id, unresolved=unresolved, selector=selector)
+        turn.close()     # the next download may start while this one is analysed and uploaded
         if controller is not None and _slot is not None:
             controller.update_bytes(_slot, len(data))
         ffmpeg = ffmpeg_tool.ffmpeg()
@@ -809,11 +685,9 @@ def archive_one(con, *, controller=None, stop=None, _slot=None, selector=None):
                 controller.note_congestion('drive_rate_limited')
             elif isinstance(error, (route_gateway.RouteUnavailable, route_gateway.RouteAcquisitionUnknown)):
                 controller.note_congestion(type(error).__name__)
-        err_kind = _classify_download_error(error)
-        if selector is not None and picked_provider != 'auto':
-            if err_kind in ('bot', 'proxy') or isinstance(error, (route_gateway.RouteUnavailable, route_gateway.RouteAcquisitionUnknown)):
-                selector.record_failure(picked_provider, picked_service, kind='bot' if err_kind == 'bot' else 'proxy')
-        unknown = unresolved or isinstance(error, route_gateway.RouteAcquisitionUnknown)
+        err_kind = audio_download.classify(error)
+        # An uncertain lease request keeps its ID: when this attempt lost an answer, or never reached the route.
+        unknown = routed and (turn.route_unknown or (unresolved and not turn.route_tried))
         retry_delay = (
             10.0 if err_kind == 'bot' else
             15.0 if err_kind == 'proxy' else

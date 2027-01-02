@@ -25,6 +25,18 @@ Selection retains its existing independent filters and taste/mood logic. Album
 years come from release evidence. Uploader names are not promoted to artist credits.
 Unknowns retain technical names until useful credits become available.
 
+**Since 2027-01-02 (#624) audio comes directly.** `audio_download.py` is the one place
+the archive gets audio from. Its default path is `yt-dlp` over the PC's own connection,
+with no account cookies, because the route service described below gave no lease from
+2026-12-08 on and the archive stayed without a new recording for 25 days (#427). The
+direct path runs at most `DIRECT_AT_ONCE` downloads at a time with `DIRECT_GAP_S`
+between starts; after YouTube asks to confirm "not a bot" or reports a rate limit, no
+direct download starts for `BOT_PAUSE_S` (doubling to `BOT_PAUSE_MAX_S`, back after a
+success), and no queued row is taken meanwhile. The route service is used only when
+`download_paths` in `state/recommendations/settings.json` names it, for example
+`["route", "direct"]`; a route that gives no lease then falls through to the direct
+path. The rest of this section describes the route path and its history.
+
 For audio, Music's `route_gateway.RouteClient` uses Request Gateway's documented
 standalone route HTTP API (D-131). The default is `http://127.0.0.1:18889`;
 ignored `state/recommendations/settings.json` may set `route_api_url`. No provider
@@ -35,8 +47,8 @@ No code or configuration of the shared provider was changed.
 
 Each download owns a pinned lease for YouTube/media domains. `yt-dlp` receives
 its proxy through an in-memory option. No account cookies, proxy credentials or
-CAPTCHA solver are passed into storage, logs or source control. A missing route
-does not permit direct fallback. The session context releases its own lease.
+CAPTCHA solver are passed into storage, logs or source control. Until #624 a missing
+route did not permit direct fallback. The session context releases its own lease.
 Unknown acquisition outcomes preserve request_id for recovery instead of blindly
 creating a replacement request. An existing unresolved ID also survives a worker
 restart followed by gateway downtime. A lost release reply preserves ownership.
@@ -181,7 +193,7 @@ An automatic approval review rejected the first combined diagnostic because main
 
 Per listener instruction (never stop the download; speed up the export), recommendation audio archiving now runs continuously even while a player page is open (`pages > 0`), while metadata collection (`collect_loop`) continues yielding to active listening.
 
-- **RAM-only pipeline:** `local_audio.download_bytes` fetches direct HTTPS audio streams in 4 MiB Range chunks into RAM through the pinned Request Gateway proxy (enforcing the 32 MiB byte cap), `intro.analyze_bytes_with_duration` runs a single-pass `ffmpeg pipe:0` decode for both duration verification and intro/highlight extraction (eliminating per-track `ffprobe` spawns, with `audio_staging` fallback only for non-streamable containers), and `drive_audio.upload_bytes` / `archive_bytes` performs direct Google Drive HTTP v3 multipart uploads with thread-local HTTPS keep-alive (`www.googleapis.com`), setting the target folder and final readable name in one request and cryptographically verifying Google Drive's server-computed `sha256Checksum`, `size`, `parents`, and `capabilities.canDownload` without spawning `rclone.exe` or reading files back into the playback RAM cache.
+- **RAM-only pipeline:** `local_audio.download_bytes` fetches direct HTTPS audio streams in 4 MiB Range chunks into RAM (through the pinned Request Gateway proxy until #624; directly since then), enforcing the 32 MiB byte cap, `intro.analyze_bytes_with_duration` runs a single-pass `ffmpeg pipe:0` decode for both duration verification and intro/highlight extraction (eliminating per-track `ffprobe` spawns, with `audio_staging` fallback only for non-streamable containers), and `drive_audio.upload_bytes` / `archive_bytes` performs direct Google Drive HTTP v3 multipart uploads with thread-local HTTPS keep-alive (`www.googleapis.com`), setting the target folder and final readable name in one request and cryptographically verifying Google Drive's server-computed `sha256Checksum`, `size`, `parents`, and `capabilities.canDownload` without spawning `rclone.exe` or reading files back into the playback RAM cache.
 - **Non-blocking Drive concurrency:** `drive_audio` no longer serializes network calls under a global mutex; `_requests` guards only shared exponential rate-limit backoff (`_retry_after` / `_rate_limit_streak`), so active playback reads (`remote_bytes`) never block behind background archive uploads.
 - **AIMD adaptive concurrency (`AdaptiveController`, the values of December 2; the current ones are in the next section):** `recommendation_archive.maintain` scales active archive workers dynamically between `MIN_ARCHIVE_WORKERS = 2` and `MAX_ARCHIVE_WORKERS = 32` (initial `16`), bounded by a `192 MiB` in-flight RAM byte budget, free system RAM thresholds (`800 MiB` grow / `600 MiB` shrink), a `0.36 s` upload pacer (keeping upload rate under Drive's `files.create` cap), and a 4-slot `ffmpeg` decode semaphore (`_DECODE_SEM`). Congestion signals (`drive_rate_limited`, `RouteUnavailable`, `RouteAcquisitionUnknown`, `low_ram`) shrink target concurrency multiplicatively with cooldown.
 - **Verification:** Full gate passed **311/311** Python tests plus `node test_player.cjs`. Live worker PID `3456` demonstrated sustained autonomous RAM-only archiving at **~1,500–1,750 tracks/hour** (**502 tracks / 2.34 GB in 20 minutes**, **146 tracks / 665.5 MB in 5 minutes**, **1,198+ total Drive recordings**), zero Drive rate-limit errors, zero new files in `cache/audio`, CPU ~16%, and verified `/api/audio` 206 Range + full SHA256 playback reads.

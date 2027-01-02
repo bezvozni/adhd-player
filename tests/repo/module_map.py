@@ -115,6 +115,7 @@ HOME = {
     "ytm.py": "integrations",
     "ytsearch.py": "integrations",
     # audio_files
+    "audio_download.py": "audio_files",   # the one place the archive gets audio from: direct, or the route (#624)
     "audio_staging.py": "audio_files",
     "drive_audio.py": "audio_files",
     "ffmpeg_tool.py": "audio_files",
