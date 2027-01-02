@@ -376,7 +376,10 @@ cd tests/visual && npm ci && npx playwright test             # how the window lo
   and the Windows peak meter of its sound, never touching the player, and files findings through the workspace bot;
   the `soak-findings` workflow labels the bot's marked issues `soak-finding` and `agent-ready`. While the owner does
   not listen, a robot drives a copy of the player, never the live one (robot skips would teach the picks and reach
-  the services), once the copy exists (#617).
+  the services), once the copy exists (#617). A soak copy is a copy of the player folder whose worker runs with
+  `ADHD_SOAK=1` and `ADHD_SOAK_PORT=<its own port>` (`player_paths.SOAK`): `feedback.targets` gives it no platform to
+  report to, and `worker.py` starts no collection, archive, updates, keys or Windows volume for it
+  (`tests/core/test_soak_copy.py`).
 - **The task loop** is a scheduled agent run, set up by the owner outside this repository, that turns open
   `agent-ready` issues into draft PRs and never merges. Its labels are `agent-loop`, `agent-reviewed` and
   `agent-changes`; its reviews are COMMENT reviews, with the verdict in those labels and `Who did what`. Its

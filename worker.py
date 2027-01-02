@@ -85,11 +85,15 @@ def _thread(target, name=None, args=()):
 
 def _start_volume_owner():
     """The one owner of the Windows volume (volume/owner.py, ADR-0009), before the server, so the volume routes find
-    it from the first request. Off Windows it runs without a system volume. If it cannot start, the player plays on
-    and the old volume routes answer as they did before it."""
+    it from the first request. Off Windows it runs without a system volume, and so does a soak copy (#617), which must
+    never move the listener's Windows volume. If it cannot start, the player plays on and the old volume routes answer
+    as they did before it."""
     try:
         from volume import owner
-        owner.start(music.HERE)
+        if player_paths.SOAK:
+            owner.start(music.HERE, endpoint_factory=None)
+        else:
+            owner.start(music.HERE)
     except Exception as e:
         music.log(f"worker: volume owner failed to start: {str(e)[:200]}")
 
@@ -114,6 +118,11 @@ def _start_background_jobs(started):
     _thread(server.serve, args=(server.open_server(),))
     _thread(retention.warm_source_history, 'music-source-history', (music.DB,))   # the first /api/next reads it (#83)
     _thread(ffmpeg_tool.maintain, 'music-ffmpeg')   # the exe carries no ffmpeg: find the system one or install one
+    if player_paths.SOAK:
+        # A soak copy (#617) serves and plays what its copied folder holds. The jobs below reach the listener's
+        # accounts and Drive, fetch candidates or fill the archive, and would also share the PC with the live player.
+        music.log(f"worker: soak copy on port {player_paths.PORT}: no collection, archive, updates, keys or Windows volume")
+        return
     _thread(codex_planner.monitor_quota, 'music-codex-quota')
     _thread(local_audio.maintain, 'music-audio-reserve')
     _thread(catalog_sync.maintain, 'music-catalog')
@@ -199,13 +208,17 @@ def run():
         music.log("worker already running")
         return
     import updates
-    updates.watch()   # updates install themselves, following state/update-settings.json (#486)
+    if not player_paths.SOAK:   # a soak copy keeps the code it was copied with (#617)
+        updates.watch()   # updates install themselves, following state/update-settings.json (#486)
     preparing = time.monotonic()
     _prepare_database()   # the page gets no answer until it ends (#89), so its length goes to the log
     prepared_s = time.monotonic() - preparing
     _start_background_jobs(started)
     updates.serving()   # pages can reach the worker now: the update moments count from here (#368)
     music.log(f"worker: database prepared in {prepared_s:.1f} s before the server started")
+    if player_paths.SOAK:   # no keys, no models, no upkeep: the robot drives the page (#617)
+        while True:
+            time.sleep(3600)
     check_keys = _keys_watch()
     check_keys()
     _warm_up_style_model(check_keys)

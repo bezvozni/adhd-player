@@ -8,6 +8,7 @@ import local_audio
 import music
 import recording_identity
 import platform_scope
+import player_paths
 
 
 def ensure(con):
@@ -18,7 +19,11 @@ def ensure(con):
 
 
 def targets(con, vid):
-    """Exact known copies of one recording that may receive feedback (M50: shelved platforms never do)."""
+    """Exact known copies of one recording that may receive feedback (M50: shelved platforms never do). A soak copy
+    (#617) has none: its plays and ratings come from a robot, and neither the history pings nor the ratings that go
+    through here may reach the listener's accounts."""
+    if player_paths.SOAK:
+        return {}
     return {p: remote for p, remote in _targets(con, vid).items() if platform_scope.active(p)}
 
 

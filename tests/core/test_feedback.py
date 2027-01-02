@@ -119,6 +119,26 @@ class PlatformFeedbackTests(unittest.TestCase):
         self.assertEqual(self.con.execute('select count(*) from disliked').fetchone()[0],0)
         self.assertEqual(self.con.execute('select count(*) from liked').fetchone()[0],0)
 
+    def test_a_soak_copy_reports_no_listen_and_no_rating_anywhere(self):
+        # #617: a robot drives a soak copy, and its plays and ratings must never reach the listener's accounts.
+        import player_paths
+        import spotify
+        self.con.execute("insert into local_audio(videoId,source_url) values('sp:123','https://music.youtube.com/watch?v=abcdefghijk')")
+        self.con.commit()
+        self.assertTrue(feedback.targets(self.con, 'sc:123'))
+        with patch.object(player_paths, 'SOAK', True), patch.object(music, 'report_play') as yt_play, \
+                patch.object(sc, 'report_play') as sc_play, patch.object(sc, 'like') as sc_like, \
+                patch.object(spotify, 'call') as sp, patch.object(music, 'api') as yt:
+            self.assertEqual([feedback.targets(self.con, v) for v in ('sc:123', 'sp:123', 'abcdefghijk')], [{}, {}, {}])
+            feedback.listen('sc:123', 20)
+            feedback.listen('sp:123', 21)
+            feedback.listen('abcdefghijk', 22)
+            player.on_rate(dict(videoId='sc:123', title='Pulse', artists='Artist', rating='LIKE'))
+            player.on_rate(dict(videoId='abcdefghijk', title='Pulse', artists='Artist', rating='DISLIKE'))
+        for sent in (yt_play, sc_play, sc_like, sp, yt.return_value.rate_song):
+            sent.assert_not_called()
+        self.assertEqual(self.con.execute('select count(*) from platform_feedback').fetchone()[0], 0)
+
     def test_catalog_duration_mismatch_cannot_mirror_feedback_on_equal_names(self):
         if 'yt_twin' not in {r[1] for r in self.con.execute('pragma table_info(tracks)')}:
             self.con.execute("alter table tracks add column yt_twin text")

@@ -25,4 +25,16 @@ WORKER_LOCK = os.path.join(CACHE, "worker.lock")  # held by the one running work
 
 HOST = "127.0.0.1"
 PORT = 8791                                     # the worker's HTTP server (server.py)
+
+# A soak copy (#617): a copy of the player folder that a robot drives for hours beside the live player (#627). The
+# environment says so (ADHD_SOAK=1) and names the copy's own port (ADHD_SOAK_PORT), so its worker never takes the live
+# player's port; its folder, database, lock and logs are already its own, because they follow this file. A soak copy
+# teaches and reports nothing outside itself: no platform feedback (feedback.targets), no background collection, no
+# updates, no keys, no Windows volume (worker.py). A soak copy without a usable port of its own refuses to start.
+SOAK = os.environ.get("ADHD_SOAK") == "1"
+if SOAK:
+    _port = os.environ.get("ADHD_SOAK_PORT", "")
+    if not _port.isdigit() or not 1024 <= int(_port) <= 65535 or int(_port) == PORT:
+        raise ValueError(f"a soak copy needs ADHD_SOAK_PORT, a free port of its own other than {PORT}, not {_port!r}")
+    PORT = int(_port)
 PLAYER_URL = f"http://{HOST}:{PORT}/"           # the player page
