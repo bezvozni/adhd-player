@@ -764,6 +764,15 @@ const recentPlayed=[], RECENT_SENT=30, EVENT_WAIT_MS=1000;
 function notePlayed(t){
   const at=recentPlayed.indexOf(t.videoId); if(at>=0) recentPlayed.splice(at,1);
   recentPlayed.push(t.videoId); if(recentPlayed.length>RECENT_SENT) recentPlayed.shift();
+  playStarts.push(performance.now()); if(playStarts.length>2) playStarts.shift();
+}
+// A skim (#478): two tracks started within SKIM_HELD_MS. Only then, or once the last answer is nearly used up, does
+// the page name its spares: every different list the worker leaves out reshuffles its pool, so naming them on every
+// 3 s ask would change the options, their bars and their preloads all through a track that is simply being listened to.
+const playStarts=[], SKIM_HELD_MS=20000;
+function namesSpares(){
+  const left=(exploration||[]).filter(t=>t.videoId!==cur?.videoId&&!picked.has(queueKey(t))).length;
+  return q.length+left<3||playStarts.length===2&&performance.now()-playStarts[0]<SKIM_HELD_MS;
 }
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
@@ -775,10 +784,11 @@ function refill(){
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
   const recent=recentPlayed.filter(id=>id!==anchor).map(encodeURIComponent).join(',');
-  // The spares held beyond the options on show (#478): the worker leaves them out as well, so an answer brings tracks
-  // the page does not have. Without them a skim through a slow answer's flight played what the answer then offered.
+  // While skimming or nearly out, the spares held beyond the options on show (#478): the worker leaves them out as well,
+  // so an answer brings tracks the page does not have. Without them a skim through a slow answer's flight played what
+  // the answer then offered, and the next skip waited for the worker.
   const named=new Set([anchor,cur?.videoId,previewNext?.videoId,...q.map(t=>t.videoId),...(exploration||[]).map(t=>t.videoId)]);
-  const held=usableSpares(null).filter(t=>!named.has(t.videoId)).slice(0,SPARES_KEPT).map(t=>encodeURIComponent(t.videoId)).join(',');
+  const held=!namesSpares()?'':usableSpares(null).filter(t=>!named.has(t.videoId)).slice(0,SPARES_KEPT).map(t=>encodeURIComponent(t.videoId)).join(',');
   const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(recent?'&recent='+recent:'')+
     (held?'&held='+held:'')+(anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);

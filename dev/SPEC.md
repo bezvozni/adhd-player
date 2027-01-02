@@ -491,8 +491,10 @@ at the next line, and the panel reads on into `worker.log.1` just after a move (
   event chain before it asks: on a busy worker each event took 7-13 s, the page asked only after all of them, and
   after a few quick skips every option it held had already played (#392; `test_events_without_selection_lock.py`,
   `test_bad_requests.py`, `test_player.cjs` `testNextCarriesWhatPlayed`).
-- It also sends the spares it holds beyond the options on show (`held=`, at most 16), and the worker leaves them out
-  too, without counting them as plays. Each answer then brings tracks the page does not have: a skim through the
+- While the listener skims (two tracks started within 20 s) or the last answer is nearly used up (fewer than three
+  queued tracks and options left), it also sends the spares it holds beyond the options on show (`held=`, at most
+  16), and the worker leaves them out too, without counting them as plays. Not on every ask: each different list
+  reshuffles the worker's pool, and the options would change all through a track that is simply being listened to. Each answer then brings tracks the page does not have: a skim through the
   options while a slow answer was on its way had played what that answer then offered, and the next skip waited about
   6 s for the worker (#478; `test_events_without_selection_lock.py`, `test_bad_requests.py`, `test_player.cjs`
   `testNextNamesTheSparesHeld`, the playback guard's seed 11).

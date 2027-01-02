@@ -4531,18 +4531,28 @@ async function testNextNamesTheSparesHeld(){
       if(url.startsWith('/api/next')){ nextAsks.push(url); return nextAsks.length===1?Promise.resolve({single_next:true,discovery_reserve:2,
         tracks:[track('n1')],exploration:[track('e1'),track('e2')],spare:[track('s1'),track('s2'),track('s3')]}):new Promise(()=>{}) }
       return Promise.resolve({}) }`);
+  const ask=async()=>{ p.run('refillPending=null; refill()'); await settle(); p.tick(1000); await settle();
+    return new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams };
   p.run('q=[]; exploration=[]; refill()'); await settle(); p.tick(1000); await settle();
   assert.equal(p.run('nextAsks.length'),1);
-  assert(!p.run('nextAsks[0]').includes('held='),'The first ask holds nothing: '+p.run('nextAsks[0]'));
-  p.run('refill()'); await settle(); p.tick(1000); await settle();
-  const held=new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams.get('held');
-  assert.deepEqual(held.split(','),['s1','s2','s3'],'The spares beyond the options, in order: '+held);
+  // A track listened to, with options left: the same ask each time, so the worker's options do not reshuffle.
+  const calm=await ask(), again=await ask();
+  assert.equal(calm.get('held'),null,'No spares named while listening: '+calm);
+  assert.equal(String(calm),String(again),'Two asks with nothing played in between are the same');
+  // A skim: two tracks started within 20 s. The spares beyond the options, in order, are named.
+  p.run("notePlayed({videoId:'p1'})");
+  assert.deepEqual((await ask()).get('held').split(','),['s1','s2','s3'],'A skim names the spares held');
+  p.run("previewNext={anchor:queueKey(cur),videoId:'s2'}");
+  assert.deepEqual((await ask()).get('held').split(','),['s1','s3'],'The spare on show as next is not named');
+  p.run('previewNext=null'); p.tick(21000);
+  assert.equal((await ask()).get('held'),null,'A skim ends 20 s after its second start');
+  // Nearly out (fewer than three queued or options left), the spares are named without a skim.
+  p.run("exploration=exploration.slice(0,1)");   // e2 is no option now, only a spare
+  assert.deepEqual((await ask()).get('held').split(','),['e2','s1','s2','s3'],'Nearly out names them too');
   p.run('nextTrack("early")'); await settle();
-  const played=p.run('cur.videoId');
-  p.run('refillPending=null; refill()'); await settle(); p.tick(1000); await settle();
-  const after=new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams;
-  assert(!(after.get('held')||'').split(',').includes(played),'A track played is no spare');
-  assert(!(after.get('held')||'').split(',').some(id=>['n1','e1','e2'].includes(id)),'nor is an option on show: '+after.get('held'));
+  const played=p.run('cur.videoId'), after=(await ask()).get('held')||'';
+  assert(!after.split(',').includes(played),'A track played is no spare');
+  assert(!after.split(',').some(id=>['n1','e1'].includes(id)),'nor is an option on show: '+after);
 }
 // Issue #441: a burst of quick skips used every option of the worker's last answer, and the next skip waited 15-20 s
 // for a busy worker while the track left played on. The worker now sends spares, the next best options after the

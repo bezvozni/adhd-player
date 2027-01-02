@@ -124,7 +124,7 @@ def _not_started(tracks):
 # switch to (#392).
 _recent = threading.local()
 RECENT_MAX = 50
-HELD_MAX = 16   # the page keeps 16 spares (player.html SPARES_KEPT)
+HELD_MAX = 16   # held ids server.py passes on: the page keeps 16 spares (player.html SPARES_KEPT)
 
 
 def _recent_ids():
@@ -853,7 +853,7 @@ def next_tracks(n=None, current='', view=False, explore=False, settled=False, re
     (#478); they are no plays, so the session's sound ignores them."""
     steps = _timing.steps = _timing.running = {}
     began = time.monotonic()
-    _recent.ids = frozenset(list(recent)[:RECENT_MAX]) | frozenset(list(held)[:HELD_MAX])
+    _recent.ids = frozenset(list(recent)[:RECENT_MAX]) | frozenset(held)
     _recent.order = tuple(list(recent)[:RECENT_MAX])   # the page's order: oldest first, the latest play last
     try:
         answer = _next_tracks(n, current, view, explore, settled)
