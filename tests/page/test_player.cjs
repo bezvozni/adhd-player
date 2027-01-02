@@ -593,7 +593,7 @@ async function testStartsPausedOnlyWhenTold(){
   assert.match(told.page.run('asks[0]'),/^\/api\/cmd\?pid=[^&]+&start=1&skim=shown&caps=1&paused=0/);
   assert.equal(told.localStorage.map.size,1,'The mark stays for the page that wrote it: another window may be paused');
   await told.answer();
-  assert.deepEqual(told.state(),{asks:1,paused:true,heard:false,status:'Paused after an update · Resume when ready'},
+  assert.deepEqual(told.state(),{asks:1,paused:true,heard:false,status:'Пауза после обновления · Можно продолжить'},
     'Told to start paused: the listener finds it paused');
   await told.page.run('resumePlayback()'); await settle();
   assert.equal(told.state().heard,true,'and resumes it as any pause');

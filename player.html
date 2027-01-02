@@ -2365,7 +2365,7 @@ async function askStartPaused(){
   if(!LIVE.alive()) return globalThis.playerLive?.command?.(c);
   // Too late to start paused: the music has been heard for a while, and the listener did not pause it.
   if(c?.start_paused===true&&!emergencyPaused&&performance.now()-asked<=START_ASK_MS){
-    emergencyPause(); status('Paused after an update · Resume when ready');
+    emergencyPause(); status('Пауза после обновления · Можно продолжить');
   }else if(!emergencyPaused) spent();
   if(c?.cmd) command(c);
 }
