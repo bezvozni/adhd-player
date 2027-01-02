@@ -208,7 +208,9 @@ by `/api/ping` root and pid) is stopped; if this exe has no data yet, that folde
 Everything that is not the web page is in the tray icon's right-click menu: show/hide the player; sign-ins (Google
 Drive: renew or make the login in the browser; YouTube Music: inside the exe's own window, so no Firefox is
 needed, cookies saved to `state/accounts/cookies.json`, or through the music Firefox profile when Firefox exists;
-GitHub for updates); the update menu; start with Windows; open the player folder; quit. Hovering the icon shows the
+GitHub for updates); the update menu; **Вид окна** (#564: «Сам, по форме окна», «Шкала времени» or «Список», kept in
+`player\state\display-mode.txt`; the page reads it before its scripts run, `window.ADHD_DISPLAY_MODE`, and follows a
+change at once); start with Windows; open the player folder; quit. Hovering the icon shows the
 track that plays, what needs a sign-in and what the player costs the computer (`Accounts.cs`, worker
 `/api/accounts`). The exe names itself on that poll (`?exe=<pid>&webview=<exe folder>\player`, #253), so the CPU and
 memory figure counts the exe and its window's WebView2 as well as the worker, also when the worker runs from another

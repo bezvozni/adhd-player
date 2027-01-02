@@ -453,6 +453,20 @@ namespace AdhdPlayer
             Updates.Fill(updates.DropDownItems);
             menu.Items.Add(updates);
 
+            // The window's view (#564): chosen here, followed by the page (player.html displayMode). «Сам» picks it by
+            // the window's shape, as before.
+            var view = new ToolStripMenuItem("Вид окна");
+            string current = DisplayMode;
+            foreach (var pair in new[] { new[] { "auto", "Сам, по форме окна" }, new[] { "timeline", "Шкала времени" }, new[] { "playlist", "Список" } })
+            {
+                string mode = pair[0];
+                var item = new ToolStripMenuItem(pair[1]);
+                item.Checked = mode == current;
+                item.Click += delegate { SetDisplayMode(mode); };
+                view.DropDownItems.Add(item);
+            }
+            menu.Items.Add(view);
+
             var autostart = new ToolStripMenuItem("Запускать вместе с Windows");
             autostart.Checked = Program.Autostart;
             autostart.Click += delegate
@@ -604,6 +618,44 @@ namespace AdhdPlayer
             return true;
         }
 
+        // The window's view (#564): auto, timeline or playlist, kept in player\state\display-mode.txt. The page reads it
+        // before its scripts run (window.ADHD_DISPLAY_MODE) and gets a change as a web message; an older page ignores both.
+        static readonly string[] DisplayModes = { "auto", "timeline", "playlist" };
+        static string DisplayFile { get { return Path.Combine(Path.Combine(Program.Root, "state"), "display-mode.txt"); } }
+        static string DisplayMode
+        {
+            get
+            {
+                try
+                {
+                    string mode = File.Exists(DisplayFile) ? File.ReadAllText(DisplayFile).Trim() : "";
+                    return Array.IndexOf(DisplayModes, mode) >= 0 ? mode : "auto";
+                }
+                catch { return "auto"; }
+            }
+            set
+            {
+                try { Directory.CreateDirectory(Path.GetDirectoryName(DisplayFile)); File.WriteAllText(DisplayFile, value); }
+                catch (Exception ex) { Program.Log("display mode " + ex.Message); }
+            }
+        }
+        static string DisplayScript(string mode) { return "window.ADHD_DISPLAY_MODE = \"" + mode + "\";"; }
+        string displayScriptId;
+
+        async void SetDisplayMode(string mode)
+        {
+            DisplayMode = mode;
+            var core = page == null ? null : page.CoreWebView2;
+            if (core == null) return;
+            try
+            {
+                if (displayScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(displayScriptId);
+                displayScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(DisplayScript(mode));
+            }
+            catch (Exception ex) { Program.Log("display mode " + ex.Message); }
+            PostKeyCommand("{\"via\":\"window\",\"cmd\":\"display\",\"mode\":\"" + mode + "\"}");
+        }
+
         static string WindowFile { get { return Path.Combine(Path.Combine(Program.Home, "player"), "window.txt"); } }
 
         async void OpenPage()
@@ -620,6 +672,7 @@ namespace AdhdPlayer
                 // Before any page script runs: this exe draws the volume strip itself, so the page keeps its own hidden
                 // (player.html renderVolume, #425). An older exe does not say it, and its page draws the strip as before.
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeVolumeScript);
+                displayScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(DisplayScript(DisplayMode));
                 // The bar shows the page's title: the track that plays.
                 core.DocumentTitleChanged += delegate
                 {
