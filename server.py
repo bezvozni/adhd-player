@@ -279,8 +279,9 @@ def get_page(h, qs):
 
 
 def get_ping(h, qs):
-    """Root and pid: the exe tells its own worker from one started elsewhere."""
-    return h._json({"ok": True, "root": music.HERE, "pid": music.os.getpid()})
+    """Root and pid: the exe tells its own worker from one started elsewhere. loaded_sha: the commit this worker
+    started with, for the restart helper's health check (#330 step 14)."""
+    return h._json({"ok": True, "root": music.HERE, "pid": music.os.getpid(), "loaded_sha": updates.loaded()})
 
 
 def get_next(h, qs):
