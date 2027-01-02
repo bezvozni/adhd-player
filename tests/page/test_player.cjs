@@ -749,6 +749,10 @@ async function testFailedBlockLoadsAgain(){
   page.run('versions=null'); page.tick(500); await check();
   page.run("versions={'queue-view':'v7'}"); await check();
   assert.equal(imports().at(-1),'/ui/queue-view.js?v=v7&r=5','The worker is back: the retry does not wait out its back-off');
+  // The retry number lives on the window, not on this generation of the page code: a newer generation never reuses it.
+  page.run("globalThis.playerBlockRetry=41; failNext=1; versions={'queue-view':'v8'}"); await check();
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v8&r=42','The number goes on from what the window used');
   // The back-off stops growing at a minute.
   page.run("failNext=8; versions={'queue-view':'v6'}"); await check();
   for(let i=0;i<7;i++){ page.tick(60000); await check() }
