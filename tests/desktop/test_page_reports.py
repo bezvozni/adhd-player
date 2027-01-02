@@ -219,6 +219,7 @@ class Routes(Bus):
 
     def setUp(self):
         super().setUp()
+        self.timeouts = []
         for patcher in (mock.patch.object(player, "on_event"),
                         mock.patch.object(page_bus, "poll_command", side_effect=self.poll)):
             patcher.start()
@@ -226,6 +227,7 @@ class Routes(Bus):
 
     def poll(self, pid, timeout=25, sounds=False):
         page_bus._seen[pid] = time.time()
+        self.timeouts.append(timeout)
         return None
 
     def request(self, method, path, body=None):
@@ -251,6 +253,16 @@ class Routes(Bus):
         with mock.patch.object(updates, "start_paused", return_value=True):
             _, text = self.request("GET", "/api/cmd?pid=a&caps=1")
         self.assertIs(json.loads(text)["start_paused"], True)
+
+    def test_a_page_asking_as_it_starts_is_answered_at_once(self):
+        """#599: a page left in the listener's pause asks with start=1 whether to start paused. It plays meanwhile,
+        so the answer must not wait out the long poll; every other poll waits as before."""
+        with mock.patch.object(updates, "start_paused", return_value=True):
+            _, text = self.request("GET", "/api/cmd?pid=a&start=1&caps=1&paused=0")
+            self.request("GET", "/api/cmd?pid=a&caps=1&paused=0")
+            self.request("GET", "/api/cmd?pid=a&start=0")
+        self.assertIs(json.loads(text)["start_paused"], True)
+        self.assertEqual(self.timeouts, [0, 25, 25])
 
     def test_an_old_page_polls_as_before(self):
         status, text = self.request("GET", "/api/cmd?pid=old&playing=1")
