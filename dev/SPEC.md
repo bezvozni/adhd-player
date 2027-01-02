@@ -1114,9 +1114,9 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - **Timeline** when the window is wider than tall.
 - Any other size keeps the current mode (`listLayout`; `test_player.cjs` layout cases).
 - The tray's «Вид окна» (#564) can fix either layout at any size («Шкала времени», «Список»); «Сам, по форме окна», the
-  default, is the rule above. The exe keeps the choice in `state/display-mode.txt`, tells the page before its scripts
+  default, is the rule above, starting from the layout on show. The exe keeps the choice in `state/display-mode.txt`, tells the page before its scripts
   run (`ADHD_DISPLAY_MODE`) and sends a change as a window message (`cmd: display`); a browser or an older exe leaves
-  it automatic (`test_player.cjs` layout cases).
+  it automatic (`test_player.cjs` layout cases, `tests/desktop/test_exe_display_mode.py`).
 
 ### 11.2 Timeline
 
