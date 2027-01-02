@@ -8,6 +8,18 @@ import { measureDrawn, stretched } from './support/sharp.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
+// #268: the longest statuses the player writes (all in Russian since #559), and card sizes from statusRoom up
+// (support/truth.mjs): a compact card (narrower than 140 px) from 150 px tall, a wider one from 118 px.
+const LONG_STATUSES = [
+  'Играет из твоей библиотеки · Новые треки скачиваются',
+  'Прошлый трек возвращён · на 30% остатка вперёд',
+  'Пауза после обновления · Можно продолжить',
+  'Играет в другом окне · Это окно на паузе',
+  'Не удалось загрузить очередь · Пробую снова…',
+  'Не удалось загрузить очередь · 59 мин',
+];
+const CARD_SIZES = [[80, 150], [100, 150], [139, 150], [80, 240], [139, 240],
+  [150, 118], [200, 118], [300, 118], [150, 160], [300, 240]];
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
   { message: 'the page code was replaced in place' }).toBe(generation);
 const nextVersion = (html) => html.replace("const APP_NAME='ADHD Player';", "const APP_NAME='ADHD Player';  /* the next version */");
@@ -795,6 +807,57 @@ test.describe('silence', () => {
     await player.untilSilentFor(1);
     await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.check('paused-late');
+  });
+
+  // Issue #268: in its last seconds the card is compact, under 140 px wide; the status takes its width and stays whole.
+  test('the listener pauses in the last seconds of a track', async ({ player, standin }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await player.holdAt(172);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
+    await player.check('paused-last-seconds');
+  });
+
+  // Issue #268: whatever size the timeline gives the current card, from statusRoom up, the longest statuses the player
+  // writes (in either language) read whole, without a word broken across lines. The player redraws its card while it
+  // is paused, so each size is set again until the card has it.
+  test('the status reads in a current card of every size', async ({ player, standin }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await player.holdAt(120);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
+    if ((await player.facts()).shows.layout === 'list') return;
+    const unread = [];
+    for (const said of LONG_STATUSES) for (const [width, height] of CARD_SIZES) {
+      let status;
+      for (let tries = 0; ; tries++) {
+        const held = await player.page.evaluate(async ([width, height, said]) => {
+          const card = document.getElementById('track-current');
+          card.style.setProperty('width', width + 'px', 'important');
+          card.style.setProperty('height', height + 'px', 'important');
+          card.dataset.compact = String(width < 140);
+          document.getElementById('status').textContent = said;
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const box = card.getBoundingClientRect();
+          return Math.round(box.width) === width && Math.round(box.height) === height && card.dataset.compact === String(width < 140);
+        }, [width, height, said]);
+        status = (await player.facts()).shows.status;
+        const still = await player.page.evaluate(([width, height]) => {
+          const box = document.getElementById('track-current').getBoundingClientRect();
+          return Math.round(box.width) === width && Math.round(box.height) === height;
+        }, [width, height]);
+        if (held && still && status.text === said) break;
+        expect(tries, `the card keeps ${width}×${height} long enough to be read`).toBeLessThan(20);
+      }
+      if (status.seen !== 'yes') unread.push(`"${said}" at ${width}×${height}: ${status.seen === 'cut' ? 'cut off' : 'not visible'}`);
+    }
+    expect(unread, 'the status reads in every card').toEqual([]);
   });
 
   // Issue #113: a long title wraps to two rows and pushes the status down; the card still stops where the status ends.

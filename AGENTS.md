@@ -415,7 +415,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   No scrolling anywhere, no CSS gradients, box-shadows or filters (the page tests enforce it; a filter is redrawn on every
   frame, #491), no in-page volume slider
   (dev/SPEC.md H6, 11.1-11.5). The current-track card drops its lines as the track plays, by design (2026-12-08;
-  `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline; in the playlist whole rows go from the bottom,
+  `tests/visual/support/truth.mjs`: `KEPT_UNTIL` on the timeline, where a status stays readable for as long as the card
+  shows, #268; in the playlist whole rows go from the bottom,
   measured, and the title with the artist takes two lines at most, #112; while the status has text, the card keeps its
   row, #113). Web plus Vite for live editing (2026-12-13).
   No picture or video is ever drawn larger than its source, on a dense display either (the owner's standing rule,
