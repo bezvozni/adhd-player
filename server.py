@@ -362,7 +362,8 @@ def get_cmd(h, qs):
     page takes the keys from a page that holds them only by polling (#521). `skim=shown` or `skim=hidden`: the page
     can skim through tracks, and its window shows or not (#545, page_bus.send_held). `caps`, `paused`, `ahead_s`,
     `left_s`, `pos_s`: the page's report (#596, page_bus.report); the answer's `start_paused` tells a page that starts
-    after an update the module made in the listener's pause to start paused (U19, updates.start_paused)."""
+    after an update the module made in the listener's pause to start paused (U19, updates.start_paused). `start=1`:
+    a page that was left in the listener's pause asks that as it starts, and is answered at once (#599)."""
     pid = (qs.get("pid") or ["?"])[0]
     _take_report(pid, qs)
     sounds = (qs.get("playing") or [""])[0] == "1"
@@ -371,7 +372,8 @@ def get_cmd(h, qs):
     skim = (qs.get("skim") or [""])[0]
     # The page can skim, and whether its window shows (#544, #545); a poll without it withdraws the claim.
     page_bus.skim_view(pid, skim == "shown" if skim in ("shown", "hidden") else None)
-    command = page_bus.poll_command(pid, sounds=sounds)
+    asks_start = (qs.get("start") or [""])[0] == "1"
+    command = page_bus.poll_command(pid, timeout=0 if asks_start else 25, sounds=sounds)
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
     return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got"),
                     "start_paused": updates.start_paused()})

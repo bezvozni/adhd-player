@@ -466,7 +466,10 @@ Read the listed files before you change an area. A rule with a date is the owner
   goodbye (#596): `page_bus.pauses()` feeds rule U3 (`updates.pause_moment`), a page that reports counts as able to
   say it is silent (U1), and the poll's answer carries `start_paused` (U19), false until the module swaps in a pause.
   So a page sends `caps` only where its `playing=1` is reliable (not a guest or preview page), and every poll carries
-  `paused`; a page that says it sounds after its pause began counts as playing.
+  `paused`; a page that says it sounds after its pause began counts as playing. The player's page does so (#599,
+  `reportFields()`), and its goodbye carries the last report. A page left in the listener's pause notes it in
+  `localStorage` and, when it opens again within two minutes, asks with `start=1`, which the worker answers at once;
+  the track starts meanwhile and only `start_paused: true` pauses it, so every other start is as before.
 - **Moments.** `moments/` (#542). The owner wants to skim as fast as they like and recognize each track in a glance
   (2027-01-01): every recording keeps its start and its signature moments (the passages that surely identify it: a
   chorus, a hook, a riff), and the finder of those moments is a module of its own that keeps being improved.
