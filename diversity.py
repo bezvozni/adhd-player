@@ -12,7 +12,8 @@ The module describes tracks and measures how far apart they are; retention.pick(
   _dist()            0 = same kind of track, 1 = fundamentally different; retention.py's session pull and push;
   probe_distances()  _dist() between the prepared next tracks and the current one, mixed with opening sound and
                      Jev mood. player.py sends them with /api/next; with no committed track next, while the queue
-                     is hidden or in a skip burst, the page prefers the prepared track farthest from the current one.
+                     is hidden or in a skip burst, the page prefers the prepared track farthest from the current one
+                     among options of close stake (#593).
 """
 import re
 import sys

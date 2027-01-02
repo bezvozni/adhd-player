@@ -714,6 +714,7 @@ function recentMoodScore(track){
   }
   return scale?total/scale:0;
 }
+const CHOICE_BET_WEIGHT=2;   // a bet 0.1 higher balances a distance 0.2 larger (#593)
 function exploratoryChoice(anchor){
   const singleGuest=GUEST&&guestCatalog.length-guestFailed.size===1;
   const choices=exploration?.filter(t=>(t.videoId!==anchor?.videoId||(singleGuest&&queueKey(t)!==queueKey(anchor)))&&
@@ -722,11 +723,19 @@ function exploratoryChoice(anchor){
   const key=anchor?queueKey(anchor):null;
   const existing=previewNext?.anchor===key&&choices.find(t=>t.videoId===previewNext.videoId);
   const explore=!queueVisible()||selection?.skip_burst;
+  // While probing, the worker's bet weighs in (#593): the top half by bet was kept two to three times as often, and while trust was
+  // low the choice looked only at the difference, so the probing happened among weak options as often as strong ones.
+  // An option without a bet counts as the others' mean; a song (vocal_last, #447) as the lowest, so a high bet never
+  // pulls a sung option ahead of an unsung one.
+  const bets=choices.map(t=>t.bet_score).filter(Number.isFinite);
+  const usualBet=bets.length?bets.reduce((a,b)=>a+b,0)/bets.length:0, lowBet=bets.length?Math.min(...bets):0;
+  const betOf=t=>t.vocal_last?lowBet:Number.isFinite(t.bet_score)?t.bet_score:usualBet;
   let choice=existing||undefined, highest=-Infinity;
   if(!choice) for(const t of choices){
     const local=recentMoodScore(t), server=t.session_mood?.score;
     const mood=Number.isFinite(server)?server+.4*local:local;
-    const score=mood+(explore?(t.distances?.[anchor?.videoId]??.5):0);
+    const stake=explore?CHOICE_BET_WEIGHT*(betOf(t)-usualBet):0;
+    const score=mood+stake+(explore?(t.distances?.[anchor?.videoId]??.5):0);
     // A tie goes to an option whose audio is buffered (issue #98): which options are offered stays the worker's choice.
     if(score>highest||score===highest&&bufferedFile(t)&&!bufferedFile(choice)){ highest=score; choice=t }
   }

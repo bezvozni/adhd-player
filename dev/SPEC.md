@@ -604,9 +604,15 @@ database starts with two tracks (README "Постоянная очередь"; `
   recent plays (`trust_profile`; `trust_scales_with_listening_and_ready_audio`,
   `trust_uses_catalog_listened_fraction_and_forecast_accuracy`).
 - Trust ≤ 50: the page shows one planned next track. The next track is chosen from the ready reserve by being
-  most different from the current one, regardless of stake. No head is committed
-  (`exploration_offers_ready_files_without_committing_a_head`; `test_player.cjs` "Immediate choice maximizes
-  difference, independent of the higher bet", "Low contact has prepared options and no committed head").
+  most different from the current one, with the stake weighed in (#593, 2027-01-01: `CHOICE_BET_WEIGHT`, a bet 0.1
+  higher balances a distance 0.2 larger, so across the live spread of bets the stake usually decides; an option
+  without a bet counts as the others' mean, and a song (`vocal_last`) as the lowest of them). With the queue
+  visible outside a skip burst the choice stays by mood alone. Before, the stake was
+  ignored, and since few tracks were kept trust stayed low, so the probing happened among weak options as often as
+  strong ones while the top half by bet was kept two to three times as often. No head is committed
+  (`exploration_offers_ready_files_without_committing_a_head`; `test_player.cjs` "Among close bets the immediate
+  choice maximizes difference", "A much stronger option wins over a far weak one", "Low contact has prepared
+  options and no committed head").
 - Trust > 50: commitments as in 3.1 and retention scoring (`trust_offers_one_pinned_head_and_keeps_previous_commitments`).
 - Acquaintance gives unexplored styles a chance (`acquaintance_gives_unexplored_styles_a_chance`).
 - Exploration scores across the whole library instead of looping the newest playlist, and deduplicates the real
@@ -833,7 +839,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   for the session pull and push. `diversity.probe_distances()` adds opening sound and Jev mood to the distances
   between the prepared next tracks and the current one, and `/api/next` sends them to the page. With no committed
   track next, while the queue is hidden or in a skip burst, the page prefers the prepared track farthest from the
-  current one (`test_player.cjs` "Immediate choice maximizes difference";
+  current one among options of close stake (`test_player.cjs` "Among close bets the immediate choice maximizes
+  difference";
   `test_diversity.py::every_function_has_a_caller`).
 - Personal libraries (likes and saves weigh more than playlists and history) guide stakes without creating plays
   (`personal_library_guides_bets_without_creating_plays`; README "Каталог метаданных").
