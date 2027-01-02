@@ -136,7 +136,13 @@ async function run(media, seed) {
   await context.route('**/*', (route) => route.request().url().startsWith(ORIGIN) ? route.continue() : answer(route).catch(() => {}));
   await context.addInitScript(() => {
     const made = [], Real = window.Audio;
-    window.Audio = function (...a) { const el = new Real(...a); made.push(el); return el };
+    // Each element's last events (#608): what a silence at a track's start waited on.
+    const EVENTS = ['play', 'playing', 'pause', 'seeking', 'seeked', 'waiting', 'canplay', 'canplaythrough', 'stalled', 'suspend', 'loadeddata', 'emptied', 'ended'];
+    window.Audio = function (...a) {
+      const el = new Real(...a); made.push(el); el.__events = [];
+      for (const kind of EVENTS) el.addEventListener(kind, () => { el.__events.push(kind + '@' + Math.round(performance.now()) + (el.warming ? 'w' : '')); if (el.__events.length > 12) el.__events.shift() });
+      return el;
+    };
     window.Audio.prototype = Real.prototype;
     const log = window.__guard = [];
     window.__cmds = [];   // skip commands since the last look, the kept presses the page takes included (#479)
@@ -165,9 +171,14 @@ async function run(media, seed) {
           // What the silence began with (#478), for a red run: the track left, the current one and the open skip.
           try { silentState = { cur: cur?.videoId, handoff: handoff ? handoff.track?.videoId : null, skip: skip ? Math.round(t - skip.t) : null,
             el: current()?.__id ?? null, time: current()?.currentTime, duration: current()?.duration, ready: current()?.readyState,
-            paused: current()?.paused, wait: !!trackWait } } catch (e) { silentState = { error: String(e) } }
+            paused: current()?.paused, wait: !!trackWait, seeking: current()?.seeking, warming: !!current()?.warming, held: !!current()?.held,
+            at: Math.round(t) } } catch (e) { silentState = { error: String(e) } }
         }
-        else if (sounding.length && silentSince != null) { const ms = t - silentSince; if (ms > 150) log.push({ k: 'silence', t, ms: Math.round(ms), state: silentState }); silentSince = null }
+        else if (sounding.length && silentSince != null) {
+          const ms = t - silentSince;
+          if (ms > 150) log.push({ k: 'silence', t, ms: Math.round(ms), state: { ...silentState, events: current()?.__events?.slice() } });
+          silentSince = null;
+        }
       }
       const a = current();
       {   // a stall: the current track is meant to play and does not advance
