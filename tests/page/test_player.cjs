@@ -5345,7 +5345,7 @@ async function testSkipKeepsTheTrackUntilTheNextSounds(){
   assert.deepEqual([again.run('cur.videoId'),again.run('left.paused'),again.text('title')],['b',false,'Song a'],
     'A second skip keeps the named track as the next one, and the track left playing');
   assert.equal(again.run('altxGesture'),null);
-  assert.notEqual(again.text('status'),'Предыдущий трек возвращён · Вперёд на 30% оставшегося времени');
+  assert.notEqual(again.text('status'),'Прошлый трек возвращён · на 30% остатка вперёд');
   assert.equal(again.run("B.local.files.get('b').currentTime"),0,'and the named track does not jump ahead');
   again.run("var b=B.local.files.get('b'); b.paused=false; b.listeners.playing()"); await settle();
   await again.run('eventDelivery');

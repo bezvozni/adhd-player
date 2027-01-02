@@ -2112,7 +2112,7 @@ function restoreAltx(how){
   X?.seek(target); X?.play();
   if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
   status(how==='undo'?'Пропуск отменён':g.skim?'Остаёмся на этом треке':
-    'Предыдущий трек возвращён · Вперёд на 30% оставшегося времени');
+    'Прошлый трек возвращён · на 30% остатка вперёд');
 }
 // A quick second tap of the skip key restores the track just left. Quick is judged by when the keys were pressed (at,
 // ms since the epoch, from keys.py), never by when the commands reach the page: a busy worker can hand two presses
