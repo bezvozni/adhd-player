@@ -2081,6 +2081,7 @@ async function testAlgorithmPanel(){
   // Stats: read on a track change, once more after the server cache expires, then every 15 s; a bad reply keeps the old.
   page.run(`var clockNow=1e6; Date.now=()=>clockNow;
     statsReplies=[{health:{state:'struggling',recent:-.4,before:-.3,fast_skips:.7},counts:{pool:540,liked:3,disliked:1},sound:{measured:23104},
+      finish_rate:{session:{done:3,plays:40},day:{done:6,plays:100},week:{done:90,plays:1000}},
       bet_history:[{title:'Old',bet_score:.8,reward:-.9}],
       listening:[{queue_id:'q-held',videoId:'held',title:'Held long',outcome:'early',dwell_s:2.4,length_s:200,reaction_ms:2450,reward:-.5},
         {queue_id:'q-done',videoId:'done',title:'Whole',outcome:'done',dwell_s:200,length_s:200,reward:1},
@@ -2092,6 +2093,9 @@ async function testAlgorithmPanel(){
   assert.equal(statsCalls(),1);
   assert(page.dom.get('algo-summary').textContent.includes('⚠ пропуски пока не улучшают подбор · быстрых пропусков 70%'));
   assert.equal(page.dom.get('algo-summary').dataset.health,'struggling');
+  // #566: the finish rate, the player's main measure, leads the panel.
+  assert(page.dom.get('algo-summary').textContent.startsWith('Дослушано в этой сессии 3 из 40 (8%) · за сутки 6% · за неделю 9% · ⚠ пропуски'),
+    page.dom.get('algo-summary').textContent);
   const recent=text('algo-recent');
   assert(recent.indexOf('Left fast')<recent.indexOf('Held long')&&recent.indexOf('Held long')<recent.indexOf('Whole'),'Newest first, the unrecorded skip on top: '+recent);
   assert.equal((recent.match(/Held long/g)||[]).length,2,'A recorded play is not listed twice (the title attribute and the cell)');
@@ -2132,6 +2136,15 @@ async function testAlgorithmPanel(){
   assert.doesNotThrow(()=>page.run(`blocks['algo-panel']=playerBlocks['algo-panel'].mount({...BLOCK_HOSTS['algo-panel'](),
     options:undefined,reactions:undefined,moodScore:undefined,nextChoice:undefined}); blocks['algo-panel'].render()`));
   assert(text('algo-sound').includes('В этой сессии ещё нет пропусков и дослушанных'));
+  // #566: a reply whose only change is the finish rate draws it; without a session the day leads; a malformed one
+  // draws nothing rather than NaN.
+  const summaryWith=(finish,again)=>{ page.run(`blocks['algo-panel']=${again?"blocks['algo-panel']":"playerBlocks['algo-panel'].mount(BLOCK_HOSTS['algo-panel'](),{stats:{bet_history:[],sources:[]}})"};
+    blocks['algo-panel'].state().stats.finish_rate=${JSON.stringify(finish)}; blocks['algo-panel'].render()`); return page.dom.get('algo-summary').textContent };
+  summaryWith(undefined);
+  assert(summaryWith({session:{done:0,plays:0},day:{done:1,plays:4},week:{done:1,plays:4}},true).startsWith('Дослушано за сутки 25% · за неделю 25% · '),
+    'Only the finish rate changed, and it is drawn; the day leads without a session');
+  assert(!/Дослушано|NaN|undefined/.test(summaryWith({session:{plays:3},day:{done:'x',plays:4},week:{done:5,plays:2}})),
+    page.dom.get('algo-summary').textContent);
 
   // A reaction that a full record of 15 plays lacks and that is older than its oldest play was pushed out by unheard
   // skips (which leave no reaction): it does not come back on top as if new. One made after that play is not

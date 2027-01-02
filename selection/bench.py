@@ -26,6 +26,7 @@ SESSION_GAP_SECONDS = 30 * 60
 POSITIVE_REWARD = 0.5
 NEGATIVE_REWARD = 0.0
 GENERIC_POOL_SOURCES = {"", "youtube_recommendations"}
+FINISH_PLAYS = ("done", "early", "alt_x")   # plays the finish rate counts, as retention.FINISH_PLAYS (#566)
 
 
 @dataclass
@@ -45,6 +46,7 @@ class PlayEvent:
     intro: np.ndarray | None = None
     jev_labels: list[str] = field(default_factory=list)
     clap: np.ndarray | None = None   # whole-track CLAP sound embedding (audio_features.clap_whole, #174)
+    finished: bool | None = None     # heard through (plays.outcome 'done'), None when the database has no outcomes
 
 
 def _parse_ts(value: str | None) -> float:
@@ -107,9 +109,10 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
             return []
         cols = {r[1] for r in con.execute("PRAGMA table_info(plays)")}
         bet_col = "bet_score" if "bet_score" in cols else "NULL"
+        outcome_col = "outcome" if "outcome" in cols else "NULL"
         outcome_filter = "AND COALESCE(outcome, '') != 'unheard'" if "outcome" in cols else ""
         rows = con.execute(f"""
-            SELECT id, at, videoId, title, artists, reward, {bet_col}
+            SELECT id, at, videoId, title, artists, reward, {bet_col}, {outcome_col}
             FROM plays
             WHERE reward IS NOT NULL {outcome_filter}
             ORDER BY at ASC, id ASC
@@ -185,7 +188,7 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                     jev_by_vid[vid].append(f"energy:{energy}")
 
         events: list[PlayEvent] = []
-        for play_id, at, vid, title, artists, reward, bet_score in rows:
+        for play_id, at, vid, title, artists, reward, bet_score, outcome in rows:
             if not vid or reward is None or not math.isfinite(float(reward)):
                 continue
             bet = float(bet_score) if bet_score is not None and math.isfinite(float(bet_score)) else None
@@ -205,6 +208,7 @@ def load_history(db_path: str | Path) -> list[PlayEvent]:
                 intro=intro_by_vid.get(vid),
                 jev_labels=sorted(set(jev_by_vid.get(vid, []))),
                 clap=clap_by_vid.get(vid),
+                finished=(outcome == "done") if outcome in FINISH_PLAYS else None,   # a like or an old 'end' row: none
             ))
         return events
     finally:
@@ -667,7 +671,32 @@ def evaluate(events: list[PlayEvent], models: list[BasePredictor] | None = None,
         "metrics": metrics,
         "weights": weights,
         "source_breakdown": source_extremes(events),
+        "finish_rate": finish_rate(events),
     }
+
+
+def finish_rate(events: list[PlayEvent]) -> dict:
+    """#566 (the owner, 2027-01-01): the player's main measure, the share of plays heard through, over the whole
+    history, its last 7 days and its last listening session (up to a pause of SESSION_GAP_SECONDS), as the worker
+    shows it on the panel (retention.finish_rate). A change to the picks states it before and after in its PR.
+    {window: {"done": n, "plays": n, "percent": x or None}}; empty when the database records no outcomes."""
+    known = [e for e in events if e.finished is not None]
+    if not known:
+        return {}
+    last = max(e.ts for e in known)
+    session_start = last
+    for e in sorted(known, key=lambda e: e.ts, reverse=True):
+        if session_start - e.ts > SESSION_GAP_SECONDS:
+            break
+        session_start = e.ts
+    windows = {"all": known, "last_7_days": [e for e in known if last - e.ts <= 7 * 86400],
+               "last_session": [e for e in known if e.ts >= session_start]}
+    out = {}
+    for name, group in windows.items():
+        done = sum(e.finished for e in group)
+        out[name] = {"done": done, "plays": len(group),
+                     "percent": round(100.0 * done / len(group), 1) if group else None}
+    return out
 
 
 def source_extremes(events: list[PlayEvent], min_plays: int = 4, limit: int = 6) -> dict:
@@ -723,6 +752,14 @@ def format_report(report: dict) -> str:
         lines.append("Worst platform sources (min 4 plays):")
         for row in sb["worst"]:
             lines.append(f"  {row['avg_reward']:+.3f} ({row['keep_pct']:5.1f}% keep, n={row['plays']:>2}) [{row['kind']}] {row['title'][:55]}")
+    fr = report.get("finish_rate") or {}
+    if fr:
+        lines.append("")
+        lines.append("Finish rate (heard through), the player's main measure (#566):")
+        for name, label in (("all", "whole history"), ("last_7_days", "last 7 days"), ("last_session", "last session")):
+            w = fr.get(name) or {}
+            if w.get("plays"):
+                lines.append(f"  {label:<14} {w['percent']:5.1f}%  ({w['done']} of {w['plays']})")
     return "\n".join(lines)
 
 
