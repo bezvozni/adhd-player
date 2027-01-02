@@ -129,7 +129,9 @@ design.
 
 - **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
   leaves margins leaves them empty), video, drawn shape or bar in it, with a 12 px margin around each, covers at most
-  `LIMITS.empty` (12%) of the window;
+  `LIMITS.empty` (12%) of the window. On the timeline the room above each bar, up to the chart's top, is the chart's
+  and counts as drawn: the chart's top is the session's highest keep chance (#501), so a lower bar leaves it by design
+  (#403);
 - **no text lies over another text**;
 - **no text is cut off without an ellipsis** (a text that goes whole is not cut);
 - **the page fits the window**;
