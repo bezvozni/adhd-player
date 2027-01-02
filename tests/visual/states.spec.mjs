@@ -785,6 +785,18 @@ test.describe('silence', () => {
     await player.check('paused-late');
   });
 
+  // Issue #268: in its last seconds the card is compact, under 140 px wide; the status takes its width and stays whole.
+  test('the listener pauses in the last seconds of a track', async ({ player, standin }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await player.holdAt(172);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.check('paused-last-seconds');
+  });
+
   // Issue #113: a long title wraps to two rows and pushes the status down; the card still stops where the status ends.
   test('the listener pauses late in a track with a long title', async ({ player, standin }) => {
     const long = TRACKS.find((track) => track.videoId === 'ivory');

@@ -236,6 +236,8 @@
 #player-shell:not([data-layout="list"]) #track-current #status:not(:empty){display:block;margin-left:0}
 #player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty)){display:block;font-size:0}
 #player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty))>#status{font-size:11px}
+#player-shell:not([data-layout="list"]) #track-current[data-compact="true"]:has(#status:not(:empty)) .track-meta{display:none}
+#player-shell:not([data-layout="list"]) #track-current[data-compact="true"]:has(#status:not(:empty)) .track-identity{flex:1 1 auto;min-width:0}
 .track-detail-button{display:block;max-inline-size:min(15rem,65vw);min-block-size:32px;padding:0 7px;border:0;background:#181818;color:#ddd;
   font:inherit;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;cursor:pointer}
 .track-detail-button:focus-visible{outline:2px solid #c4c4c4;outline-offset:-2px}
@@ -256,6 +258,12 @@
   .track-info{flex-direction:row;align-items:center}
   .track-info .position{display:none}
   .track-info .track-identity,.track-info .track-secondary{flex:1 1 0}
+}
+/* #268: a card this low has room for one line: while the status explains silence, it takes the title's place. */
+@container track-column (max-height:42px){
+  #player-shell:not([data-layout="list"]) #track-current .track-identity:has(#status:not(:empty)) :is(.track-title,.track-artist){display:none}
+  #player-shell:not([data-layout="list"]) #track-current .track-identity .position:has(>#status:not(:empty)){display:block;font-size:0}
+  #player-shell:not([data-layout="list"]) #track-current .track-identity .position:has(>#status:not(:empty))>#status{font-size:11px}
 }
 a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 /* Volume, to look at only (2026-12-08: not adjustable by the listener; no labels, no pointer events, so it can't be

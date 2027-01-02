@@ -25,11 +25,14 @@ const KEPT_UNTIL = { title: 0.5, notice: 0.3 };
 const ROW = { title: 'title', status: null, notice: 'clock' };
 const LIST_TITLE_FIRST = 0.25;
 // On the timeline the status stays as long as the card shows, short of its last-seconds sliver (#268).
-const statusGone = (card) => !card || !card.shown || card.sliver;
+// A card hidden in the first 30% of a track still owes its status, as before #268.
+const STATUS_EARLY = 0.3;
+const statusGone = (shows) => !shows.card || shows.card.sliver ||
+  (!shows.card.shown && shows.elapsed / shows.duration >= STATUS_EARLY);
 const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
   ? !!shows.room && !!ROW[name] && shows.room.height < shows.room[ROW[name]] + 1 &&
     (name !== 'title' || shows.elapsed / shows.duration >= LIST_TITLE_FIRST)
-  : name === 'status' ? statusGone(shows.card) : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
+  : name === 'status' ? statusGone(shows) : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
 
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {
