@@ -292,13 +292,12 @@ KNOWN_CROSSINGS = {
 # Worker paths that the UI blocks reference today: /api/... paths, and the worker's own pages (the routes server.py
 # serves, other than the page itself at /). UI blocks only show state and send nothing; they get their data from the
 # page through BLOCK_HOSTS in player.html (ui/README.md). Each entry below is a block that reads the worker itself
-# (host.api), sends to it (the Drive sign-in and the ffmpeg choice, which the plan takes out of the window) or loads a
-# worker page itself (track-screens.js frames /video, the worker's page that holds YouTube's player). This list only
-# shrinks.
+# (host.api) or loads a worker page itself (track-screens.js frames /video, the worker's page that holds YouTube's
+# player). This list only shrinks.
 UI_KNOWN_WORKER_PATHS = {
     "ui/algo-panel.js": {"/api/stats"},
     "ui/track-screens.js": {"/api/track-media", "/video"},
-    "ui/usage-rows.js": {"/api/drive-login", "/api/ffmpeg", "/api/jev-usage", "/api/resources"},
+    "ui/usage-rows.js": {"/api/jev-usage", "/api/resources"},   # the Drive sign-in and ffmpeg: the tray (#563)
 }
 
 # Holding both keys shows the exe window for a look and then puts it back: keys.py signals these named events and the
