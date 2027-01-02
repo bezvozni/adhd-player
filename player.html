@@ -2328,25 +2328,28 @@ function leftPausedLately(){
     return lately;
   }catch(e){ return false }
 }
-// The mark names the page that wrote it, and only that page clears it: a second window that plays must not wipe the
-// mark of a window left in the listener's pause. PID survives a swap in place, so the newer generation clears it too.
+// The mark names the page that wrote it, and that page clears it when it is no longer paused. PID survives a swap in
+// place, so the newer generation clears it too. A page whose music sounds clears any mark: a live paused window writes
+// its own back with its next poll, and a dead page's mark must not pause a later start (no update swaps in a pause
+// while a page sounds, U3).
 function noteLeftPaused(){
-  try{   // on the way of pause and resume: it must never throw
+  try{   // on the way of pause and resume: whatever the storage does, it never throws
     if(GUEST||PREVIEW||!LIVE.alive()) return;
     if(pausedByListener()) localStorage.setItem(LEFT_PAUSED,Date.now()+' '+PID);
-    else if(String(localStorage.getItem(LEFT_PAUSED)).split(' ')[1]===PID) localStorage.removeItem(LEFT_PAUSED);
+    else if(sounding()||String(localStorage.getItem(LEFT_PAUSED)).split(' ')[1]===PID) localStorage.removeItem(LEFT_PAUSED);
   }catch(e){}
 }
 async function askStartPaused(){
   // No abort: an older worker holds this poll open like any other and may hand it a key command, which must not be lost.
   const asked=performance.now();
   let c;
-  try{ c=await api('/api/cmd?pid='+PID+'&start=1'+skimAsk()+reportAsk()) }catch(e){ return }
+  const spent=()=>{ try{ localStorage.removeItem(LEFT_PAUSED) }catch(e){} };   // this page plays: no later start asks
+  try{ c=await api('/api/cmd?pid='+PID+'&start=1'+skimAsk()+reportAsk()) }catch(e){ return spent() }
   if(!LIVE.alive()) return globalThis.playerLive?.command?.(c);
   // Too late to start paused: the music has been heard for a while, and the listener did not pause it.
   if(c?.start_paused===true&&!emergencyPaused&&performance.now()-asked<=START_ASK_MS){
     emergencyPause(); status('Paused after an update · Resume when ready');
-  }
+  }else if(!emergencyPaused) spent();
   if(c?.cmd) command(c);
 }
 function startClocks(){

@@ -607,14 +607,40 @@ async function testStartsPausedOnlyWhenTold(){
   late.page.run('answerAsk({cmd:null,start_paused:true})'); await settle();
   assert.equal(late.state().paused,false,'An answer later than 3 s counts as none: the music plays on');
 
+  // The page after a swap plays (told false, too late, or the ask failed): no later start asks again, so a dead page's
+  // mark never pauses music that a later start finds playing.
+  for(const [why,answer] of [['told false',{cmd:null,start_paused:false}],['told too late',{cmd:null,start_paused:true,late:true}]]){
+    const shared=storage(); shared.setItem('adhd-player.left-paused',(Date.now()-5000)+' dead-page');
+    const next=open({localStorage:shared,answer}); await next.startUp();
+    if(answer.late) next.page.tick(3001);
+    await next.answer();
+    assert.equal(next.state().heard,true);
+    assert.equal(shared.getItem('adhd-player.left-paused'),null,'Played after a swap ('+why+'): the mark is spent');
+    const third=open({localStorage:shared}); await third.startUp();
+    assert.equal(third.state().asks,0,'and a later start does not ask ('+why+')');
+  }
+  const failed=storage(); failed.setItem('adhd-player.left-paused',(Date.now()-5000)+' dead-page');
+  const failing=open({localStorage:failed}); await failing.startUp();
+  failing.page.run("api=()=>Promise.reject(new Error('down'))");
+  // the first ask still waits: a second one, refused, stands for an ask that failed
+  failing.page.run("askStartPaused()"); await settle();
+  assert.equal(failed.getItem('adhd-player.left-paused'),null,'The ask failed and the page plays: the mark is spent');
+  // A page whose music sounds clears any mark; a generation swapped out touches none.
+  const sounding=open(); await sounding.startUp();
+  sounding.localStorage.setItem('adhd-player.left-paused',Date.now()+' dead-page');
+  sounding.page.run('noteLeftPaused()');
+  assert.equal(sounding.localStorage.getItem('adhd-player.left-paused'),null,'A sounding page clears a dead page\'s mark');
+  sounding.localStorage.setItem('adhd-player.left-paused',Date.now()+' live-page');
+  sounding.page.run('LIVE.alive=()=>false; noteLeftPaused()');
+  assert.match(sounding.localStorage.getItem('adhd-player.left-paused'),/ live-page$/,'A swapped-out generation touches no mark');
   // A whole round: a page left in the listener's pause, and the next page on the same storage asks.
   const before=open(); await before.startUp();
   before.page.run('emergencyPause()'); before.page.fire('pagehide');
   const after=open({localStorage:before.localStorage}); await after.startUp();
   assert.equal(after.state().asks,1,'The page after one left in the listener\'s pause asks');
-  const expired=open({leftAgo:121}); await expired.startUp();
+  const expired=open({leftAgo:120.5}); await expired.startUp();
   assert.equal(expired.localStorage.map.size,0,'An expired mark goes');
-  for(const [why,options] of [['it was not left in a pause',{}],['it was left paused over two minutes ago',{leftAgo:121}],
+  for(const [why,options] of [['it was not left in a pause',{}],['it was left paused over two minutes ago',{leftAgo:120.5}],
     ['the mark is from the future',{leftAgo:-60}]]){
     const page=open(options); await page.startUp();
     assert.equal(page.state().asks,0,'No ask when '+why);
@@ -644,9 +670,9 @@ async function testStartsPausedOnlyWhenTold(){
   assert.equal(clicked.localStorage.getItem('adhd-player.left-paused').split(' ')[1],clicked.page.run('PID'),'Paused by click: noted');
   await clicked.page.run('resumePlayback()'); await settle();
   assert.equal(clicked.localStorage.getItem('adhd-player.left-paused'),null,'Resumed by click: cleared');
-  // Only the page that wrote the mark clears it: a second window that plays leaves the paused window's mark alone.
+  // A window that neither pauses nor sounds (it yielded, or waits for a track) leaves another window's mark alone.
   clicked.localStorage.setItem('adhd-player.left-paused',Date.now()+' other-page');
-  clicked.page.run('noteLeftPaused()'); clicked.page.fire('pagehide');
+  clicked.page.run('X.audio.paused=true; noteLeftPaused()'); clicked.page.fire('pagehide');
   assert.match(clicked.localStorage.getItem('adhd-player.left-paused'),/ other-page$/,'Another page\'s mark stays');
   // A report that fails never keeps a poll or the goodbye from going.
   const broken=open(); await broken.startUp();
