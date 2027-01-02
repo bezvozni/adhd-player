@@ -523,6 +523,8 @@ Read the listed files before you change an area. A rule with a date is the owner
   The spares keep that share too (#553), so a skim past the options probes new sound instead of replaying.
   The picks also follow the listener's whole record of kept and skipped sound (#570, `retention.taste`), because a
   skimming session is nearly all skips; a volume raise counts as kept (the owner, 2027-01-01).
+  The options leave out new recordings as far in sound from that record as the farthest half of the measured archive
+  (#616, `player._near_only`), because the owner found most of the archive junk; nothing is deleted without the owner.
   The player's main job is that the listener hears tracks through (the owner, 2027-01-01, #566): the finish rate
   (`retention.finish_rate`, first on the algorithm panel; the bench's `finish_rate`) is its measure, and a PR that
   changes the picks states it before and after in `## How to check it`.

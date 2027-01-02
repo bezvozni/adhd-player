@@ -550,6 +550,17 @@ def taste(kept, skipped, vectors, ids):
     the nearest few. So the score says how a track stands against the other ids of the same call, not against the
     archive: among options that all sound like the kept record, half still score below 0. A track is never compared
     with itself."""
+    raw = taste_raw(kept, skipped, vectors, ids)
+    if not raw:
+        return {}
+    middle = float(np.median(list(raw.values())))
+    return {vid: float(np.clip((value - middle) / TASTE_SCALE, -1.0, 1.0)) for vid, value in raw.items()}
+
+
+def taste_raw(kept, skipped, vectors, ids):
+    """{videoId: raw score} for the measured ids, before taste() centres and scales it: the mean likeness of the
+    TASTE_NEAREST nearest kept tracks minus that of the nearest skipped ones, both sides as large, a track never
+    compared with itself. Empty with fewer than TASTE_MIN_KEPT measured tracks on either side."""
     kept = [vid for vid in kept if vid in vectors]
     skipped = [vid for vid in skipped if vid in vectors]
     cands = [vid for vid in dict.fromkeys(ids) if vid in vectors]
@@ -569,8 +580,68 @@ def taste(kept, skipped, vectors, ids):
         return top.mean(axis=1)
 
     raw = nearest(kept) - nearest(skipped)
-    score = np.clip((raw - float(np.median(raw))) / TASTE_SCALE, -1.0, 1.0)
-    return {vid: float(value) for vid, value in zip(cands, score) if math.isfinite(value)}
+    return {vid: float(value) for vid, value in zip(cands, raw) if math.isfinite(value)}
+
+
+# Issue #616: the owner felt the downloaded archive was mostly junk. Measured on the live player (2027-01-02): of
+# 36,808 measured recordings only 17-19% sound as close to the listener's record as a typical played track. By the
+# archive's own quartiles of taste_raw a first play was kept 17%, 31%, 37% and 42% of the time from the farthest to the
+# nearest (the farther half 26% against 41%); since 2026-12-20, 11%, 21%, 18% and 22% (17% against 21%). So the
+# options leave out the far part of the archive (player._near_only). Nothing is deleted.
+TASTE_FAR_SHARE = 0.5     # the share of the measured archive, farthest by taste_raw, that the options leave out
+TASTE_FAR_SAMPLE = 4000   # archive vectors the cut is measured on (ids are random, so any slice is spread)
+TASTE_FAR_MIN = 5000      # fewer measured archive vectors in memory besides the record's own: no cut yet (right after a
+                          # worker start memory holds mostly the record, which sits nearer itself than the archive)
+TASTE_CUT_S = 10 * 60     # the cut is measured again after this long: one verdict barely moves a quantile of 4000
+_taste_cut_memo = {}      # database path -> (time, archive size // 1000, share, cut)
+
+
+def taste_cut(kept, skipped, archive, share=None, sides=None):
+    """The taste_raw value below which a recording is among the `share` (TASTE_FAR_SHARE) of the measured archive
+    that sounds farthest from the listener's record; None when the archive (the record's own tracks not counted) or
+    the record is too small. Measured on an even slice of TASTE_FAR_SAMPLE archive vectors in videoId order; `sides`
+    adds vectors of record tracks that the archive in memory lacks."""
+    share = TASTE_FAR_SHARE if share is None else share
+    record = set(kept) | set(skipped)
+    ids = sorted(vid for vid in archive if vid not in record)
+    if len(ids) < TASTE_FAR_MIN or share <= 0:
+        return None
+    step = max(1, len(ids) // TASTE_FAR_SAMPLE)
+    raw = taste_raw(kept, skipped, {**archive, **(sides or {})}, ids[::step])
+    if not raw:
+        return None
+    return float(np.quantile(list(raw.values()), share))
+
+
+def taste_far_inputs(con, ids):
+    """What taste_far needs from the database and memory, read quickly under the caller's lock: (kept, skipped,
+    vectors of ids and the record, the measured archive in memory, database path), or None without a record."""
+    kept, skipped = taste_record(con)
+    if len(kept) < TASTE_MIN_KEPT or len(skipped) < TASTE_MIN_KEPT:
+        return None
+    vectors, _ = sound_known(con, list(ids) + kept + skipped)
+    return kept, skipped, vectors, sound_archive(con), _database(con)
+
+
+def taste_far(inputs, ids, now=None):
+    """The measured ids that sound as far from the listener's record as the farthest TASTE_FAR_SHARE of the measured
+    archive (taste_cut, memoised per database for TASTE_CUT_S or until the archive in memory grows by 1000). Pure math
+    on taste_far_inputs(), so the caller runs it outside the worker's lock; empty while the record or the archive in
+    memory is too small."""
+    if not inputs:
+        return set()
+    kept, skipped, vectors, archive, path = inputs
+    now = time.time() if now is None else now
+    memo = _taste_cut_memo.get(path) if path else None
+    if memo and now - memo[0] < TASTE_CUT_S and memo[1] == len(archive) // 1000 and memo[2] == TASTE_FAR_SHARE:
+        cut = memo[3]
+    else:
+        cut = taste_cut(kept, skipped, archive, sides={vid: vectors[vid] for vid in kept + skipped if vid in vectors})
+        if path and cut is not None:
+            _taste_cut_memo[path] = (now, len(archive) // 1000, TASTE_FAR_SHARE, cut)
+    if cut is None:
+        return set()
+    return {vid for vid, value in taste_raw(kept, skipped, vectors, ids).items() if value < cut}
 
 
 def taste_known(con, ids):
