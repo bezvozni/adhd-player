@@ -264,7 +264,7 @@ export function mount(host){
   //   any other size keeps the mode it has. The page is a little shorter than the window (the exe's title bar,
   //   borders), hence the slack.
   const LIST_CARD_PX=84, LIST_GAP_PX=6, SCREEN_SLACK_PX=48;
-  // With no track the card of the current track still says what is going on ("No track ready" and the status
+  // With no track the card of the current track still says what is going on ("Нет готового трека" and the status
   // line), so it keeps a height at which both lines can be read, and grows to hold the row of the clock, the status
   // and the notice whole when they wrap onto more lines (#112).
   const NO_TRACK_CARD_PX=64;

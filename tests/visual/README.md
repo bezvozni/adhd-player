@@ -8,7 +8,7 @@ was prepared, …) and then checks two things:
 - **The truth about the sound.** The sound is measured in the browser itself: every synthetic track is a pure tone
   of its own pitch and the page's audio goes through an analyser, so a test knows whether anything is heard, how
   loud, and which track it is. `support/truth.mjs` lists what the window owes the listener whatever the state, for
-  example: when nothing is heard the window does not say "Now playing" and says why it is silent; the track that is
+  example: when nothing is heard the window does not say "Сейчас играет" and says why it is silent; the track that is
   heard is the track in the window; the volume scale shows the gain the sound really has.
 
 Nothing here touches a running player: no port is opened, every request is answered inside the test (the address

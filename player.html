@@ -10,7 +10,7 @@
 <!-- The player window. It fits the window at any size and never scrolls (the owner, 24.10 and 2026-12-08): the CSS
      below does the layout, and a tall, narrow window shows the queue as a vertical list. The music starts by itself;
      the listener skips and raises the volume with the two global keys (desktop/windows/hotkeys/keys.py), not in the
-     page. The few things to click are Play/Resume music, the timeline zoom, a track card's details, the Drive
+     page. The few things to click are Play/Продолжить музыку, the timeline zoom, a track card's details, the Drive
      sign-in and the ffmpeg choice. The diagnostics and the selection lab show only with ?dev. -->
 <!-- 24.11: the owner explicitly chose a separate modern player with CSS, animation and a stake chart. -->
 <!-- 24.11 correction: no animation without reviewing it with the owner; keep this interface static. -->
@@ -391,7 +391,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 <div id="volume-meter" role="meter" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><div id="volume-track"><div class="volume-line"><div id="volume-windows"></div><div id="volume-ours"><div id="volume-heard"></div></div></div><i id="volume-home"></i><div id="volume-mine" hidden></div></div></div>
 <main id="player-shell">
 <section id="queue-panel" aria-label="Track bets">
-<div id="queue-status"><p id="buffer"></p><button type="button" id="startbtn" hidden>Play music</button><span id="drive-tracks" hidden></span><span id="ffmpeg-row" hidden></span><span id="jev-spend" hidden></span><span id="codex-spend" hidden></span><span id="timeline-zoom" hidden><button type="button" id="zoom-out" aria-label="Show more of the queue">−</button><output id="zoom-level" aria-live="polite">1×</output><button type="button" id="zoom-in" aria-label="Zoom in on the current track">+</button></span></div>
+<div id="queue-status"><p id="buffer"></p><button type="button" id="startbtn" hidden>Включить музыку</button><span id="drive-tracks" hidden></span><span id="ffmpeg-row" hidden></span><span id="jev-spend" hidden></span><span id="codex-spend" hidden></span><span id="timeline-zoom" hidden><button type="button" id="zoom-out" aria-label="Show more of the queue">−</button><output id="zoom-level" aria-live="polite">1×</output><button type="button" id="zoom-in" aria-label="Zoom in on the current track">+</button></span></div>
 <div class="queue-plot" id="queue-plot"><svg id="bet-chart" viewBox="0 0 620 300" preserveAspectRatio="none" role="img" aria-label="Bar heights show bets relative to the visible range. The current track is on the right, upcoming tracks on the left. The bottom strip shows duration.">
 <defs id="platform-paints">
 <linearGradient id="soundcloud-bar"><stop stop-color="#73381e"/><stop offset="1" stop-color="#65451e"/></linearGradient>
@@ -434,7 +434,7 @@ th,td{border:0;border-bottom:1px solid #333;padding:4px;text-align:left;overflow
 </div>
 </section>
 <details id="selection-lab" hidden><summary>Selection lab · Jev, taste &amp; mood</summary>
-<div id="selection-work">Waiting for a track.</div>
+<div id="selection-work">Жду трек.</div>
 </details>
 <details id="dev" lang="ru" hidden><summary>Диагностика</summary>
 <p id="player-resources" hidden></p>
@@ -805,7 +805,7 @@ function refill(){
   })().finally(()=>{ refillPending=null; if(refillTiming===timing) refillTiming=null });
   return refillPending;
 }
-if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Could not refresh the queue')),3000);
+if(!PREVIEW&&!GUEST) setInterval(()=>refill().catch(()=>status('Не удалось обновить очередь')),3000);
 /* Data is cached, rendering is separate: fit() draws the page again from the cache, and the CSS fits it into the
    window. LIM caps the lists and texts of the diagnostics (?dev); it is part of the code and is not handed over. */
 let W=null, S=null;
@@ -857,10 +857,12 @@ const queueViewState={
   get timelineZoom(){ return timelineZoom }, set timelineZoom(v){ timelineZoom=v }};
 // A source's own title names its platform («Spotify: плейлист Моя музыка»), which its label says already, and often
 // its kind: that word goes only where the label names the same kind, so «Другой источник» keeps «радио X».
-const TITLE_KINDS={playlist:'плейлист',radio:'радио',related:'похожие на',artist:'каталог',artist_catalog:'каталог'};
+const TITLE_KINDS={playlist:'плейлист',radio:'радио',related:'похожие на',artist:'каталог',artist_catalog:'каталог',
+  recommendations:'рекомендации',top:'топ треков'};
 function sourceDisplayTitle(title,kind){
   const bare=title.replace(/^(?:Spotify|SoundCloud|YouTube Music): /,'');
   const word=TITLE_KINDS[kind];
+  if(word&&bare===word) return '';   // «Spotify: рекомендации» says only what its label says (#559)
   return word&&bare.startsWith(word+' ')?bare.slice(word.length+1):bare;
 }
 function provenanceEntries(t){
@@ -870,14 +872,15 @@ function provenanceEntries(t){
   const all=[...records.values()], historical=s=>['historical','legacy'].includes(s.kind), specific=all.filter(s=>!historical(s));
   const labels={search:'Поиск',playlist:'Плейлист',home:'Рекомендации · Главная',radio:'Рекомендации · Радио',
     foryou:'Рекомендации · Лента',related:'Рекомендации · Похожие',recommendations:'Рекомендации',saved:'Библиотека',
-    liked:'Лайки',history:'История прослушиваний',
+    liked:'Лайки',history:'История прослушиваний',top:'Топ треков',
     artist_catalog:'Каталог исполнителя',artist:'Каталог исполнителя'};
   const humanKey=s=>s&&!/^(?:\d+|[A-Za-z0-9_-]{16,}|\w+:[^\s]+|https?:\/\/)/.test(s)?s:'';
   if(!all.length) return [{platform:t.platform,kind:'other',label:platformName(t.platform)+' · Другой источник · '+sourceDisplayTitle(t.source||'не указан')}];
   return (specific.length?specific:all).map(s=>{
     const kind=s.kind==='playlists'?'playlist':s.kind;
     const category=historical(s)?'Другой источник · старая запись':labels[kind]||'Другой источник';
-    return {platform:s.platform,kind,label:platformName(s.platform)+' · '+category+' · '+sourceDisplayTitle(s.title||humanKey(s.key)||'без названия',historical(s)?null:kind)};
+    const title=sourceDisplayTitle(s.title||humanKey(s.key)||'без названия',historical(s)?null:kind);
+    return {platform:s.platform,kind,label:[platformName(s.platform),category,title].filter(Boolean).join(' · ')};
   });
 }
 function provenanceText(t){return provenanceEntries(t).map(s=>s.label).join('\n')}
@@ -892,14 +895,14 @@ function listLayout(...a){ return callBlock('queue-view','listLayout',...a) }
 function listCurrentHeight(...a){ return callBlock('queue-view','listCurrentHeight',...a) }
 function orientCard(...a){ return callBlock('queue-view','orientCard',...a) }
 // The queue line in the top left corner: what waits, or, with nothing waiting, what happens to the one track there
-// is. "Now playing" is said only while that track has really started. The listener's pause makes it "Paused"; a wait
-// for audio or another window playing make it "Not playing", and the status line gives the reason. Called again
+// is. "Сейчас играет" is said only while that track has really started. The listener's pause makes it "Пауза"; a wait
+// for audio or another window playing make it "Не играет", and the status line gives the reason. Called again
 // whenever playback starts or stops. A track the listener skipped that still sounds is playing (issue #100).
 function showQueueLine(){
   const upcoming=shownQueue().length;
   const picking=altxTransition?.outgoing&&(!cur||cur===altxTransition.outgoing);
-  $('buffer').textContent=upcoming?(selection?.single_next?'Up next':upcoming+' in queue'):
-    picking||trackWait?pickingText():!cur?'Queue empty':started||handoff?'Now playing':pausedByListener()?'Paused':'Not playing';
+  $('buffer').textContent=upcoming?(selection?.single_next?'Дальше':'В очереди: '+upcoming):
+    picking||trackWait?pickingText():!cur?'Очередь пуста':started||handoff?'Сейчас играет':pausedByListener()?'Пауза':'Не играет';
 }
 function showTrackArtwork(...a){ return callBlock('queue-view','showTrackArtwork',...a) }
 function trackCardShape(...a){ return callBlock('queue-view','trackCardShape',...a) }
@@ -1105,8 +1108,8 @@ function emergencyPause(){
   X?.pause();
   started=false;
   for(const audio of B.local.files.values()) audio.pause();
-  $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
-  status('Emergency pause · Resume when ready');
+  $('startbtn').textContent='Продолжить музыку'; $('startbtn').hidden=false;
+  status('Экстренная пауза · Можно продолжить');
 }
 // M19: the hotkey's Emergency Pause key pauses at once; pressing it again resumes the same track.
 function togglePause(){ return emergencyPaused?resumePlayback():emergencyPause() }
@@ -1116,7 +1119,7 @@ function resumePlayback(){
   const same=!trackLeft&&cur&&X?.audio&&!X.audio.ended;
   emergencyResume=emergencyPaused&&started_&&same;
   emergencyPaused=false; showQueueLine();
-  $('startbtn').textContent='Play music';
+  $('startbtn').textContent='Включить музыку';
   if(same){
     // The track was named and never sounded: hearing it now is a start of its own (issue #287).
     if(!started_&&openSilence('resume')){ nameSilence(); loadSilence(X.audio,cur) }
@@ -1131,7 +1134,7 @@ function begun(){
   begunAt=performance.now();   // this play of the current track sounds from now (a skim's dwell, #544)
   if(handoff) switchOver();
   if(laterSkips.length) setTimeout(takeLaterSkip,0);
-  clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Waiting for audio…') status('');
+  clearTimeout(gate); clearTimeout(stuckTimer); if($('status').textContent==='Жду звук…') status('');
   if(!$('startbtn').hidden){ $('startbtn').hidden=true; status('') }
   $('player-shell').dataset.playing='true';
   closeSilence('playing');   // before the next line: an undo plays its track again with started already set
@@ -1152,13 +1155,13 @@ function endEarly(){
     audibleTime.checkpoint(); if(dur>a.currentTime) audibleTime.covered.push([a.currentTime,dur]) }
   updateChartProgress(); nextTrack('end',false,true);
 }
-function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Could not play “'+cur?.title+'” · '+code+' · Skipping'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
+function failed(code){ if(emergencyPaused) return; if(GUEST&&cur) guestFailed.add(cur.videoId); notice('Не удалось сыграть «'+cur?.title+'» · '+code+' · Пропускаю'); ev('unplayable:'+code); openSilence('unplayable',code); X?.pause(); play() }
 /* ---- the silence before each track start (issue #287) ----
    One record per silence. It opens when the listener leaves a track (or the page opens), after a skip only when the
    track left stops sounding (issue #100), which is the moment the next one sounds if that one is ready. It closes
    when the next track sounds, or when a pause, another window or closing the page ends it first. It says where the
    time went: the event chain (event_ms), the worker naming a track (next_ms, worker_ms, pending), the audio (load_ms,
-   audio_ms, preloaded, ready), and the failures, skips and "No track ready" answers on the way. It goes to the worker
+   audio_ms, preloaded, ready), and the failures, skips and "Нет готового трека" answers on the way. It goes to the worker
    as a beacon, never through api() or the event chain, so measuring delays nothing; the worker joins its own timings
    and writes one line (start_timing.py, dev/SPEC.md 2.1). Nothing is recorded for a guest or a layout check. */
 let silence=GUEST||PREVIEW||LIVE.prev?null:newSilence('first');   // the first silence began when the page opened
@@ -1179,7 +1182,7 @@ function openSilence(cause,code){
   if(!opened&&(skip||cause==='unplayable')){ s.unnamed=true; s.load=null }   // the next track is still to be named
   return opened;
 }
-// play() asks the worker to name a track; the wait lasts through "No track ready" and its retries.
+// play() asks the worker to name a track; the wait lasts through "Нет готового трека" and its retries.
 function waitSilence(){ const s=silence; if(s&&s.waitFrom===null) s.waitFrom=performance.now() }
 function nameSilence(){
   const s=silence; if(!s||!cur) return;
@@ -1522,7 +1525,7 @@ B.local={audio:null, files:new Map(), generation:0, order:[], fetching:new Map()
         clearTimeout(gate); clearTimeout(stuckTimer);   // the page waits for the listener now, not for the audio
         const button=$('startbtn');
         button.hidden=false;
-        status(error?.name==='NotAllowedError'?'Your browser needs permission to play audio':'Could not start audio');
+        status(error?.name==='NotAllowedError'?'Браузеру нужно разрешение на звук':'Не удалось запустить звук');
         if(document.activeElement===document.body) button.focus?.({preventScroll:true});
       }
     });
@@ -1737,7 +1740,7 @@ function showTrack(back=false){
   flipTrack(back);
   moodTracks.set(cur.queue_id??cur.videoId,cur);
   if(moodTracks.size>12) moodTracks.delete(moodTracks.keys().next().value);
-  status(cur.from_library?'Playing from your library · New tracks are downloading':''); nameTrack();
+  status(cur.from_library?'Играет из твоей библиотеки · Новые треки скачиваются':''); nameTrack();
   $('elapsed').textContent='0:00'; $('duration').textContent='—'; renderPlaybackProgress(0,0);
   if('mediaSession' in navigator){ navigator.mediaSession.metadata=new MediaMetadata({title:cur.title,artist:cur.artists,album:APP_NAME});
     navigator.mediaSession.setActionHandler('nexttrack',()=>nextTrack('early'));
@@ -1754,7 +1757,7 @@ const AUDIO_WAIT_NOTICE_MS=1500;
    buffered, in the order it would play them (the queue, then the options), and tells the worker once with the kind
    'stalled': not a skip and not a failure, so the track is neither banned nor judged and stays queued (H1). The stuck
    track goes back right after the one that plays, once per page; its audio has usually arrived by then. With nothing
-   buffered the page keeps waiting ("Waiting for audio…") and looks again every STUCK_RECHECK_MS. A pause, another
+   buffered the page keeps waiting ("Жду звук…") and looks again every STUCK_RECHECK_MS. A pause, another
    window, a skip or a failure ends the watch (playVersion); a refused play() waits for the listener instead. */
 const STUCK_START_MS=8000, STUCK_RECHECK_MS=2000;
 let stuckTimer=null;
@@ -1774,7 +1777,7 @@ function giveUpStuck(version){
     exploration?.find(t=>other(t)&&!picked.has(queueKey(t))&&!guestFailed.has(t.videoId));
   if(!next){ watchStuck(version,STUCK_RECHECK_MS); return }
   const again=putBack.has(queueKey(left));
-  notice('The audio of “'+left.title+'” did not start · '+(again?'Skipping':'Playing a ready track first'));
+  notice('Звук «'+left.title+'» не запустился · '+(again?'Пропускаю':'Сначала играет готовый трек'));
   ev('stalled'); openSilence('unplayable','stalled');
   q=q.filter(t=>t!==next);
   if(!again){ putBack.add(queueKey(left)); picked.delete(queueKey(left)); q.unshift(left) }
@@ -1788,10 +1791,10 @@ function giveUpStuck(version){
    through retries; it ends when the worker answers, or when something else takes over (a pause, another window). */
 const TRACK_WAIT_NOTICE_MS=1500, TRACK_WAIT_CLOCK_MS=10000;
 function shownTrack(){ return handoff?handoff.track:trackWait?.shown||trackLeft?null:cur }   // handoff: issue #100
-const pickingText=()=>picked.size?'Picking the next track…':'Picking the first track…';
+const pickingText=()=>picked.size?'Выбираю следующий трек…':'Выбираю первый трек…';
 function waitedText(ms){
   const seconds=Math.floor(ms/1000);
-  return seconds<60?seconds+' s':Math.floor(seconds/60)+' min';
+  return seconds<60?seconds+' с':Math.floor(seconds/60)+' мин';
 }
 function beginTrackWait(version){
   if(trackWait){ trackWait.version=version; return }
@@ -1806,7 +1809,7 @@ function showTrackWait(now=false){
   const waited=performance.now()-w.since;
   if(waited<TRACK_WAIT_NOTICE_MS&&!now) return;
   if(!w.shown){ w.shown=true; showNoTrack() }
-  const said=(w.failed?'Could not load the queue':'Waiting for a track')+(waited<TRACK_WAIT_CLOCK_MS?'…':' · '+waitedText(waited));
+  const said=(w.failed?'Не удалось загрузить очередь':'Жду трек')+(waited<TRACK_WAIT_CLOCK_MS?'…':' · '+waitedText(waited));
   if($('status').textContent!==said) status(said);
 }
 // The window names no track: the one the listener left is gone and the next one has not been named.
@@ -1844,7 +1847,7 @@ function endTrackWait(){
    and the window shows the wait (counted from then) or the named track as after any other leave; a pause or another
    window stops it too. A quick second tap of right Ctrl (restoreAltx) cancels the switch, and the track goes on where
    it is. A track that ended, a failed file and a track that was not heard have nothing to keep playing. */
-const NOT_READY='Next track is not ready yet';
+const NOT_READY='Следующий трек ещё не готов';
 function handOff(kind){
   audibleTime?.stop(); if(audibleTime) audibleTime.running=false;
   handoff={track:cur,audio:X.audio,kind};
@@ -1941,7 +1944,7 @@ function leftStopped(){
   $('player-shell').dataset.playing='false';
   // No track named yet: the window shows the wait at once, and its clock counts the silence, which begins now.
   if(trackWait){ trackWait.since=performance.now(); waitSilence(); showTrackWait(true) }
-  else{ nameSilence(); loadSilence(X?.audio,cur); showTrack(); status('Waiting for audio…') }   // named, not sounding
+  else{ nameSilence(); loadSilence(X?.audio,cur); showTrack(); status('Жду звук…') }   // named, not sounding
   updateTransport(); showQueueLine();
 }
 // A pause or another window stops the track left too. A named track is then the one on show, and Resume plays it;
@@ -1967,7 +1970,7 @@ async function play(){
     }catch(error){
       if(version!==playVersion||!LIVE.alive()) return;
       if(trackWait) trackWait.failed=true;
-      if(!trackWait?.shown&&!handoff) status('Could not load the queue · Retrying…');
+      if(!trackWait?.shown&&!handoff) status('Не удалось загрузить очередь · Пробую снова…');
       retryPlay(); return;
     }
   }
@@ -1979,10 +1982,10 @@ async function play(){
   if(!cur){
     X?.pause(); started=false; started_=false;
     renderPlaybackProgress(0,0);
-    $('title').textContent='No track ready'; $('artist').textContent=''; $('pick').textContent='';
+    $('title').textContent='Нет готового трека'; $('artist').textContent=''; $('pick').textContent='';
     document.title=APP_NAME;
     if('mediaSession' in navigator) navigator.mediaSession.metadata=null;
-    status(GUEST?'Waiting for a playable guest track…':'Downloading the next tracks…'); showQueue();
+    status(GUEST?'Жду гостевой трек, который можно сыграть…':'Скачиваю следующие треки…'); showQueue();
     if(silence) silence.empty++;
     retryPlay(); return;
   }
@@ -1998,7 +2001,7 @@ async function play(){
   if(!altxGesture){ refill(); refreshDev() }
   // A track that is shown and not heard says so soon; a prepared file starts long before this, so nothing flickers.
   // The line is about this track only: not once it has sounded, and not after the listener has left it.
-  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status(handoff?NOT_READY:'Waiting for audio…') },AUDIO_WAIT_NOTICE_MS);
+  clearTimeout(gate); gate=setTimeout(()=>{ if(!started&&version===playVersion) status(handoff?NOT_READY:'Жду звук…') },AUDIO_WAIT_NOTICE_MS);
   watchStuck(version); }
 function nextTrack(kind,tentative=false,early=false){
   if(emergencyPaused) return;
@@ -2088,8 +2091,8 @@ function restoreAltx(how){
   nameSilence(); loadSilence(X?.audio,cur);
   X?.seek(target); X?.play();
   if(!started_&&X===B.local) watchStuck(playVersion);   // a restored track that never sounded is watched again (#98)
-  status(how==='undo'?'Skip taken back':g.skim?'Stayed on the track you let go on':
-    'Previous track restored · Jumped ahead 30% of the remaining time');
+  status(how==='undo'?'Пропуск отменён':g.skim?'Остаёмся на этом треке':
+    'Предыдущий трек возвращён · Вперёд на 30% оставшегося времени');
 }
 // A quick second tap of the skip key restores the track just left. Quick is judged by when the keys were pressed (at,
 // ms since the epoch, from keys.py), never by when the commands reach the page: a busy worker can hand two presses
@@ -2317,7 +2320,7 @@ function updateTransport(){
   updateListProgress();
   if(selection?.skip_burst&&cur&&cur!==settledTrack&&!altxGesture&&listenedSeconds()>=3){
     settledTrack=cur;
-    refill().catch(()=>status('Could not refresh the queue'));
+    refill().catch(()=>status('Не удалось обновить очередь'));
   }
 }
 if(!LIVE.prev) addEventListener('DOMContentLoaded', startUp, {once:true});
@@ -2339,7 +2342,7 @@ async function yieldIfAnotherPlays(){
   ++playVersion; stopRetry(); clearTimeout(gate); dropHandoff(); takeOverTrackWait(); closeSilence('yielded');
   X?.pause();
   $('startbtn').hidden=!X?.audio;
-  status('Playing in another window · This window is paused');
+  status('Играет в другом окне · Это окно на паузе');
   return true;
 }
 // #540: the exe hands the skip key's command straight to this window as a web message (desktop/windows/exe/
@@ -2681,20 +2684,20 @@ function liveAdopt(s){
   if(X&&waited&&!emergencyPaused&&waited.paused) B.local.play();
   B.local.pump();
   // The new markup starts without what the old page showed (issue #79): the playing mark while a track is heard, the
-  // status line ("Waiting for audio…", "Playing in another window…", a permission to ask for; showTrack() above
+  // status line ("Жду звук…", "Играет в другом окне…", a permission to ask for; showTrack() above
   // cleared it, and the timers that would set it again died with the old code), and during an emergency pause the
   // Resume button. Those are what say why nothing is heard.
   // The old page was waiting for the worker to name a track: its first one, the next one after a skip, a failed file
-  // or the end of a track, or one more try after "No track ready". Its requests and retry stop with the old code
+  // or the end of a track, or one more try after "Нет готового трека". Its requests and retry stop with the old code
   // (issue #93), so this page takes the wait over and asks again (issue #92). A page from before this change does
   // not say whether it waited; then no track in progress stands for it, unless the window gave way to another one.
   const waiting=!emergencyPaused&&!PREVIEW&&('retrying' in s?!!(s.trackWait||s.retrying)
-    :(!cur||!X?.audio||X.audio.ended)&&!/another window/.test(s.status??''));
+    :(!cur||!X?.audio||X.audio.ended)&&!/another window|другом окне/.test(s.status??''));   // an older page's words, or this one's
   $('player-shell').dataset.playing=started&&X?.audio&&!X.audio.paused&&!X.audio.ended?'true':'false';
   if(typeof s.status==='string'&&s.status) status(s.status);
   if(emergencyPaused){
-    $('startbtn').textContent='Resume music'; $('startbtn').hidden=false;
-    status('Emergency pause · Resume when ready');
+    $('startbtn').textContent='Продолжить музыку'; $('startbtn').hidden=false;
+    status('Экстренная пауза · Можно продолжить');
   }else $('startbtn').hidden=waiting||!X?.audio?.paused;   // the music comes by itself: nothing to press
   startClocks();
   if(s.trackWait&&!emergencyPaused){ trackWait={...s.trackWait,version:playVersion,shown:false,timer:null}; showTrackWait() }

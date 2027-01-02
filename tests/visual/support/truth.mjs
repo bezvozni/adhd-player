@@ -31,7 +31,7 @@ const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'lis
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {
     if (sound.audible) return;
-    if (shows.buffer.text === 'Now playing') return 'nothing is heard, yet the window says "Now playing"';
+    if (shows.buffer.text === 'Сейчас играет') return 'nothing is heard, yet the window says "Сейчас играет"';
     if (shows.playing === 'true') return 'nothing is heard, yet the window is marked as playing';
   },
   'silence has a reason in the window': ({ sound, shows }) => {

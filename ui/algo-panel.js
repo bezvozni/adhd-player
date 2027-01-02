@@ -12,7 +12,7 @@ const ALGO_LABELS={experience:'Долгий опыт',game:'Эта сессия'
   intro:'Начало трека',session_mood:'Настроение сессии',jev:'Метки Джефа',novelty:'Новизна',prior:'Исходный ранг',
   calibration:'Поправка ставки'};
 const SOURCE_KINDS={search:'поиск',playlist:'плейлист',playlists:'плейлист',home:'главная',radio:'радио',foryou:'лента',
-  related:'похожие',recommendations:'рекомендации',saved:'библиотека',liked:'лайки',history:'история',
+  related:'похожие',recommendations:'рекомендации',saved:'библиотека',liked:'лайки',history:'история',top:'топ',
   artist_catalog:'каталог исполнителя',artist:'каталог исполнителя'};
 // /api/stats answers at once with the snapshot the worker has; an answer older than 5 s makes it collect a new one.
 // A track change asks for a fresh collection (?fresh=1). The panel reads also before the first track. After a worker
