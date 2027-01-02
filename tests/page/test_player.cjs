@@ -722,18 +722,41 @@ async function testFailedBlockLoadsAgain(){
   assert.equal(page.run("!!blocks['queue-view']"),true,'and the block is there');
   await check();
   assert.equal(imports().length,2,'A loaded block is not loaded again');
-  // Back-off doubles: after two more failures of a new version the wait is 4 s, then 8 s.
+  // A failed upgrade keeps the old block on show; its retries wait 2 s, then 4 s, and never reuse an address.
   page.run("failNext=2; versions={'queue-view':'v2'}"); await check();
   assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2','A new version loads at once');
   page.tick(2000); await check();
-  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=1');
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=2','A retry never reuses an address of this window');
   page.tick(2000); await check();
   assert.equal(imports().length,4,'The second retry waits 4 s');
   page.tick(2000); await check();
-  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=2','and the old block stays on show meanwhile');
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=3','and the old block stays on show meanwhile');
   assert.equal(page.run("!!blocks['queue-view']"),true);
-  page.tick(8000); await check();
+  page.tick(60000); await check();
   assert.equal(imports().length,5,'Loaded: no more retries');
+  // Another version while a back-off runs loads at once, with a fresh back-off.
+  page.run("failNext=1; versions={'queue-view':'v3'}"); await check();
+  page.run("versions={'queue-view':'v4'}"); await check();
+  assert.deepEqual(imports().slice(-2),['/ui/queue-view.js?v=v3','/ui/queue-view.js?v=v4'],'Another version does not wait');
+  // The worker goes away: no retry while /api/ui-blocks does not answer, and its first answer retries at once.
+  page.run("failNext=1; versions={'queue-view':'v5'}"); await check();
+  page.run('versions=null'); page.tick(120000); await check(); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v5','No retry while the worker is away');
+  page.run("versions={'queue-view':'v5'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v5&r=4','Its first answer retries');
+  // ... at once, even when the back-off has not run out.
+  page.run("failNext=1; versions={'queue-view':'v7'}"); await check();
+  page.run('versions=null'); page.tick(500); await check();
+  page.run("versions={'queue-view':'v7'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v7&r=5','The worker is back: the retry does not wait out its back-off');
+  // The back-off stops growing at a minute.
+  page.run("failNext=8; versions={'queue-view':'v6'}"); await check();
+  for(let i=0;i<7;i++){ page.tick(60000); await check() }
+  const before=imports().length;
+  page.tick(59000); await check();
+  assert.equal(imports().length,before,'Within the minute: no retry');
+  page.tick(1000); await check();
+  assert.equal(imports().length,before+1,'A retry at least once a minute');
 }
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits. This is the

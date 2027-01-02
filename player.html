@@ -1011,16 +1011,17 @@ function mountBlock(name,module){
   }
 }
 const blockLoading=new Set(), blockFailures={}, blockRetryAt={};
-// A browser remembers a failed module load for its address and never asks again (#96): a retry adds the count of
-// failures to the address, which the worker ignores (it matches the path only), so the worker is asked anew. Retries
-// back off, 2 s doubling to a minute, so a worker that is away is not asked every check.
+// A browser remembers a failed module load for its address and never asks again (#96): a retry adds a number to the
+// address that this window never used before (it outlives a swap of the page code), which the worker ignores (it matches
+// the path only), so the worker is asked anew. Retries back off, 2 s doubling to a minute; while /api/ui-blocks does not
+// answer none is tried, and its first answer after that retries at once.
 let importBlock=url=>import(url);
 const BLOCK_RETRY_MS=2000, BLOCK_RETRY_MAX_MS=60000;
 async function loadBlock(name,version){
   blockLoading.add(name);
   try{
-    const failed=blockFailures[name]||0;
-    const module=await importBlock('/ui/'+name+'.js?v='+encodeURIComponent(version)+(failed?'&r='+failed:''));
+    const retry=blockFailures[name]?'&r='+(globalThis.playerBlockRetry=(globalThis.playerBlockRetry||0)+1):'';
+    const module=await importBlock('/ui/'+name+'.js?v='+encodeURIComponent(version)+retry);
     delete blockFailures[name];
     if(LIVE.alive()){ mountBlock(name,module); blocks[name]?.refresh?.(); showQueue() }   // fill it now, not on the next timer
   }catch(error){
@@ -1034,7 +1035,7 @@ async function loadBlock(name,version){
 // One check at a time (#103): an unanswered check holds one of the browser's six connections to the worker, which the
 // next track's audio needs, so a tick while one is pending is skipped. A change pushed meanwhile is checked after it.
 // The check takes its turn with the window's other reads (#364).
-let blocksChecking=false, blocksPushed=false;
+let blocksChecking=false, blocksPushed=false, blocksUnanswered=false;
 async function checkBlocks(pushed){
   if(!LIVE.alive()) return;
   if(blocksChecking){ if(pushed===true) blocksPushed=true; return }
@@ -1043,13 +1044,17 @@ async function checkBlocks(pushed){
   try{ versions=await background(async signal=>{ const r=await fetch('/api/ui-blocks',signal?{cache:'no-store',signal}:{cache:'no-store'}); return r.ok?await r.json():null }) }catch{}
   finally{ blocksChecking=false }
   if(!LIVE.alive()) return;
+  if(versions&&blocksUnanswered) for(const name in blockRetryAt) delete blockRetryAt[name];   // the worker is back
+  blocksUnanswered=!versions;
   for(const name of Object.keys(BLOCK_HOSTS)){
     if(blockLoading.has(name)) continue;
+    if(!versions&&blockFailures[name]) continue;   // the worker is away: a retry would fail too
     const version=String(versions?.[name]??blockVersions[name]??'');
     if(!version) continue;   // no version known (the worker is away, or too old to serve blocks): nothing to load yet
     if(blocks[name]&&version===blockVersions[name]&&!blockFailures[name]) continue;
-    // A failed load waits out its back-off, unless the worker now names another version.
-    if(blockFailures[name]&&version===blockVersions[name]&&performance.now()<blockRetryAt[name]) continue;
+    // A failed load waits out its back-off; another version starts afresh.
+    if(version!==blockVersions[name]){ delete blockFailures[name]; delete blockRetryAt[name] }
+    else if(blockFailures[name]&&performance.now()<blockRetryAt[name]) continue;
     blockVersions[name]=version; loadBlock(name,version);
   }
   if(blocksPushed) checkBlocks(true);
