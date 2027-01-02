@@ -93,7 +93,10 @@ more rules, and spread over three places they would break the way the volume rul
 - `tests/desktop/test_page_reports.py` — a page's pause and buffer report (step 15) reaches the worker with its polls,
   events and goodbye; a bad value is dropped and the page still polls; a page that never reported blocks a pause
   moment; `updates.pause_moment` and `updates.start_paused` give what `rules.pause_moment` and `rules.start_paused`
-  give, and nothing starts paused before the module swaps in a pause.
+  give, and nothing starts paused before the module swaps in a pause. A page's start=1 ask is answered at once.
+- `tests/page/test_player.cjs` (`testPageReportsPauseAndBuffer`, `testStartsPausedOnlyWhenTold`) — the player's page
+  reports with every poll and its goodbye, never from a guest or preview page, and a stall is no pause; a page left in
+  the listener's pause asks as it opens without holding the start, and only `start_paused: true` pauses it (step 16).
 - `tests/updater/test_rules_match_updates.py` — until the switch, `updates.py` and the rules share their limits and
   classes, and no production file imports `updater` but `music.py`'s recovery at a worker start and the helper's
   transaction in `updates.py _restart_staged`.

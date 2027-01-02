@@ -466,7 +466,12 @@ addEventListener('pagehide',()=>{
   commitAltx(true); closeSilence('closed');
   // A skip whose track left still sounds has been reported already (issue #100).
   if(!GUEST&&!emergencyPaused&&!handoff&&cur&&X&&started_&&listenedSeconds()>0) navigator.sendBeacon('/api/event',JSON.stringify(eventData('early')));
-  navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID}));
+  // The report goes with the goodbye (#599); a broken report never keeps the goodbye from going. Only the live
+  // generation adds its report: a generation swapped out knows no current state.
+  noteLeftPaused();
+  let report=null;
+  try{ report=LIVE.alive()&&reportFields() }catch(e){}
+  navigator.sendBeacon('/api/bye',JSON.stringify({pid:PID,...(report||{})}));
 });
 const replacedNode=document.createElement('div');
 const $=id=>LIVE.alive()?document.getElementById(id):replacedNode;  // a replaced generation writes nowhere
@@ -764,6 +769,15 @@ const recentPlayed=[], RECENT_SENT=30, EVENT_WAIT_MS=1000;
 function notePlayed(t){
   const at=recentPlayed.indexOf(t.videoId); if(at>=0) recentPlayed.splice(at,1);
   recentPlayed.push(t.videoId); if(recentPlayed.length>RECENT_SENT) recentPlayed.shift();
+  playStarts.push(performance.now()); if(playStarts.length>2) playStarts.shift();
+}
+// A skim (#478): two tracks started within SKIM_HELD_MS. Only then, or once the last answer is nearly used up, does
+// the page name its spares: every different list the worker leaves out reshuffles its pool, so naming them on every
+// 3 s ask would change the options, their bars and their preloads all through a track that is simply being listened to.
+const playStarts=[], SKIM_HELD_MS=20000;
+function namesSpares(){
+  const left=(exploration||[]).filter(t=>t.videoId!==cur?.videoId&&!picked.has(queueKey(t))).length;
+  return q.length+left<3||playStarts.length===2&&performance.now()-playStarts[0]<SKIM_HELD_MS;
 }
 // Code replaced by a newer page (a "retired generation") still finishes what it awaited: the host clears its timers
 // and listeners, and api() refuses its new requests, but a request already in flight answers into it. The files,
@@ -775,8 +789,13 @@ function refill(){
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
   const recent=recentPlayed.filter(id=>id!==anchor).map(encodeURIComponent).join(',');
+  // While skimming or nearly out, the spares held beyond the options on show (#478): the worker leaves them out as well,
+  // so an answer brings tracks the page does not have. Without them a skim through a slow answer's flight played what
+  // the answer then offered, and the next skip waited for the worker.
+  const named=new Set([anchor,cur?.videoId,previewNext?.videoId,...q.map(t=>t.videoId),...(exploration||[]).map(t=>t.videoId)]);
+  const held=!namesSpares()?'':usableSpares(null).filter(t=>!named.has(t.videoId)).slice(0,SPARES_KEPT).map(t=>encodeURIComponent(t.videoId)).join(',');
   const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(recent?'&recent='+recent:'')+
-    (anchor?'&v='+encodeURIComponent(anchor):'');
+    (held?'&held='+held:'')+(anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
   const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)
@@ -1110,6 +1129,7 @@ function emergencyPause(){
   for(const audio of B.local.files.values()) audio.pause();
   $('startbtn').textContent='Продолжить музыку'; $('startbtn').hidden=false;
   status('Экстренная пауза · Можно продолжить');
+  noteLeftPaused();   // a pause by click comes with no poll answer (#599)
 }
 // M19: the hotkey's Emergency Pause key pauses at once; pressing it again resumes the same track.
 function togglePause(){ return emergencyPaused?resumePlayback():emergencyPause() }
@@ -1118,7 +1138,7 @@ function resumePlayback(){
   // The same track and position, unless the listener had left it and the page was waiting for the next one (issue #143).
   const same=!trackLeft&&cur&&X?.audio&&!X.audio.ended;
   emergencyResume=emergencyPaused&&started_&&same;
-  emergencyPaused=false; showQueueLine();
+  emergencyPaused=false; showQueueLine(); noteLeftPaused();
   $('startbtn').textContent='Включить музыку';
   if(same){
     // The track was named and never sounded: hearing it now is a start of its own (issue #287).
@@ -2304,8 +2324,51 @@ function like(){ if(emergencyPaused) return resumePlayback(); commitAltx(); if(!
   if(!started||X?.audio?.paused){ started=false; X?.play(); return } notice(''); ev('like'); callBlock('algo-panel','recheckSoon'); refill();
   if(!GUEST) api('/api/rate',{videoId:cur.videoId,title:cur.title,artists:cur.artists,rating:'LIKE'}); status('👍 '+cur.title) }
 function startUp(){
+  const ask=leftPausedLately();
   startClocks();
-  play(); }
+  play();
+  if(ask) askStartPaused(); }
+// U19 (#330, #599): after an update the module made in the listener's pause (an exe swap or a reload), the player comes
+// back paused. Only a page that was left in the listener's pause within START_PAUSED_WITHIN_MS asks, so every other
+// start is exactly as before, and it asks without waiting: the track starts at once, and the worker's answer pauses
+// it, before it sounds as a rule. Only an answer of start_paused: true pauses; an older worker, which gives no such
+// answer, or no answer in time leaves the music playing.
+const LEFT_PAUSED='adhd-player.left-paused', START_PAUSED_WITHIN_MS=120000, START_ASK_MS=3000;
+function leftPausedLately(){
+  if(GUEST||PREVIEW) return false;
+  try{
+    // The mark stays for the page that wrote it (another window may still be open and paused); only an expired or
+    // unreadable one goes. A wrong ask costs one quick poll: the worker's start_paused decides.
+    const mark=localStorage.getItem(LEFT_PAUSED), at=Number(String(mark).split(' ')[0]), since=Date.now()-at;
+    const lately=at>0&&since>=0&&since<=START_PAUSED_WITHIN_MS;
+    if(mark!==null&&!lately) localStorage.removeItem(LEFT_PAUSED);
+    return lately;
+  }catch(e){ return false }
+}
+// The mark names the page that wrote it, and that page clears it when it is no longer paused. PID survives a swap in
+// place, so the newer generation clears it too. A page whose music sounds clears any mark: a live paused window writes
+// its own back with its next poll, and a dead page's mark must not pause a later start (no update swaps in a pause
+// while a page sounds, U3).
+function noteLeftPaused(){
+  try{   // on the way of pause and resume: whatever the storage does, it never throws
+    if(GUEST||PREVIEW||!LIVE.alive()) return;
+    if(pausedByListener()) localStorage.setItem(LEFT_PAUSED,Date.now()+' '+PID);
+    else if(sounding()||String(localStorage.getItem(LEFT_PAUSED)).split(' ')[1]===PID) localStorage.removeItem(LEFT_PAUSED);
+  }catch(e){}
+}
+async function askStartPaused(){
+  // No abort: an older worker holds this poll open like any other and may hand it a key command, which must not be lost.
+  const asked=performance.now();
+  let c;
+  const spent=()=>{ try{ localStorage.removeItem(LEFT_PAUSED) }catch(e){} };   // this page plays: no later start asks
+  try{ c=await api('/api/cmd?pid='+PID+'&start=1'+skimAsk()+reportAsk()) }catch(e){ return spent() }
+  if(!LIVE.alive()) return globalThis.playerLive?.command?.(c);
+  // Too late to start paused: the music has been heard for a while, and the listener did not pause it.
+  if(c?.start_paused===true&&!emergencyPaused&&performance.now()-asked<=START_ASK_MS){
+    emergencyPause(); status('Paused after an update · Resume when ready');
+  }else if(!emergencyPaused) spent();
+  if(c?.cmd) command(c);
+}
 function startClocks(){
   setInterval(()=>{ if(!X||!started_) return; const p=X.pos(); maxPos=Math.max(maxPos,p);
     // Real listening: not a seek jump, nor a skipped track that plays on (issue #100).
@@ -2403,7 +2466,34 @@ LIVE.inspect=()=>({B,X,cur,q,PID});   // for checks: playerLive.inspect() reads 
 // restarts the worker waits for the end of the track. A track that is starting counts (play() unpauses at once, so the
 // poll right after a resume says so). A guest page never says so: its track ends do not reach the worker.
 function sounding(){ return !GUEST&&!!(X?.audio&&!X.audio.paused&&!X.audio.ended) }
-async function poll(){ while(LIVE.alive()){ try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':'')+skimAsk());
+// The page's report (#599, rules U3 and U19 of the update module, #330): every poll says whether the listener has
+// paused (their own pause, never a stall) and how far the current track has played, how much is left and how much is
+// buffered ahead, so an update that swaps the exe or reloads the page waits for the listener's pause. caps=1 says the
+// page reports: only a page whose playing=1 is reliable sends it, so never a guest or a preview page, whose silence the
+// worker must not count on. An older worker ignores the fields.
+function reportFields(){
+  if(GUEST||PREVIEW) return null;
+  const fields={caps:1,paused:pausedByListener()?1:0}, a=X?.audio;
+  const seconds=v=>Number.isFinite(v)&&v>=0?Math.round(v*10)/10:null;
+  const pos=seconds(a?.currentTime), length=seconds(a?.duration);
+  if(pos!==null) fields.pos_s=pos;
+  if(pos!==null&&length!==null) fields.left_s=Math.max(0,Math.round((length-pos)*10)/10);
+  try{
+    const b=a?.buffered;
+    for(let i=0;pos!==null&&b&&i<b.length;i++) if(b.start(i)<=a.currentTime&&a.currentTime<=b.end(i))
+      fields.ahead_s=Math.max(0,Math.round((b.end(i)-a.currentTime)*10)/10);
+  }catch(e){}
+  return fields;
+}
+function reportAsk(){
+  try{
+    const fields=reportFields();
+    return fields?Object.entries(fields).map(([k,v])=>'&'+k+'='+v).join(''):'';
+  }catch(e){ return '' }   // a broken report never keeps a poll, and so the keys, from the worker
+}
+// The mark of the listener's pause is kept fresh with every poll as well as when the page hides: an exe that quits
+// may not write what it is told while it closes.
+async function poll(){ while(LIVE.alive()){ noteLeftPaused(); try{ const c=await api('/api/cmd?pid='+PID+(sounding()?'&playing=1':'')+skimAsk()+reportAsk());
       // a key pressed while a newer page took over goes to the newer page
       if(!LIVE.alive()){ globalThis.playerLive?.command?.(c); return }
       command(c) }catch(e){ await new Promise(r=>setTimeout(r,3000)) } } }

@@ -373,6 +373,8 @@ export class StandIn {
       if (Object.keys(report).length) this.reports.push(report);
       const body = this.commands.shift();
       if (body) return this.json(route, body);
+      // A page left in the listener's pause asks as it starts whether to start paused, and is answered at once (#599).
+      if (url.searchParams.get('start') === '1') return this.json(route, { cmd: null, start_paused: this.startPaused });
       this.held.cmd.push(route); return;
     }
     if (path === '/api/volume/state') {

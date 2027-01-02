@@ -188,6 +188,7 @@ function gestureHarness(query='',prev=null,globals={}){
     fire(name){ handlers.get(name)?.() },
     beacons(){ return beacons.filter(x=>x.url==='/api/event').map(x=>x.body) },
     beaconUrls(){ return beacons.map(x=>x.url) },
+    byes(){ return beacons.filter(x=>x.url==='/api/bye').map(x=>x.body) },
     async start(){
       await run('play()'); await settle(); this.tick(3000);
       run('X.audio.currentTime=3; X.audio.listeners.timeupdate(); X.seek(20); dwell=3; maxPos=20; lastPos=20; calls=[]');
@@ -501,7 +502,8 @@ async function testPollSaysWhetherMusicSounds(){
     };
     poll();
   `);
-  const pid=page.run('PID'), last=()=>page.run('polls.at(-1)');
+  // Each poll also carries the page's report (#599, testPageReportsPauseAndBuffer): compared apart.
+  const pid=page.run('PID'), last=()=>page.run("polls.at(-1).replace(/&caps=.*$/,'')");
   assert.equal(last(),'/api/cmd?pid='+pid+'&playing=1&skim=shown','A page whose music sounds says so in its poll');
   page.run("answerPoll({cmd:'pause'})"); await settle();
   assert.equal(page.run('X.audio.paused'),true);
@@ -518,6 +520,184 @@ async function testPollSaysWhetherMusicSounds(){
   const guest=gestureHarness('?guest');
   assert.equal(guest.run('X={audio:{paused:false,ended:false}}; sounding()'),false,
     'A guest page never holds an update back: its track ends do not reach the worker');
+}
+// Issue #599 (rules U3 and U19 of the update module, #330): every poll reports the listener's own pause and how far the
+// track has played, is left and is buffered ahead, so an exe swap or a reload waits for that pause. caps=1 marks a page
+// that reports; a guest or preview page, whose playing=1 the worker cannot rely on, sends no report at all.
+async function testPageReportsPauseAndBuffer(){
+  const page=gestureHarness(); await page.start();
+  page.run(`
+    var polls=[], answerPoll=null, recordCalls=api;
+    api=(url,body)=>{
+      if(!url.startsWith('/api/cmd?')) return recordCalls(url,body);
+      polls.push(url); return new Promise(resolve=>{ answerPoll=resolve });
+    };
+    X.audio.buffered={length:2,start:i=>[0,40][i],end:i=>[35.25,60][i]};
+    poll();
+  `);
+  const report=()=>Object.fromEntries(new URL('http://x'+page.run('polls.at(-1)')).searchParams);
+  const fields=({pid,playing,skim,...rest})=>rest;
+  assert.deepEqual(fields(report()),{caps:'1',paused:'0',pos_s:'20',left_s:'80',ahead_s:'15.3'},
+    'A playing page reports that it reports, no pause, its position, what is left and what is buffered ahead');
+  page.run("answerPoll({cmd:'pause'})"); await settle();
+  assert.equal(report().paused,'1','The listener paused: every poll says so');
+  page.run("answerPoll({cmd:null})"); await settle();
+  assert.equal(report().paused,'1','and keeps saying so');
+  page.run("answerPoll({cmd:'resume'})"); await settle();
+  assert.equal(report().paused,'0','Resumed');
+  // A stall is no pause of the listener's: the music is silent, yet the report says no pause.
+  page.run("X.audio.paused=true; X.audio.currentTime=50; answerPoll({cmd:null})"); await settle();
+  assert.deepEqual(fields(report()),{caps:'1',paused:'0',pos_s:'50',left_s:'50',ahead_s:'10'},'A stall reports no pause');
+  // A position outside every buffered range has nothing buffered ahead; an unknown length has nothing left to say.
+  page.run("X.audio.currentTime=37; X.audio.duration=NaN; answerPoll({cmd:null})"); await settle();
+  assert.deepEqual(fields(report()),{caps:'1',paused:'0',pos_s:'37'},'Only what the audio knows is reported');
+  page.run("X=null; answerPoll({cmd:null})"); await settle();
+  assert.deepEqual(fields(report()),{caps:'1',paused:'0'},'No audio: the pause is still reported');
+  // The goodbye carries the last report.
+  page.run("X=B.local; X.audio.duration=100; X.audio.currentTime=30; answerPoll({cmd:'pause'})"); await settle();
+  page.fire('pagehide');
+  assert.deepEqual(page.byes().at(-1),{pid:page.run('PID'),caps:1,paused:1,pos_s:30,left_s:70,ahead_s:5.3},
+    'The goodbye carries the report, so the worker knows the page left in a pause');
+  const guest=gestureHarness('?guest'), preview=gestureHarness('?preview');
+  for(const [name,other] of [['guest',guest],['preview',preview]]){
+    other.run("X={audio:{paused:false,ended:false,currentTime:3,duration:100}}; emergencyPaused=true");
+    assert.equal(other.run('reportAsk()'),'','A '+name+' page sends no report: the worker must not count on its silence');
+    assert.equal(other.run('reportFields()'),null);
+  }
+}
+// Issue #599 (rule U19, #330): after an update the module made in the listener's pause, the player comes back paused.
+// Only a page left in the listener's pause within two minutes asks, without holding the start back, and only an answer
+// of start_paused: true pauses: an older worker, which never says so, or an answer that says false, leaves it playing.
+async function testStartsPausedOnlyWhenTold(){
+  const storage=()=>{ const m=new Map(); return {getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v)),
+    removeItem:k=>m.delete(k),map:m} };
+  function open({leftAgo=null,answer={cmd:null,start_paused:true},query='',localStorage=storage()}={}){
+    if(leftAgo!==null) localStorage.setItem('adhd-player.left-paused',(Date.now()-leftAgo*1000)+' earlier-page');
+    const page=gestureHarness(query,null,{localStorage});
+    page.run(`
+      var asks=[], answerAsk=null, recordCalls=api, realPoll=poll;
+      poll=async()=>{};   // the command poll startClocks() starts would spin on the stub api() that answers at once
+      api=(url,body)=>{
+        if(!url.startsWith('/api/cmd?')) return recordCalls(url,body);
+        asks.push(url); return new Promise(resolve=>{ answerAsk=resolve });
+      };
+    `);
+    return {page,localStorage,
+      async startUp(){ page.run('startUp()'); await settle(); page.tick(100); await settle() },
+      async answer(){ page.run('answerAsk('+JSON.stringify(answer)+')'); await settle() },
+      state(){ return JSON.parse(page.run(`JSON.stringify({asks:asks.length,paused:emergencyPaused,
+        heard:!!(X?.audio&&!X.audio.paused&&!X.audio.ended),status:$('status').textContent})`)) }};
+  }
+  const told=open({leftAgo:10}); await told.startUp();
+  assert.equal(told.state().heard,true,'The track starts at once: the answer is not waited for');
+  assert.match(told.page.run('asks[0]'),/^\/api\/cmd\?pid=[^&]+&start=1&skim=shown&caps=1&paused=0/);
+  assert.equal(told.localStorage.map.size,1,'The mark stays for the page that wrote it: another window may be paused');
+  await told.answer();
+  assert.deepEqual(told.state(),{asks:1,paused:true,heard:false,status:'Paused after an update · Resume when ready'},
+    'Told to start paused: the listener finds it paused');
+  await told.page.run('resumePlayback()'); await settle();
+  assert.equal(told.state().heard,true,'and resumes it as any pause');
+
+  for(const [why,answer] of [['the worker says false',{cmd:null,start_paused:false}],['an older worker says nothing',{cmd:null}],
+    ['the answer is not exactly true',{cmd:null,start_paused:1}]]){
+    const page=open({leftAgo:10,answer}); await page.startUp(); await page.answer();
+    assert.deepEqual(page.state(),{asks:1,paused:false,heard:true,status:''},'It plays when '+why);
+  }
+  const late=open({leftAgo:10}); await late.startUp(); late.page.tick(3000); await settle();
+  late.page.run('answerAsk({cmd:null,start_paused:true})'); await settle();
+  assert.equal(late.state().paused,false,'An answer later than 3 s counts as none: the music plays on');
+
+  // The page after a swap plays (told false, too late, or the ask failed): no later start asks again, so a dead page's
+  // mark never pauses music that a later start finds playing.
+  for(const [why,answer] of [['told false',{cmd:null,start_paused:false}],['told too late',{cmd:null,start_paused:true,late:true}]]){
+    const shared=storage(); shared.setItem('adhd-player.left-paused',(Date.now()-5000)+' dead-page');
+    const next=open({localStorage:shared,answer}); await next.startUp();
+    if(answer.late) next.page.tick(3001);
+    await next.answer();
+    assert.equal(next.state().heard,true);
+    assert.equal(shared.getItem('adhd-player.left-paused'),null,'Played after a swap ('+why+'): the mark is spent');
+    const third=open({localStorage:shared}); await third.startUp();
+    assert.equal(third.state().asks,0,'and a later start does not ask ('+why+')');
+  }
+  // The listener pauses before the answer comes: the page's own fresh mark is not spent.
+  const pausedFirst=open({answer:{cmd:null,start_paused:false},leftAgo:5}); await pausedFirst.startUp();
+  pausedFirst.page.run('emergencyPause()'); await pausedFirst.answer();
+  assert.equal(pausedFirst.localStorage.getItem('adhd-player.left-paused').split(' ')[1],pausedFirst.page.run('PID'),
+    'Paused before the answer: the mark is this page\'s and stays');
+  const failed=storage(); failed.setItem('adhd-player.left-paused',(Date.now()-5000)+' dead-page');
+  const failing=open({localStorage:failed}); await failing.startUp();
+  failing.page.run("api=()=>Promise.reject(new Error('down'))");
+  // the first ask still waits: a second one, refused, stands for an ask that failed
+  failing.page.run("askStartPaused()"); await settle();
+  assert.equal(failed.getItem('adhd-player.left-paused'),null,'The ask failed and the page plays: the mark is spent');
+  // A page whose music sounds clears any mark; a generation swapped out touches none.
+  const sounding=open(); await sounding.startUp();
+  sounding.localStorage.setItem('adhd-player.left-paused',Date.now()+' dead-page');
+  sounding.page.run('noteLeftPaused()');
+  assert.equal(sounding.localStorage.getItem('adhd-player.left-paused'),null,'A sounding page clears a dead page\'s mark');
+  sounding.localStorage.setItem('adhd-player.left-paused',Date.now()+' live-page');
+  sounding.page.run('LIVE.alive=()=>false; noteLeftPaused()');
+  assert.match(sounding.localStorage.getItem('adhd-player.left-paused'),/ live-page$/,'A swapped-out generation touches no mark');
+  // A whole round: a page left in the listener's pause, and the next page on the same storage asks.
+  const before=open(); await before.startUp();
+  before.page.run('emergencyPause()'); before.page.fire('pagehide');
+  const after=open({localStorage:before.localStorage}); await after.startUp();
+  assert.equal(after.state().asks,1,'The page after one left in the listener\'s pause asks');
+  const expired=open({leftAgo:120.5}); await expired.startUp();
+  assert.equal(expired.localStorage.map.size,0,'An expired mark goes');
+  for(const [why,options] of [['it was not left in a pause',{}],['it was left paused over two minutes ago',{leftAgo:120.5}],
+    ['the mark is from the future',{leftAgo:-60}]]){
+    const page=open(options); await page.startUp();
+    assert.equal(page.state().asks,0,'No ask when '+why);
+  }
+  for(const query of ['?guest','?preview']){
+    const other=open({leftAgo:10,query});
+    assert.equal(other.page.run('leftPausedLately()'),false,'A '+query.slice(1)+' page never asks');
+    other.localStorage.setItem('adhd-player.left-paused','12345');
+    other.page.run('emergencyPaused=true; noteLeftPaused(); emergencyPaused=false; noteLeftPaused()');
+    assert.equal(other.localStorage.getItem('adhd-player.left-paused'),'12345','and never touches the mark of the player');
+  }
+  // A key command in the ask's answer is carried out, even when the answer came too late to pause.
+  const keyed=open({leftAgo:10}); await keyed.startUp(); keyed.page.tick(3001);
+  keyed.page.run("var done=[]; command=c=>done.push(c.cmd); answerAsk({cmd:'altc',start_paused:true})"); await settle();
+  assert.equal(keyed.page.run('done.join()'),'altc');
+  assert.equal(keyed.state().paused,false);
+  // Leaving: the page notes the listener's pause, and clears the note when it leaves playing.
+  const leaving=open(); await leaving.startUp();
+  leaving.page.run('emergencyPause()'); leaving.page.fire('pagehide');
+  const at=parseInt(leaving.localStorage.getItem('adhd-player.left-paused'));
+  assert.ok(Date.now()-at<5000,'Left in the listener\'s pause: noted');
+  await leaving.page.run('resumePlayback()'); await settle(); leaving.page.fire('pagehide');
+  assert.equal(leaving.localStorage.getItem('adhd-player.left-paused'),null,'Left playing: no note');
+  // A pause or a resume by click comes with no poll answer: the mark follows it at once.
+  const clicked=open(); await clicked.startUp();
+  clicked.page.run('emergencyPause()');
+  assert.equal(clicked.localStorage.getItem('adhd-player.left-paused').split(' ')[1],clicked.page.run('PID'),'Paused by click: noted');
+  await clicked.page.run('resumePlayback()'); await settle();
+  assert.equal(clicked.localStorage.getItem('adhd-player.left-paused'),null,'Resumed by click: cleared');
+  // A window that neither pauses nor sounds (it yielded, or waits for a track) leaves another window's mark alone.
+  clicked.localStorage.setItem('adhd-player.left-paused',Date.now()+' other-page');
+  clicked.page.run('X.audio.paused=true; noteLeftPaused()'); clicked.page.fire('pagehide');
+  assert.match(clicked.localStorage.getItem('adhd-player.left-paused'),/ other-page$/,'Another page\'s mark stays');
+  // A report that fails never keeps a poll or the goodbye from going.
+  const broken=open(); await broken.startUp();
+  broken.page.run("reportFields=()=>{ throw new Error('broken') }; var done=[]; command=c=>done.push(c.cmd); var sent=[]; "+
+    "api=(url)=>{ sent.push(url); return sent.length>1?new Promise(()=>{}):Promise.resolve({cmd:'altc'}) }; realPoll()");
+  await settle();
+  assert.equal(broken.page.run('done.join()'),'altc','The poll still reaches the worker and carries out the key');
+  assert.match(broken.page.run('sent[0]'),/^\/api\/cmd\?pid=[^&]+&playing=1&skim=shown$/,'A poll without its report');
+  broken.page.fire('pagehide');
+  assert.deepEqual(broken.page.byes().at(-1),{pid:broken.page.run('PID')},'and the goodbye goes, without a report');
+  // Each poll keeps the mark fresh too: an exe that quits may not write it while it closes.
+  const polling=open(); await polling.startUp();
+  polling.page.run("emergencyPause(); var polls=0; api=(url)=>{ polls++; return polls>1?new Promise(()=>{}):Promise.resolve({cmd:null}) }; realPoll()");
+  await settle();
+  assert.ok(Date.now()-parseInt(polling.localStorage.getItem('adhd-player.left-paused'))<5000,'Paused: every poll notes it');
+  polling.page.run("emergencyPaused=false; polls=0; realPoll()"); await settle();
+  assert.equal(polling.localStorage.getItem('adhd-player.left-paused'),null,'Playing: every poll clears it');
+  const stalled=open(); await stalled.startUp();
+  stalled.page.run('X.audio.paused=true'); stalled.page.fire('pagehide');
+  assert.equal(stalled.localStorage.getItem('adhd-player.left-paused'),null,'A stall is no pause of the listener\'s');
 }
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits. This is the
@@ -4524,6 +4704,39 @@ async function testNextCarriesWhatPlayed(){
   p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
   assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
 }
+// Issue #478: a skim through the options while a slow answer was on its way played what that answer then offered, and
+// the next skip waited for the worker. The page names the spares it holds beyond its options, and the worker leaves
+// them out, so an answer brings tracks the page does not have yet; the options on show are not named.
+async function testNextNamesTheSparesHeld(){
+  const p=gestureHarness(); await p.start();
+  p.run(`var nextAsks=[], track=id=>({queue_id:-Math.random(),videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id});
+    api=(url,body)=>{ calls.push({url,body});
+      if(url.startsWith('/api/next')){ nextAsks.push(url); return nextAsks.length===1?Promise.resolve({single_next:true,discovery_reserve:2,
+        tracks:[track('n1')],exploration:[track('e1'),track('e2')],spare:[track('s1'),track('s2'),track('s3')]}):new Promise(()=>{}) }
+      return Promise.resolve({}) }`);
+  const ask=async()=>{ p.run('refillPending=null; refill()'); await settle(); p.tick(1000); await settle();
+    return new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams };
+  p.run('q=[]; exploration=[]; refill()'); await settle(); p.tick(1000); await settle();
+  assert.equal(p.run('nextAsks.length'),1);
+  // A track listened to, with options left: the same ask each time, so the worker's options do not reshuffle.
+  const calm=await ask(), again=await ask();
+  assert.equal(calm.get('held'),null,'No spares named while listening: '+calm);
+  assert.equal(String(calm),String(again),'Two asks with nothing played in between are the same');
+  // A skim: two tracks started within 20 s. The spares beyond the options, in order, are named.
+  p.run("notePlayed({videoId:'p1'})");
+  assert.deepEqual((await ask()).get('held').split(','),['s1','s2','s3'],'A skim names the spares held');
+  p.run("previewNext={anchor:queueKey(cur),videoId:'s2'}");
+  assert.deepEqual((await ask()).get('held').split(','),['s1','s3'],'The spare on show as next is not named');
+  p.run('previewNext=null'); p.tick(21000);
+  assert.equal((await ask()).get('held'),null,'A skim ends 20 s after its second start');
+  // Nearly out (fewer than three queued or options left), the spares are named without a skim.
+  p.run("exploration=exploration.slice(0,1)");   // e2 is no option now, only a spare
+  assert.deepEqual((await ask()).get('held').split(','),['e2','s1','s2','s3'],'Nearly out names them too');
+  p.run('nextTrack("early")'); await settle();
+  const played=p.run('cur.videoId'), after=(await ask()).get('held')||'';
+  assert(!after.split(',').includes(played),'A track played is no spare');
+  assert(!after.split(',').some(id=>['n1','e1'].includes(id)),'nor is an option on show: '+after);
+}
 // Issue #441: a burst of quick skips used every option of the worker's last answer, and the next skip waited 15-20 s
 // for a busy worker while the track left played on. The worker now sends spares, the next best options after the
 // answer's own; the page takes one at once when the answer is used up, never while an option of it is left.
@@ -5341,6 +5554,8 @@ return vm.runInContext('pendingRefill',context);
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
   await testPollSaysWhetherMusicSounds();
+  await testPageReportsPauseAndBuffer();
+  await testStartsPausedOnlyWhenTold();
   await testWaitingForATrack();
   await testQueueLineFollowsPlayback();
   await testVolumeBeforeFirstState();
@@ -5424,6 +5639,7 @@ return vm.runInContext('pendingRefill',context);
   await testTracksPlayFromMemory();
   await testNextCarriesWhatPlayed();
   await testSkipBurstTakesASpare();
+  await testNextNamesTheSparesHeld();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`

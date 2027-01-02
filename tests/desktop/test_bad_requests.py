@@ -118,6 +118,17 @@ class BadRequestTests(ServerCase):
             self.send("GET", "/api/next?recent=" + ",".join(str(i) for i in range(80)))
             self.assertEqual(len(pick.call_args.kwargs['recent']), 50)
 
+    def test_next_passes_the_spares_the_page_holds(self):
+        # The spares beyond the options, left out of the answer (#478); empty and overlong parts dropped, at most 16.
+        with patch.object(server.player, "next_tracks", return_value=[]) as pick, \
+                patch.object(server.player, "first_pick_answered"):
+            self.send("GET", "/api/next?view=1&explore=1&held=a,,b," + "x" * 129)
+            self.assertEqual(pick.call_args.kwargs['held'], ["a", "b"])
+            self.send("GET", "/api/next?held=" + ",".join(str(i) for i in range(40)))
+            self.assertEqual(len(pick.call_args.kwargs['held']), 16)
+            self.send("GET", "/api/next?view=1")
+            self.assertEqual(pick.call_args.kwargs['held'], [])
+
 
 class VolumeCommandRequests(ServerCase):
     """With the volume owner running, /api/cmd's real route hands volume commands to it; a bad one gets 400 and says
