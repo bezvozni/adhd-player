@@ -766,8 +766,12 @@ function refill(){
   const anchor=(altxGesture?.snapshot.cur??cur)?.videoId||'';
   const settled=cur&&!altxGesture&&listenedSeconds()>=3;
   const recent=recentPlayed.filter(id=>id!==anchor).map(encodeURIComponent).join(',');
+  // The spares held beyond the options on show (#478): the worker leaves them out as well, so an answer brings tracks
+  // the page does not have. Without them a skim through a slow answer's flight played what the answer then offered.
+  const named=new Set([anchor,cur?.videoId,previewNext?.videoId,...q.map(t=>t.videoId),...(exploration||[]).map(t=>t.videoId)]);
+  const held=usableSpares(null).filter(t=>!named.has(t.videoId)).slice(0,SPARES_KEPT).map(t=>encodeURIComponent(t.videoId)).join(',');
   const request='/api/next?view=1&explore=1'+(settled?'&settled=1':'')+(recent?'&recent='+recent:'')+
-    (anchor?'&v='+encodeURIComponent(anchor):'');
+    (held?'&held='+held:'')+(anchor?'&v='+encodeURIComponent(anchor):'');
   if(refillPending) return refillRequest===request?refillPending:refillPending.then(refill);
   refillRequest=request;
   const timing=refillTiming={began:performance.now(),asked:null,answered:null};   // the silence record reads it (issue #287)

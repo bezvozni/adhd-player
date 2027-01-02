@@ -4501,6 +4501,29 @@ async function testNextCarriesWhatPlayed(){
   p.run(`var handed=LIVE.handover(); poll=async()=>{}; recentPlayed.length=0; liveAdopt(handed)`);
   assert.equal(p.run('recentPlayed.length'),30,'A page replaced in place keeps the list');
 }
+// Issue #478: a skim through the options while a slow answer was on its way played what that answer then offered, and
+// the next skip waited for the worker. The page names the spares it holds beyond its options, and the worker leaves
+// them out, so an answer brings tracks the page does not have yet; the options on show are not named.
+async function testNextNamesTheSparesHeld(){
+  const p=gestureHarness(); await p.start();
+  p.run(`var nextAsks=[], track=id=>({queue_id:-Math.random(),videoId:id,title:'Song '+id,artists:'Artist',audio_url:'/audio/'+id});
+    api=(url,body)=>{ calls.push({url,body});
+      if(url.startsWith('/api/next')){ nextAsks.push(url); return nextAsks.length===1?Promise.resolve({single_next:true,discovery_reserve:2,
+        tracks:[track('n1')],exploration:[track('e1'),track('e2')],spare:[track('s1'),track('s2'),track('s3')]}):new Promise(()=>{}) }
+      return Promise.resolve({}) }`);
+  p.run('q=[]; exploration=[]; refill()'); await settle(); p.tick(1000); await settle();
+  assert.equal(p.run('nextAsks.length'),1);
+  assert(!p.run('nextAsks[0]').includes('held='),'The first ask holds nothing: '+p.run('nextAsks[0]'));
+  p.run('refill()'); await settle(); p.tick(1000); await settle();
+  const held=new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams.get('held');
+  assert.deepEqual(held.split(','),['s1','s2','s3'],'The spares beyond the options, in order: '+held);
+  p.run('nextTrack("early")'); await settle();
+  const played=p.run('cur.videoId');
+  p.run('refillPending=null; refill()'); await settle(); p.tick(1000); await settle();
+  const after=new URL('http://x'+p.run('nextAsks.at(-1)')).searchParams;
+  assert(!(after.get('held')||'').split(',').includes(played),'A track played is no spare');
+  assert(!(after.get('held')||'').split(',').some(id=>['n1','e1','e2'].includes(id)),'nor is an option on show: '+after.get('held'));
+}
 // Issue #441: a burst of quick skips used every option of the worker's last answer, and the next skip waited 15-20 s
 // for a busy worker while the track left played on. The worker now sends spares, the next best options after the
 // answer's own; the page takes one at once when the answer is used up, never while an option of it is left.
@@ -5401,6 +5424,7 @@ return vm.runInContext('pendingRefill',context);
   await testTracksPlayFromMemory();
   await testNextCarriesWhatPlayed();
   await testSkipBurstTakesASpare();
+  await testNextNamesTheSparesHeld();
   await testVolumeMomentFollowsTheSkippedTrackThatPlaysOn();
   assert.equal(vm.runInContext('JSON.stringify(q.map(t=>t.videoId))',context),JSON.stringify(['sc:queued','sc:next']));
   vm.runInContext(`

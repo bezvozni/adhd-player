@@ -124,6 +124,7 @@ def _not_started(tracks):
 # switch to (#392).
 _recent = threading.local()
 RECENT_MAX = 50
+HELD_MAX = 16   # the page keeps 16 spares (player.html SPARES_KEPT)
 
 
 def _recent_ids():
@@ -844,13 +845,15 @@ def _ready_queue_view(current, settled):
         return None
 
 
-def next_tracks(n=None, current='', view=False, explore=False, settled=False, recent=()):
+def next_tracks(n=None, current='', view=False, explore=False, settled=False, recent=(), held=()):
     """Fill the queue to the current trust depth without discarding admitted tracks. Also notes for this thread what
     the call waited for and how long its steps took (next_timing). recent: the ids the page played last, left out of
-    what this call offers or admits even before their starts are recorded (#392)."""
+    what this call offers or admits even before their starts are recorded (#392). held: the spares the page holds
+    beyond its options, left out too, so that an answer a skim waits for brings tracks the page does not have yet
+    (#478); they are no plays, so the session's sound ignores them."""
     steps = _timing.steps = _timing.running = {}
     began = time.monotonic()
-    _recent.ids = frozenset(list(recent)[:RECENT_MAX])
+    _recent.ids = frozenset(list(recent)[:RECENT_MAX]) | frozenset(list(held)[:HELD_MAX])
     _recent.order = tuple(list(recent)[:RECENT_MAX])   # the page's order: oldest first, the latest play last
     try:
         answer = _next_tracks(n, current, view, explore, settled)
