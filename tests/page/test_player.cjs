@@ -619,6 +619,11 @@ async function testStartsPausedOnlyWhenTold(){
     const third=open({localStorage:shared}); await third.startUp();
     assert.equal(third.state().asks,0,'and a later start does not ask ('+why+')');
   }
+  // The listener pauses before the answer comes: the page's own fresh mark is not spent.
+  const pausedFirst=open({answer:{cmd:null,start_paused:false},leftAgo:5}); await pausedFirst.startUp();
+  pausedFirst.page.run('emergencyPause()'); await pausedFirst.answer();
+  assert.equal(pausedFirst.localStorage.getItem('adhd-player.left-paused').split(' ')[1],pausedFirst.page.run('PID'),
+    'Paused before the answer: the mark is this page\'s and stays');
   const failed=storage(); failed.setItem('adhd-player.left-paused',(Date.now()-5000)+' dead-page');
   const failing=open({localStorage:failed}); await failing.startUp();
   failing.page.run("api=()=>Promise.reject(new Error('down'))");
