@@ -2055,11 +2055,19 @@ function finishAltxTransition(){
   if(!altxTransition?.outgoing||!shown||shown===altxTransition.outgoing) return;
   const {animation}=altxTransition;
   cancelAltxTransition();
-  if(animation) altxTransition={animation:$('queue-plot').animate(
+  if(!animation) return;
+  const list=$('player-shell').dataset.layout==='list', duration=list?300:240;
+  const slide=$('queue-plot').animate(
     // The owner 2026-12-08: in the playlist the next track comes up from below (the list runs down), a little more visibly.
-    $('player-shell').dataset.layout==='list'?
+    list?
       [{opacity:.6,translate:'0 18px'},{opacity:1,translate:'0 0px'}]:[{opacity:.75,translate:'-12px 0'},{opacity:1,translate:'0px 0'}],
-    {duration:$('player-shell').dataset.layout==='list'?300:240,easing:'ease-out'})};
+    {duration,easing:'ease-out'});
+  altxTransition={animation:slide};
+  // The slide ends by itself: once it has, nothing is in transition, so the page takes a new version in place again
+  // (LIVE.handover waits while altxTransition is set, #94). A timer, not animation.finished: animations stop in a hidden
+  // window, timers only slow down. (A window hidden at the skip draws no frame, so no slide starts: LIVE.handover starts
+  // it then.)
+  setTimeout(()=>{ if(altxTransition?.animation===slide) altxTransition=null },duration+50);
 }
 function commitAltx(beacon=false){
   const g=altxGesture; if(!g) return;
@@ -2714,6 +2722,10 @@ function startVolume(){
 LIVE.handover=()=>{
   // Finish the gesture first: the host tries again a second later. So it does while a skip waits for the next track
   // to sound (issue #100): the track left plays on meanwhile, and only one generation may stop it.
+  // A skip whose next track sounds and is on show only has its slide left (#94): a window hidden at the skip draws no
+  // frame, so render() never started it. Start it here, as render() would; the swap goes at the next try, once the
+  // slide has ended. Until the named track sounds, the swap still waits.
+  if(altxTransition?.outgoing&&!altxGesture&&!handoff&&started_) finishAltxTransition();
   if(altxGesture||altxTransition||handoff||skim) return null;   // a skim (#544) ends first, within SKIM_MAX_MS
   // A file waking for the next track (#452) finishes first, within a second: older code would play it unheard.
   if([...B.local.files.values()].some(a=>a.warming)) return null;
