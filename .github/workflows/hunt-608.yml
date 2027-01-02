@@ -1,0 +1,31 @@
+# Temporary (#608): the playback guard on six runners at once, to catch a rare silence at a track's start.
+# Removed before the pull request merges.
+name: Hunt 608
+on:
+  push:
+    branches: [claude/608-silent-start-at-zero]
+permissions:
+  contents: read
+jobs:
+  guard:
+    name: Guard run ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        working-directory: tests/visual
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: node playback/guard.mjs 3 11 4
