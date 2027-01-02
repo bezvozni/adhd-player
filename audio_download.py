@@ -85,20 +85,31 @@ class DirectGate:
 
     def acquire(self, stop=None, wait_paused=30.0):
         """True once a direct download may start; False when stopped or paused (after waiting at most
-        wait_paused seconds of the pause, so the archive threads do not spin while it lasts)."""
+        wait_paused seconds of the pause, so the archive threads do not spin while it lasts). Waits wake at
+        least once a second to see `stop`; with every slot busy only a release() wakes them sooner."""
+        paused_since = None
         with self._cond:
             while True:
                 if stop is not None and stop.is_set():
                     return False
                 now = self.clock()
                 if self._paused_until > now:
-                    self._cond.wait(min(wait_paused, self._paused_until - now))
-                    return False
+                    paused_since = now if paused_since is None else paused_since
+                    left = min(wait_paused - (now - paused_since), self._paused_until - now)
+                    if left <= 0:
+                        return False
+                    self._cond.wait(min(1.0, left))
+                    continue
+                if paused_since is not None:
+                    return False     # the pause ended while waiting: the caller starts a fresh attempt
                 if self._active < self.at_once and now >= self._next_start:
                     self._active += 1
                     self._next_start = now + self.gap
                     return True
-                self._cond.wait(min(1.0, max(0.05, self._next_start - now)))
+                if self._active >= self.at_once:
+                    self._cond.wait(1.0)
+                else:
+                    self._cond.wait(min(1.0, max(0.05, self._next_start - now)))
 
     def release(self):
         with self._cond:
@@ -232,9 +243,10 @@ GATE = DirectGate()
 class Turn:
     """One archive attempt's right to download: wait for it with turn(), fetch once, close it (idempotent)."""
 
-    def __init__(self, chosen, gate, direct_held):
+    def __init__(self, chosen, gate, direct_held, stop=None):
         self.paths = chosen
         self.gate = gate
+        self.stop = stop
         self._held = direct_held
         self.path = None          # the path that brought the audio
         self.route_unknown = False  # a route lease request whose answer was lost: keep its request ID
@@ -260,12 +272,18 @@ class Turn:
                         result = _via_route(hub, selector, url, allowed_domains, request_id, unresolved,
                                             max_bytes, on_size, leased)
                     except route_gateway.RouteAcquisitionUnknown:
+                        # When a later path brings the audio, the row is archived and this ID forgotten: a lease
+                        # the service grants after all lapses by itself after its ttl_seconds (300 s).
                         raise
                     except Exception:
                         # A request whose earlier answer was lost stays uncertain until a lease is seen.
                         self.route_unknown = self.route_unknown or (unresolved and not leased)
                         raise
                 else:
+                    if not self._held and self.paths[0] != 'direct':
+                        # After the route the direct turn is waited for only now, so the route never queues behind
+                        # the direct path's pacing.
+                        self._held = self.gate.acquire(self.stop, wait_paused=0)
                     if not self._held:
                         continue         # no direct turn: the gate was paused or stopped
                     result = _direct(self.gate, url, max_bytes, on_size)
@@ -287,10 +305,12 @@ def turn(cfg, stop=None, gate=None):
     """A Turn for one attempt, or None when no path can take one now (direct paused or stopped, and no route)."""
     gate = GATE if gate is None else gate
     chosen = paths(cfg)
-    held = 'direct' in chosen and gate.acquire(stop)
+    if chosen[0] != 'direct':
+        return Turn(chosen, gate, False, stop)      # the route goes first; a direct turn is waited for if needed
+    held = gate.acquire(stop)
     if not held and 'route' not in chosen:
         return None
-    return Turn(chosen, gate, held)
+    return Turn(chosen, gate, held, stop)
 
 
 def _direct(gate, url, max_bytes, on_size):

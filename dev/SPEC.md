@@ -904,8 +904,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   (`test_recommendation_archive.py`; `dev/recommendation-archive.md`).
 - Audio thread: downloads come through `audio_download.py`, directly over the PC's own connection with no account
   cookies (the owner, 2027-01-02, #624): at most 2 at a time, 10 s between starts, and after a bot check or a rate
-  limit no direct download starts for 30 min, doubling to 6 h (`tests/audio/test_audio_download.py`,
-  `the_archive_downloads_directly_and_never_asks_the_route_service_by_default`). The local Request Gateway route API
+  limit no direct download starts for 30 min, doubling to 6 h (`tests/audio/test_audio_download.py`;
+  `the_archive_downloads_directly_and_never_asks_the_route_service_by_default` in `test_recommendation_archive.py`). The local Request Gateway route API
   (default `127.0.0.1:18889`, pinned lease) is used only when `download_paths` names `route`, and a route that gives
   no lease falls through to the direct path. An uncertain lease keeps its request id across restarts
   (`test_route_gateway.py`).

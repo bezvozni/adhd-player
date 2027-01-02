@@ -622,16 +622,17 @@ class RecommendationArchiveTests(unittest.TestCase):
         self.assertGreater(due, time.time() + archive.VIDEO_UNAVAILABLE_RETRY_SECONDS - 60)
 
     def test_no_row_is_taken_while_direct_downloads_pause_after_a_bot_check(self):
-        gate = archive.audio_download.DirectGate(at_once=4, gap=0, pause=600)
+        t = [1000.0]
+        gate = archive.audio_download.DirectGate(at_once=4, gap=0, pause=600, clock=lambda: t[0])
+        gate._cond.wait = lambda timeout: t.__setitem__(0, t[0] + timeout)   # no real sleep in the pause
         def download(url, **kwargs):
             raise RuntimeError("ERROR: [youtube] AbCdEf123_-: Sign in to confirm you're not a bot")
         with patch.object(archive.audio_download, 'GATE', gate), patch.object(archive.audio_download.music, 'log'):
             self._archive_direct({}, download)
-            self.assertGreater(gate.paused(), 500)
+            self.assertEqual(gate.paused(), 600)
             self.con.execute('update recommendation_audio set next_attempt=0')
             self.con.commit()
-            with patch.object(gate, 'acquire', return_value=False), \
-                 patch.object(archive, 'settings', return_value={}), \
+            with patch.object(archive, 'settings', return_value={}), \
                  patch.object(archive.local_audio, 'download_bytes') as again:
                 self.assertIsNone(archive.archive_one(self.con))
                 again.assert_not_called()
