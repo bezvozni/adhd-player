@@ -8,6 +8,18 @@ import { measureDrawn, stretched } from './support/sharp.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
+// #268: the longest statuses the player writes, in English and in Russian, and card sizes from STATUS_ROOM up
+// (support/truth.mjs): a compact card (narrower than 140 px) from 150 px tall, a wider one from 118 px.
+const LONG_STATUSES = [
+  'Previous track restored · Jumped ahead 30% of the remaining time',
+  'Playing from your library · New tracks are downloading',
+  'Playing in another window · This window is paused',
+  'Играет из твоей библиотеки · Новые треки скачиваются',
+  'Не удалось загрузить очередь · Пробую снова…',
+  'Жду гостевой трек, который можно сыграть…',
+];
+const CARD_SIZES = [[80, 150], [100, 150], [139, 150], [80, 240], [139, 240],
+  [150, 118], [200, 118], [300, 118], [150, 160], [300, 240]];
 const untilVersion = (page, generation) => expect.poll(() => page.evaluate(() => playerLive.generations),
   { message: 'the page code was replaced in place' }).toBe(generation);
 const nextVersion = (html) => html.replace("const APP_NAME='ADHD Player';", "const APP_NAME='ADHD Player';  /* the next version */");
@@ -797,8 +809,9 @@ test.describe('silence', () => {
     await player.check('paused-last-seconds');
   });
 
-  // Issue #268: whatever size the timeline gives the current card, from 72 px tall and 76 px wide up, its status reads
-  // whole, without a word broken across lines.
+  // Issue #268: whatever size the timeline gives the current card, from STATUS_ROOM up, the longest statuses the player
+  // writes (in either language) read whole, without a word broken across lines. The player redraws its card while it
+  // is paused, so each size is set again until the card has it.
   test('the status reads in a current card of every size', async ({ player, standin }) => {
     await player.open();
     await player.untilHeard('amber');
@@ -809,16 +822,28 @@ test.describe('silence', () => {
     await player.untilShown('status', 'Emergency pause · Resume when ready');
     if ((await player.facts()).shows.layout === 'list') return;
     const unread = [];
-    for (const width of [80, 100, 139, 150, 200, 300]) for (const height of [72, 90, 118, 160]) {
-      await player.page.evaluate(async ([width, height]) => {
-        const card = document.getElementById('track-current');
-        card.style.setProperty('width', width + 'px', 'important');
-        card.style.setProperty('height', height + 'px', 'important');
-        card.dataset.compact = String(width < 140);
-        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      }, [width, height]);
-      const { status } = (await player.facts()).shows;
-      if (status.seen !== 'yes') unread.push(`${width}×${height}: ${status.seen === 'cut' ? 'cut off' : 'not visible'}`);
+    for (const said of LONG_STATUSES) for (const [width, height] of CARD_SIZES) {
+      let status;
+      for (let tries = 0; ; tries++) {
+        const held = await player.page.evaluate(async ([width, height, said]) => {
+          const card = document.getElementById('track-current');
+          card.style.setProperty('width', width + 'px', 'important');
+          card.style.setProperty('height', height + 'px', 'important');
+          card.dataset.compact = String(width < 140);
+          document.getElementById('status').textContent = said;
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const box = card.getBoundingClientRect();
+          return Math.round(box.width) === width && Math.round(box.height) === height && card.dataset.compact === String(width < 140);
+        }, [width, height, said]);
+        status = (await player.facts()).shows.status;
+        const still = await player.page.evaluate(([width, height]) => {
+          const box = document.getElementById('track-current').getBoundingClientRect();
+          return Math.round(box.width) === width && Math.round(box.height) === height;
+        }, [width, height]);
+        if (held && still && status.text === said) break;
+        expect(tries, `the card keeps ${width}×${height} long enough to be read`).toBeLessThan(20);
+      }
+      if (status.seen !== 'yes') unread.push(`"${said}" at ${width}×${height}: ${status.seen === 'cut' ? 'cut off' : 'not visible'}`);
     }
     expect(unread, 'the status reads in every card').toEqual([]);
   });

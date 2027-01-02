@@ -24,16 +24,20 @@ const readable = (said) => said.text && said.seen === 'yes';
 const KEPT_UNTIL = { title: 0.5, notice: 0.3 };
 const ROW = { title: 'title', status: null, notice: 'clock' };
 const LIST_TITLE_FIRST = 0.25;
-// On the timeline the status stays as long as the card shows (#268), in place of the name when the card is low. A card
-// lower than 72 px, where the status alone would wrap to more lines than fit, and the vertical sliver of the last
-// seconds owe it only in the first 30% of a track, as a hidden card does.
-const STATUS_EARLY = 0.3, STATUS_ROOM = 72;
-const statusGone = (shows) => (!shows.card || !shows.card.shown || shows.card.sliver || shows.card.height < STATUS_ROOM) &&
+// On the timeline the status stays as long as the card shows (#268) and has the room for the longest status the player
+// writes: from 150 px tall in a compact card (narrower than 140 px, where it wraps to seven short lines), from 118 px
+// in a wider one. A lower card, the vertical sliver of the last seconds and a hidden card owe it only in the first 30%
+// of a track, as every card did before. A low card may show the status in the name's place: the name gives way to a
+// status that reads.
+const STATUS_EARLY = 0.3;
+const statusRoom = (card) => card.height >= (card.width < 140 ? 150 : 118);
+const statusGone = (shows) => (!shows.card || !shows.card.shown || shows.card.sliver || !statusRoom(shows.card)) &&
   shows.elapsed / shows.duration >= STATUS_EARLY;
+const givesWay = (shows, name) => name === 'title' && shows.title.seen === 'no' && readable(shows.status);
 const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
   ? !!shows.room && !!ROW[name] && shows.room.height < shows.room[ROW[name]] + 1 &&
     (name !== 'title' || shows.elapsed / shows.duration >= LIST_TITLE_FIRST)
-  : name === 'status' ? statusGone(shows) : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
+  : name === 'status' ? statusGone(shows) : givesWay(shows, name) || shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
 
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {

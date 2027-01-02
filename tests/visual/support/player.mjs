@@ -63,9 +63,9 @@ function readWindow() {
     playing: shell.dataset.playing ?? null,
     layout: shell.dataset.layout ?? 'timeline',
     // The current track's card on the timeline (#268): whether it shows at all, whether it has turned into the
-    // vertical sliver of its last seconds, which has no room for a line of text, and how tall it is.
+    // vertical sliver of its last seconds, which has no room for a line of text, and its size.
     card: (() => { const c = node('track-current'); if (!c) return null; const box = c.getBoundingClientRect();
-      return { shown: !c.hidden && box.width >= 1 && box.height >= 1, sliver: c.dataset.orient === 'vertical', height: Math.round(box.height) } })(),
+      return { shown: !c.hidden && box.width >= 1 && box.height >= 1, sliver: c.dataset.orient === 'vertical', width: Math.round(box.width), height: Math.round(box.height) } })(),
     tab: document.title,
     start: { text: start.textContent.trim(), seen: start.hidden ? 'no' : seen(start) },
     volume: meter.hidden ? null : {
