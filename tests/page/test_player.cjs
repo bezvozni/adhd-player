@@ -3229,6 +3229,66 @@ async function testTrackCardBackgroundFollowsTheTrack(){
   page.run('document').createElement=realCreate;
 }
 
+// #500: the next track's video frames are made while the track before it plays, wait paused out of sight, and are
+// moved into its screens at the change, so nothing boots then and its clip plays at once.
+async function testNextTrackVideosWaitReady(){
+  const page=gestureHarness(); await page.start();
+  const window=page.run('globalThis'), doc=page.run('document'), find=id=>doc.getElementById(id), stage=find('track-screens');
+  doc.body=doc.createElement('body');
+  const media={a:{pending:[],clip:{id:'clipaaaaaa1',title:'A'},live:{id:'liveaaaaaa1',title:'A live'}},
+    b:{pending:[],clip:{id:'clipbbbbbb1',title:'B'},live:{id:'livebbbbbb1',title:'B live'}},
+    c:{pending:[],clip:{id:'clipcccccc1',title:'C'}}};
+  const at={t:0,now:0,cur:{videoId:'a',title:'A',artists:'X'},next:{videoId:'b',title:'B',artists:'X'}};
+  stage.getBoundingClientRect=()=>({width:1200,height:400});
+  const host={$:find,cur:()=>at.cur,next:()=>at.next,now:()=>at.now,position:()=>at.t,playing:()=>true,reducedMotion:()=>false,
+    api:async path=>media[new URLSearchParams(path.split('?')[1]).get('v')]};
+  const proto=Object.getPrototypeOf(doc.createElement('div')), moves=[];
+  window.Element={prototype:proto};
+  proto.moveBefore=function(node,before){ moves.push(node); return this.insertBefore(node,before) };
+  const sent=frame=>frame.contentWindow.said;
+  const block=window.playerBlocks['track-screens'].mount(host,null);
+  const holder=()=>doc.body.children.find(each=>each.className==='screen-warm');
+  const waiting=()=>holder()?.children??[];
+  try{
+    await block.refresh(); block.render(); await block.refresh();   // the track on show, then the next one's media
+    assert.equal(waiting().length,0,'Nothing waits before the track on show has played 4 s');
+    at.t=5; at.now=5000; await block.refresh();
+    assert.deepEqual(waiting().map(f=>f.getAttribute('src')),['http://localhost/video?v=clipbbbbbb1&start=0','http://localhost/video?v=livebbbbbb1&start=0'],
+      'The next track\'s clip and live video wait, from their start');
+    for(const frame of waiting()) frame.contentWindow={said:[],postMessage(message){ this.said.push(message.video) }};
+    const [clip,live]=waiting();
+    block.heard({origin:'http://localhost',source:clip.contentWindow,data:{video:'ready'}});
+    block.heard({origin:'http://localhost',source:live.contentWindow,data:{video:'playing'}});
+    block.heard({origin:'http://localhost',source:clip.contentWindow,data:{video:'quality',quality:'hd720'}});
+    assert.deepEqual([sent(clip),sent(live)],[['pause'],['pause']],'A waiting frame stays paused, also when YouTube starts it');
+    await block.refresh();
+    assert.equal(waiting().length,2,'Each is made once');
+
+    // The change: the new track's screens take the waiting frames, moved, not made again.
+    at.cur=at.next; at.next={videoId:'c',title:'C',artists:'X'}; at.t=0; at.now=6000;
+    block.render(); block.tick();
+    const screen=name=>stage.children.find(each=>each.dataset.screen===name);
+    const frameOf=name=>JSON.stringify(screen(name).children.map(body=>body.children.filter(f=>f.tag==='iframe').length));
+    assert.equal(moves.length,2,'Both frames moved into their screens');
+    assert(screen('clip').children[0].children.includes(clip)&&screen('live').children[0].children.includes(live));
+    assert.equal(frameOf('clip'),'[1,0]','No second frame was made for the clip');
+    assert.equal(waiting().length,0);
+    assert.deepEqual(sent(clip),['pause','play'],'Its track sounds: it plays');
+    assert.equal(clip.getAttribute('title'),'Clip: B');
+
+    // Once the next track is known, the frames of another one go, and a track that starts part way in gets none.
+    at.t=5; at.now=11000; await block.refresh(); await block.refresh();
+    assert.deepEqual(waiting().map(f=>f.getAttribute('src')),['http://localhost/video?v=clipcccccc1&start=0']);
+    at.next={...at.next,start_fraction:.4}; await block.refresh();
+    assert.equal(waiting().length,0,'A track that starts part way in: its clip would not match, nothing waits');
+    // Without moveBefore a frame could not be moved without loading again: nothing is made ahead.
+    delete proto.moveBefore; at.next={videoId:'c',title:'C',artists:'X'}; await block.refresh();
+    assert.equal(waiting().length,0);
+    block.dispose();
+    assert.equal(holder(),undefined,'The holder goes with the block');
+  }finally{ delete proto.moveBefore; delete window.Element }
+}
+
 // Issue #266: four media screens in the card, in fixed corners, one large at a time, switching with the song.
 async function testTrackCardMediaScreens(){
   const page=gestureHarness(); await page.start();
@@ -5708,6 +5768,7 @@ return vm.runInContext('pendingRefill',context);
   await testBlocksReadThePageThroughTheirHost();
   await testTrackCardBackgroundFollowsTheTrack();
   await testTrackCardMediaScreens();
+  await testNextTrackVideosWaitReady();
   await testBrokenBlockKeepsTheMusic();
   await testReplacedGenerationDrawsNowhere();
   await testShortSuccessorStartsAtFullWidth();
