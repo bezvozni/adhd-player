@@ -261,17 +261,16 @@ test.describe('sound', () => {
   });
 
   // Issue #112: the only track there is cannot play. In the playlist the card that says "Нет готового трека" holds the
-  // status and the notice whole, however many lines they take. The timeline's narrow card still cuts the notice off
-  // (#296).
-  test('the file of the only track is missing: no track ready', async ({ player, standin }, testInfo) => {
+  // status and the notice whole, however many lines they take; on the timeline the card fills the room of the cards
+  // (#385), so the notice reads there too (#296).
+  test('the file of the only track is missing: no track ready', async ({ player, standin }) => {
     standin.ready(1).loseAudio('amber');
     player.expectError(/404/);
     await player.open();
     await player.untilShown('title', 'Нет готового трека');
     await player.untilShown('status', 'Скачиваю следующие треки…');
     await player.untilDrawn();
-    const known = testInfo.project.name === 'docked' ? {} : { 'what the window says can be read': 296 };
-    await player.check('only-file-missing', { known });
+    await player.check('only-file-missing');
   });
 
   test('the page is replaced in place while a track plays', async ({ player, standin, page }) => {
