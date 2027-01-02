@@ -125,7 +125,7 @@ const STATES = {
   'waiting for the first track': async ({ player, standin }) => {
     standin.holdNext();
     await player.open();
-    await player.untilShown('status', /waiting/i);
+    await player.untilShown('status', /жду/i);
   },
 };
 
