@@ -171,6 +171,8 @@ export class StandIn {
       levelDb: null, n: 0, since: Date.now(), reports: [], arrived: [], timers: new Set(), waiting: null, kept: null };
     this.atLeaving = null;             // called when the owner hears the leaving: a test publishes something in the gap
     this.events = [];                  // what the page reported to /api/event
+    this.reports = [];                 // the reports the page sent with its polls (#596)
+    this.startPaused = false;          // what the worker answers as start_paused (U19): false until stage 5 of #330
     this.timings = [];                 // the page's records of the silence before each track start (/api/start-timing)
     this.otherRecords = [];            // its other records there: stalls (#371) and skip key commands (#445)
     this.asked = new Map();            // path -> how many times the page asked
@@ -214,7 +216,7 @@ export class StandIn {
   // A hotkey: the worker hands the command to the page that waits on /api/cmd. stamps: the key's press time `at` and
   // the worker's receipt time `got`, as a current keys.py and worker send them (#445); without them, an older pair.
   async press(cmd, stamps) {
-    const waiting = this.held.cmd.shift(), body = stamps ? { cmd, ...stamps } : { cmd };
+    const waiting = this.held.cmd.shift(), body = { ...(stamps ? { cmd, ...stamps } : { cmd }), start_paused: this.startPaused };
     if (waiting) await this.json(waiting, body); else this.commands.push(body);
   }
   // A new version of the page arrives (an update, or a local edit): the page swaps it in without a reload.
@@ -365,6 +367,10 @@ export class StandIn {
     }
     if (path === '/api/cmd') {
       if (request.method() === 'POST') return this.json(route, {});
+      // The page's report (#596): what it can report, the listener's pause and its buffer, as the worker takes them.
+      const report = {};
+      for (const name of ['caps', 'paused', 'ahead_s', 'left_s', 'pos_s']) if (url.searchParams.has(name)) report[name] = url.searchParams.get(name);
+      if (Object.keys(report).length) this.reports.push(report);
       const body = this.commands.shift();
       if (body) return this.json(route, body);
       this.held.cmd.push(route); return;

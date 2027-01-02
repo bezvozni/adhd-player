@@ -360,8 +360,11 @@ def get_cmd(h, qs):
     """The page's long poll for key commands. `playing=1`: its music sounds now, so an update the listener asked for
     that restarts the worker waits for the end of the track (page_bus.sounding, updates.apply, issue #108), and the
     page takes the keys from a page that holds them only by polling (#521). `skim=shown` or `skim=hidden`: the page
-    can skim through tracks, and its window shows or not (#545, page_bus.send_held)."""
+    can skim through tracks, and its window shows or not (#545, page_bus.send_held). `caps`, `paused`, `ahead_s`,
+    `left_s`, `pos_s`: the page's report (#596, page_bus.report); the answer's `start_paused` tells a page that starts
+    after an update the module made in the listener's pause to start paused (U19, updates.start_paused)."""
     pid = (qs.get("pid") or ["?"])[0]
+    _take_report(pid, qs)
     sounds = (qs.get("playing") or [""])[0] == "1"
     if sounds:
         page_bus.sounding(pid)
@@ -370,7 +373,8 @@ def get_cmd(h, qs):
     page_bus.skim_view(pid, skim == "shown" if skim in ("shown", "hidden") else None)
     command = page_bus.poll_command(pid, sounds=sounds)
     stamps = command if isinstance(command, dict) else {"cmd": command}   # a key's press and receipt times (#445)
-    return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got")})
+    return h._json({"cmd": stamps.get("cmd"), "at": stamps.get("at"), "got": stamps.get("got"),
+                    "start_paused": updates.start_paused()})
 
 
 def get_volume_wait(h, qs):
@@ -467,9 +471,21 @@ def post_youtube_login(h, body):
     return h._json({"ok": ok, "error": "" if ok else "firefox not found"}, 200 if ok else 409)
 
 
+def _take_report(pid, fields, whole=True):
+    """The page's report (#596), which never stops the poll, the event or what follows them."""
+    try:
+        page_bus.report(pid, page_bus.parse_report(fields), whole=whole)
+    except Exception as error:
+        music.log(f"player: page report ignored: {type(error).__name__}: {error}"[:200])
+
+
 def post_bye(h, body):
-    """The page closed: forget it at once, so the keys can open a new one."""
-    page_bus.forget(body.get("pid"))
+    """The page closed: forget it at once, so the keys can open a new one. Its final report goes with it (#596)."""
+    try:
+        fields = page_bus.parse_report(body)
+    except Exception:   # a report never keeps a closed page from being forgotten
+        fields = {}
+    page_bus.forget(body.get("pid"), fields)
     return h._send(200, "{}")
 
 
@@ -479,7 +495,9 @@ def post_event(h, body):
     kind = body.get("kind")
     if not isinstance(kind, str) or not kind.strip():
         return h._send(400, '{"error":"kind must be a non-empty string"}')
-    if kind == "start" and body.get("pid"):
+    if body.get("pid"):   # an event may carry the page's report, such as a pause (#596)
+        _take_report(body["pid"], body, whole=False)
+    if kind == "start" and isinstance(body.get("pid"), str) and body["pid"]:
         page_bus.set_active(body["pid"])
         page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.

@@ -19,7 +19,7 @@ from updater import boot, rules
 class SameRules(unittest.TestCase):
     def test_the_same_limits(self):
         for name in ("LOOK", "SLEPT", "QUIET_FOR", "KEY_QUIET", "POLL_FRESH", "BOOT_GRACE", "BOOT_WINDOW", "KEEP",
-                     "NONE_FOLDERS", "NONE_FILES", "PAGE_FOLDERS"):
+                     "NONE_FOLDERS", "NONE_FILES", "PAGE_FOLDERS", "PAUSE_FOR", "START_PAUSED_WITHIN"):
             self.assertEqual(getattr(updates, name), getattr(rules, name), name)
         # updates.quiet() asks page_bus.playing(), whose window is PLAYED_FOR: the rules' QUIET_FOR for sound
         self.assertEqual(page_bus.PLAYED_FOR, rules.QUIET_FOR)
