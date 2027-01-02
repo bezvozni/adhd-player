@@ -279,7 +279,8 @@ def pauses():
 
 
 def reports():
-    """{page: its last report with "polled", seconds since its last poll} for every open page that reports."""
+    """{page: its last report with "polled", seconds since its last poll} for every open page that reports. It is what
+    the page said: pauses() may still count a page that reports paused as playing, once it said it sounds."""
     now = time.time()
     with _lock:
         return {p: dict(_reports[p], polled=round(now - t, 1)) for p, t in _seen.items()

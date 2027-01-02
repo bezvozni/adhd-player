@@ -497,7 +497,7 @@ def post_event(h, body):
         return h._send(400, '{"error":"kind must be a non-empty string"}')
     if body.get("pid"):   # an event may carry the page's report, such as a pause (#596)
         _take_report(body["pid"], body, whole=False)
-    if kind == "start" and body.get("pid"):
+    if kind == "start" and isinstance(body.get("pid"), str) and body["pid"]:
         page_bus.set_active(body["pid"])
         page_bus.sounding(body["pid"])   # a new page's first poll went out before its music (#108)
     # Acknowledging a move or a start means the next bet can already see it.

@@ -106,6 +106,7 @@ class Reports(Bus):
         page_bus.report("a", {"caps": 1, "paused": True})
         page_bus._paused["a"] -= 500
         page_bus.forget("a")
+        self.assertNotIn("a", page_bus._paused)
         self.open_page("a")
         page_bus.report("a", {"caps": 1, "paused": True})
         self.assertGreater(page_bus.pauses()[0][0], time.time() - 5)
@@ -262,6 +263,28 @@ class Routes(Bus):
         status, _ = self.request("GET", "/api/cmd?pid=a&caps=x&paused=2&ahead_s=-3")
         self.assertEqual(status, 200)
         self.assertEqual(page_bus.reports(), {})
+
+    def test_a_poll_that_says_paused_and_playing_in_one_clock_tick_is_playing(self):
+        # Windows' clock moves in steps of about 16 ms: the pause and the sound get the same time.
+        with mock.patch.object(page_bus.time, "time", return_value=1_800_000_000.0):
+            self.request("GET", "/api/cmd?pid=a&caps=1&paused=1&playing=1")
+            self.assertEqual(page_bus.pauses(), [(None, False)])
+            self.request("GET", "/api/cmd?pid=b&caps=1&paused=0")
+            self.request("POST", "/api/event", {"kind": "start", "pid": "b", "paused": True})
+            self.assertEqual(page_bus.pauses(), [(None, False), (None, False)])
+
+    def test_a_report_that_fails_never_stops_the_poll_or_the_event(self):
+        with mock.patch.object(page_bus, "parse_report", side_effect=RuntimeError("bug")):
+            status, _ = self.request("GET", "/api/cmd?pid=a&caps=1")
+            self.assertEqual(status, 200)
+            status, _ = self.request("POST", "/api/event", {"kind": "pause", "pid": "a"})
+            self.assertEqual(status, 200)
+        player.on_event.assert_called_once()
+
+    def test_a_start_event_whose_page_id_is_not_a_string_is_still_recorded(self):
+        status, _ = self.request("POST", "/api/event", {"kind": "start", "pid": ["x"]})
+        self.assertEqual(status, 200)
+        player.on_event.assert_called_once()
 
     def test_a_bad_body_never_loses_the_event_or_the_goodbye(self):
         self.request("GET", "/api/cmd?pid=a&caps=1&paused=0")
