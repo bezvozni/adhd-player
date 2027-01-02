@@ -2055,11 +2055,18 @@ function finishAltxTransition(){
   if(!altxTransition?.outgoing||!shown||shown===altxTransition.outgoing) return;
   const {animation}=altxTransition;
   cancelAltxTransition();
-  if(animation) altxTransition={animation:$('queue-plot').animate(
+  if(!animation) return;
+  const duration=$('player-shell').dataset.layout==='list'?300:240;
+  const slide=$('queue-plot').animate(
     // The owner 2026-12-08: in the playlist the next track comes up from below (the list runs down), a little more visibly.
     $('player-shell').dataset.layout==='list'?
       [{opacity:.6,translate:'0 18px'},{opacity:1,translate:'0 0px'}]:[{opacity:.75,translate:'-12px 0'},{opacity:1,translate:'0px 0'}],
-    {duration:$('player-shell').dataset.layout==='list'?300:240,easing:'ease-out'})};
+    {duration,easing:'ease-out'});
+  altxTransition={animation:slide};
+  // The slide ends by itself: once it has, nothing is in transition, so the page takes a new version in place again
+  // (LIVE.handover waits while altxTransition is set, #94). A timer, not animation.finished: a hidden window runs no
+  // animations, and the exe's window often sits hidden in the tray.
+  setTimeout(()=>{ if(altxTransition?.animation===slide) altxTransition=null },duration+50);
 }
 function commitAltx(beacon=false){
   const g=altxGesture; if(!g) return;

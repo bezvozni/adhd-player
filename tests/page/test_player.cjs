@@ -1563,6 +1563,34 @@ async function testAltXChartTransition(){
   assert.equal(player.run('effects.length'),4,'Reduced motion skips both effects');
   assert.equal(player.run('cur.videoId'),'d');
 }
+// Issue #94: after a skip whose next track slides in, the page takes a new version in place again once the slide has
+// ended. The slide left altxTransition set for good, so LIVE.handover refused every later swap until the window was
+// reopened, and the host fetched the page every second meanwhile.
+async function testHandoverAfterSkipSlide(){
+  const player=gestureHarness(); await player.start();
+  player.run(`
+    var effects=[];
+    $('queue-plot').animate=(frames,options)=>{ const effect={frames,options,cancel(){ this.cancelled=true }}; effects.push(effect); return effect };
+    fit(); altx(); fit();
+  `);
+  assert.equal(player.run('effects.length'),2,'The dim, then the slide');
+  assert.equal(player.run('altxTransition?.animation===effects[1]'),true,'While the slide runs, the swap waits');
+  player.tick(10000); await settle();
+  assert.equal(player.run('altxGesture'),null);
+  assert.equal(player.run('altxTransition'),null,'The slide has ended: nothing is in transition');
+  assert.notEqual(player.run('LIVE.handover()'),null,'and the page takes a new version in place');
+  // A later skip's slide is its own: the earlier slide's timer does not end it early.
+  const again=gestureHarness(); await again.start();
+  again.run(`
+    var effects=[];
+    $('queue-plot').animate=(frames,options)=>{ const effect={frames,options,cancel(){ this.cancelled=true }}; effects.push(effect); return effect };
+    fit(); altx(); fit();
+  `);
+  again.tick(200);
+  again.run('altx(); fit()');
+  again.tick(100);
+  assert.equal(again.run('altxTransition!==null'),true,'A newer transition outlives the older slide\'s timer');
+}
 async function testSkipBurstReadyReserve(){
   const player=gestureHarness(); await player.run('play()'); await settle();
   player.run(`
@@ -5576,6 +5604,7 @@ return vm.runInContext('pendingRefill',context);
   await testJevUsageRefresh();
   await testFfmpegRow();
   await testAltXChartTransition();
+  await testHandoverAfterSkipSlide();
   await testListSlideRunsVertically();
   await testTrackCardShape();
   await testTimelineZoom();
