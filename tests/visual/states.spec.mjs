@@ -797,6 +797,32 @@ test.describe('silence', () => {
     await player.check('paused-last-seconds');
   });
 
+  // Issue #268: whatever size the timeline gives the current card, from 72 px tall and 76 px wide up, its status reads
+  // whole, without a word broken across lines.
+  test('the status reads in a current card of every size', async ({ player, standin }) => {
+    await player.open();
+    await player.untilHeard('amber');
+    await player.untilDrawn();
+    await player.holdAt(120);
+    await standin.press('pause');
+    await player.untilSilentFor(1);
+    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    if ((await player.facts()).shows.layout === 'list') return;
+    const unread = [];
+    for (const width of [80, 100, 139, 150, 200, 300]) for (const height of [72, 90, 118, 160]) {
+      await player.page.evaluate(async ([width, height]) => {
+        const card = document.getElementById('track-current');
+        card.style.setProperty('width', width + 'px', 'important');
+        card.style.setProperty('height', height + 'px', 'important');
+        card.dataset.compact = String(width < 140);
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      }, [width, height]);
+      const { status } = (await player.facts()).shows;
+      if (status.seen !== 'yes') unread.push(`${width}×${height}: ${status.seen === 'cut' ? 'cut off' : 'not visible'}`);
+    }
+    expect(unread, 'the status reads in every card').toEqual([]);
+  });
+
   // Issue #113: a long title wraps to two rows and pushes the status down; the card still stops where the status ends.
   test('the listener pauses late in a track with a long title', async ({ player, standin }) => {
     const long = TRACKS.find((track) => track.videoId === 'ivory');

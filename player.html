@@ -230,12 +230,12 @@
   display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .track-row[data-compact="true"] .track-title{font-size:12px}
 .track-row[data-compact="true"] :is(.track-artist,.position,.track-media,.track-origins,.track-stake,.track-components){display:none}
-/* #268: on the timeline a status that explains silence stays readable for as long as the current card shows: it wraps
-   onto its own line under the clock, and a compact card keeps it in place of the clock (the notice goes, as it does). */
+/* #268: on the timeline a status that explains silence stays readable for as long as the current card shows. It wraps
+   after the clock when it needs to; a compact card (under 140 px wide) shows it in place of the clock and the reasons,
+   and so does a low card (the @container rules below). */
 #player-shell:not([data-layout="list"]) #track-current .position:has(>#status:not(:empty)){white-space:normal;overflow:visible}
-#player-shell:not([data-layout="list"]) #track-current #status:not(:empty){display:block;margin-left:0}
 #player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty)){display:block;font-size:0}
-#player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty))>#status{font-size:11px}
+#player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty))>#status{font-size:11px;margin-left:0}
 #player-shell:not([data-layout="list"]) #track-current[data-compact="true"]:has(#status:not(:empty)) .track-meta{display:none}
 #player-shell:not([data-layout="list"]) #track-current[data-compact="true"]:has(#status:not(:empty)) .track-identity{flex:1 1 auto;min-width:0}
 .track-detail-button{display:block;max-inline-size:min(15rem,65vw);min-block-size:32px;padding:0 7px;border:0;background:#181818;color:#ddd;
@@ -259,11 +259,18 @@
   .track-info .position{display:none}
   .track-info .track-identity,.track-info .track-secondary{flex:1 1 0}
 }
-/* #268: a card this low has room for one line: while the status explains silence, it takes the title's place. */
-@container track-column (max-height:42px){
-  #player-shell:not([data-layout="list"]) #track-current .track-identity:has(#status:not(:empty)) :is(.track-title,.track-artist){display:none}
-  #player-shell:not([data-layout="list"]) #track-current .track-identity .position:has(>#status:not(:empty)){display:block;font-size:0}
-  #player-shell:not([data-layout="list"]) #track-current .track-identity .position:has(>#status:not(:empty))>#status{font-size:11px}
+/* #268: a low card shows the status in place of the clock and the reasons, and, lower still, in place of the name
+   too (a compact status wraps to four short lines, so a compact card gives up the name sooner). */
+@container track-column (max-height:66px){
+  #player-shell:not([data-layout="list"]) #track-current .track-info:has(#status:not(:empty)) :is(.track-artist,.track-secondary,.track-meta){display:none}
+  #player-shell:not([data-layout="list"]) #track-current .track-info .position:has(>#status:not(:empty)){display:block;font-size:0}
+  #player-shell:not([data-layout="list"]) #track-current .track-info .position:has(>#status:not(:empty))>#status{font-size:11px;margin-left:0}
+}
+@container track-column (max-height:36px), track-column (max-height:52px) and (max-width:220px){
+  #player-shell:not([data-layout="list"]) #track-current .track-info:has(#status:not(:empty)) .track-title{display:none}
+}
+@container track-column (max-height:84px){
+  #player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .track-info:has(#status:not(:empty)) .track-title{display:none}
 }
 a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 /* Volume, to look at only (2026-12-08: not adjustable by the listener; no labels, no pointer events, so it can't be

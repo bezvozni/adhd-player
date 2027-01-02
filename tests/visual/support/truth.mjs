@@ -24,11 +24,12 @@ const readable = (said) => said.text && said.seen === 'yes';
 const KEPT_UNTIL = { title: 0.5, notice: 0.3 };
 const ROW = { title: 'title', status: null, notice: 'clock' };
 const LIST_TITLE_FIRST = 0.25;
-// On the timeline the status stays as long as the card shows, short of its last-seconds sliver (#268).
-// A card hidden in the first 30% of a track still owes its status, as before #268.
-const STATUS_EARLY = 0.3;
-const statusGone = (shows) => !shows.card || shows.card.sliver ||
-  (!shows.card.shown && shows.elapsed / shows.duration >= STATUS_EARLY);
+// On the timeline the status stays as long as the card shows (#268), in place of the name when the card is low. A card
+// lower than 72 px, where the status alone would wrap to more lines than fit, and the vertical sliver of the last
+// seconds owe it only in the first 30% of a track, as a hidden card does.
+const STATUS_EARLY = 0.3, STATUS_ROOM = 72;
+const statusGone = (shows) => (!shows.card || !shows.card.shown || shows.card.sliver || shows.card.height < STATUS_ROOM) &&
+  shows.elapsed / shows.duration >= STATUS_EARLY;
 const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
   ? !!shows.room && !!ROW[name] && shows.room.height < shows.room[ROW[name]] + 1 &&
     (name !== 'title' || shows.elapsed / shows.duration >= LIST_TITLE_FIRST)

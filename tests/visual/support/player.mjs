@@ -43,9 +43,14 @@ function readWindow() {
   };
   const said = (id) => ({ text: node(id)?.textContent.trim() ?? '', seen: seen(node(id)) });
   // A text squeezed narrower than its longest word breaks inside words and reads as letters in a column (#268).
-  const measure = document.createElement('canvas').getContext('2d');
-  const squeezed = (el) => { const text = el?.textContent.trim(); if (!text) return false; measure.font = getComputedStyle(el).font;
-    return el.getBoundingClientRect().width + 1 < Math.max(...text.split(/\s+/).map((word) => measure.measureText(word).width)) };
+  const squeezed = (el) => {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let text; (text = walk.nextNode());) for (const word of text.data.matchAll(/\S+/g)) {
+      range.setStart(text, word.index); range.setEnd(text, word.index + word[0].length);
+      if (range.getClientRects().length > 1) return true;
+    }
+    return false;
+  };
   const status = said('status');
   if (status.seen === 'yes' && squeezed(node('status'))) status.seen = 'cut';
   const clock = (text) => { const m = /^(\d+):(\d\d)$/.exec(text.trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null };
@@ -57,10 +62,10 @@ function readWindow() {
     progress: Number(bar.getAttribute('aria-valuenow')), fill: share(node('progress-fill'), bar),
     playing: shell.dataset.playing ?? null,
     layout: shell.dataset.layout ?? 'timeline',
-    // The current track's card on the timeline (#268): whether it shows at all, and whether it has turned into the
-    // vertical sliver of its last seconds, which has no room for a line of text.
+    // The current track's card on the timeline (#268): whether it shows at all, whether it has turned into the
+    // vertical sliver of its last seconds, which has no room for a line of text, and how tall it is.
     card: (() => { const c = node('track-current'); if (!c) return null; const box = c.getBoundingClientRect();
-      return { shown: !c.hidden && box.width >= 1 && box.height >= 1, sliver: c.dataset.orient === 'vertical' } })(),
+      return { shown: !c.hidden && box.width >= 1 && box.height >= 1, sliver: c.dataset.orient === 'vertical', height: Math.round(box.height) } })(),
     tab: document.title,
     start: { text: start.textContent.trim(), seen: start.hidden ? 'no' : seen(start) },
     volume: meter.hidden ? null : {
