@@ -1340,12 +1340,12 @@ async function testFfmpegRow(){
   assert.equal(row().textContent,'ffmpeg · качаю копию в папку плеера… 45%');
   player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
   assert.equal(row().dataset.state,'question');
-  assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Выбери в трее: ffmpeg.');
+  assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Выбери в трее.');
   assert.equal(row().title,'C:/tools/ffmpeg.exe');
   player.run("renderFfmpeg({state:'question',source:'system',version:'6.0',reason:'no_ffprobe',needs:'5.0',error:'system_install_failed'})");
-  assert.equal(row().textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить. Выбери в трее: ffmpeg.');
+  assert.equal(row().textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить. Выбери в трее.');
   player.run("renderFfmpeg({state:'missing',needs:'5.0',error:'download_failed'})");
-  assert.equal(row().textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать. Выбери в трее: ffmpeg.');
+  assert.equal(row().textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать. Выбери в трее.');
   player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',installable:false})");
   assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Поставь новый своим пакетным менеджером.','Off Windows nothing is installed for them');
   player.run("renderFfmpeg({state:'ok',source:'folder',version:'9.1',needs:'5.0'})");
@@ -1407,7 +1407,7 @@ async function testJevUsageRefresh(){
   // client for (rclone made it with its shared client) says what is missing instead.
   const driveRow=archive=>player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:3,drive_archive:'+JSON.stringify(archive)+'}); refreshJevUsage()');
   await driveRow({tracks:3,auth:'expired'});
-  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти в трее');
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войди в трее');
   assert.equal(label.get('drive-tracks').dataset.state,'expired');
   assert.match(label.get('drive-tracks').title,/tray menu/);
   await driveRow({tracks:3,auth:'expired',needs_client:true});
@@ -1428,7 +1428,7 @@ async function testJevUsageRefresh(){
   assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks','A recording arrived: the row is plain again');
   assert.equal(label.get('drive-tracks').dataset.state,undefined);
   await driveRow({tracks:3,auth:'expired',stalled:{days:2,since:0,error:null}});
-  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти в трее','An expired login is said first');
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войди в трее','An expired login is said first');
   player.run(`
     renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
       quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
@@ -3591,7 +3591,7 @@ async function testWindowReadsTakeTurns(){
   await answer('/api/track-media?v=a');
   assert.deepEqual(open(),['/api/jev-usage'],'then the others, in the order asked');
   page.run("BLOCK_HOSTS['usage-rows']().api('/api/ffmpeg',{action:'install'}); q=[]; exploration=null; refill()"); await settleAll();
-  assert(open().includes('/api/ffmpeg'),'A click does not wait for its turn');
+  assert(open().includes('/api/ffmpeg'),'A request that sends does not wait for its turn');
   assert(open().some(u=>u.startsWith('/api/next')),'nor does the queue: /api/next goes at once');
   await answer('/api/jev-usage','fail()');
   assert(open().includes('/api/track-media?v=b'),'A failed read gives the turn on');

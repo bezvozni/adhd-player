@@ -72,7 +72,7 @@ export function mount(host, saved){
     if(archive?.auth==='expired'){
       row.dataset.state='expired';
       row.textContent=archive.reconnecting?'Drive · вход: подтверди в браузере…'
-        :archive.needs_client?'Drive · для входа нужен файл клиента OAuth':'Drive · вход истёк — войти в трее';
+        :archive.needs_client?'Drive · для входа нужен файл клиента OAuth':'Drive · вход истёк — войди в трее';
       row.title=archive.needs_client&&!archive.reconnecting
         ?'This login was made with a client the player cannot use. Put the Desktop app OAuth client JSON at '+
           'player\\state\\drive\\oauth-client.json (dev/drive-connection.md), then sign in from the tray menu.'
@@ -123,7 +123,7 @@ export function mount(host, saved){
     const can=tool.installable!==false;
     const failed=!can?' Поставь новый своим пакетным менеджером.'
       :tool.error?' Не получилось'+(tool.error==='download_failed'?' скачать':' поставить')+'.':'';
-    const where=can?' Выбери в трее: ffmpeg.':'';
+    const where=can?' Выбери в трее.':'';
     if(state==='missing'){ row.textContent='ffmpeg не найден, новые треки не скачать.'+failed+where; return }
     row.textContent={old:'ffmpeg '+tool.version+' устарел (нужен '+tool.needs+'+).',
       no_ffprobe:'рядом с ffmpeg '+tool.version+' нет ffprobe.',
@@ -134,7 +134,7 @@ export function mount(host, saved){
     if(GUEST||PREVIEW||jevUsagePending) return;
     jevUsagePending=true;
     try{ const data=await host.api('/api/jev-usage'); last.usage=data; renderDriveTracks(data?.drive_tracks,data?.drive_archive); renderJevUsage(data); renderCodexUsage(data?.codex); renderFfmpeg(data?.ffmpeg) }
-    catch{ renderDriveTracks(null,null); renderJevUsage(null); renderCodexUsage(null) }
+    catch{ renderDriveTracks(null,null); renderJevUsage(null); renderCodexUsage(null); renderFfmpeg(null) }
     finally{ jevUsagePending=false }
   }
   // After a remount: draw what the previous version last showed, until the next read.

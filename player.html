@@ -508,7 +508,7 @@ async function api(path, body, signal){
    shows, so they take turns on one connection, in the order asked: with a slow worker they once wanted four
    connections between them. The current track's media read goes to the front (its lyrics and notes show while it
    plays). A read that has not finished BACKGROUND_TURN_MS after its turn began is aborted, which frees its connection
-   too. A request that sends something (a click) does not wait for a turn. Each caller keeps one read open at a time. */
+   too. A request that sends something does not wait for a turn. Each caller keeps one read open at a time. */
 const BACKGROUND_TURN_MS=20000;
 const backgroundQueue=[];
 let backgroundBusy=false;
