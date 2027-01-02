@@ -10,8 +10,8 @@
 <!-- The player window. It fits the window at any size and never scrolls (the owner, 24.10 and 2026-12-08): the CSS
      below does the layout, and a tall, narrow window shows the queue as a vertical list. The music starts by itself;
      the listener skips and raises the volume with the two global keys (desktop/windows/hotkeys/keys.py), not in the
-     page. The few things to click are Включить/Продолжить музыку, the timeline zoom, a track card's details, the Drive
-     sign-in and the ffmpeg choice. The diagnostics and the selection lab show only with ?dev. -->
+     page. The few things to click are Включить/Продолжить музыку, the timeline zoom, and a track card's details;
+     what the tray menu does (Drive sign-in, ffmpeg) is never a click here (#563). The diagnostics and the selection lab show only with ?dev. -->
 <!-- 24.11: the owner explicitly chose a separate modern player with CSS, animation and a stake chart. -->
 <!-- 24.11 correction: no animation without reviewing it with the owner; keep this interface static. -->
 <script id="live-host">
@@ -273,11 +273,9 @@ a{color:inherit;text-decoration:none;border-bottom:1px solid #555}
 #timeline-zoom{display:inline-flex;align-items:center;gap:2px}#timeline-zoom[hidden]{display:none}#timeline-zoom button{font:inherit;line-height:1;padding:0 6px;min-width:20px}#zoom-level{min-width:24px;text-align:center}
 #queue-status{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;margin:0 0 3px;font-size:10px;color:#aaa}
 #buffer{margin:0}#drive-tracks,#jev-spend,#codex-spend{font-variant-numeric:tabular-nums}
-#drive-tracks[data-state=expired]{color:#ff5a6e;cursor:pointer;text-decoration:underline}
+#drive-tracks[data-state=expired]{color:#ff5a6e}
 #drive-tracks[data-state=stalled]{color:#ffb347}
 #ffmpeg-row[data-state=question],#ffmpeg-row[data-state=missing]{color:#ff5a6e}
-#ffmpeg-row span{margin-right:8px}
-#ffmpeg-row button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0 8px 0 0;cursor:pointer;text-decoration:underline}
 .queue-plot{position:relative;min-width:0;margin-right:calc(-1 * var(--player-padding))}
 /* The owner 2026-12-07: in a narrow window the queue becomes a vertical list (current track on top) that scrolls */
 #player-shell[data-layout="list"] :is(#bet-chart,#timeline-zoom){display:none!important}
@@ -510,7 +508,7 @@ async function api(path, body, signal){
    shows, so they take turns on one connection, in the order asked: with a slow worker they once wanted four
    connections between them. The current track's media read goes to the front (its lyrics and notes show while it
    plays). A read that has not finished BACKGROUND_TURN_MS after its turn began is aborted, which frees its connection
-   too. A request that sends something (a click) does not wait for a turn. Each caller keeps one read open at a time. */
+   too. A request that sends something does not wait for a turn. Each caller keeps one read open at a time. */
 const BACKGROUND_TURN_MS=20000;
 const backgroundQueue=[];
 let backgroundBusy=false;
@@ -867,8 +865,19 @@ const chartNodes=new Map();
 let chartTimeline=null;
 let trackDetailId=0;
 let listMode=false, listState=null, timelineZoom=1;
+// The view the listener chose in the exe's tray (#564): 'timeline', 'playlist', or 'auto', which picks it by the
+// window's shape (queue-view.js listLayout). The exe says it before this script runs and sends a change as a window
+// message; a browser or an older exe says nothing, and the view stays automatic.
+const DISPLAY_MODES=['auto','timeline','playlist'];
+let displayMode=DISPLAY_MODES.includes(globalThis.ADHD_DISPLAY_MODE)?globalThis.ADHD_DISPLAY_MODE:'auto';
+function setDisplayMode(mode){
+  if(!DISPLAY_MODES.includes(mode)||mode===displayMode) return;
+  displayMode=globalThis.ADHD_DISPLAY_MODE=mode;   // a page swapped in place reads it from there
+  fit();
+}
 const TIMELINE_PX_PER_SECOND=1.5;   // the fixed scale of the timeline
 const queueViewState={
+  get displayMode(){ return displayMode },
   get chartTimeline(){ return chartTimeline }, set chartTimeline(v){ chartTimeline=v },
   get trackDetailId(){ return trackDetailId }, set trackDetailId(v){ trackDetailId=v },
   get listMode(){ return listMode }, set listMode(v){ listMode=v },
@@ -1013,20 +1022,32 @@ function mountBlock(name,module){
     try{ old?.render?.(); old?.remounted?.() }catch(error){ console.error('UI block '+name+' failed to draw again',error) }
   }
 }
-const blockLoading=new Set();
+const blockLoading=new Set(), blockFailures={}, blockRetryAt={};
+// A browser remembers a failed module load for its address and never asks again (#96): a retry adds a number to the
+// address that this window never used before (it outlives a swap of the page code), which the worker ignores (it matches
+// the path only), so the worker is asked anew. Retries back off, 2 s doubling to a minute; while /api/ui-blocks does not
+// answer none is tried, and its first answer after that retries at once.
+let importBlock=url=>import(url);
+const BLOCK_RETRY_MS=2000, BLOCK_RETRY_MAX_MS=60000;
 async function loadBlock(name,version){
   blockLoading.add(name);
   try{
-    const module=await import('/ui/'+name+'.js?v='+encodeURIComponent(version));
+    const retry=blockFailures[name]?'&r='+(globalThis.playerBlockRetry=(globalThis.playerBlockRetry||0)+1):'';
+    const module=await importBlock('/ui/'+name+'.js?v='+encodeURIComponent(version)+retry);
+    delete blockFailures[name];
     if(LIVE.alive()){ mountBlock(name,module); blocks[name]?.refresh?.(); showQueue() }   // fill it now, not on the next timer
-  }catch(error){ console.error('UI block '+name+' failed to load',error) }
+  }catch(error){
+    const failed=blockFailures[name]=(blockFailures[name]||0)+1;
+    blockRetryAt[name]=performance.now()+Math.min(BLOCK_RETRY_MAX_MS,BLOCK_RETRY_MS*2**(failed-1));
+    console.error('UI block '+name+' failed to load',error);
+  }
   finally{ blockLoading.delete(name) }
 }
 // Load what is missing or changed. The worker says which version of each block it has (/api/ui-blocks).
 // One check at a time (#103): an unanswered check holds one of the browser's six connections to the worker, which the
 // next track's audio needs, so a tick while one is pending is skipped. A change pushed meanwhile is checked after it.
 // The check takes its turn with the window's other reads (#364).
-let blocksChecking=false, blocksPushed=false;
+let blocksChecking=false, blocksPushed=false, blocksUnanswered=false;
 async function checkBlocks(pushed){
   if(!LIVE.alive()) return;
   if(blocksChecking){ if(pushed===true) blocksPushed=true; return }
@@ -1035,10 +1056,17 @@ async function checkBlocks(pushed){
   try{ versions=await background(async signal=>{ const r=await fetch('/api/ui-blocks',signal?{cache:'no-store',signal}:{cache:'no-store'}); return r.ok?await r.json():null }) }catch{}
   finally{ blocksChecking=false }
   if(!LIVE.alive()) return;
+  if(versions&&blocksUnanswered) for(const name in blockRetryAt) delete blockRetryAt[name];   // the worker is back
+  blocksUnanswered=!versions;
   for(const name of Object.keys(BLOCK_HOSTS)){
     if(blockLoading.has(name)) continue;
+    if(!versions&&blockFailures[name]) continue;   // the worker is away: a retry would fail too
     const version=String(versions?.[name]??blockVersions[name]??'');
-    if(blocks[name]&&version===blockVersions[name]) continue;
+    if(!version) continue;   // no version known (the worker is away, or too old to serve blocks): nothing to load yet
+    if(blocks[name]&&version===blockVersions[name]&&!blockFailures[name]) continue;
+    // A failed load waits out its back-off; another version starts afresh.
+    if(version!==blockVersions[name]){ delete blockFailures[name]; delete blockRetryAt[name] }
+    else if(blockFailures[name]&&performance.now()<blockRetryAt[name]) continue;
     blockVersions[name]=version; loadBlock(name,version);
   }
   if(blocksPushed) checkBlocks(true);
@@ -2432,6 +2460,7 @@ let windowLeftAt=globalThis.adhdWindowLeftAt??null;
 function windowCommand(e){
   const c=e?.data;
   if(!LIVE.alive()||!c||c.via!=='window') return;
+  if(c.cmd==='display'){ setDisplayMode(c.mode); return }   // the tray's «Вид окна» (#564)
   // A hold (#544): this window takes it while it would take a press; else the worker hands it to the page that plays.
   if(SKIM_COMMANDS.has(c.cmd)){
     if(!yielding&&(c.cmd==='skimstop'?!!skim:sounding()||handoff||altxGesture)) command(c);

@@ -944,7 +944,8 @@ database starts with two tracks (README "Постоянная очередь"; `
   first, damaged files dropped (`test_drive_disk_cache.py`).
 - Drive is primary once every ready recording is mapped. Then there is no disk fallback, and a cloud failure is
   unavailable, never a local substitute (`test_local_audio.py::primary_cutover_*`, `cloud_*`).
-- Expired sign-in shows a red row until a request succeeds; `/api/drive-login` signs in again. The sign-in is the
+- Expired sign-in shows a red row until a request succeeds, saying to sign in from the tray; the tray's «Google Drive»
+  item posts `/api/drive-login`, never a click in the window (#563). The sign-in is the
   player's own code, no rclone (ADR-0003): consent in the browser answered on a one-time local address, the token
   renewed at Google's token endpoint, the login kept in `state/drive/rclone.conf`. A login without its own OAuth
   client says that the client file is missing (`authorization_failure_shows_until_a_request_succeeds`,
@@ -1113,6 +1114,10 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
 - **Playlist** when the window is as tall as the screen (within 48 px) but not as wide (docked at the edge).
 - **Timeline** when the window is wider than tall.
 - Any other size keeps the current mode (`listLayout`; `test_player.cjs` layout cases).
+- The tray's «Вид окна» (#564) can fix either layout at any size («Шкала времени», «Список»); «Сам, по форме окна», the
+  default, is the rule above, starting from the layout on show. The exe keeps the choice in `state/display-mode.txt`, tells the page before its scripts
+  run (`ADHD_DISPLAY_MODE`) and sends a change as a window message (`cmd: display`); a browser or an older exe leaves
+  it automatic (`test_player.cjs` layout cases, `tests/desktop/test_exe_display_mode.py`).
 
 ### 11.2 Timeline
 
@@ -1268,7 +1273,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   `player\runtime\tools\ffmpeg` when there is one, otherwise the system ffmpeg (5.0 or newer, with ffprobe and
   https). With none at all it installs the latest stable one without a question: through winget, or as a separate
   copy in the player's folder when winget is missing or fails. A system ffmpeg that does not fit keeps being used
-  while the page's status row and the tray menu ask: update the system one, put a separate copy into the player's
+  while the page's status row says so and the tray menu asks (#563): update the system one, put a separate copy into the player's
   folder, or leave it.
 - **Autonomous:** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
   `/api/ping` root and pid) is stopped, and its data is imported once if the exe has none (`Migrate.cs`).

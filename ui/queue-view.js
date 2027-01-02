@@ -257,8 +257,8 @@ export function mount(host){
     }
     return inside;
   }
-  // Playlist mode: no chart, every track as a full card in one column, the current one first.
-  // The owner 2026-12-08, two switches with memory in between:
+  // Playlist mode: no chart, every track as a full card in one column, the current one first. The tray's «Вид окна»
+  // can fix either view (#564); in its automatic choice, the owner 2026-12-08, two switches with memory in between:
   //   to the playlist  when the window is as tall as the screen but not as wide (docked at the edge);
   //   to the timeline  when the window is wider than it is tall (full screen, maximized, a strip along the edge);
   //   any other size keeps the mode it has. The page is a little shorter than the window (the exe's title bar,
@@ -279,6 +279,9 @@ export function mount(host){
   // up to 50, + 7 px below.
   const LIST_EDGE_PX=7, LIST_SAYS_PX=57, ONE_COVER_PX=287;
   function listLayout(){
+    // The view the listener chose in the tray (#564) wins; 'auto' (an older page hands no choice) follows the shape.
+    if(view.displayMode==='timeline') return view.listMode=false;
+    if(view.displayMode==='playlist') return view.listMode=true;
     const s=window.screen||{}, w=document.documentElement.clientWidth||innerWidth, h=document.documentElement.clientHeight||innerHeight;
     const tall=!!s.availHeight&&h>=s.availHeight-SCREEN_SLACK_PX, wide=!!s.availWidth&&w>=s.availWidth-SCREEN_SLACK_PX;
     if(tall&&!wide) view.listMode=true;

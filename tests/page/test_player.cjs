@@ -699,6 +699,69 @@ async function testStartsPausedOnlyWhenTold(){
   stalled.page.run('X.audio.paused=true'); stalled.page.fire('pagehide');
   assert.equal(stalled.localStorage.getItem('adhd-player.left-paused'),null,'A stall is no pause of the listener\'s');
 }
+// Issue #96: a UI block whose file failed to load once is loaded again, at an address the browser has not seen (it
+// remembers a failed module load for its address), after a back-off; nothing is imported while no version is known.
+async function testFailedBlockLoadsAgain(){
+  const page=gestureHarness();
+  page.run(`
+    var imports=[], versions=null, failNext=1;
+    delete blocks['queue-view'];
+    background=async()=>versions;
+    importBlock=url=>{ imports.push(url); if(failNext>0){ failNext--; return Promise.reject(new Error('404')) } return Promise.resolve(playerBlocks[url.slice(4).split('.js')[0]]) };
+  `);
+  const check=async()=>{ page.run('checkBlocks()'); for(let i=0;i<4;i++) await settle() };
+  const imports=()=>JSON.parse(page.run('JSON.stringify(imports)'));
+  await check();
+  assert.deepEqual(imports(),[],'No version known yet: nothing is imported');
+  page.run("versions={'queue-view':'v1'}"); await check();
+  assert.deepEqual(imports(),['/ui/queue-view.js?v=v1'],'The worker names a version: the block loads, and this load fails');
+  await check();
+  assert.equal(imports().length,1,'A failed load waits out its back-off');
+  page.tick(2000); await check();
+  assert.deepEqual(imports().at(-1),'/ui/queue-view.js?v=v1&r=1','then loads again at an address the browser has not seen');
+  assert.equal(page.run("!!blocks['queue-view']"),true,'and the block is there');
+  await check();
+  assert.equal(imports().length,2,'A loaded block is not loaded again');
+  // A failed upgrade keeps the old block on show; its retries wait 2 s, then 4 s, and never reuse an address.
+  page.run("failNext=2; versions={'queue-view':'v2'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2','A new version loads at once');
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=2','A retry never reuses an address of this window');
+  page.tick(2000); await check();
+  assert.equal(imports().length,4,'The second retry waits 4 s');
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=3','and the old block stays on show meanwhile');
+  assert.equal(page.run("!!blocks['queue-view']"),true);
+  page.tick(60000); await check();
+  assert.equal(imports().length,5,'Loaded: no more retries');
+  // Another version while a back-off runs loads at once, with a fresh back-off.
+  page.run("failNext=1; versions={'queue-view':'v3'}"); await check();
+  page.run("versions={'queue-view':'v4'}"); await check();
+  assert.deepEqual(imports().slice(-2),['/ui/queue-view.js?v=v3','/ui/queue-view.js?v=v4'],'Another version does not wait');
+  // The worker goes away: no retry while /api/ui-blocks does not answer, and its first answer retries at once.
+  page.run("failNext=1; versions={'queue-view':'v5'}"); await check();
+  page.run('versions=null'); page.tick(120000); await check(); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v5','No retry while the worker is away');
+  page.run("versions={'queue-view':'v5'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v5&r=4','Its first answer retries');
+  // ... at once, even when the back-off has not run out.
+  page.run("failNext=1; versions={'queue-view':'v7'}"); await check();
+  page.run('versions=null'); page.tick(500); await check();
+  page.run("versions={'queue-view':'v7'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v7&r=5','The worker is back: the retry does not wait out its back-off');
+  // The retry number lives on the window, not on this generation of the page code: a newer generation never reuses it.
+  page.run("globalThis.playerBlockRetry=41; failNext=1; versions={'queue-view':'v8'}"); await check();
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v8&r=42','The number goes on from what the window used');
+  // The back-off stops growing at a minute.
+  page.run("failNext=8; versions={'queue-view':'v6'}"); await check();
+  for(let i=0;i<7;i++){ page.tick(60000); await check() }
+  const before=imports().length;
+  page.tick(59000); await check();
+  assert.equal(imports().length,before,'Within the minute: no retry');
+  page.tick(1000); await check();
+  assert.equal(imports().length,before+1,'A retry at least once a minute');
+}
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits. This is the
   // wait after a track ends; after a skip the track left plays on and stays on show (issue #100,
@@ -1326,8 +1389,8 @@ async function testVolumeOwnerRestartReports(){
   await page.state(ownerState({token:'bbbb0002-1'}));
   assert.equal(page.w.reports.length,same+1,'a new owner: a report at once');
 }
-// The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and asks what
-// to do with a system ffmpeg that does not fit; the answer goes to the worker.
+// The exe carries no ffmpeg (docs/adr/0002). The row is silent while one works, shows an installation, and says
+// when a system ffmpeg does not fit; the choice is made in the tray (#563), never by a click in the window.
 async function testFfmpegRow(){
   const player=gestureHarness();
   const row=()=>player.dom.get('ffmpeg-row');
@@ -1340,31 +1403,39 @@ async function testFfmpegRow(){
   assert.equal(row().textContent,'ffmpeg · качаю копию в папку плеера… 45%');
   player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
   assert.equal(row().dataset.state,'question');
-  assert.equal(row().children[0].textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+).');
-  assert.deepEqual(row().children.slice(1).map(b=>b.textContent),['обновить системный','копия в папку плеера','оставить']);
-  const asked=row().children[2];
-  player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',path:'C:/tools/ffmpeg.exe'})");
-  assert.equal(row().children[2],asked,'The same question is not redrawn under the pointer');
-  player.run('calls=[]');
-  asked.onclick();
-  assert.deepEqual(JSON.parse(player.run('JSON.stringify(calls)')),[{url:'/api/ffmpeg',body:{action:'folder'}}]);
+  assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Выбери в трее.');
+  assert.equal(row().title,'C:/tools/ffmpeg.exe');
   player.run("renderFfmpeg({state:'question',source:'system',version:'6.0',reason:'no_ffprobe',needs:'5.0',error:'system_install_failed'})");
-  assert.equal(row().children[0].textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить.');
+  assert.equal(row().textContent,'рядом с ffmpeg 6.0 нет ffprobe. Не получилось поставить. Выбери в трее.');
   player.run("renderFfmpeg({state:'missing',needs:'5.0',error:'download_failed'})");
-  assert.equal(row().children[0].textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать.');
-  assert.deepEqual(row().children.slice(1).map(b=>b.textContent),['поставить в систему','копия в папку плеера']);
-  player.run('calls=[]');
-  row().children[1].onclick();
-  assert.equal(player.run('calls[0].body.action'),'system');
+  assert.equal(row().textContent,'ffmpeg не найден, новые треки не скачать. Не получилось скачать. Выбери в трее.');
   player.run("renderFfmpeg({state:'question',source:'system',version:'4.2.7',reason:'old',needs:'5.0',installable:false})");
-  assert.deepEqual(row().children.map(b=>b.textContent),
-    ['ffmpeg 4.2.7 устарел (нужен 5.0+). Поставь новый своим пакетным менеджером.','оставить'],'Off Windows nothing is installed for them');
+  assert.equal(row().textContent,'ffmpeg 4.2.7 устарел (нужен 5.0+). Поставь новый своим пакетным менеджером.','Off Windows nothing is installed for them');
   player.run("renderFfmpeg({state:'ok',source:'folder',version:'9.1',needs:'5.0'})");
   assert.equal(row().hidden,true);
   assert.equal(row().textContent,'');
   // It arrives with the other status rows.
   await player.run("api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:1,ffmpeg:{state:'installing',installing:'system'}}); refreshJevUsage()");
   assert.equal(row().hidden,false);
+}
+// Issue #563 (the owner's rule: no function is offered twice): what the tray menu does, signing in to Drive and
+// choosing ffmpeg, is never also a click target in the window, in any state of those rows, and no page code asks
+// the worker for it.
+async function testNoWindowClickForWhatTheTrayDoes(){
+  const player=gestureHarness();
+  const clickable=id=>{ const el=player.dom.get(id); return typeof el.onclick==='function'||el.children.some(c=>c.tagName==='BUTTON'||typeof c.onclick==='function') };
+  const usage=extra=>player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:3,'+extra+'}); refreshJevUsage()');
+  player.run("$('drive-tracks').onclick=()=>{}");   // as an older version of the block left it
+  for(const archive of [{tracks:3,auth:'expired'},{tracks:3,auth:'expired',needs_client:true},{tracks:3,auth:'expired',reconnecting:true},{tracks:3,auth:'ok'}]){
+    await usage('drive_archive:'+JSON.stringify(archive));
+    assert.equal(clickable('drive-tracks'),false,'The Drive row is text only: '+JSON.stringify(archive));
+  }
+  for(const tool of [{state:'missing',needs:'5.0'},{state:'question',version:'4',reason:'old',needs:'5.0'},{state:'installing',installing:'folder'}]){
+    player.run('renderFfmpeg('+JSON.stringify(tool)+')');
+    assert.equal(clickable('ffmpeg-row'),false,'The ffmpeg row is text only: '+tool.state);
+  }
+  const code=[html,...fs.readdirSync(uiDir).filter(f=>f.endsWith('.js')).map(f=>fs.readFileSync(path.join(uiDir,f),'utf8'))].join('\n');
+  for(const route of ['/api/drive-login','/api/ffmpeg']) assert(!code.includes(route),'The page never asks for what the tray does: '+route);
 }
 async function testJevUsageRefresh(){
   const player=gestureHarness();
@@ -1395,17 +1466,16 @@ async function testJevUsageRefresh(){
   await player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:0}); refreshJevUsage()');
   assert.equal(label.get('drive-tracks').hidden,false);
   assert.equal(label.get('drive-tracks').textContent,'Drive · 0 tracks');
-  // An expired Google login is a red row that signs in again on click. A login the player has no OAuth client for
-  // (rclone made it with its shared client) says what is missing instead of opening a consent that cannot start.
+  // An expired Google login is a red row that says to sign in from the tray (#563). A login the player has no OAuth
+  // client for (rclone made it with its shared client) says what is missing instead.
   const driveRow=archive=>player.run('api=async()=>({input_tokens:0,last_minute_input_tokens:0,pending_requests:0,drive_tracks:3,drive_archive:'+JSON.stringify(archive)+'}); refreshJevUsage()');
   await driveRow({tracks:3,auth:'expired'});
-  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново');
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войди в трее');
   assert.equal(label.get('drive-tracks').dataset.state,'expired');
-  assert.equal(typeof label.get('drive-tracks').onclick,'function');
+  assert.match(label.get('drive-tracks').title,/tray menu/);
   await driveRow({tracks:3,auth:'expired',needs_client:true});
   assert.equal(label.get('drive-tracks').textContent,'Drive · для входа нужен файл клиента OAuth');
   assert.match(label.get('drive-tracks').title,/oauth-client\.json/);
-  assert.equal(typeof label.get('drive-tracks').onclick,'function','Clicking tries again once the file is there');
   await driveRow({tracks:3,auth:'expired',needs_client:true,reconnecting:true});
   assert.equal(label.get('drive-tracks').textContent,'Drive · вход: подтверди в браузере…');
   await driveRow({tracks:3,auth:'ok'});
@@ -1421,7 +1491,7 @@ async function testJevUsageRefresh(){
   assert.equal(label.get('drive-tracks').textContent,'Drive · 54,778 tracks','A recording arrived: the row is plain again');
   assert.equal(label.get('drive-tracks').dataset.state,undefined);
   await driveRow({tracks:3,auth:'expired',stalled:{days:2,since:0,error:null}});
-  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войти заново','An expired login is said first');
+  assert.equal(label.get('drive-tracks').textContent,'Drive · вход истёк — войди в трее','An expired login is said first');
   player.run(`
     renderCodexUsage({input_tokens:5000,cached_input_tokens:4000,output_tokens:30,runs:1,usage_unknown:0,
       quota:{windows:[{remaining_percent:86,window_minutes:10080}],credit_balance:'0'}});
@@ -3600,7 +3670,7 @@ async function testWindowReadsTakeTurns(){
   await answer('/api/track-media?v=a');
   assert.deepEqual(open(),['/api/jev-usage'],'then the others, in the order asked');
   page.run("BLOCK_HOSTS['usage-rows']().api('/api/ffmpeg',{action:'install'}); q=[]; exploration=null; refill()"); await settleAll();
-  assert(open().includes('/api/ffmpeg'),'A click does not wait for its turn');
+  assert(open().includes('/api/ffmpeg'),'A request that sends does not wait for its turn');
   assert(open().some(u=>u.startsWith('/api/next')),'nor does the queue: /api/next goes at once');
   await answer('/api/jev-usage','fail()');
   assert(open().includes('/api/track-media?v=b'),'A failed read gives the turn on');
@@ -5567,6 +5637,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
   await testPollSaysWhetherMusicSounds();
+  await testFailedBlockLoadsAgain();
   await testPageReportsPauseAndBuffer();
   await testStartsPausedOnlyWhenTold();
   await testWaitingForATrack();
@@ -5591,6 +5662,7 @@ return vm.runInContext('pendingRefill',context);
   await testVolumeOwnerRestartReports();
   await testJevUsageRefresh();
   await testFfmpegRow();
+  await testNoWindowClickForWhatTheTrayDoes();
   await testAltXChartTransition();
   await testListSlideRunsVertically();
   await testTrackCardShape();
@@ -5772,6 +5844,25 @@ return vm.runInContext('pendingRefill',context);
   assert.equal(layoutFor(500,600),true,'taller than wide but not full height: keeps the playlist');
   assert.equal(layoutFor(800,700),false,'wider than tall: timeline');
   assert.equal(layoutFor(1920,300),false,'full-width strip: timeline');
+  // Issue #564: the tray's «Вид окна» fixes a view at any size, and «Сам» gives the shape its say back. The choice
+  // arrives as a window message from the exe, and is kept where a page swapped in place reads it.
+  const choose=mode=>vm.runInContext(`windowCommand({data:{via:'window',cmd:'display',mode:'${mode}'}})`,context);
+  choose('playlist');
+  assert.equal(vm.runInContext('displayMode',context),'playlist');
+  assert.equal(vm.runInContext("$('player-shell').dataset.layout",context),'list','the window is redrawn at once');
+  assert.equal(vm.runInContext('globalThis.ADHD_DISPLAY_MODE',context),'playlist','kept for a page swapped in place');
+  assert.equal(layoutFor(1920,1012),true,'playlist chosen: a maximized window shows the playlist');
+  assert.equal(layoutFor(800,700),true);
+  choose('timeline');
+  assert.equal(vm.runInContext("$('player-shell').dataset.layout",context),undefined,'and back to the timeline at once');
+  assert.equal(layoutFor(400,1012),false,'timeline chosen: a docked column shows the timeline');
+  choose('nonsense');
+  assert.equal(vm.runInContext('displayMode',context),'timeline','an unknown mode changes nothing');
+  vm.runInContext(`windowCommand({data:{cmd:'display',mode:'playlist'}})`,context);
+  assert.equal(vm.runInContext('displayMode',context),'timeline','only the exe window sends it');
+  choose('auto');
+  assert.equal(layoutFor(400,1012),true,'automatic again: the docked column is the playlist');
+  assert.equal(layoutFor(800,700),false,'and a wide window the timeline');
   vm.runInContext('listMode=false',context);
   // The current card in the playlist slides out with the time left (X.pos()=20 of 100 s here).
   vm.runInContext("cur={queue_id:'slide-queue',videoId:'x',title:'t',artists:'a'}; X={pos:()=>20,dur:()=>100,seek(){},play(){},pause(){}}",context);

@@ -86,7 +86,7 @@ The exe carries no ffmpeg ([ADR-0002](../../../docs/adr/0002-exe-carries-no-ffmp
    Gyan.FFmpeg.Essentials` for this Windows user, or, when winget is missing or fails, a separate copy downloaded
    into the player's folder from the release builds of gyan.dev (the Windows builds ffmpeg.org links to; the download
    is checked against its published SHA-256);
-4. a system ffmpeg that does not fit keeps being used, and the page's status row and the tray menu ask: update the
+4. a system ffmpeg that does not fit keeps being used, the page's status row says so, and the tray menu asks: update the
    system one, put a separate copy into the player's folder, or leave it. The listener's own installation is never
    changed without that answer.
 
@@ -96,7 +96,7 @@ environment stops the player from installing anything by itself.
 ## Google Drive sign-in
 
 The exe carries no rclone ([ADR-0003](../../../docs/adr/0003-drive-sign-in-without-rclone.md)); the sign-in is the
-player's own code in `drive_audio.py`. "Google Drive: войти" in the tray menu, or the red row in the page, opens
+player's own code in `drive_audio.py`. "Google Drive: войти" in the tray menu (the red row in the page only points there, #563) opens
 Google's consent in the browser; the answer comes back to a one-time address `http://127.0.0.1:<port>/` and the token
 is saved in `player\state\drive\rclone.conf` (the name and format rclone used, so an older login keeps working). The
 player renews the token itself at Google's token endpoint.
@@ -208,7 +208,9 @@ by `/api/ping` root and pid) is stopped; if this exe has no data yet, that folde
 Everything that is not the web page is in the tray icon's right-click menu: show/hide the player; sign-ins (Google
 Drive: renew or make the login in the browser; YouTube Music: inside the exe's own window, so no Firefox is
 needed, cookies saved to `state/accounts/cookies.json`, or through the music Firefox profile when Firefox exists;
-GitHub for updates); the update menu; start with Windows; open the player folder; quit. Hovering the icon shows the
+GitHub for updates); the update menu; **Вид окна** (#564: «Сам, по форме окна», «Шкала времени» or «Список», kept in
+`player\state\display-mode.txt`; the page reads it before its scripts run, `window.ADHD_DISPLAY_MODE`, and follows a
+change at once); start with Windows; open the player folder; quit. Hovering the icon shows the
 track that plays, what needs a sign-in and what the player costs the computer (`Accounts.cs`, worker
 `/api/accounts`). The exe names itself on that poll (`?exe=<pid>&webview=<exe folder>\player`, #253), so the CPU and
 memory figure counts the exe and its window's WebView2 as well as the worker, also when the worker runs from another
