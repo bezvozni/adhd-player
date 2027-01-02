@@ -102,14 +102,6 @@ export function readLayout(limits) {
     }
   }
 
-  // The card that says no track is current (#385) fills the room of the cards on purpose, on the timeline and in the
-  // docked playlist, while no queued card is drawn: a large message of what the player waits for. Its box counts as drawn.
-  const waiting = document.querySelector('#track-current[data-key=""][data-alone="true"]');
-  if (waiting && shown(waiting)) {
-    const seen = visible(waiting.getBoundingClientRect(), waiting);
-    if (seen) ink.push(seen);
-  }
-
   // 2. The largest empty rectangle: a grid of 4 px cells, each full when a box (with its margin) touches it, and the
   // largest rectangle of empty cells (the histogram method, one pass per row).
   const CELL = 4, cols = Math.ceil(W / CELL), rows = Math.ceil(H / CELL), full = new Uint8Array(cols * rows);

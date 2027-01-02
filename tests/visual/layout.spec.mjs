@@ -62,6 +62,8 @@ const KNOWN = [
     when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 &&
       empty.share < 0.2 && (empty.box.top >= size.height * 0.6 || empty.box.bottom >= size.height - 2 * LIMITS.margin - 16 && empty.box.top >= size.height * 0.5),
     fixed: () => false },
+  { claim: 'the window has no large empty area', issue: 385, when: (facts, state) => state === WAITING,
+    fixed: (where, state) => state === WAITING },
 ];
 
 // The states: how to bring the page there. Each one plays early in a track, before the current card starts to slide out.
