@@ -13,6 +13,9 @@ listener paused it (`paused`), how many seconds it holds buffered ahead (`ahead_
 (`left_s`) and where it plays (`pos_s`); an event or its goodbye may carry them too. `pauses()` gives since when each
 open page has reported the listener's pause, for the update rule U3 (updater/rules.py `pause_moment`), and a page that
 reports counts as able to say it is silent (U1). A page that sends none of this blocks a pause moment, fail-safe.
+So a page sends `caps` only where its `playing=1` is reliable (not a guest or preview page, which never says it
+sounds), and every poll carries `paused`: a poll without it ends the pause. A page that says it sounds after its pause
+began is not paused, whatever it reports.
 The keys ask `alive()` instead of the Windows media session (2026-10-24: the media session saw the YouTube iframe's
 metadata, so the keys thought nothing was playing).
 
@@ -219,7 +222,7 @@ def parse_report(fields):
     caps = one(fields.get("caps"))
     try:
         caps = int(caps) if not isinstance(caps, (bool, float)) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         caps = None
     if caps is not None and 1 <= caps <= MOST_CAPS:
         out["caps"] = caps
@@ -234,7 +237,7 @@ def parse_report(fields):
             continue
         try:
             value = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # an integer too large for a float
             continue
         if value == value and 0 <= value <= MOST_SECONDS:   # NaN is not equal to itself
             out[name] = round(value, 3)
@@ -245,6 +248,8 @@ def report(pid, fields, whole=True):
     """Page `pid` reported (parse_report's result). whole: a poll, which carries the page's whole report; one without
     `caps` withdraws what the page reported before (a page swapped in place to a build that does not report keeps its
     id). Not whole: an event, whose fields update the last report."""
+    if not isinstance(pid, str):   # the page's id is a string; anything else is no report
+        return
     now = time.time()
     with _lock:
         if whole and "caps" not in fields:
@@ -265,10 +270,12 @@ def report(pid, fields, whole=True):
 def pauses():
     """[(since when it has reported the listener's pause or None, stalled)] for every open page, as
     updater.rules.pause_moment takes them (U3). A page that never reported, or reports that it plays, gives None.
-    stalled is always False here: a page reports paused only for the listener's own pause, never for a stall."""
+    stalled is always False here: a page reports paused only for the listener's own pause, never for a stall. A page
+    that said its music sounds after its pause began is not paused (fail-safe)."""
     now = time.time()
     with _lock:
-        return [(_paused.get(p), False) for p, t in _seen.items() if now - t < SEEN_FOR]
+        return [(_paused.get(p) if p in _paused and _heard.get(p, 0) < _paused[p] else None, False)
+                for p, t in _seen.items() if now - t < SEEN_FOR]
 
 
 def reports():

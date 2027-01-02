@@ -59,6 +59,12 @@ class ParseReport(Bus):
         self.assertEqual(page_bus.parse_report({"caps": 1.5}), {})
         self.assertEqual(page_bus.parse_report(None), {})
         self.assertEqual(page_bus.parse_report({"caps": [], "pos_s": []}), {})
+        for word in ("true", "2", "yes", ""):
+            self.assertEqual(page_bus.parse_report({"paused": word}), {}, word)
+
+    def test_an_integer_too_large_for_a_float_is_no_report(self):
+        self.assertEqual(page_bus.parse_report({"caps": 10 ** 400, "ahead_s": 10 ** 400, "pos_s": 1}),
+                         {"pos_s": 1.0})
 
 
 class Reports(Bus):
@@ -74,6 +80,35 @@ class Reports(Bus):
         page_bus.report("a", {"caps": 1, "paused": False})
         self.assertEqual(page_bus.pauses(), [(None, False)])
         self.assertEqual(page_bus.reports()["a"]["paused"], False)
+
+    def test_a_page_that_sounds_after_its_pause_began_is_not_paused(self):
+        self.open_page("a")
+        page_bus.report("a", {"caps": 1, "paused": True})
+        self.assertIsNotNone(page_bus.pauses()[0][0])
+        page_bus._heard["a"] = page_bus._paused["a"] + 1
+        self.assertEqual(page_bus.pauses(), [(None, False)])
+
+    def test_a_poll_replaces_what_an_event_added(self):
+        self.open_page("a")
+        page_bus.report("a", {"caps": 1, "paused": False})
+        page_bus.report("a", {"paused": True, "ahead_s": 9.0}, whole=False)
+        page_bus.report("a", {"caps": 1})   # a poll without paused ends the pause
+        self.assertNotIn("ahead_s", page_bus.reports()["a"])
+        self.assertEqual(page_bus.pauses(), [(None, False)])
+
+    def test_a_page_id_that_is_not_a_string_is_no_report(self):
+        page_bus.report(["x"], {"caps": 1, "paused": True})
+        page_bus.report(None, {"caps": 1})
+        self.assertEqual(page_bus._reports, {})
+
+    def test_a_page_that_comes_back_starts_a_new_pause(self):
+        self.open_page("a")
+        page_bus.report("a", {"caps": 1, "paused": True})
+        page_bus._paused["a"] -= 500
+        page_bus.forget("a")
+        self.open_page("a")
+        page_bus.report("a", {"caps": 1, "paused": True})
+        self.assertGreater(page_bus.pauses()[0][0], time.time() - 5)
 
     def test_a_page_that_never_reported_blocks_a_pause(self):
         self.open_page("old")
@@ -134,9 +169,9 @@ class SameAsTheRules(Bus):
 
     def test_the_pause_moment_is_the_rules_one(self):
         now = time.time()
-        cases = [[], [(now - 61, False)], [(now - 59, False)], [(now - 61, False), (None, False)],
+        cases = [[], [(now - 61, False)], [(now - 59, False)], [(now - 60, False)], [(now - 61, False), (None, False)],
                  [(now - 61, True)], [(now - 120, False), (now - 61, False)]]
-        for started in (None, now - 30, now - 61):
+        for started in (None, now - 30, now - 60, now - 61):
             updates._clock["started"] = started
             for pages in cases:
                 with mock.patch.object(page_bus, "pauses", return_value=pages):
@@ -147,6 +182,7 @@ class SameAsTheRules(Bus):
         now = time.time()
         for performed in (None, {"kind": "lease", "at": now - 10, "moment": "pause"},
                           {"kind": "host_write", "at": now - 119, "moment": "pause"},
+                          {"kind": "host_write", "at": now - 120, "moment": "pause"},
                           {"kind": "host_write", "at": now - 121, "moment": "pause"},
                           {"kind": "lease", "at": now - 10, "moment": "no_page"},
                           {"kind": "grant", "at": now - 10, "moment": "pause"}, {"kind": "lease", "moment": "pause"}):
@@ -226,6 +262,23 @@ class Routes(Bus):
         status, _ = self.request("GET", "/api/cmd?pid=a&caps=x&paused=2&ahead_s=-3")
         self.assertEqual(status, 200)
         self.assertEqual(page_bus.reports(), {})
+
+    def test_a_bad_body_never_loses_the_event_or_the_goodbye(self):
+        self.request("GET", "/api/cmd?pid=a&caps=1&paused=0")
+        huge = '{"kind": "pause", "pid": "a", "ahead_s": 1' + "0" * 400 + '}'
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/api/event", body=huge.encode(), headers={"Content-Type": "application/json"})
+            self.assertEqual(conn.getresponse().status, 200)
+        finally:
+            conn.close()
+        status, _ = self.request("POST", "/api/event", {"kind": "pause", "pid": ["x"], "paused": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(player.on_event.call_count, 2)   # both events were recorded
+        with mock.patch.object(page_bus, "parse_report", side_effect=RuntimeError("bug")):
+            status, _ = self.request("POST", "/api/bye", {"pid": "a"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("a", page_bus._seen)   # the page was forgotten all the same
 
     def test_an_event_and_a_goodbye_carry_the_report(self):
         self.request("GET", "/api/cmd?pid=a&caps=1&paused=0")
