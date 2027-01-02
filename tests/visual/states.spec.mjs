@@ -8,13 +8,13 @@ import { measureDrawn, stretched } from './support/sharp.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
-// #268: the longest statuses the player writes, in English and in Russian, and card sizes from STATUS_ROOM up
+// #268: the longest statuses the player writes (all in Russian since #559), and card sizes from STATUS_ROOM up
 // (support/truth.mjs): a compact card (narrower than 140 px) from 150 px tall, a wider one from 118 px.
 const LONG_STATUSES = [
-  'Previous track restored · Jumped ahead 30% of the remaining time',
-  'Playing from your library · New tracks are downloading',
-  'Playing in another window · This window is paused',
   'Играет из твоей библиотеки · Новые треки скачиваются',
+  'Прошлый трек возвращён · на 30% остатка вперёд',
+  'Пауза после обновления · Можно продолжить',
+  'Играет в другом окне · Это окно на паузе',
   'Не удалось загрузить очередь · Пробую снова…',
   'Жду гостевой трек, который можно сыграть…',
 ];
@@ -272,15 +272,15 @@ test.describe('sound', () => {
     await player.check('file-missing', { hold: 42 });
   });
 
-  // Issue #112: the only track there is cannot play. In the playlist the card that says "No track ready" holds the
+  // Issue #112: the only track there is cannot play. In the playlist the card that says "Нет готового трека" holds the
   // status and the notice whole, however many lines they take. The timeline's narrow card still cuts the notice off
   // (#296).
   test('the file of the only track is missing: no track ready', async ({ player, standin }, testInfo) => {
     standin.ready(1).loseAudio('amber');
     player.expectError(/404/);
     await player.open();
-    await player.untilShown('title', 'No track ready');
-    await player.untilShown('status', 'Downloading the next tracks…');
+    await player.untilShown('title', 'Нет готового трека');
+    await player.untilShown('status', 'Скачиваю следующие треки…');
     await player.untilDrawn();
     const known = testInfo.project.name === 'docked' ? {} : { 'what the window says can be read': 296 };
     await player.check('only-file-missing', { known });
@@ -661,9 +661,9 @@ test.describe('silence', () => {
     standin.holdNext();
     await page.clock.install();
     await player.open();
-    await player.untilShown('status', 'Waiting for a track…');
+    await player.untilShown('status', 'Жду трек…');
     await page.clock.fastForward('03:30');
-    await player.untilShown('status', 'Waiting for a track · 3 min');
+    await player.untilShown('status', 'Жду трек · 3 мин');
     await player.untilDrawn();
     await player.untilSilentFor(1);
     await player.check('first-track-waiting-minutes');
@@ -672,7 +672,7 @@ test.describe('silence', () => {
   test('the worker has nothing ready: the queue is empty', async ({ player, standin }) => {
     standin.ready(0);
     await player.open();
-    await player.untilShown('title', 'No track ready');
+    await player.untilShown('title', 'Нет готового трека');
     await player.untilDrawn();
     await player.untilSilentFor(2);
     await player.check('queue-empty');
@@ -692,7 +692,7 @@ test.describe('silence', () => {
     standin.ready(3);
     await player.open();
     await player.untilHeard('amber');
-    await player.untilShown('buffer', 'Up next');
+    await player.untilShown('buffer', 'Дальше');
     standin.holdNext();
     await standin.press('altx');
     await player.untilHeard('basalt');
@@ -700,7 +700,7 @@ test.describe('silence', () => {
     await player.untilHeard('cinder');
     const left = Date.now();
     await standin.press('altx');
-    await player.untilShown('status', 'Next track is not ready yet');
+    await player.untilShown('status', 'Следующий трек ещё не готов');
     await page.waitForTimeout(2000);
     await player.untilHeard('cinder');
     await player.untilDrawn();
@@ -724,7 +724,7 @@ test.describe('silence', () => {
     standin.ready(1);
     await player.open();
     await player.untilHeard('amber');
-    await player.untilShown('buffer', 'Now playing');
+    await player.untilShown('buffer', 'Сейчас играет');
     standin.holdNext();
     await page.evaluate(() => window.__ear.jump(182.5));
     await player.untilSilentFor(2);
@@ -736,10 +736,10 @@ test.describe('silence', () => {
     standin.ready(1);
     await player.open();
     await player.untilHeard('amber');
-    await player.untilShown('buffer', 'Now playing');
+    await player.untilShown('buffer', 'Сейчас играет');
     standin.holdNext();
     await standin.press('altx');
-    await player.untilShown('status', 'Next track is not ready yet');
+    await player.untilShown('status', 'Следующий трек ещё не готов');
     await standin.press('altc');
     await page.waitForTimeout(2000);   // long enough for a track to start, if the key started one
     await player.untilHeard('amber');
@@ -754,19 +754,19 @@ test.describe('silence', () => {
     standin.ready(1);
     await player.open();
     await player.untilHeard('amber');
-    await player.untilShown('buffer', 'Now playing');
+    await player.untilShown('buffer', 'Сейчас играет');
     standin.holdNext();
     await standin.press('altx');
-    await player.untilShown('status', 'Next track is not ready yet');
+    await player.untilShown('status', 'Следующий трек ещё не готов');
     await standin.press('pausetoggle');
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.untilSilentFor(2);
     await player.untilDrawn();
     await player.check('paused-while-waiting');
 
     // Resume asks the worker for the next track: the skipped one is not heard again.
     await standin.press('pausetoggle');
-    await player.untilShown('status', 'Waiting for a track…');
+    await player.untilShown('status', 'Жду трек…');
     await player.untilSilentFor(2);
     standin.ready(2);
     await standin.releaseNext();
@@ -793,7 +793,7 @@ test.describe('silence', () => {
     await player.holdAt(150);
     await standin.press('pause');
     await player.untilSilentFor(1);
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.check('paused-late');
   });
 
@@ -805,7 +805,7 @@ test.describe('silence', () => {
     await player.holdAt(172);
     await standin.press('pause');
     await player.untilSilentFor(1);
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.check('paused-last-seconds');
   });
 
@@ -819,7 +819,7 @@ test.describe('silence', () => {
     await player.holdAt(120);
     await standin.press('pause');
     await player.untilSilentFor(1);
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     if ((await player.facts()).shows.layout === 'list') return;
     const unread = [];
     for (const said of LONG_STATUSES) for (const [width, height] of CARD_SIZES) {
@@ -858,7 +858,7 @@ test.describe('silence', () => {
     await player.holdAt(150);
     await standin.press('pause');
     await player.untilSilentFor(1);
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.check('paused-late-long-title');
   });
 
@@ -872,7 +872,7 @@ test.describe('silence', () => {
     await player.holdAt(170);
     await standin.press('pause');
     await player.untilSilentFor(1);
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.check('paused-late-long-artist');
   });
 
@@ -880,11 +880,11 @@ test.describe('silence', () => {
     standin.ready(1);
     await player.open();
     await player.untilHeard('amber');
-    await player.untilShown('buffer', 'Now playing');
+    await player.untilShown('buffer', 'Сейчас играет');
     await player.holdAt(42);
     await standin.press('pausetoggle');
     await player.untilSilent();
-    await player.untilShown('status', 'Emergency pause · Resume when ready');
+    await player.untilShown('status', 'Экстренная пауза · Можно продолжить');
     await player.untilDrawn();
     await player.check('paused-nothing-queued');
   });

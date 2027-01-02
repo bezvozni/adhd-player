@@ -8,7 +8,7 @@ was prepared, …) and then checks two things:
 - **The truth about the sound.** The sound is measured in the browser itself: every synthetic track is a pure tone
   of its own pitch and the page's audio goes through an analyser, so a test knows whether anything is heard, how
   loud, and which track it is. `support/truth.mjs` lists what the window owes the listener whatever the state, for
-  example: when nothing is heard the window does not say "Now playing" and says why it is silent; the track that is
+  example: when nothing is heard the window does not say "Сейчас играет" and says why it is silent; the track that is
   heard is the track in the window; the volume scale shows the gain the sound really has.
 
 Nothing here touches a running player: no port is opened, every request is answered inside the test (the address
@@ -129,7 +129,9 @@ design.
 
 - **the window has no large empty area**: the largest rectangle with no text, picture (as painted, so a cover that
   leaves margins leaves them empty), video, drawn shape or bar in it, with a 12 px margin around each, covers at most
-  `LIMITS.empty` (12%) of the window;
+  `LIMITS.empty` (12%) of the window. On the timeline the room above each bar, up to the chart's top, is the chart's
+  and counts as drawn: the chart's top is the session's highest keep chance (#501), so a lower bar leaves it by design
+  (#403);
 - **no text lies over another text**;
 - **no text is cut off without an ellipsis** (a text that goes whole is not cut);
 - **the page fits the window**;

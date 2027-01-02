@@ -82,7 +82,7 @@ def check(browser, html_path, blocked):
             page.goto('http://127.0.0.1:18791/', wait_until='domcontentloaded', timeout=10000)
             if blocked:
                 page.wait_for_function("!document.getElementById('startbtn').hidden")
-                assert page.locator('#status').inner_text() == 'Your browser needs permission to play audio'
+                assert page.locator('#status').inner_text() == 'Браузеру нужно разрешение на звук'
                 assert not events and not ratings, (events, ratings)
                 page.evaluate('window.fixtureAudio=X.audio; window.fixtureTrack=cur')
                 assert page.evaluate('document.activeElement.id') == 'startbtn'

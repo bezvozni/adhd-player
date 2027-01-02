@@ -407,8 +407,9 @@ Read the listed files before you change an area. A rule with a date is the owner
   after the exe here stops calling it.
 - **UI.** [ui/README.md](ui/README.md), [dev/vite/README.md](dev/vite/README.md). The window is an indicator: the
   listener controls the player with the two keys and config files, not by clicking in the window (2026-12-29, #266).
-  The click targets that exist today (Play/Resume, timeline zoom, card details, the Drive sign-in row, the ffmpeg
-  choice) stay until an issue removes them. Layout and design stay in code, not in config, and agents make the design
+  The click targets that exist today (Play/Resume, timeline zoom, card details) stay until an issue removes them;
+  nothing the tray menu does is also a click in the window (2026-12-31, #563: the Drive row and the ffmpeg row are
+  text that says to act in the tray; `testNoWindowClickForWhatTheTrayDoes`). Layout and design stay in code, not in config, and agents make the design
   choices themselves, except animations, which need the owner's agreement first. Never edit the
   `<script id="live-host">` at the top of `player.html`: a change reloads every open page on deploy and interrupts the music.
   No scrolling anywhere, no CSS gradients, box-shadows or filters (the page tests enforce it; a filter is redrawn on every

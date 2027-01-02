@@ -245,6 +245,9 @@ class FeedTests(unittest.TestCase):
         self.assertEqual([c[1]['time_range'] for c in calls], ['short_term', 'medium_term'])
         self.assertEqual((a['feed']['kind'], b['feed']['key']), ('top', 'me:medium_term'))
         self.assertEqual(source_graph.sources_for(self.con, 'sp:top-short_term')[0]['kind'], 'top')
+        # #559: the card reads Russian: «Spotify · Топ треков · за месяц», not the API's range name.
+        self.assertEqual([source_graph.sources_for(self.con, f'sp:top-{r}')[0]['title'] for r in ('short_term', 'medium_term')],
+                         ['Spotify: топ треков за месяц', 'Spotify: топ треков за полгода'])
 
     def test_spotify_recently_played_advances_and_resets_before_cursor(self):
         calls = []
