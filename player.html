@@ -139,6 +139,14 @@
 .track-row[data-orient="row"] .track-identity{flex:1 1 0;min-inline-size:0}
 .track-row[data-inside] .track-details{block-size:100%}
 #track-current{inset:12px 0 auto auto;inline-size:min(100%,320px)}
+/* #296, toward #385: while no track is current and no queued card is drawn, its card fills the chart and says, large, what the player waits for; its notice wraps, so a failed track's name reads whole. */
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"]{inset:12px 0 12px 25px;inline-size:auto;height:auto!important;
+  display:flex;align-items:center;justify-content:center;text-align:center}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-title{font-size:clamp(20px,3.2vw,40px);white-space:normal}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-info{justify-content:center;align-items:center}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-identity{text-align:center;max-inline-size:100%}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .track-line{justify-content:center}
+#player-shell:not([data-layout="list"]) #track-current[data-key=""][data-alone="true"] .position{font-size:clamp(11px,1.4vw,18px);white-space:normal;max-inline-size:100%}
 /* #264 (the owner 2026-12-29): the current track's card shows the track behind its text, a blurred and darkened copy
    of its own cover tinted with a colour from that cover (ui/track-stage.js sets --track-accent); without a cover, a
    colour from the track's name. Only plain colours, and a blur drawn into the picture once (#491). */

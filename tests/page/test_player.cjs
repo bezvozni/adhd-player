@@ -3567,6 +3567,12 @@ async function testBetGraphWithAnEmptyQueue(){
   assert.equal(empty.dom.get('bet-segments').children.length,0);
   assert.equal(empty.dom.get('track-current').dataset.key,'');
   assert.equal(empty.dom.get('track-current').style.height,'64px','With no track the card keeps room for its title and its status line');
+  // #385: alone, the no-track card fills the room of the cards; once a queued card is drawn it keeps its small size.
+  assert.equal(empty.dom.get('track-current').dataset.alone,'true');
+  empty.run('selection={single_next:true,selection_trust:70,selection_depth:1,selection_metrics:{}}; q=[tracks[1]]; fit()');
+  assert.equal(empty.run('cur'),null);
+  assert.equal(empty.dom.get('bet-bars').children.length,1);
+  assert.equal(empty.dom.get('track-current').dataset.alone,'false','A queued card is never drawn under the large no-track card');
 }
 
 async function testShortSuccessorStartsAtFullWidth(firstDuration=100,nextDuration=12){
