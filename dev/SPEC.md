@@ -1264,7 +1264,7 @@ Open: **M60** boost beyond Windows 100 % (#25), **M64** scale design (#24).
   `player\runtime\tools\ffmpeg` when there is one, otherwise the system ffmpeg (5.0 or newer, with ffprobe and
   https). With none at all it installs the latest stable one without a question: through winget, or as a separate
   copy in the player's folder when winget is missing or fails. A system ffmpeg that does not fit keeps being used
-  while the page's status row and the tray menu ask: update the system one, put a separate copy into the player's
+  while the page's status row says so and the tray menu asks (#563): update the system one, put a separate copy into the player's
   folder, or leave it.
 - **Autonomous:** the exe always runs its own worker from `player\`. A foreign worker (other root, seen by
   `/api/ping` root and pid) is stopped, and its data is imported once if the exe has none (`Migrate.cs`).
