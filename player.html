@@ -1010,13 +1010,24 @@ function mountBlock(name,module){
     try{ old?.render?.(); old?.remounted?.() }catch(error){ console.error('UI block '+name+' failed to draw again',error) }
   }
 }
-const blockLoading=new Set();
+const blockLoading=new Set(), blockFailures={}, blockRetryAt={};
+// A browser remembers a failed module load for its address and never asks again (#96): a retry adds the count of
+// failures to the address, which the worker ignores (it matches the path only), so the worker is asked anew. Retries
+// back off, 2 s doubling to a minute, so a worker that is away is not asked every check.
+let importBlock=url=>import(url);
+const BLOCK_RETRY_MS=2000, BLOCK_RETRY_MAX_MS=60000;
 async function loadBlock(name,version){
   blockLoading.add(name);
   try{
-    const module=await import('/ui/'+name+'.js?v='+encodeURIComponent(version));
+    const failed=blockFailures[name]||0;
+    const module=await importBlock('/ui/'+name+'.js?v='+encodeURIComponent(version)+(failed?'&r='+failed:''));
+    delete blockFailures[name];
     if(LIVE.alive()){ mountBlock(name,module); blocks[name]?.refresh?.(); showQueue() }   // fill it now, not on the next timer
-  }catch(error){ console.error('UI block '+name+' failed to load',error) }
+  }catch(error){
+    const failed=blockFailures[name]=(blockFailures[name]||0)+1;
+    blockRetryAt[name]=performance.now()+Math.min(BLOCK_RETRY_MAX_MS,BLOCK_RETRY_MS*2**(failed-1));
+    console.error('UI block '+name+' failed to load',error);
+  }
   finally{ blockLoading.delete(name) }
 }
 // Load what is missing or changed. The worker says which version of each block it has (/api/ui-blocks).
@@ -1035,7 +1046,10 @@ async function checkBlocks(pushed){
   for(const name of Object.keys(BLOCK_HOSTS)){
     if(blockLoading.has(name)) continue;
     const version=String(versions?.[name]??blockVersions[name]??'');
-    if(blocks[name]&&version===blockVersions[name]) continue;
+    if(!version) continue;   // no version known (the worker is away, or too old to serve blocks): nothing to load yet
+    if(blocks[name]&&version===blockVersions[name]&&!blockFailures[name]) continue;
+    // A failed load waits out its back-off, unless the worker now names another version.
+    if(blockFailures[name]&&version===blockVersions[name]&&performance.now()<blockRetryAt[name]) continue;
     blockVersions[name]=version; loadBlock(name,version);
   }
   if(blocksPushed) checkBlocks(true);

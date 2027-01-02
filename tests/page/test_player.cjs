@@ -699,6 +699,42 @@ async function testStartsPausedOnlyWhenTold(){
   stalled.page.run('X.audio.paused=true'); stalled.page.fire('pagehide');
   assert.equal(stalled.localStorage.getItem('adhd-player.left-paused'),null,'A stall is no pause of the listener\'s');
 }
+// Issue #96: a UI block whose file failed to load once is loaded again, at an address the browser has not seen (it
+// remembers a failed module load for its address), after a back-off; nothing is imported while no version is known.
+async function testFailedBlockLoadsAgain(){
+  const page=gestureHarness();
+  page.run(`
+    var imports=[], versions=null, failNext=1;
+    delete blocks['queue-view'];
+    background=async()=>versions;
+    importBlock=url=>{ imports.push(url); if(failNext>0){ failNext--; return Promise.reject(new Error('404')) } return Promise.resolve(playerBlocks[url.slice(4).split('.js')[0]]) };
+  `);
+  const check=async()=>{ page.run('checkBlocks()'); for(let i=0;i<4;i++) await settle() };
+  const imports=()=>JSON.parse(page.run('JSON.stringify(imports)'));
+  await check();
+  assert.deepEqual(imports(),[],'No version known yet: nothing is imported');
+  page.run("versions={'queue-view':'v1'}"); await check();
+  assert.deepEqual(imports(),['/ui/queue-view.js?v=v1'],'The worker names a version: the block loads, and this load fails');
+  await check();
+  assert.equal(imports().length,1,'A failed load waits out its back-off');
+  page.tick(2000); await check();
+  assert.deepEqual(imports().at(-1),'/ui/queue-view.js?v=v1&r=1','then loads again at an address the browser has not seen');
+  assert.equal(page.run("!!blocks['queue-view']"),true,'and the block is there');
+  await check();
+  assert.equal(imports().length,2,'A loaded block is not loaded again');
+  // Back-off doubles: after two more failures of a new version the wait is 4 s, then 8 s.
+  page.run("failNext=2; versions={'queue-view':'v2'}"); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2','A new version loads at once');
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=1');
+  page.tick(2000); await check();
+  assert.equal(imports().length,4,'The second retry waits 4 s');
+  page.tick(2000); await check();
+  assert.equal(imports().at(-1),'/ui/queue-view.js?v=v2&r=2','and the old block stays on show meanwhile');
+  assert.equal(page.run("!!blocks['queue-view']"),true);
+  page.tick(8000); await check();
+  assert.equal(imports().length,5,'Loaded: no more retries');
+}
 async function testWaitingForATrack(){
   // Issue #76: nothing is prepared and the worker has not named a track. The window says that it waits. This is the
   // wait after a track ends; after a skip the track left plays on and stays on show (issue #100,
@@ -5551,6 +5587,7 @@ return vm.runInContext('pendingRefill',context);
   await testSkipBeforeSoundReportsNavigationEvidence();
   await testEmergencyPause();
   await testPollSaysWhetherMusicSounds();
+  await testFailedBlockLoadsAgain();
   await testPageReportsPauseAndBuffer();
   await testStartsPausedOnlyWhenTold();
   await testWaitingForATrack();
