@@ -89,6 +89,18 @@ export function readLayout(limits) {
     if (seen) ink.push(seen);
   }
 
+  // A bar chart's room above a bar is the chart's: the timeline's top is the highest keep chance of the listening
+  // session (the owner, 2027-01-01, #501), so a lower bar leaves room above it by design (#403). On the timeline each
+  // card's column, up to the chart's top, counts as drawn.
+  const chart = document.getElementById('bet-chart');
+  if (chart && shown(chart) && document.getElementById('player-shell')?.dataset.layout !== 'list') {
+    const top = chart.getBoundingClientRect().top;
+    for (const card of document.querySelectorAll('.track-row[data-inside]')) {
+      const box = card.getBoundingClientRect();
+      if (shown(card) && box.width >= 1 && box.top > top) ink.push({ left: box.left, top, right: box.right, bottom: box.top });
+    }
+  }
+
   // 2. The largest empty rectangle: a grid of 4 px cells, each full when a box (with its margin) touches it, and the
   // largest rectangle of empty cells (the histogram method, one pass per row).
   const CELL = 4, cols = Math.ceil(W / CELL), rows = Math.ceil(H / CELL), full = new Uint8Array(cols * rows);

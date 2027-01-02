@@ -62,11 +62,6 @@ const KNOWN = [
     when: ({ layout, empty, size }, state) => layout === 'list' && state !== WAITING && size.height >= 1000 &&
       empty.share < 0.2 && (empty.box.top >= size.height * 0.6 || empty.box.bottom >= size.height - 2 * LIMITS.margin - 16 && empty.box.top >= size.height * 0.5),
     fixed: () => false },
-  // The block above a lower current card: it starts at the chart's top, ends inside the chart, and is not most of it.
-  { claim: 'the window has no large empty area', issue: 403,
-    when: ({ layout, empty, regions }, state) => layout === 'timeline' && state !== WAITING && !!regions.chart && empty.share < 0.2 &&
-      empty.box.top <= regions.chart.top + LIMITS.margin && empty.box.bottom <= regions.chart.bottom,
-    fixed: (where, state) => where === '2560×1400 on 2560×1440' && /long title/.test(state) },
   { claim: 'the window has no large empty area', issue: 385, when: (facts, state) => state === WAITING,
     fixed: (where, state) => state === WAITING },
 ];
