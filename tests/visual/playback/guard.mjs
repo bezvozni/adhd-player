@@ -146,13 +146,19 @@ async function run(media, seed) {
     window.Audio.prototype = Real.prototype;
     const log = window.__guard = [];
     window.__cmds = [];   // skip commands since the last look, the kept presses the page takes included (#479)
-    let last = new Map(), silentState = null, silentSince = null, firstSound = null, skip = null, stallOn = null, heard = [];
+    let last = new Map(), silentState = null, silentEl = null, silentSince = null, firstSound = null, skip = null, stallOn = null, heard = [];
     const idOf = (el) => { try { for (const [id, a] of B.local.files) if (a === el) return id } catch {} return el.__id ?? null };
     const current = () => { try { return B.local.audio } catch { return undefined } };
     // What is still open when the run ends counts too: a silence or stall that never ended, a skip that never sounded.
+    // The silence's state with the events of the element it began with, and of the current one where that differs.
+    const told = () => {
+      const now = current(), state = { ...silentState, events: silentEl?.__events?.slice() };
+      if (now && now !== silentEl) state.nowEvents = now.__events?.slice();
+      return state;
+    };
     window.__guardClose = () => {
       const t = performance.now();
-      if (silentSince != null && t - silentSince > 150) log.push({ k: 'silence', t, ms: Math.round(t - silentSince), open: true });
+      if (silentSince != null && t - silentSince > 150) log.push({ k: 'silence', t, ms: Math.round(t - silentSince), open: true, state: told() });
       if (stallOn != null && t - stallOn > 150) log.push({ k: 'stall', t, ms: Math.round(t - stallOn), open: true });
       if (skip) log.push({ k: 'skip-open', t, ms: Math.round(t - skip.t), presses: skip.presses, early: skip.early });
     };
@@ -167,7 +173,7 @@ async function run(media, seed) {
       if (sounding.length && firstSound == null) { firstSound = t; log.push({ k: 'first', t }) }
       if (firstSound != null) {
         if (!sounding.length && silentSince == null) {
-          silentSince = t;
+          silentSince = t; silentEl = current() ?? null;
           // What the silence began with (#478), for a red run: the track left, the current one and the open skip.
           try { silentState = { cur: cur?.videoId, handoff: handoff ? handoff.track?.videoId : null, skip: skip ? Math.round(t - skip.t) : null,
             el: current()?.__id ?? null, time: current()?.currentTime, duration: current()?.duration, ready: current()?.readyState,
@@ -176,7 +182,7 @@ async function run(media, seed) {
         }
         else if (sounding.length && silentSince != null) {
           const ms = t - silentSince;
-          if (ms > 150) log.push({ k: 'silence', t, ms: Math.round(ms), state: { ...silentState, events: current()?.__events?.slice() } });
+          if (ms > 150) log.push({ k: 'silence', t, ms: Math.round(ms), state: told() });
           silentSince = null;
         }
       }
