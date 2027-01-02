@@ -1264,7 +1264,8 @@ def _collect_stats():
                          reader.execute('select queue_id,videoId,title,artists,outcome,dwell_s,length_s,reaction_ms,reward,at '
                                         "from plays where coalesce(outcome, '') <> 'like' order by id desc limit 15")]
             # A like writes a row of its own beside the play it was given in: not a play of its own.
-        return {"bet_history": history, "listening": listening,
+            finish = retention.finish_rate(reader)   # #566: the player's main measure, first on the panel
+        return {"bet_history": history, "listening": listening, "finish_rate": finish,
                 "sound": {"measured": retention.sound_measured(con)}, "queued": queued, **plan, **profile, "discovery_workload": discovery, "jev": jev,
                 "counts": counts, "candidates": len(qualified), "ready": len(ready), "plays_24h": plays,
                 "sources": source_rows, "worker_log": tail, **files,
