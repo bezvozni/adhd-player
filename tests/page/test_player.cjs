@@ -628,15 +628,34 @@ async function testStartsPausedOnlyWhenTold(){
   // Leaving: the page notes the listener's pause, and clears the note when it leaves playing.
   const leaving=open(); await leaving.startUp();
   leaving.page.run('emergencyPause()'); leaving.page.fire('pagehide');
-  const at=Number(leaving.localStorage.getItem('adhd-player.left-paused'));
+  const at=parseInt(leaving.localStorage.getItem('adhd-player.left-paused'));
   assert.ok(Date.now()-at<5000,'Left in the listener\'s pause: noted');
   await leaving.page.run('resumePlayback()'); await settle(); leaving.page.fire('pagehide');
   assert.equal(leaving.localStorage.getItem('adhd-player.left-paused'),null,'Left playing: no note');
+  // A pause or a resume by click comes with no poll answer: the mark follows it at once.
+  const clicked=open(); await clicked.startUp();
+  clicked.page.run('emergencyPause()');
+  assert.equal(clicked.localStorage.getItem('adhd-player.left-paused').split(' ')[1],clicked.page.run('PID'),'Paused by click: noted');
+  await clicked.page.run('resumePlayback()'); await settle();
+  assert.equal(clicked.localStorage.getItem('adhd-player.left-paused'),null,'Resumed by click: cleared');
+  // Only the page that wrote the mark clears it: a second window that plays leaves the paused window's mark alone.
+  clicked.localStorage.setItem('adhd-player.left-paused',Date.now()+' other-page');
+  clicked.page.run('noteLeftPaused()'); clicked.page.fire('pagehide');
+  assert.match(clicked.localStorage.getItem('adhd-player.left-paused'),/ other-page$/,'Another page\'s mark stays');
+  // A report that fails never keeps a poll or the goodbye from going.
+  const broken=open(); await broken.startUp();
+  broken.page.run("reportFields=()=>{ throw new Error('broken') }; var done=[]; command=c=>done.push(c.cmd); var sent=[]; "+
+    "api=(url)=>{ sent.push(url); return sent.length>1?new Promise(()=>{}):Promise.resolve({cmd:'altc'}) }; realPoll()");
+  await settle();
+  assert.equal(broken.page.run('done.join()'),'altc','The poll still reaches the worker and carries out the key');
+  assert.match(broken.page.run('sent[0]'),/^\/api\/cmd\?pid=[^&]+&playing=1&skim=shown$/,'A poll without its report');
+  broken.page.fire('pagehide');
+  assert.deepEqual(broken.page.byes().at(-1),{pid:broken.page.run('PID')},'and the goodbye goes, without a report');
   // Each poll keeps the mark fresh too: an exe that quits may not write it while it closes.
   const polling=open(); await polling.startUp();
   polling.page.run("emergencyPause(); var polls=0; api=(url)=>{ polls++; return polls>1?new Promise(()=>{}):Promise.resolve({cmd:null}) }; realPoll()");
   await settle();
-  assert.ok(Date.now()-Number(polling.localStorage.getItem('adhd-player.left-paused'))<5000,'Paused: every poll notes it');
+  assert.ok(Date.now()-parseInt(polling.localStorage.getItem('adhd-player.left-paused'))<5000,'Paused: every poll notes it');
   polling.page.run("emergencyPaused=false; polls=0; realPoll()"); await settle();
   assert.equal(polling.localStorage.getItem('adhd-player.left-paused'),null,'Playing: every poll clears it');
   const stalled=open(); await stalled.startUp();
