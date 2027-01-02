@@ -91,12 +91,13 @@ export function readLayout(limits) {
 
   // A bar chart's room above a bar is the chart's: the timeline's top is the highest keep chance of the listening
   // session (the owner, 2027-01-01, #501), so a lower bar leaves room above it by design (#403). On the timeline each
-  // bar's column, up to the chart's top, counts as drawn; the gaps beside the bars do not.
+  // drawn bar's column, up to the chart's top, counts as drawn; the gaps beside the bars and the empty column of a
+  // track whose chance is unknown do not.
   const chart = document.getElementById('bet-chart');
   if (chart && shown(chart)) {
     const top = chart.getBoundingClientRect().top;
     for (const bar of chart.querySelectorAll('.bet-column')) {
-      const box = bar.getBoundingClientRect(), seen = shown(bar) && box.width >= 1 && box.top > top && visible({ left: box.left, top, right: box.right, bottom: box.top }, bar);
+      const box = bar.getBoundingClientRect(), seen = shown(bar) && box.width >= 1 && box.height >= 1 && box.top > top && visible({ left: box.left, top, right: box.right, bottom: box.top }, bar);
       if (seen) ink.push(seen);
     }
   }
