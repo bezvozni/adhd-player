@@ -8,7 +8,7 @@ import { measureDrawn, stretched } from './support/sharp.mjs';
 
 // Claims that do not hold today, by issue: none at the moment (a mark goes here as `const NAME = <issue>;`).
 
-// #268: the longest statuses the player writes (all in Russian since #559), and card sizes from STATUS_ROOM up
+// #268: the longest statuses the player writes (all in Russian since #559), and card sizes from statusRoom up
 // (support/truth.mjs): a compact card (narrower than 140 px) from 150 px tall, a wider one from 118 px.
 const LONG_STATUSES = [
   'Играет из твоей библиотеки · Новые треки скачиваются',
@@ -16,7 +16,7 @@ const LONG_STATUSES = [
   'Пауза после обновления · Можно продолжить',
   'Играет в другом окне · Это окно на паузе',
   'Не удалось загрузить очередь · Пробую снова…',
-  'Жду гостевой трек, который можно сыграть…',
+  'Не удалось загрузить очередь · 59 мин',
 ];
 const CARD_SIZES = [[80, 150], [100, 150], [139, 150], [80, 240], [139, 240],
   [150, 118], [200, 118], [300, 118], [150, 160], [300, 240]];
@@ -809,7 +809,7 @@ test.describe('silence', () => {
     await player.check('paused-last-seconds');
   });
 
-  // Issue #268: whatever size the timeline gives the current card, from STATUS_ROOM up, the longest statuses the player
+  // Issue #268: whatever size the timeline gives the current card, from statusRoom up, the longest statuses the player
   // writes (in either language) read whole, without a word broken across lines. The player redraws its card while it
   // is paused, so each size is set again until the card has it.
   test('the status reads in a current card of every size', async ({ player, standin }) => {
