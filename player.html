@@ -230,6 +230,12 @@
   display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .track-row[data-compact="true"] .track-title{font-size:12px}
 .track-row[data-compact="true"] :is(.track-artist,.position,.track-media,.track-origins,.track-stake,.track-components){display:none}
+/* #268: on the timeline a status that explains silence stays readable for as long as the current card shows: it wraps
+   onto its own line under the clock, and a compact card keeps it in place of the clock (the notice goes, as it does). */
+#player-shell:not([data-layout="list"]) #track-current .position:has(>#status:not(:empty)){white-space:normal;overflow:visible}
+#player-shell:not([data-layout="list"]) #track-current #status:not(:empty){display:block;margin-left:0}
+#player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty)){display:block;font-size:0}
+#player-shell:not([data-layout="list"]) #track-current[data-compact="true"] .position:has(>#status:not(:empty))>#status{font-size:11px}
 .track-detail-button{display:block;max-inline-size:min(15rem,65vw);min-block-size:32px;padding:0 7px;border:0;background:#181818;color:#ddd;
   font:inherit;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;cursor:pointer}
 .track-detail-button:focus-visible{outline:2px solid #c4c4c4;outline-offset:-2px}

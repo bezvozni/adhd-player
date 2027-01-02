@@ -10,7 +10,8 @@ const readable = (said) => said.text && said.seen === 'yes';
 // The card of the current track leaves as the track plays: the timeline column gets narrower and the playlist card
 // lower, and the card drops its lines one by one. That is how the window is meant to work, so what is written in the
 // card has to be readable only while the card still has the room for it, and whenever there is no clock. On the
-// timeline: the title in the first half of a track, the status line and the notice in its first 30%. In the playlist
+// timeline: the title in the first half of a track, the notice in its first 30%, and the status line for as long as the
+// card shows, short of the vertical sliver of its last seconds (#268). In the playlist
 // a row of a card goes as a whole when the card is lower than the row's end (#112): the title has to be readable
 // while the card is at least as tall as the title's row, and the notice while it holds the clock's row, measured in
 // the window. A title on one line goes at about 65% of a track (61% from 445 px), one on two lines earlier, and none
@@ -20,13 +21,15 @@ const readable = (said) => said.text && said.seen === 'yes';
 // to the end of a track: the playlist card stops sliding out while the status has text (#113). The notice holds no
 // room: it goes with the clock's row. No text of the playlist is ever shown cut off: the claim 'nothing in the
 // playlist is cut off' reads every card.
-const KEPT_UNTIL = { title: 0.5, status: 0.3, notice: 0.3 };
+const KEPT_UNTIL = { title: 0.5, notice: 0.3 };
 const ROW = { title: 'title', status: null, notice: 'clock' };
 const LIST_TITLE_FIRST = 0.25;
+// On the timeline the status stays as long as the card shows, short of its last-seconds sliver (#268).
+const statusGone = (card) => !card || !card.shown || card.sliver;
 const slidingOut = (shows, name) => shows.duration > 0 && (shows.layout === 'list'
   ? !!shows.room && !!ROW[name] && shows.room.height < shows.room[ROW[name]] + 1 &&
     (name !== 'title' || shows.elapsed / shows.duration >= LIST_TITLE_FIRST)
-  : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
+  : name === 'status' ? statusGone(shows.card) : shows.elapsed / shows.duration >= KEPT_UNTIL[name]);
 
 export const CLAIMS = {
   'silence is not called playing': ({ sound, shows }) => {
